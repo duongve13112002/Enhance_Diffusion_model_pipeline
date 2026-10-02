@@ -34,6 +34,9 @@ from image_correction.private_flux_evaluation import (
     flux_service_from_settings,
     load_flux_route_binding,
 )
+from tests.config_factories import gguf_package_identity, safetensors_package_identity
+
+FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
 
 def _profile(project_root: Path) -> Any:
@@ -70,6 +73,7 @@ def _stubbed_reports(monkeypatch: pytest.MonkeyPatch, resolved: Any) -> dict[str
         model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
         runtime_revision=FLUX2_RUNTIME_REVISION,
+        package_identity=FLUX_IDENTITY,
         mask_convention="white pixels identify editable source pixels",
         source_sha256="1" * 64,
         source_width=64,
@@ -86,6 +90,7 @@ def _stubbed_reports(monkeypatch: pytest.MonkeyPatch, resolved: Any) -> dict[str
         model_id=base.model_id,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
+        package_identity=FLUX_IDENTITY,
         base_report_sha256=local.service.capability_evidence_sha256,
         compatible_two_request_batch_observed=True,
         scheduler_max_batch_size=2,
@@ -391,6 +396,19 @@ def test_flux_loader_rejects_stale_or_changed_evidence(
     assert local is not None and local.service is not None
     reports["concurrent"] = reports["concurrent"].model_copy(
         update={"base_report_sha256": local.service.capability_evidence_sha256}
+    )
+    # R2 P4a (D3): either report naming another package than the configured one.
+    for name, identity in (
+        ("base", safetensors_package_identity("flux2_klein_native_mask")),
+        ("concurrent", FLUX_IDENTITY.model_copy(update={"transformer_digest": "f" * 64})),
+    ):
+        original = reports[name]
+        reports[name] = original.model_copy(update={"package_identity": identity})
+        with pytest.raises(FluxRouteError, match="measured capability differs"):
+            load_flux_route_binding(resolved, "flux2-klein")
+        reports[name] = original
+    assert load_flux_route_binding(resolved, "flux2-klein").capabilities.model_id == (
+        FLUX_IDENTITY.model_id
     )
     monkeypatch.setattr(
         private_module,

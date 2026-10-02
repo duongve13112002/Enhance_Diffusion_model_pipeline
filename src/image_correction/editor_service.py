@@ -47,8 +47,16 @@ from .editor_contracts import (
     MaskTransport,
     reference_input_manifest,
 )
+from .editor_package_identity import (
+    EditorPackageIdentity,
+    PackageIdentityError,
+    configured_package_identity,
+    require_package_identity,
+    require_served_labels,
+)
 from .editor_process import EditorProcessAdapter, EditorProcessConfig
 from .editor_safetensors import (
+    SAFETENSORS_PROVIDER_ID,
     SafetensorsPackageProof,
     preflight_safetensors_package,
 )
@@ -113,9 +121,15 @@ _MAX_METADATA_BYTES = 2 * 1024 * 1024
 # route binding (protocol-bound), with the provider and the artifact-bound reference
 # ceiling of that backend: the service admits references only for these.
 _REFERENCE_CAPABILITY_PREFIXES = {
-    FLUX2_BACKEND_ID: ("flux2-references-", FLUX2_PROVIDER_ID, 3),
-    QWEN21_BACKEND_ID: ("qwen21-references-", QWEN21_PROVIDER_ID, QWEN21_MAX_REFERENCE_IMAGES),
+    FLUX2_BACKEND_ID: ("flux2-references-", 3),
+    QWEN21_BACKEND_ID: ("qwen21-references-", QWEN21_MAX_REFERENCE_IMAGES),
 }
+# Protocol-bound providers of a managed FLUX.2 Klein or Qwen-Image-2.1 package: streamed
+# WeeLLM GGUF, or materialized Diffusers safetensors (R2 P4a, D3). The worker's backend
+# binds the exact one to its configured package before any compute.
+_MANAGED_PACKAGE_PROVIDER_IDS = frozenset(
+    {FLUX2_PROVIDER_ID, QWEN21_PROVIDER_ID, SAFETENSORS_PROVIDER_ID}
+)
 _QUALIFICATION_BASE_PREFIXES = {
     FLUX2_BACKEND_ID: "flux2-capacity-one-",
     QWEN21_BACKEND_ID: "qwen21-capacity-one-",
@@ -275,8 +289,8 @@ class EditorManagedService:
         reference_identity = _REFERENCE_CAPABILITY_PREFIXES.get(capabilities.backend_id)
         if config.reference_evaluation_enabled and (
             reference_identity is None
-            or capabilities.provider_id != reference_identity[1]
-            or config.reference_hard_limit > reference_identity[2]
+            or capabilities.provider_id not in _MANAGED_PACKAGE_PROVIDER_IDS
+            or config.reference_hard_limit > reference_identity[1]
             or not (
                 qualification_base
                 or (
@@ -697,18 +711,25 @@ def editor_service_from_settings(
     resolved: object,
     *,
     capabilities: EditorCapabilities,
+    package_identity: EditorPackageIdentity | None = None,
     batch_observer: EditorBatchObserver | None = None,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorManagedService:
+    """Build the managed service; FLUX and Qwen also pass their evidence's package.
+
+    ``package_identity`` is the full identity recorded by the validated evidence that
+    minted ``capabilities``; SDXL has none (see ``require_package_capability``).
+    """
+
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None or settings.backend is None:
         raise ValueError("managed local editor backend is not configured")
-    _require_served_layout_qualification(settings)
     expected_backend = _SETTINGS_BACKENDS[settings.backend]
     if capabilities.backend_id != expected_backend:
         raise LocalEditorError(
             "capability_mismatch", "Configured editor backend and capability identity differ."
         )
+    require_package_capability(resolved, settings, capabilities, package_identity)
     if settings.backend == "flux2_klein_native_mask" and (
         capabilities.flux_prompt_contract != settings.flux_prompt_contract
         or capabilities.flux_prompt_projections != settings.flux_prompt_projections
@@ -746,16 +767,20 @@ def editor_service_for_concurrency_qualification_from_settings(
     *,
     base_capabilities: EditorCapabilities,
     batch_observer: EditorBatchObserver,
+    package_identity: EditorPackageIdentity | None = None,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorManagedService:
-    """Build the fresh qualification-only service used by the second-stage live gate."""
+    """Build the fresh qualification-only service used by the second-stage live gate.
+
+    FLUX and Qwen pass the package identity of their validated base report.
+    """
 
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None:
         raise ValueError("local editor is not configured")
-    _require_served_layout_qualification(settings)
     if settings.deployment_mode != "managed_local":
         raise ValueError("external editor deployment has no managed qualification")
+    require_package_capability(resolved, settings, base_capabilities, package_identity)
     service_config = editor_service_config_from_settings(resolved)
     if settings.max_gpu_workers != 1:
         raise ValueError("micro-batch qualification requires exactly one device worker")
@@ -776,22 +801,56 @@ def editor_service_for_concurrency_qualification_from_settings(
     )
 
 
-def _require_served_layout_qualification(settings: Any) -> None:
-    if getattr(settings, "safetensors_package", None) is not None:
+def require_package_capability(
+    resolved: object,
+    settings: Any,
+    capabilities: EditorCapabilities,
+    package_identity: EditorPackageIdentity | None,
+) -> None:
+    """Require a managed FLUX or Qwen capability to come from the configured package.
+
+    R2 P4a (D3) replaces the blanket safetensors refusal. ``package_identity`` is the
+    full identity recorded by the validated evidence that minted ``capabilities``. It
+    must equal the configured package's recomputed identity in every field (layout,
+    weight format, manifest digests, key convention, transformer digest and runtime
+    labels), and the capability must carry exactly that package's labels. Labels alone
+    never suffice: every reviewed safetensors package of one layout shares them. SDXL
+    has no package identity and is bound by its own snapshot evidence.
+    """
+
+    if settings.backend not in _WEELLM_SETTINGS_BACKENDS:
+        if package_identity is not None:
+            raise LocalEditorError(
+                "capability_mismatch", "Only FLUX and Qwen capabilities carry a package."
+            )
+        return
+    if package_identity is None:
         raise LocalEditorError(
-            "qualification_required",
-            "Safetensors layouts load only in the worker; "
-            "served routes require identity-specific qualification tooling in P4.",
+            "capability_mismatch", "Editor capability carries no qualified package identity."
         )
-
-
-def _require_route_layout_qualification(resolved: object, route_id: str) -> None:
-    """Refuse a safetensors layout at a route factory before it reads any evidence."""
-
-    editor = resolved.settings.editor  # type: ignore[attr-defined]
-    for settings in (editor.local, editor.local_for_route(route_id)):
-        if settings is not None:
-            _require_served_layout_qualification(settings)
+    try:
+        identity = configured_package_identity(
+            resolved.project_paths,  # type: ignore[attr-defined]
+            settings,
+        )
+    except PackageIdentityError as error:
+        raise LocalEditorError("setup_required", "Editor package identity is unavailable.") from (
+            error
+        )
+    try:
+        require_package_identity(package_identity, identity)
+        require_served_labels(
+            identity,
+            backend_id=capabilities.backend_id,
+            provider_id=capabilities.provider_id,
+            model_id=capabilities.model_id,
+            model_revision=capabilities.model_revision,
+            runtime_revision=capabilities.runtime_revision,
+        )
+    except PackageIdentityError as error:
+        raise LocalEditorError(
+            "capability_mismatch", "Editor capability names another package than the profile."
+        ) from error
 
 
 def editor_resource_envelope_from_settings(
@@ -1151,7 +1210,7 @@ def create_editor_app(
         raise ValueError("Images Edit mask encoding differs from the editor mask capability")
     flux_backend = service.capabilities.backend_id in _WEELLM_SERVICE_BACKENDS
     if flux_backend and (
-        service.capabilities.provider_id != FLUX2_PROVIDER_ID
+        service.capabilities.provider_id not in _MANAGED_PACKAGE_PROVIDER_IDS
         or service.capabilities.supports_pixel_exact
     ):
         raise ValueError("WeeLLM service requires its evidence-bound managed capability")

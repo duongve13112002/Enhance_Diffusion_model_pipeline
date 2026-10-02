@@ -34,15 +34,17 @@ from image_correction.flux2_private_http import (
     implementation_sha256,
     validate_flux_http_report,
 )
+from tests.config_factories import gguf_package_identity, safetensors_package_identity
 
 REFERENCE_PROFILE = "configs/r1-private-flux-evaluation.example.yaml"
+FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
 
 def _report_payload() -> dict[str, object]:
     first = "flux-http-a"
     second = "flux-http-b"
     return {
-        "schema_version": "0.4",
+        "schema_version": "0.5",
         "evidence_type": "http_gpu_live",
         "test": "flux2_two_http_callers",
         "passed": True,
@@ -63,6 +65,7 @@ def _report_payload() -> dict[str, object]:
         "model_id": "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
         "runtime_revision": FLUX2_RUNTIME_REVISION,
+        "package_identity": FLUX_IDENTITY.model_dump(mode="json"),
         "base_report_sha256": "1" * 64,
         "service_report_sha256": "2" * 64,
         "implementation_sha256": "3" * 64,
@@ -482,6 +485,28 @@ def test_cpu_or_foreign_http_evidence_cannot_open_correction_gate(
         with pytest.raises(FluxHttpError):
             validate_flux_http_report(resolved, binding)
         payload[field] = original
+    # R2 P4a (D3): evidence of another package never qualifies the configured GGUF
+    # package: another transformer digest, or a fully safetensors-labelled report.
+    original_identity = payload["package_identity"]
+    payload["package_identity"] = {**original_identity, "transformer_digest": "f" * 64}
+    with pytest.raises(FluxHttpError) as raised:
+        validate_flux_http_report(resolved, binding)
+    assert "another package" in str(raised.value.__cause__)
+    payload["package_identity"] = original_identity
+    other = safetensors_package_identity("flux2_klein_native_mask")
+    labelled = {
+        "package_identity": other.model_dump(mode="json"),
+        "package_id": other.package_id,
+        "provider_id": other.provider_id,
+        "model_id": other.model_id,
+        "runtime_revision": other.runtime_revision,
+    }
+    originals = {key: payload[key] for key in labelled}
+    payload.update(labelled)
+    with pytest.raises(FluxHttpError) as raised:
+        validate_flux_http_report(resolved, binding)
+    assert "safetensors evidence cannot qualify a gguf package" in str(raised.value.__cause__)
+    payload.update(originals)
     with pytest.raises(FluxHttpError):
         validate_flux_http_report(resolved, binding)
     (project_tmp / "candidate-flux-http-a.png").write_bytes(b"x" * 64)
@@ -1491,6 +1516,7 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
             SimpleNamespace(name="batch_b", mask_sha256=hashlib.sha256(mask_b).hexdigest()),
         ),
         resource_envelope=object(),
+        package_identity=FLUX_IDENTITY,
     )
     output = project_tmp / "owned-http-output"
     component_paths = {
@@ -1520,7 +1546,7 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         return base
 
     monkeypatch.setattr(module, "validate_flux2_qualification_report", validate_named_route)
-    monkeypatch.setattr(module, "verify_flux2_artifact_bundle", lambda *_a, **_k: object())
+    monkeypatch.setattr(module, "_verified_package", lambda *_a, **_k: object())
     monkeypatch.setattr(
         module,
         "_recompute_reported_resource_envelope",
@@ -2561,6 +2587,14 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         {"reference_case": {**reference_case, "prompt_sha256": "short"}},
         {"reference_case": {**reference_case, "prompt_characters": 0}},
         {"schema_version": "0.2"},
+        # R2 P4a (D3): the package and labels are the recorded identity's.
+        {"schema_version": "0.4"},
+        {"package_id": "flux2-klein-4b-distilled-safetensors-snapshot-v1"},
+        {
+            "package_identity": safetensors_package_identity("flux2_klein_native_mask").model_dump(
+                mode="json"
+            )
+        },
         # Decision 59: the refusal probe is present exactly with a reference case, at the
         # same cap, above it, and each sent record matches the case's ordered digests.
         {"reference_cap_refusal": None},

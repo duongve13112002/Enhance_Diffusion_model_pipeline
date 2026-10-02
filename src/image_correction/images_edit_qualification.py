@@ -151,6 +151,7 @@ from .images_edit_served_evidence import (
     ServedReportError,
     loopback_served_security_report,
     require_loopback_served_transport,
+    served_package_identity,
     served_runtime_identity,
     tls_report_schema_version,
 )
@@ -594,6 +595,13 @@ def select_served_binding(
         raise ImagesEditQualificationError("managed listener backend is not qualified here")
     if local.backend in WEELLM_EDITOR_BACKENDS and local not in editor.local_services.values():
         raise ImagesEditQualificationError("a WeeLLM listener must be a named editor route")
+    if local.safetensors_package is not None:
+        # R2 P4a (D3) residual: the Images Edit binding's runtime label, the served runtime
+        # check and the Qwen prompt contract pin the streamed WeeLLM GGUF runtime, so a
+        # materialized safetensors listener is not qualified on this path yet.
+        raise ImagesEditQualificationError(
+            "unsupported: a safetensors listener is not qualified for served Images Edit"
+        )
     return binding, local
 
 
@@ -3726,6 +3734,8 @@ def run_images_edit_qualification(
         "listener_mode": local.concurrency_mode,
         "binding": plan.binding.model_dump(mode="json"),
         "listener": local.model_dump(mode="json"),
+        # R2 P4a (D3): the editor package the listener served (None for SDXL).
+        "package_identity": served_package_identity(paths, local),
         "managed_listener_budget": None
         if listener_budget is None
         else listener_budget.model_dump(mode="json"),

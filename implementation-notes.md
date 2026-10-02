@@ -2710,3 +2710,29 @@ Residuals are recorded in `tasks/R2_P3A23_CA_BLOCK_TASK.md`:
 - mixed UNC spellings, which are refused by containment;
 - junction setup outside `try:` in a few tests;
 - hard links and copies.
+
+## 2026-10-02 R2 P4a qualification tooling (Opus 5.5, attempt 1)
+
+P4a lands every CPU-side change that the P4b GPU requalification needs, in one frozen source change. Task: `tasks/R2_P4A_QUALIFICATION_TOOLING_TASK.md`. Research note: [N052](docs/note/N052-qwen21-references-and-package-identity.md).
+
+- **Qwen references (user decision 114, 2026-10-02: N = 3 and option A).** `configs/dev.yaml` serves N = 3 references on the `qwen-image` listener and its Images Edit route:
+  - `max_total_reference_pixels` is 4,718,592 and `worker_max_frame_bytes` is 268,435,456, so a reference input batch fits;
+  - `reference_max_pixels` stays null;
+  - the 2048 capacity-one listener stays instruction-only.
+
+  The text cap (2,048 tokens) and the prompt contract revision are unchanged.
+- **Correction budget.** `_qwen_route_budget_fits` counts the source plus every ordered reference against the pinned 8192-frame RoPE table. Pre-review counts each reference as a `condition_resolution` square, which gives the fewest frames for a fixed area. Registration and import count the exact header size of each reference whose bytes match the bound destination digest. A plan without references is unchanged.
+- **Recorded budget.** Each Qwen base case and HTTP candidate records a `position_budget`. Validators require `condition_count == 1 + references`, a consistent target frame below the limit, and more frames for the reference case. The served report does not repeat it.
+- **No batching switch.** The service already gives each reference request a unique batch key and a per-worker reference slot (`editor_service.py:366-391`), so a reference request never shares a micro-batch.
+- **No truncation.** The pinned pipeline and processor apply no truncation (`pipeline_qwenimage21.py:276-285`, `processing_qwen3_vl.py:30-38`).
+- **D3 package identity.**
+  - `editor_package_identity.py` defines `EditorPackageIdentity`. FLUX.2 Klein and Qwen-Image-2.1 base, service, private HTTP and served reports record it, and each loader refuses evidence of another package.
+  - `require_package_capability` replaces the blanket `qualification_required` refusal. After the P3 review follow-up its callers pass the validated base report's full identity, and the gate compares it field by field with the configured package's identity, then the capability labels; equal labels alone are refused.
+  - Served Images Edit still refuses a safetensors listener; this is a recorded residual.
+  - Schemas: the served report moves to v7, capacity-one to v4, the TLS forms to `..._v8_loopback_tls_v1` and `..._v5_loopback_tls_v1`, and the FLUX private HTTP report to 0.5. The base and service reports stay at 0.1, because their new required fields already refuse every earlier report.
+- **Tooling.**
+  - CLI: `sdxl-service-qualification` and `editor-live-smoke-manifest`.
+  - The read-only checkers move to `scripts/verify_evidence_bindings.py` and `scripts/check_evidence_composition.py`. The binding checker refuses an oversize profile from its file size before reading, and a cyclic, too deep or too large YAML document with exit 2. The composition checker validates the private HTTP report whenever references are enabled, as `editor-serve` does, and documents which serve checks it skips.
+  - `editor-live-smoke-manifest` and its loader bound the source by the selected editor's `max_image_pixels`, so a standalone editor profile without a correction block works.
+- **Stale evidence.** P4a itself stales 12 of the 13 `configs/dev.yaml` editor reports: the SDXL service-concurrency report (its scope hashes `editor_service.py` and `editor_process.py`) and the SDXL Images Edit route report (served schema v7); the FLUX.2 Klein base, service, private HTTP and Images Edit route reports; the Qwen-Image-2.1 base, service, private HTTP and Images Edit route reports; and the Qwen-Image-2.1 2048 capacity-one base and Images Edit route reports. It does not stale the SDXL base capability report, whose implementation digest covers only `editor_smoke.py` and `local_editor.py`, both unchanged; the stale inventory lists it for regeneration as a plan choice. The D2 Gemini reference report also becomes stale: `gemini_reference_smoke.py` itself changed, and its validator compares the recorded `implementation_sha256` with the current scope hash. A re-bind cannot make it current. It needs a budgeted `cloud_live` re-run within the user's Gemini call budget; user decision 114 schedules that two-reference experiment after the last hash-scope merge.
+- **Not run.** All live runs: P4b, D3 materialized safetensors, and served safetensors.

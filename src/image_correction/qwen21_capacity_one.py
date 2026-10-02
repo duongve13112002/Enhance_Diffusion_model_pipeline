@@ -29,12 +29,7 @@ from .editor_contracts import (
     ReferenceSupport,
 )
 from .flux2_private_http import _json_sha256
-from .qwen21_editor import (
-    QWEN21_BACKEND_ID,
-    QWEN21_MODEL_ID,
-    QWEN21_PROVIDER_ID,
-    QWEN21_RUNTIME_REVISION,
-)
+from .qwen21_editor import QWEN21_BACKEND_ID
 from .qwen21_qualification import (
     Qwen21QualificationError,
     Qwen21QualificationReport,
@@ -113,9 +108,12 @@ def load_qwen21_capacity_one_binding(
             raise ValueError("Qwen report changed during validation")
     except (ManagedServiceServerError, Qwen21QualificationError, OSError, ValueError) as error:
         raise Qwen21CapacityOneError("Qwen capacity-one base evidence is invalid") from error
+    # R2 P4a (D3): the base validator already required the report's package identity to
+    # be the configured one (GGUF or safetensors); the labels below are that package's.
     if (
         base.evidence_type != "gpu_live"
-        or base.runtime_revision != QWEN21_RUNTIME_REVISION
+        or base.runtime_revision != base.package_identity.runtime_revision
+        or local.model_package_id != base.package_identity.package_id
         or base.reference_files
     ):
         raise Qwen21CapacityOneError("Qwen capacity-one base evidence differs")
@@ -130,8 +128,8 @@ def load_qwen21_capacity_one_binding(
     capabilities = EditorCapabilities(
         capability_id=f"{QWEN21_SINGLE_REQUEST_PREFIX}{_json_sha256(identity)[:24]}",
         backend_id=QWEN21_BACKEND_ID,
-        provider_id=QWEN21_PROVIDER_ID,
-        model_id=QWEN21_MODEL_ID,
+        provider_id=base.provider_id,
+        model_id=base.model_id,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
         mask_transport=MaskTransport.NONE,
@@ -171,12 +169,10 @@ def qwen21_capacity_one_service_from_settings(
     from .editor_service import (
         EditorManagedService,
         _registry_factory_from_settings,
-        _require_route_layout_qualification,
         editor_resource_envelope_from_settings,
         editor_service_config_from_settings,
     )
 
-    _require_route_layout_qualification(resolved, local_route_id)
     binding = load_qwen21_capacity_one_binding(resolved, local_route_id)
     local = resolved.settings.editor.local_for_route(local_route_id)
     if (

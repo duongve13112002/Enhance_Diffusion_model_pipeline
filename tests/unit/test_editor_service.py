@@ -30,6 +30,7 @@ from image_correction.editor_service import (
     editor_service_from_settings,
 )
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem, LocalEditorError
+from tests.config_factories import gguf_package_identity
 
 
 class TrackingBackend:
@@ -153,8 +154,9 @@ def test_flux_service_rejects_capacity_one_and_selector_mismatch(project_root) -
     )
     capacity_one = EditorCapabilities.model_validate(payload)
 
+    package = gguf_package_identity("flux2_klein_native_mask")
     with pytest.raises(LocalEditorError, match="non-sequential concurrency") as caught:
-        editor_service_from_settings(resolved, capabilities=capacity_one)
+        editor_service_from_settings(resolved, capabilities=capacity_one, package_identity=package)
     assert caught.value.code == "unsupported"
 
     with pytest.raises(LocalEditorError, match="identity differ") as mismatch:

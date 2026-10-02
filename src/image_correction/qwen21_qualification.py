@@ -43,11 +43,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model
 
 from .concurrency import ConcurrencySnapshot
 from .config import (
-    QWEN21_METADATA_MANIFEST_SHA256,
-    QWEN21_REVISION,
-    QWEN21_TEXT_ENCODER_MANIFEST_SHA256,
-    QWEN21_TRANSFORMER_MANIFEST_SHA256,
-    QWEN21_VAE_MANIFEST_SHA256,
+    QWEN21_MAX_REFERENCE_IMAGES,
+    QWEN21_ROPE_POSITION_LIMIT,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
     loopback_test_security_identity,
@@ -88,6 +85,14 @@ from .editor_contracts import (
     RequirementDisposition,
     reference_input_manifest,
 )
+from .editor_model_packages import EditorModelPackageError
+from .editor_package_identity import (
+    EditorPackageIdentity,
+    PackageIdentityError,
+    configured_package_identity,
+    require_package_identity,
+    require_served_labels,
+)
 from .editor_process import (
     EditorProcessAdapter,
     EditorProcessConfig,
@@ -96,6 +101,7 @@ from .editor_process import (
     project_editor_environment,
     project_editor_python,
 )
+from .editor_safetensors import preflight_safetensors_package
 from .editor_service import (
     EditorBatchObservation,
     editor_resource_envelope_from_settings,
@@ -104,7 +110,6 @@ from .editor_service import (
     qwen21_backend_config_from_settings,
     qwen21_bundle_from_settings,
 )
-from .flux2_editor import Flux2RuntimeRevision
 from .flux2_private_http import (
     FluxHttpError,
     _client_config,
@@ -126,7 +131,7 @@ from .flux2_smoke import (
     _recompute_reported_resource_envelope,
     _resources_returned,
 )
-from .image_headers import validate_encoded_image_header
+from .image_headers import read_encoded_image_header, validate_encoded_image_header
 from .linux_process_ownership import (
     LinuxLaunchError,
     LinuxOwnedProcess,
@@ -147,11 +152,11 @@ from .qwen21_component_mapping import (
 )
 from .qwen21_editor import (
     QWEN21_BACKEND_ID,
-    QWEN21_MODEL_ID,
     QWEN21_PROMPT_TOO_LONG,
-    QWEN21_PROVIDER_ID,
-    QWEN21_RUNTIME_REVISION,
     Qwen21BackendConfig,
+    Qwen21PositionBudget,
+    Qwen21ReferenceEditBackend,
+    condition_frames,
 )
 from .qwen_prompt_contract import QwenPromptContract
 from .qwen_smoke import _gpu_memory_snapshot
@@ -189,18 +194,14 @@ SERVICE_IDS = frozenset({"qwen-service-a", "qwen-service-b"})
 HTTP_CALLER_IDS = frozenset({"qwen-http-a", "qwen-http-b"})
 HTTP_REFERENCE_ID = "qwen-http-reference"
 _HTTP_WRONG_ID = "qwen-http-wrong"
-_ARTIFACT_MANIFESTS = (
-    QWEN21_METADATA_MANIFEST_SHA256,
-    QWEN21_TRANSFORMER_MANIFEST_SHA256,
-    QWEN21_TEXT_ENCODER_MANIFEST_SHA256,
-    QWEN21_VAE_MANIFEST_SHA256,
-)
 BASE_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen21_editor.py",
     "editor_safetensors.py",
+    # R2 P4a (D3): the package identity the reports record.
+    "editor_package_identity.py",
     "qwen21_artifacts.py",
     "qwen21_component_mapping.py",
     "editor_process.py",
@@ -225,6 +226,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_contracts.py",
     "qwen21_editor.py",
     "editor_safetensors.py",
+    "editor_package_identity.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
@@ -235,6 +237,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "flux_prompt_contract.py",
     "qwen21_editor.py",
     "editor_safetensors.py",
+    "editor_package_identity.py",
     "qwen21_artifacts.py",
     "cli.py",
     "config.py",
@@ -392,6 +395,44 @@ class _Model(BaseModel):
 _SHA = r"^[0-9a-f]{64}$"
 
 
+class Qwen21PositionBudgetEvidence(_Model):
+    """The counted pinned-RoPE budget of one case: source plus every ordered reference.
+
+    ``condition_frames`` sums one ``max(latent_width, latent_height)`` per condition
+    image, so a reference case must count more frames than the same source alone.
+    """
+
+    condition_count: StrictInt = Field(ge=1, le=1 + QWEN21_MAX_REFERENCE_IMAGES)
+    prompt_tokens: StrictInt = Field(ge=1)
+    text_tokens: StrictInt = Field(ge=1)
+    condition_frames: StrictInt = Field(ge=1)
+    target_frame: StrictInt = Field(ge=1)
+    rope_limit: StrictInt
+
+    @model_validator(mode="after")
+    def validate_budget(self) -> Self:
+        if (
+            self.rope_limit != QWEN21_ROPE_POSITION_LIMIT
+            or self.target_frame != self.text_tokens + self.condition_frames
+            or self.target_frame >= self.rope_limit
+            or self.condition_frames < self.condition_count
+            or self.text_tokens <= self.prompt_tokens
+        ):
+            raise ValueError("Qwen position budget evidence is inconsistent")
+        return self
+
+    @classmethod
+    def from_budget(cls, budget: Qwen21PositionBudget, condition_count: int) -> Self:
+        return cls(
+            condition_count=condition_count,
+            prompt_tokens=budget.prompt_tokens,
+            text_tokens=budget.text_tokens,
+            condition_frames=budget.condition_frames,
+            target_frame=budget.target_frame,
+            rope_limit=QWEN21_ROPE_POSITION_LIMIT,
+        )
+
+
 class Qwen21CaseEvidence(_Model):
     name: Literal["instruction", "reference"]
     request_id: Literal["qwen-base-instruction", "qwen-base-reference"]
@@ -399,6 +440,7 @@ class Qwen21CaseEvidence(_Model):
     reference_sha256s: tuple[str, ...] = Field(max_length=9)
     seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
     prompt_tokens_checked: Literal[True]
+    position_budget: Qwen21PositionBudgetEvidence
     output_file: Literal["candidate-instruction.png", "candidate-reference.png"]
     output_sha256: str = Field(pattern=_SHA)
     provenance_file: Literal["provenance-instruction.json", "provenance-reference.json"]
@@ -423,6 +465,8 @@ class Qwen21CaseEvidence(_Model):
             raise ValueError("Qwen case identity is inconsistent")
         if (self.name == "reference") != bool(self.reference_sha256s):
             raise ValueError("Qwen reference case evidence is inconsistent")
+        if self.position_budget.condition_count != 1 + len(self.reference_sha256s):
+            raise ValueError("Qwen case position budget does not count every condition")
         if self.inference_seconds > self.wall_seconds:
             raise ValueError("Qwen case timing is inconsistent")
         return self
@@ -498,11 +542,13 @@ class Qwen21QualificationReport(_Model):
     passed: Literal[True]
     production_capability_minted: Literal[False]
     backend_id: Literal["qwen_image_2_1"]
-    provider_id: Literal["weellm_diffusers"]
-    model_id: Literal["qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32"]
-    model_revision: Literal["b3179ad355be050328e483a9dfdd9e60cd62adfa"]
-    runtime_revision: Flux2RuntimeRevision
-    artifact_manifest_sha256s: tuple[str, str, str, str]
+    # R2 P4a (D3): the labels are exactly those of the recorded package identity.
+    provider_id: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=128)
+    model_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    runtime_revision: str = Field(min_length=1, max_length=128)
+    artifact_manifest_sha256s: tuple[str, ...] = Field(min_length=1, max_length=4)
+    package_identity: EditorPackageIdentity
     implementation_sha256: str = Field(pattern=_SHA)
     config_sha256: str = Field(pattern=_SHA)
     resource_envelope: ResourceEnvelopeEvidence
@@ -520,7 +566,8 @@ class Qwen21QualificationReport(_Model):
     condition_resolution: StrictInt = Field(ge=256, le=2_048)
     inference_steps: StrictInt = Field(ge=1, le=100)
     use_kv_cache: bool
-    component_closure: Qwen21ClosureReport
+    # The header-only GGUF closure; a safetensors package is proven by its own preflight.
+    component_closure: Qwen21ClosureReport | None
     cases: tuple[Qwen21CaseEvidence, ...] = Field(min_length=1, max_length=2)
     rejection: Qwen21RejectionEvidence
     service_concurrency_proven: Literal[False]
@@ -535,8 +582,20 @@ class Qwen21QualificationReport(_Model):
 
     @model_validator(mode="after")
     def require_truthful_evidence(self) -> Self:
-        if self.artifact_manifest_sha256s != _ARTIFACT_MANIFESTS:
+        require_served_labels(
+            self.package_identity,
+            backend_id=self.backend_id,
+            provider_id=self.provider_id,
+            model_id=self.model_id,
+            model_revision=self.model_revision,
+            runtime_revision=self.runtime_revision,
+        )
+        if self.artifact_manifest_sha256s != self.package_identity.manifest_sha256s:
             raise ValueError("Qwen report artifact identity differs")
+        if (self.component_closure is None) != (
+            self.package_identity.weight_format == "safetensors"
+        ):
+            raise ValueError("Qwen report closure does not match its package format")
         names = [case.name for case in self.cases]
         if names != (["instruction", "reference"] if self.reference_files else ["instruction"]):
             raise ValueError("Qwen report cases are incomplete")
@@ -550,6 +609,12 @@ class Qwen21QualificationReport(_Model):
                 or case.mean_absolute_error < _EDIT_MAE_FLOOR
             ):
                 raise ValueError("Qwen case did not demonstrate a bound source edit")
+        if (
+            len(self.cases) == 2
+            and self.cases[1].position_budget.condition_frames
+            <= self.cases[0].position_budget.condition_frames
+        ):
+            raise ValueError("Qwen reference case did not count its reference frames")
         if (
             self.after_gpu.memory_used_mib
             > self.baseline_gpu.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
@@ -576,10 +641,11 @@ class Qwen21ServiceReport(_Model):
     passed: Literal[True]
     production_capability_minted: Literal[False]
     backend_id: Literal["qwen_image_2_1"]
-    provider_id: Literal["weellm_diffusers"]
-    model_id: Literal["qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32"]
-    model_revision: Literal["b3179ad355be050328e483a9dfdd9e60cd62adfa"]
-    runtime_revision: Flux2RuntimeRevision
+    provider_id: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=128)
+    model_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    runtime_revision: str = Field(min_length=1, max_length=128)
+    package_identity: EditorPackageIdentity
     base_report_sha256: str = Field(pattern=_SHA)
     base_implementation_sha256: str = Field(pattern=_SHA)
     base_config_sha256: str = Field(pattern=_SHA)
@@ -605,6 +671,14 @@ class Qwen21ServiceReport(_Model):
 
     @model_validator(mode="after")
     def validate_service_claim(self) -> Self:
+        require_served_labels(
+            self.package_identity,
+            backend_id=self.backend_id,
+            provider_id=self.provider_id,
+            model_id=self.model_id,
+            model_revision=self.model_revision,
+            runtime_revision=self.runtime_revision,
+        )
         callers = {item.request_id: item for item in self.callers}
         if set(callers) != SERVICE_IDS or any(
             item.outcome != "completed" for item in callers.values()
@@ -629,6 +703,7 @@ class Qwen21HttpCandidate(_Model):
     source_sha256: str = Field(pattern=_SHA)
     reference_sha256s: tuple[str, ...] = Field(max_length=9)
     seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
+    position_budget: Qwen21PositionBudgetEvidence
     output_file: str = Field(pattern=r"^candidate-qwen-http-[a-z]+\.png$")
     provenance_file: str = Field(pattern=r"^provenance-qwen-http-[a-z]+\.json$")
     image_sha256: str = Field(pattern=_SHA)
@@ -647,6 +722,7 @@ class Qwen21HttpCandidate(_Model):
             or self.provenance_file != f"provenance-{self.request_id}.json"
             or self.completed_monotonic < self.submitted_monotonic
             or (self.request_id == HTTP_REFERENCE_ID) != bool(self.reference_sha256s)
+            or self.position_budget.condition_count != 1 + len(self.reference_sha256s)
         ):
             raise ValueError("Qwen HTTP candidate identity is inconsistent")
         return self
@@ -671,10 +747,11 @@ class Qwen21HttpReport(_Model):
     package_id: str = Field(min_length=1, max_length=128)
     capability_id: str = Field(min_length=1, max_length=128)
     backend_id: Literal["qwen_image_2_1"]
-    provider_id: Literal["weellm_diffusers"]
-    model_id: Literal["qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32"]
-    model_revision: Literal["b3179ad355be050328e483a9dfdd9e60cd62adfa"]
-    runtime_revision: Flux2RuntimeRevision
+    provider_id: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=128)
+    model_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    runtime_revision: str = Field(min_length=1, max_length=128)
+    package_identity: EditorPackageIdentity
     base_report_sha256: str = Field(pattern=_SHA)
     service_report_sha256: str = Field(pattern=_SHA)
     implementation_sha256: str = Field(pattern=_SHA)
@@ -710,6 +787,16 @@ class Qwen21HttpReport(_Model):
 
     @model_validator(mode="after")
     def validate_wire_claim(self) -> Self:
+        require_served_labels(
+            self.package_identity,
+            backend_id=self.backend_id,
+            provider_id=self.provider_id,
+            model_id=self.model_id,
+            model_revision=self.model_revision,
+            runtime_revision=self.runtime_revision,
+        )
+        if self.package_id != self.package_identity.package_id:
+            raise ValueError("Qwen HTTP package differs from its recorded identity")
         if {item.request_id for item in self.callers} != HTTP_CALLER_IDS or {
             item.request_id for item in self.candidates
         } != HTTP_CALLER_IDS:
@@ -724,6 +811,12 @@ class Qwen21HttpReport(_Model):
             self.reference_case is not None and self.reference_case.request_id != HTTP_REFERENCE_ID
         ):
             raise ValueError("Qwen HTTP reference evidence is inconsistent")
+        source_frames = {item.position_budget.condition_frames for item in self.candidates}
+        if len(source_frames) != 1 or (
+            self.reference_case is not None
+            and self.reference_case.position_budget.condition_frames <= min(source_frames)
+        ):
+            raise ValueError("Qwen HTTP position budgets are inconsistent")
         if (
             self.after_gpu.memory_used_mib
             > self.baseline_gpu.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
@@ -746,6 +839,8 @@ class Qwen21RouteBinding:
     source_width: int
     source_height: int
     reference_sha256s: tuple[str, ...]
+    # Header sizes of the hash-bound base references, in order (position-budget recompute).
+    reference_sizes: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -973,10 +1068,13 @@ def _run_live_qualification(
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise Qwen21QualificationError("Qwen qualification output directory must be empty")
+    identity = _package_identity(paths, local)
     backend = _backend_config(paths.root, paths, local, envelope)
     process_config = _process_config(paths.root, backend, local, envelope)
     source_bytes, width, height = _normalize_source(source_path.read_bytes(), backend)
-    closure = _prove_closure(backend)
+    # The header-only closure proves the GGUF component mapping; a safetensors package
+    # was proven by its preflight in ``_backend_config``.
+    closure = _prove_closure(backend) if identity.weight_format == "gguf" else None
     _write_new_bytes(output / "source.png", source_bytes)
     reference_bytes = tuple(_encode_png(_decode_rgb(item.read_bytes())) for item in reference_paths)
     reference_files = tuple(f"reference-{index}.png" for index in range(len(reference_bytes)))
@@ -984,7 +1082,11 @@ def _run_live_qualification(
         _write_new_bytes(output / name, data)
     config_sha256 = _base_config_sha256(backend, process_config)
     capabilities = _base_capabilities(
-        config_sha256, local.reference_hard_limit, references_enabled, local.qwen_prompt_contract
+        identity,
+        config_sha256,
+        local.reference_hard_limit,
+        references_enabled,
+        local.qwen_prompt_contract,
     )
     size = ImageSize(width=width, height=height)
     adapter = EditorProcessAdapter(process_config)
@@ -1066,11 +1168,12 @@ def _run_live_qualification(
             passed=True,
             production_capability_minted=False,
             backend_id="qwen_image_2_1",
-            provider_id="weellm_diffusers",
-            model_id="qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32",
-            model_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
-            runtime_revision=cast(Flux2RuntimeRevision, QWEN21_RUNTIME_REVISION),
-            artifact_manifest_sha256s=_ARTIFACT_MANIFESTS,
+            provider_id=identity.provider_id,
+            model_id=identity.model_id,
+            model_revision=identity.model_revision,
+            runtime_revision=identity.runtime_revision,
+            artifact_manifest_sha256s=identity.manifest_sha256s,
+            package_identity=identity,
             implementation_sha256=_files_sha256(BASE_IMPLEMENTATION_FILES),
             config_sha256=config_sha256,
             resource_envelope=ResourceEnvelopeEvidence.from_envelope(envelope),
@@ -1120,6 +1223,10 @@ def validate_qwen21_qualification_report(
     assert paths is not None
     path = _run_file(paths.root, report_path)
     report = _read_model(path, Qwen21QualificationReport)
+    try:
+        require_package_identity(report.package_identity, _package_identity(paths, local))
+    except PackageIdentityError as error:
+        raise Qwen21QualificationError(str(error)) from error
     envelope = _recompute_envelope(local, report.resource_envelope)
     backend = _backend_config(paths.root, paths, local, envelope)
     process_config = _process_config(paths.root, backend, local, envelope)
@@ -1139,11 +1246,15 @@ def validate_qwen21_qualification_report(
     ):
         raise Qwen21QualificationError("Qwen profile references differ from the evidence")
     _require_file_sha(paths.root, path.parent / report.source_file, report.source_sha256)
+    reference_sizes: list[tuple[int, int]] = []
     for name, digest in zip(report.reference_files, report.reference_sha256s, strict=True):
-        _require_file_sha(paths.root, path.parent / name, digest)
+        reference_sizes.append(_bound_image_size(paths.root, path.parent / name, digest, local))
+    source_size = (report.source_width, report.source_height)
     for case in report.cases:
         _require_file_sha(paths.root, path.parent / case.output_file, case.output_sha256)
         _require_file_sha(paths.root, path.parent / case.provenance_file, case.provenance_sha256)
+        sizes = [source_size, *(reference_sizes if case.name == "reference" else ())]
+        _require_position_budget(case.position_budget, local, sizes)
     return report
 
 
@@ -1220,6 +1331,8 @@ def _run_service_qualification(
             resolved,
             base_capabilities=capabilities,
             batch_observer=observe,
+            # The validated base report's package (R2 P4a D3 gate).
+            package_identity=base.package_identity,
             resource_inventory_probe=resource_inventory_probe,
         )
         _require_fresh_service(service.snapshot())
@@ -1285,10 +1398,11 @@ def _run_service_qualification(
             passed=True,
             production_capability_minted=False,
             backend_id="qwen_image_2_1",
-            provider_id="weellm_diffusers",
-            model_id="qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32",
-            model_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
+            provider_id=base.provider_id,
+            model_id=base.model_id,
+            model_revision=base.model_revision,
             runtime_revision=base.runtime_revision,
+            package_identity=base.package_identity,
             base_report_sha256=base_sha256,
             base_implementation_sha256=base.implementation_sha256,
             base_config_sha256=base.config_sha256,
@@ -1381,6 +1495,8 @@ def validate_qwen21_service_report(
         or report.service_config_sha256 != _service_config_sha256(resolved)
     ):
         raise Qwen21QualificationError("Qwen service evidence is stale")
+    if report.package_identity != base.package_identity:
+        raise Qwen21QualificationError("Qwen service evidence names another package")
     for candidate in report.candidates:
         data = _read_run_file(paths.root, path.parent / candidate.output_file)
         if len(data) != candidate.candidate_byte_count:
@@ -1432,6 +1548,8 @@ def load_qwen21_route_binding(
         raise Qwen21QualificationError("Qwen route policy or qualified topology differs")
     try:
         route_resolved = _route_resolved(resolved, local)
+        # R2 P4a (D3): both reports must name the configured package (GGUF or safetensors).
+        package = configured_package_identity(resolved.project_paths, local)
         base_path, base_bytes = _verified_evidence(
             resolved,
             service,
@@ -1453,6 +1571,10 @@ def load_qwen21_route_binding(
             or Qwen21ServiceReport.model_validate_json(concurrency_bytes) != concurrent
         ):
             raise ValueError("Qwen report changed during validation")
+        reference_sizes = tuple(
+            _bound_image_size(resolved.project_paths.root, base_path.parent / name, digest, local)
+            for name, digest in zip(base.reference_files, base.reference_sha256s, strict=True)
+        )
     except (ManagedServiceServerError, OSError, ValueError) as error:
         raise Qwen21QualificationError("Qwen qualification evidence is invalid") from error
     assert service.capability_evidence_sha256 is not None
@@ -1461,7 +1583,10 @@ def load_qwen21_route_binding(
         base.evidence_type != "gpu_live"
         or concurrent.evidence_type != "gpu_live"
         or concurrent.base_report_sha256 != service.capability_evidence_sha256
-        or base.runtime_revision != QWEN21_RUNTIME_REVISION
+        or route.model_id != package.package_id
+        or base.package_identity != package
+        or concurrent.package_identity != package
+        or base.runtime_revision != package.runtime_revision
     ):
         raise Qwen21QualificationError("Qwen model or measured capability differs")
     identity: dict[str, object] = {
@@ -1498,8 +1623,8 @@ def load_qwen21_route_binding(
             else f"qwen21-instruction-{identity_sha256[:24]}"
         ),
         backend_id=QWEN21_BACKEND_ID,
-        provider_id=QWEN21_PROVIDER_ID,
-        model_id=QWEN21_MODEL_ID,
+        provider_id=base.provider_id,
+        model_id=base.model_id,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
         mask_transport=MaskTransport.NONE,
@@ -1529,6 +1654,7 @@ def load_qwen21_route_binding(
         source_width=base.source_width,
         source_height=base.source_height,
         reference_sha256s=base.reference_sha256s,
+        reference_sizes=reference_sizes,
     )
 
 
@@ -1540,13 +1666,8 @@ def qwen21_service_from_settings(
 ) -> EditorManagedService:
     """Create the managed Qwen service from verified live evidence."""
 
-    from .editor_service import (
-        EditorManagedService,
-        _registry_factory_from_settings,
-        _require_route_layout_qualification,
-    )
+    from .editor_service import EditorManagedService, _registry_factory_from_settings
 
-    _require_route_layout_qualification(resolved, route_id)
     binding = load_qwen21_route_binding(resolved, route_id)
     local = resolved.settings.editor.local_for_route(route_id)
     if (
@@ -1646,6 +1767,10 @@ def _run_http_qualification(
     envelope = _recompute_envelope(local, base.resource_envelope)
     backend = _backend_config(root, resolved.project_paths, local, envelope)
     process_config = _process_config(root, backend, local, envelope)
+    budgets = _position_budgets(
+        backend,
+        (*requests.values(), *(() if reference_request is None else (reference_request,))),
+    )
     config_file = resolve_project_path(
         root, config_path, approved_directories={"configs"}, require_exists=True
     )
@@ -1745,6 +1870,7 @@ def _run_http_qualification(
             samples,
             rss_samples,
             poll_seconds=poll,
+            budgets=budgets,
         )
         expected = 2 + (reference_request is not None)
         deadline = time.monotonic() + qualification.teardown_timeout_seconds
@@ -1850,6 +1976,9 @@ def _run_http_qualification(
         "model_id": binding.capabilities.model_id,
         "model_revision": binding.capabilities.model_revision,
         "runtime_revision": binding.capabilities.runtime_revision,
+        "package_identity": _package_identity(resolved.project_paths, local).model_dump(
+            mode="json"
+        ),
         "base_report_sha256": binding.base_report_sha256,
         "service_report_sha256": binding.service_report_sha256,
         "implementation_sha256": _files_sha256(HTTP_IMPLEMENTATION_FILES),
@@ -1914,12 +2043,17 @@ def validate_qwen21_http_report(
             component_key=f"editor_route:{binding.route_id}:http_evidence",
         )
         report = Qwen21HttpReport.model_validate_json(raw)
+        # R2 P4a (D3): evidence of another layout never qualifies this package.
+        require_package_identity(
+            report.package_identity, configured_package_identity(resolved.project_paths, local)
+        )
         capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding, local)
         expected_references = (
             local.reference_hard_limit if local.reference_evaluation_enabled else 0
         )
         if (
             report.route_id != binding.route_id
+            or report.package_id != route.model_id
             or report.managed_service_id != binding.managed_service_id
             or report.base_url != binding.base_url
             or report.capability_id != binding.capabilities.capability_id
@@ -1948,6 +2082,14 @@ def validate_qwen21_http_report(
                 binding.source_height,
             ):
                 raise ValueError("Qwen HTTP candidate identity changed")
+            _require_position_budget(
+                item.position_budget,
+                local,
+                [
+                    (binding.source_width, binding.source_height),
+                    *(binding.reference_sizes if item.reference_sha256s else ()),
+                ],
+            )
             image = read_bounded_project_file(
                 path.parent / item.output_file,
                 max_bytes=local.max_output_bytes,
@@ -2140,7 +2282,12 @@ def _backend_config(
 ) -> Qwen21BackendConfig:
     assert envelope.effective_device_vram_bytes is not None and local.gpu_ids is not None
     try:
-        bundle = qwen21_bundle_from_settings(paths, local)
+        # R2 P4a (D3): the verified GGUF bundle or the reviewed safetensors package.
+        bundle = (
+            qwen21_bundle_from_settings(paths, local)
+            if local.safetensors_package is None
+            else preflight_safetensors_package(root, local.safetensors_package, "qwen_image_2_1")
+        )
         return qwen21_backend_config_from_settings(
             root,
             bundle,
@@ -2149,8 +2296,15 @@ def _backend_config(
             effective_vram_budget_gb=envelope.effective_device_vram_bytes / GIB_BYTES,
             effective_ram_budget_gb=envelope.per_worker_host_ram_bytes / GIB_BYTES,
         )
-    except LocalEditorError as error:
+    except (LocalEditorError, EditorModelPackageError) as error:
         raise Qwen21QualificationError("Qwen artifacts or settings are unavailable") from error
+
+
+def _package_identity(paths: object, local: LocalEditorSettings) -> EditorPackageIdentity:
+    try:
+        return configured_package_identity(cast(Any, paths), local)
+    except PackageIdentityError as error:
+        raise Qwen21QualificationError(str(error)) from error
 
 
 def _process_config(
@@ -2260,6 +2414,7 @@ def _reference_support(limit: int) -> ReferenceSupport:
 
 
 def _base_capabilities(
+    identity: EditorPackageIdentity,
     config_sha256: str,
     hard_limit: int,
     references_enabled: bool,
@@ -2269,10 +2424,10 @@ def _base_capabilities(
     return EditorCapabilities(
         capability_id=f"qwen21-base-{config_sha256[:24]}",
         backend_id=QWEN21_BACKEND_ID,
-        provider_id=QWEN21_PROVIDER_ID,
-        model_id=QWEN21_MODEL_ID,
-        model_revision=QWEN21_REVISION,
-        runtime_revision=QWEN21_RUNTIME_REVISION,
+        provider_id=identity.provider_id,
+        model_id=identity.model_id,
+        model_revision=identity.model_revision,
+        runtime_revision=identity.runtime_revision,
         mask_transport=MaskTransport.NONE,
         reference_support=_reference_support(limit),
         max_reference_images=limit,
@@ -2294,8 +2449,8 @@ def _service_base_capabilities(
     return EditorCapabilities(
         capability_id=f"qwen21-capacity-one-{base_sha256[:24]}",
         backend_id=QWEN21_BACKEND_ID,
-        provider_id=QWEN21_PROVIDER_ID,
-        model_id=QWEN21_MODEL_ID,
+        provider_id=base.provider_id,
+        model_id=base.model_id,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
         mask_transport=MaskTransport.NONE,
@@ -2371,6 +2526,8 @@ def _run_base_case(
     name: Literal["instruction", "reference"],
     request: EditRequest,
 ) -> Qwen21CaseEvidence:
+    # The parent admission counts the same RoPE budget before the child starts.
+    budget = adapter.qwen_position_budget(request)
     started = time.monotonic()
     results = adapter.edit_batch((EditorWorkItem(request, None),))
     ended = time.monotonic()
@@ -2413,6 +2570,9 @@ def _run_base_case(
         reference_sha256s=tuple(item.image.descriptor.sha256 for item in request.references),
         seed=cast(int, request.seed),
         prompt_tokens_checked=True,
+        position_budget=Qwen21PositionBudgetEvidence.from_budget(
+            budget, 1 + len(request.references)
+        ),
         output_file=cast(Any, output_file),
         output_sha256=candidate.descriptor.sha256,
         provenance_file=cast(Any, provenance_file),
@@ -2490,6 +2650,7 @@ def _exercise_http(
     rss_samples: list[int],
     *,
     poll_seconds: float,
+    budgets: Mapping[str, Qwen21PositionBudgetEvidence],
 ) -> dict[str, Any]:
     from .editor_client import EditorExternalClient
 
@@ -2599,6 +2760,7 @@ def _exercise_http(
                     item.image.descriptor.sha256 for item in request.references
                 ),
                 seed=request.seed,
+                position_budget=budgets[request.request_id],
                 output_file=output_file,
                 provenance_file=provenance_file,
                 image_sha256=candidate.descriptor.sha256,
@@ -2756,6 +2918,55 @@ def _read_run_file(root: Path, path: Path) -> bytes:
 def _require_file_sha(root: Path, path: Path, expected: str) -> None:
     if _sha256(_read_run_file(root, path)) != expected:
         raise Qwen21QualificationError("Qwen evidence file changed")
+
+
+def _bound_image_size(
+    root: Path, path: Path, expected: str, local: LocalEditorSettings
+) -> tuple[int, int]:
+    """Return a hash-bound retained image's header size (no pixel decode)."""
+
+    data = _read_run_file(root, path)
+    if _sha256(data) != expected:
+        raise Qwen21QualificationError("Qwen evidence file changed")
+    try:
+        header = read_encoded_image_header(data, max_image_pixels=local.max_image_pixels)
+    except ValueError as error:
+        raise Qwen21QualificationError("Qwen evidence image cannot be read") from error
+    return header.width, header.height
+
+
+def _require_position_budget(
+    budget: Qwen21PositionBudgetEvidence,
+    local: LocalEditorSettings,
+    sizes: Sequence[tuple[int, int]],
+) -> None:
+    """Recompute a recorded budget's frames from the bound condition geometry."""
+
+    qwen = local.qwen_image
+    if (
+        qwen is None
+        or budget.condition_count != len(sizes)
+        or budget.condition_frames != condition_frames(qwen.condition_resolution, sizes)
+        or budget.prompt_tokens > qwen.max_prompt_tokens
+    ):
+        raise Qwen21QualificationError("Qwen position budget differs from the bound conditions")
+
+
+def _position_budgets(
+    backend: Qwen21BackendConfig, requests: Sequence[EditRequest]
+) -> dict[str, Qwen21PositionBudgetEvidence]:
+    """Count each request's RoPE budget in the parent with the pinned CPU tokenizer."""
+
+    admission = Qwen21ReferenceEditBackend(backend)
+    try:
+        return {
+            request.request_id: Qwen21PositionBudgetEvidence.from_budget(
+                admission.position_budget(request), 1 + len(request.references)
+            )
+            for request in requests
+        }
+    except (LocalEditorError, ValueError) as error:
+        raise Qwen21QualificationError("Qwen request position budget is refused") from error
 
 
 def _read_model[ModelT: BaseModel](path: Path, model: type[ModelT]) -> ModelT:

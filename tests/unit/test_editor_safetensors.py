@@ -1361,30 +1361,114 @@ def test_offline_guard_before_preflight_or_import(
 
 @pytest.mark.parametrize("backend", ["flux2_klein_native_mask", "qwen_image_2_1"])
 @pytest.mark.parametrize("layout", ["complete_diffusers_snapshot", "architecture_components"])
-def test_served_layout_requires_qualification_tooling(
-    project_root: Path, backend: str, layout: str
+def test_served_layout_requires_the_capability_of_its_own_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, layout: str
 ) -> None:
-    from image_correction.editor_service import (
-        editor_service_for_concurrency_qualification_from_settings,
-        editor_service_from_settings,
-    )
-    from image_correction.local_editor import LocalEditorError
-    from image_correction.managed_service_server import serve_editor_service
+    """R2 P4a (D3): the package identity check replaces the blanket safetensors refusal."""
 
-    _, settings = _local_settings(project_root, backend, layout)
-    resolved = SimpleNamespace(settings=SimpleNamespace(editor=SimpleNamespace(local=settings)))
-    for factory, kwargs in (
-        (editor_service_from_settings, {"capabilities": None}),
-        (
-            editor_service_for_concurrency_qualification_from_settings,
-            {"base_capabilities": None, "batch_observer": None},
-        ),
-        (serve_editor_service, {"service_id": "synthetic-qualification-guard"}),
-    ):
+    import numpy as np
+    from safetensors.numpy import load_file
+
+    from image_correction.editor_package_identity import (
+        PackageIdentityError,
+        configured_package_identity,
+    )
+    from image_correction.editor_service import require_package_capability
+    from image_correction.local_editor import LocalEditorError
+    from image_correction.paths import ProjectPaths
+    from tests.config_factories import gguf_package_identity
+
+    selection = _package(tmp_path, backend, layout, monkeypatch)
+    settings = SimpleNamespace(backend=backend, safetensors_package=selection)
+    resolved = SimpleNamespace(project_paths=ProjectPaths(tmp_path))
+    identity = configured_package_identity(resolved.project_paths, settings)
+    assert (identity.weight_format, identity.layout) == ("safetensors", layout)
+    assert identity.package_id == identity.model_id == loaders.package_model_id(backend, selection)
+    assert (identity.provider_id, identity.runtime_revision) == (
+        loaders.SAFETENSORS_PROVIDER_ID,
+        loaders.SAFETENSORS_RUNTIME_REVISION,
+    )
+    assert identity.manifest_sha256s == (selection.manifest_sha256,)
+    assert identity.source_key_convention == selection.source_key_convention
+
+    def labels(source: Any) -> Any:
+        return SimpleNamespace(
+            backend_id=source.backend_id,
+            provider_id=source.provider_id,
+            model_id=source.model_id,
+            model_revision=source.model_revision,
+            runtime_revision=source.runtime_revision,
+        )
+
+    def refused(gate_settings: Any, capability: Any, evidence: Any) -> str:
         with pytest.raises(LocalEditorError) as error:
-            factory(resolved, **kwargs)
-        assert error.value.code == "qualification_required"
-        assert "P4" in str(error.value)
+            require_package_capability(resolved, gate_settings, capability, evidence)
+        return error.value.code
+
+    require_package_capability(resolved, settings, labels(identity), identity)
+    # R2 P4a R1: a second reviewed package of the same layout shares every label but
+    # has other transformer bytes, so its evidence never qualifies this package.
+    root_b = tmp_path / "b"
+    selection_b = _package(root_b, backend, layout, monkeypatch)
+    snapshot_b = root_b / "models/selected"
+    weights_b = (
+        root_b / selection_b.transformer_path
+        if selection_b.transformer_path is not None
+        else snapshot_b / "transformer/diffusion_pytorch_model.safetensors"
+    )
+    tensors_b = load_file(str(weights_b))
+    save_file({name: np.ones_like(value) for name, value in tensors_b.items()}, str(weights_b))
+    manifest_b = _manifest(root_b, snapshot_b, backend == "flux2_klein_native_mask")
+    selection_b = selection_b.model_copy(update={"manifest_sha256": manifest_b.sha256})
+    settings_b = SimpleNamespace(backend=backend, safetensors_package=selection_b)
+    identity_b = configured_package_identity(ProjectPaths(root_b), settings_b)
+    assert labels(identity_b) == labels(identity)
+    assert identity_b.layout == identity.layout
+    assert identity_b.manifest_sha256s != identity.manifest_sha256s
+    assert identity_b.transformer_digest != identity.transformer_digest
+    assert refused(settings, labels(identity), identity_b) == "capability_mismatch"
+    assert refused(settings, labels(identity_b), identity_b) == "capability_mismatch"
+    # Package B's own profile accepts its evidence and refuses package A's.
+    resolved_b = SimpleNamespace(project_paths=ProjectPaths(root_b))
+    require_package_capability(resolved_b, settings_b, labels(identity_b), identity_b)
+    with pytest.raises(LocalEditorError) as error:
+        require_package_capability(resolved_b, settings_b, labels(identity), identity)
+    assert error.value.code == "capability_mismatch"
+    # A capability without its evidence's package is refused.
+    assert refused(settings, labels(identity), None) == "capability_mismatch"
+    # The GGUF package's evidence or labels never serve this layout.
+    gguf = gguf_package_identity(backend)
+    assert refused(settings, labels(gguf), gguf) == "capability_mismatch"
+    assert refused(settings, labels(gguf), identity) == "capability_mismatch"
+    assert refused(settings, labels(identity), gguf) == "capability_mismatch"
+    # SDXL carries no package, so a package identity on it is refused too.
+    sdxl = SimpleNamespace(backend="sdxl_inpainting", safetensors_package=None)
+    assert refused(sdxl, labels(identity), identity) == "capability_mismatch"
+    require_package_capability(resolved, sdxl, labels(identity), None)
+    # A manifest that differs from its reviewed digest is a setup error, never a pass.
+    changed = SimpleNamespace(
+        backend=backend,
+        safetensors_package=selection.model_copy(update={"manifest_sha256": "1" * 64}),
+    )
+    with pytest.raises(PackageIdentityError, match="reviewed digest"):
+        configured_package_identity(resolved.project_paths, changed)
+    with pytest.raises(LocalEditorError) as error:
+        require_package_capability(resolved, changed, labels(identity), identity)
+    assert error.value.code == "setup_required"
+    # A capability without its evidence's package is refused before any manifest read.
+    assert refused(changed, labels(identity), None) == "capability_mismatch"
+    if layout == "architecture_components":
+        # The selected transformer must be a sized file of the reviewed closure.
+        for transformer, message in (
+            ("models/elsewhere/transformer.safetensors", "outside the manifest closure"),
+            ("models/selected/unlisted.safetensors", "no sized transformer weights"),
+        ):
+            moved = SimpleNamespace(
+                backend=backend,
+                safetensors_package=selection.model_copy(update={"transformer_path": transformer}),
+            )
+            with pytest.raises(PackageIdentityError, match=message):
+                configured_package_identity(resolved.project_paths, moved)
 
 
 _ROUTE_FACTORIES = [
@@ -1411,8 +1495,7 @@ _ROUTE_FACTORIES = [
 
 @pytest.mark.parametrize("module,factory,reader,backend", _ROUTE_FACTORIES)
 @pytest.mark.parametrize("layout", ["complete_diffusers_snapshot", "architecture_components"])
-@pytest.mark.parametrize("mode", ["both", "default_local_only", "named_route_only"])
-def test_route_factories_refuse_layout_before_evidence(
+def test_route_factories_admit_a_layout_only_through_its_route_evidence(
     project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     module: str,
@@ -1420,29 +1503,30 @@ def test_route_factories_refuse_layout_before_evidence(
     reader: str,
     backend: str,
     layout: str,
-    mode: str,
 ) -> None:
-    import importlib
+    """R2 P4a (D3): no blanket refusal remains; the route evidence loader decides.
 
-    from image_correction.local_editor import LocalEditorError
+    Each loader refuses reports of another package (``test_private_flux_evaluation``,
+    ``test_qwen21_qualification`` and ``test_qwen21_capacity_one``), so a safetensors
+    layout serves only with its own requalified evidence.
+    """
+
+    import importlib
 
     target = importlib.import_module(f"image_correction.{module}")
     _, settings = _local_settings(project_root, backend, layout)
-    editor = SimpleNamespace(
-        local=None if mode == "named_route_only" else settings,
-        local_for_route=lambda _: None if mode == "default_local_only" else settings,
-    )
+    editor = SimpleNamespace(local=settings, local_for_route=lambda _: settings)
     resolved = SimpleNamespace(settings=SimpleNamespace(editor=editor))
 
+    class EvidenceReadError(Exception):
+        """Labelled sentinel: the factory reached its route evidence loader."""
+
     def evidence_reader(*_: object) -> object:
-        # Labelled sentinel: the refusal must precede every evidence read.
-        raise AssertionError("evidence reader reached before the qualification refusal")
+        raise EvidenceReadError
 
     monkeypatch.setattr(target, reader, evidence_reader)
-    with pytest.raises(LocalEditorError) as error:
+    with pytest.raises(EvidenceReadError):
         getattr(target, factory)(resolved, "synthetic-route")
-    assert error.value.code == "qualification_required"
-    assert "P4" in str(error.value)
 
 
 def test_tied_payload_that_cannot_be_located_is_refused(tmp_path: Path) -> None:

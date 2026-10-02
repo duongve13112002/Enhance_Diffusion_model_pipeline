@@ -16,7 +16,6 @@ import uvicorn
 from .editor_contracts import ConcurrencyMode
 from .editor_service import (
     EditorManagedService,
-    _require_served_layout_qualification,
     create_editor_app,
     editor_service_from_settings,
 )
@@ -213,7 +212,8 @@ def serve_editor_service(
         local = _required_attr(editor, "local")
     if _required_attr(local, "deployment_mode") != "managed_local":
         raise ManagedServiceServerError("external editor deployment cannot start a managed service")
-    _require_served_layout_qualification(local)
+    # R2 P4a (D3): a safetensors layout is admitted like GGUF, through its own route
+    # evidence, whose loaders refuse reports of another package identity.
     api = _required_attr(local, "service")
     configured_service_id = _required_attr(api, "service_id")
     if service_id != configured_service_id:

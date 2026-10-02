@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
@@ -26,10 +26,10 @@ from .audit_plan import (
     RegionKind,
     RequirementStatus,
 )
-from .contracts import FrozenJsonMapping, RegistryId, Sha256Digest
-from .editor_contracts import ImageDescriptor, ImagePayload, ImageRole
+from .contracts import FrozenJsonMapping, ImageSize, RegistryId, Sha256Digest
+from .editor_contracts import ImageDescriptor, ImageMediaType, ImagePayload, ImageRole
 from .evaluation_replay import ReplayExpectations, ReviewedPlanReplay, import_reviewed_plan_replay
-from .image_headers import validate_encoded_image_header
+from .image_headers import read_encoded_image_header, validate_encoded_image_header
 from .immutables import deep_thaw
 from .paths import ProjectPathError, resolve_project_path
 from .verification_contracts import VerificationReport
@@ -207,7 +207,80 @@ def load_editor_live_smoke_manifest(resolved: object, path: str | Path) -> Edito
     )
     if manifest.config_sha256 != runtime_settings_sha256(resolved):
         raise R1ManifestError("editor smoke manifest is stale for the selected configuration")
-    _load_image_artifact(resolved, manifest.source)
+    _load_image_artifact(resolved, manifest.source, pixel_bound=_editor_max_image_pixels)
+    return manifest
+
+
+def write_editor_live_smoke_manifest(
+    resolved: object,
+    *,
+    service_id: str,
+    source_path: str | Path,
+    manifest_path: str | Path,
+) -> EditorLiveSmokeManifest:
+    """Write the ``editor-live-smoke`` request manifest for one project-local source.
+
+    It binds the selected managed SDXL service, the hash of the full resolved settings
+    and the exact source bytes, so an operator never hand-writes a settings digest. The
+    source is bounded by that editor's own ``max_image_bytes`` and ``max_image_pixels``,
+    so a standalone editor profile without a correction block works too. The file is
+    created exclusively under the configured output root and is returned only after
+    ``load_editor_live_smoke_manifest`` accepts it.
+    """
+
+    settings = getattr(resolved, "settings", None)
+    local = getattr(getattr(settings, "editor", None), "local", None)
+    service = getattr(local, "service", None)
+    max_image_bytes = getattr(local, "max_image_bytes", None)
+    if (
+        getattr(local, "deployment_mode", None) != "managed_local"
+        or getattr(local, "backend", None) != "sdxl_inpainting"
+        or getattr(service, "service_id", None) != service_id
+        or type(max_image_bytes) is not int
+        or max_image_bytes < 1
+    ):
+        raise R1ManifestError("editor smoke manifest requires the selected managed SDXL service")
+    root = _project_root(resolved)
+    try:
+        data = _read_bounded_regular_file(resolved, source_path, max_bytes=max_image_bytes)
+        relative = _validate_run_relative_path(
+            resolve_managed_output_path(resolved, source_path).relative_to(root).as_posix()
+        )
+        header = read_encoded_image_header(
+            data, max_image_pixels=_editor_max_image_pixels(resolved)
+        )
+        digest = hashlib.sha256(data).hexdigest()
+        manifest = EditorLiveSmokeManifest(
+            schema_version=EDITOR_LIVE_SMOKE_MANIFEST_VERSION,
+            service_id=service_id,
+            backend="sdxl_inpainting",
+            config_sha256=runtime_settings_sha256(resolved),
+            source=RunImageArtifact(
+                path=relative,
+                descriptor=ImageDescriptor(
+                    image_id=f"smoke-source-{digest[:24]}",
+                    role=ImageRole.SOURCE,
+                    sha256=digest,
+                    media_type=ImageMediaType(header.media_type),
+                    size=ImageSize(width=header.width, height=header.height),
+                    byte_count=len(data),
+                ),
+            ),
+        )
+        target = resolve_managed_output_path(resolved, manifest_path)
+    except (OSError, ProjectPathError, ValueError) as error:
+        raise R1ManifestError("editor smoke manifest source is invalid") from error
+    encoded = (
+        json.dumps(manifest.model_dump(mode="json"), sort_keys=True, indent=2) + "\n"
+    ).encode("utf-8")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(encoded)
+    except OSError as error:
+        raise R1ManifestError("editor smoke manifest could not be created exclusively") from error
+    if load_editor_live_smoke_manifest(resolved, target) != manifest:
+        raise R1ManifestError("editor smoke manifest did not round-trip")
     return manifest
 
 
@@ -259,14 +332,18 @@ def import_verify_replay_manifest(resolved: object, path: str | Path) -> Verifie
         manifest.planner.context,
         manifest.planner.reference_identities,
     )
-    source = _load_image_artifact(resolved, visual.source)
-    candidate = _load_image_artifact(resolved, visual.candidate)
+    source = _load_image_artifact(resolved, visual.source, pixel_bound=_configured_max_image_pixels)
+    candidate = _load_image_artifact(
+        resolved, visual.candidate, pixel_bound=_configured_max_image_pixels
+    )
     if source.descriptor.sha256 != provenance.source_sha256:
         raise R1ManifestError("visual replay source does not match the frozen plan")
     references = tuple(
         VerificationReference(
             reference_id=item.reference_id,
-            image=_load_image_artifact(resolved, item.image),
+            image=_load_image_artifact(
+                resolved, item.image, pixel_bound=_configured_max_image_pixels
+            ),
             role_description=item.role_description,
             requirement_ids=item.requirement_ids,
             preservation_ids=item.preservation_ids,
@@ -313,7 +390,14 @@ def _load_manifest(
         raise R1ManifestError("command manifest is invalid") from error
 
 
-def _load_image_artifact(resolved: object, artifact: RunImageArtifact) -> ImagePayload:
+def _load_image_artifact(
+    resolved: object,
+    artifact: RunImageArtifact,
+    *,
+    pixel_bound: Callable[[object], int],
+) -> ImagePayload:
+    """Load one run image; ``pixel_bound`` selects the consuming service's bound."""
+
     try:
         descriptor = artifact.descriptor
         data = _read_bounded_regular_file(
@@ -328,7 +412,7 @@ def _load_image_artifact(resolved: object, artifact: RunImageArtifact) -> ImageP
             expected_width=descriptor.size.width,
             expected_height=descriptor.size.height,
             expected_media_type=descriptor.media_type.value,
-            max_image_pixels=_configured_max_image_pixels(resolved),
+            max_image_pixels=pixel_bound(resolved),
         )
         return ImagePayload(descriptor=artifact.descriptor, data=data)
     except (OSError, ProjectPathError, ValueError) as error:
@@ -494,6 +578,21 @@ def _validate_visual_plan_binding(
     }
     if deep_thaw(visual.region_scope_summary) != expected_regions:
         raise R1ManifestError("visual replay regions do not match the frozen plan")
+
+
+def _editor_max_image_pixels(resolved: object) -> int:
+    """The selected local editor's request-image pixel bound (R2 P4a R4).
+
+    ``editor-live-smoke`` sends the source to that editor, so the correction service's
+    bound neither applies nor needs to exist (a standalone editor profile has none).
+    """
+
+    settings = getattr(resolved, "settings", None)
+    local = getattr(getattr(settings, "editor", None), "local", None)
+    value = getattr(local, "max_image_pixels", None)
+    if type(value) is not int or value < 1:
+        raise ValueError("editor image pixel bound is unavailable")
+    return value
 
 
 def _configured_max_image_pixels(resolved: object) -> int:

@@ -32,12 +32,14 @@ from pydantic import (
     model_validator,
 )
 
-from .config import (
-    EDITOR_SOURCE_MAX_SIDE_LIMIT,
-    FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
-    FLUX2_KLEIN_REVISION,
-    FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_SHA256,
-    FLUX2_KLEIN_TRANSFORMER_MANIFEST_SHA256,
+from .config import EDITOR_SOURCE_MAX_SIDE_LIMIT
+from .editor_model_packages import EditorModelPackageError
+from .editor_package_identity import (
+    EditorPackageIdentity,
+    PackageIdentityError,
+    configured_package_identity,
+    require_package_identity,
+    require_served_labels,
 )
 from .editor_process import (
     EditorProcessConfig,
@@ -45,16 +47,20 @@ from .editor_process import (
     project_editor_environment,
     project_editor_python,
 )
+from .editor_safetensors import (
+    SAFETENSORS_PROVIDER_ID,
+    SAFETENSORS_RUNTIME_REVISION,
+    SafetensorsPackageProof,
+    preflight_safetensors_package,
+)
 from .flux2_artifacts import Flux2ArtifactBundle, verify_flux2_artifact_bundle
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
-    FLUX2_MODEL_ID,
     FLUX2_PROVIDER_ID,
     FLUX2_RUNTIME_REVISION,
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
     Flux2RawInferenceItem,
-    Flux2RuntimeRevision,
 )
 from .local_editor import LocalEditorError
 from .paths import ProjectPathError, resolve_project_path
@@ -97,9 +103,11 @@ class _Model(BaseModel):
 
 
 class Flux2RuntimeIdentity(_Model):
-    provider_id: Literal["weellm_diffusers"]
-    runtime_revision: Flux2RuntimeRevision
-    weellm_version: Literal["0.1.0"]
+    """The child's runtime: streamed WeeLLM GGUF, or materialized Diffusers safetensors."""
+
+    provider_id: Literal["weellm_diffusers", "diffusers_local"]
+    runtime_revision: str = Field(min_length=1, max_length=128)
+    weellm_version: Literal["0.1.0"] | None
     diffusers_version: Literal["0.41.0.dev0"]
     torch_version: str = Field(min_length=1, max_length=128)
     torch_cuda_version: str = Field(min_length=1, max_length=64)
@@ -107,6 +115,15 @@ class Flux2RuntimeIdentity(_Model):
     gpu_name: str = Field(min_length=1, max_length=256)
     gpu_memory_total_mib: StrictInt = Field(ge=1)
     driver_version: str = Field(min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def require_one_runtime(self) -> Self:
+        if (self.provider_id, self.runtime_revision, self.weellm_version is not None) not in {
+            (FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION, True),
+            (SAFETENSORS_PROVIDER_ID, SAFETENSORS_RUNTIME_REVISION, False),
+        }:
+            raise ValueError("FLUX child runtime identity is inconsistent")
+        return self
 
 
 class Flux2CaseEvidence(_Model):
@@ -189,15 +206,14 @@ class Flux2QualificationReport(_Model):
     passed: Literal[True]
     production_capability_minted: Literal[False]
     backend_id: Literal["flux2_klein_native_mask"]
-    provider_id: Literal["weellm_diffusers"]
-    model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
-    model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Flux2RuntimeRevision
-    artifact_manifest_sha256s: tuple[
-        Literal["7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d"],
-        Literal["3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f"],
-        Literal["f316b8133d3b08f9bfbd30647fbd44b51d3f104929544fbc649cff0a81cc97bd"],
-    ]
+    # R2 P4a (D3): the labels are exactly those of the recorded package identity, which
+    # pins the approved GGUF bundle or a reviewed safetensors package.
+    provider_id: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=128)
+    model_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    runtime_revision: str = Field(min_length=1, max_length=128)
+    artifact_manifest_sha256s: tuple[str, ...] = Field(min_length=1, max_length=4)
+    package_identity: EditorPackageIdentity
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     resource_envelope: ResourceEnvelopeEvidence
@@ -225,6 +241,16 @@ class Flux2QualificationReport(_Model):
 
     @model_validator(mode="after")
     def require_truthful_evidence(self) -> Self:
+        require_served_labels(
+            self.package_identity,
+            backend_id=self.backend_id,
+            provider_id=self.provider_id,
+            model_id=self.model_id,
+            model_revision=self.model_revision,
+            runtime_revision=self.runtime_revision,
+        )
+        if self.artifact_manifest_sha256s != self.package_identity.manifest_sha256s:
+            raise ValueError("FLUX report manifests differ from its package identity")
         cases = {item.name: item for item in self.cases}
         if set(cases) != _CASE_NAMES:
             raise ValueError("FLUX report has incomplete cases")
@@ -573,12 +599,8 @@ def run_flux2_live_qualification(
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise Flux2QualificationError("FLUX qualification output directory must be empty")
-    bundle = verify_flux2_artifact_bundle(
-        paths,
-        component_snapshot_path=local.model_snapshot_path,
-        transformer_gguf_path=local.transformer_gguf_path,
-        text_encoder_gguf_path=local.text_encoder_gguf_path,
-    )
+    bundle = _verified_package(paths, local)
+    identity = _configured_identity(paths, local)
     backend = _backend_config(
         paths.root,
         bundle,
@@ -620,6 +642,11 @@ def run_flux2_live_qualification(
         _write_failure(output, "ResourceReturnError", runner.teardown_complete)
         raise Flux2QualificationError("FLUX qualification resources did not return")
     try:
+        if (evidence.child.runtime.provider_id, evidence.child.runtime.runtime_revision) != (
+            identity.provider_id,
+            identity.runtime_revision,
+        ):
+            raise Flux2QualificationError("FLUX child ran another runtime than its package")
         report = Flux2QualificationReport(
             schema_version="0.1",
             evidence_type="gpu_live",
@@ -627,27 +654,12 @@ def run_flux2_live_qualification(
             passed=True,
             production_capability_minted=False,
             backend_id=cast(Literal["flux2_klein_native_mask"], FLUX2_BACKEND_ID),
-            provider_id=cast(Literal["weellm_diffusers"], FLUX2_PROVIDER_ID),
-            model_id=cast(Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"], FLUX2_MODEL_ID),
-            model_revision=cast(
-                Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"], FLUX2_KLEIN_REVISION
-            ),
-            runtime_revision=cast(
-                Flux2RuntimeRevision,
-                FLUX2_RUNTIME_REVISION,
-            ),
-            artifact_manifest_sha256s=cast(
-                tuple[
-                    Literal["7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d"],
-                    Literal["3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f"],
-                    Literal["f316b8133d3b08f9bfbd30647fbd44b51d3f104929544fbc649cff0a81cc97bd"],
-                ],
-                (
-                    FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
-                    FLUX2_KLEIN_TRANSFORMER_MANIFEST_SHA256,
-                    FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_SHA256,
-                ),
-            ),
+            provider_id=identity.provider_id,
+            model_id=identity.model_id,
+            model_revision=identity.model_revision,
+            runtime_revision=identity.runtime_revision,
+            artifact_manifest_sha256s=identity.manifest_sha256s,
+            package_identity=identity,
             implementation_sha256=_implementation_sha256(),
             config_sha256=_config_sha256(backend),
             resource_envelope=ResourceEnvelopeEvidence.from_envelope(resource_envelope),
@@ -698,13 +710,12 @@ def validate_flux2_qualification_report(
         raise Flux2QualificationError("FLUX report must be in runs") from error
     if path.is_symlink() or not path.is_file():
         raise Flux2QualificationError("FLUX report is not a regular file")
-    bundle = verify_flux2_artifact_bundle(
-        paths,
-        component_snapshot_path=local.model_snapshot_path,
-        transformer_gguf_path=local.transformer_gguf_path,
-        text_encoder_gguf_path=local.text_encoder_gguf_path,
-    )
+    bundle = _verified_package(paths, local)
     report = _read_json(path, Flux2QualificationReport)
+    try:
+        require_package_identity(report.package_identity, _configured_identity(paths, local))
+    except PackageIdentityError as error:
+        raise Flux2QualificationError(str(error)) from error
     resource_envelope = _recompute_reported_resource_envelope(local, report.resource_envelope)
     assert resource_envelope.effective_device_vram_bytes is not None
     backend = _backend_config(
@@ -759,9 +770,33 @@ def validate_flux2_qualification_report(
     return cast(Flux2QualificationReport, report)
 
 
+def _verified_package(paths: Any, local: Any) -> Flux2ArtifactBundle | SafetensorsPackageProof:
+    """Verify the configured package offline: the GGUF bundle or a reviewed safetensors one."""
+
+    selection = getattr(local, "safetensors_package", None)
+    if selection is None:
+        return verify_flux2_artifact_bundle(
+            paths,
+            component_snapshot_path=local.model_snapshot_path,
+            transformer_gguf_path=local.transformer_gguf_path,
+            text_encoder_gguf_path=local.text_encoder_gguf_path,
+        )
+    try:
+        return preflight_safetensors_package(paths.root, selection, "flux2_klein_native_mask")
+    except EditorModelPackageError as error:
+        raise Flux2QualificationError("FLUX safetensors package is unavailable") from error
+
+
+def _configured_identity(paths: Any, local: Any) -> EditorPackageIdentity:
+    try:
+        return configured_package_identity(paths, local)
+    except PackageIdentityError as error:
+        raise Flux2QualificationError(str(error)) from error
+
+
 def _backend_config(
     root: Path,
-    bundle: Flux2ArtifactBundle,
+    bundle: Flux2ArtifactBundle | SafetensorsPackageProof,
     settings: object,
     *,
     effective_ram_budget_gb: float | None = None,
@@ -794,12 +829,24 @@ def _backend_config(
     prompt_contract = getattr(settings, "flux_prompt_contract", None)
     if prompt_contract is None:
         raise Flux2QualificationError("FLUX prompt contract is unavailable")
+    selection = getattr(settings, "safetensors_package", None)
+    if isinstance(bundle, SafetensorsPackageProof) != (selection is not None):
+        raise Flux2QualificationError("FLUX package proof differs from the configured layout")
+    if isinstance(bundle, SafetensorsPackageProof):
+        # The materialized loader reads the reviewed package from its proof paths.
+        snapshot = bundle.snapshot
+        transformer = bundle.transformer or bundle.snapshot / "transformer"
+        text_encoder = bundle.snapshot / "text_encoder"
+    else:
+        snapshot = bundle.component_snapshot
+        transformer = bundle.transformer_gguf
+        text_encoder = bundle.text_encoder_gguf
     return Flux2BackendConfig(
         prompt_max_tokens=prompt_contract.max_tokens,
         project_root=root,
-        component_snapshot_path=bundle.component_snapshot,
-        transformer_gguf_path=bundle.transformer_gguf,
-        text_encoder_gguf_path=bundle.text_encoder_gguf,
+        component_snapshot_path=snapshot,
+        transformer_gguf_path=transformer,
+        text_encoder_gguf_path=text_encoder,
         device=cast(str, values["device"]),
         dtype=cast(str, values["dtype"]),
         gpu_id=cast(tuple[int, ...], values["gpu_ids"])[0],
@@ -827,6 +874,7 @@ def _backend_config(
             if effective_ram_budget_gb is None
             else effective_ram_budget_gb
         ),
+        safetensors_package_json=None if selection is None else selection.model_dump_json(),
     )
 
 
@@ -1112,7 +1160,9 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
 def _runtime_identity(config: Flux2BackendConfig) -> Flux2RuntimeIdentity:
     import importlib
 
-    weellm = importlib.import_module("weellm")
+    materialized = config.safetensors_package_json is not None
+    # A materialized safetensors child never imports the streaming runtime.
+    weellm = None if materialized else importlib.import_module("weellm")
     diffusers = importlib.import_module("diffusers")
     try:
         verify_pinned_diffusers(diffusers)
@@ -1124,12 +1174,14 @@ def _runtime_identity(config: Flux2BackendConfig) -> Flux2RuntimeIdentity:
         raise Flux2QualificationError("configured CUDA device is unavailable")
     sample = _gpu_sample(config)
     return Flux2RuntimeIdentity(
-        provider_id=cast(Literal["weellm_diffusers"], FLUX2_PROVIDER_ID),
-        runtime_revision=cast(
-            Flux2RuntimeRevision,
-            FLUX2_RUNTIME_REVISION,
+        provider_id=cast(
+            Literal["weellm_diffusers", "diffusers_local"],
+            SAFETENSORS_PROVIDER_ID if materialized else FLUX2_PROVIDER_ID,
         ),
-        weellm_version=cast(Literal["0.1.0"], str(getattr(weellm, "__version__", ""))),
+        runtime_revision=SAFETENSORS_RUNTIME_REVISION if materialized else FLUX2_RUNTIME_REVISION,
+        weellm_version=None
+        if weellm is None
+        else cast(Literal["0.1.0"], str(getattr(weellm, "__version__", ""))),
         diffusers_version=cast(Literal["0.41.0.dev0"], str(getattr(diffusers, "__version__", ""))),
         torch_version=str(getattr(torch, "__version__", "")),
         torch_cuda_version=str(getattr(getattr(torch, "version", None), "cuda", "")),
@@ -1181,6 +1233,10 @@ def _implementation_sha256() -> str:
     material += (
         b"\0editor_safetensors.py\0"
         + Path(__file__).with_name("editor_safetensors.py").read_bytes()
+    )
+    material += (
+        b"\0editor_package_identity.py\0"
+        + Path(__file__).with_name("editor_package_identity.py").read_bytes()
     )
     return _sha256(material)
 

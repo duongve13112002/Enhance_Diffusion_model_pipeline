@@ -343,6 +343,135 @@ def test_flux2_live_qualification_binds_named_route_and_forwards_prompt(
     assert len(calls) == 1
 
 
+def test_sdxl_service_qualification_binds_the_sdxl_route_under_its_runtime(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 P4a: the SDXL service qualification is a confirmed, route-bound CLI command."""
+
+    root = Path(__file__).resolve().parents[2]
+    actual = cli_module.load_runtime_settings(Path("configs/dev.yaml"), root)
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: actual)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    calls: list[tuple[object, object, object]] = []
+    environments: list[str] = []
+
+    def environment(_resolved: object, service_id: str) -> object:
+        environments.append(service_id)
+        return nullcontext()
+
+    def run(resolved: object, base_report: object, output_dir: object) -> object:
+        calls.append((resolved, base_report, output_dir))
+        return SimpleNamespace(
+            passed=True, case_count=2, concurrent_overlap_observed=True, service_stopped=True
+        )
+
+    monkeypatch.setattr(cli_module, "managed_runtime_environment", environment)
+    monkeypatch.setattr(cli_module, "run_sdxl_editor_service_concurrency_smoke", run)
+    argv = [
+        "sdxl-service-qualification",
+        "--project-root",
+        str(root),
+        "--config",
+        "configs/dev.yaml",
+        "--route-id",
+        "sdxl",
+        "--base-report",
+        "runs/sdxl-base/editor-live-smoke.json",
+        "--output-dir",
+        "runs/sdxl-service",
+    ]
+    # Without --confirm-live nothing loads or runs.
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "sdxl_service_qualification"
+    assert not calls and not environments
+
+    assert main([*argv, "--confirm-live"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {
+        "case_count": 2,
+        "concurrent_overlap_observed": True,
+        "evidence_type": "gpu_live",
+        "service_stopped": True,
+        "status": "passed",
+    }
+    resolved, base_report, output_dir = calls[0]
+    assert resolved.settings.editor.local.backend == "sdxl_inpainting"  # type: ignore[attr-defined]
+    assert base_report == Path("runs/sdxl-base/editor-live-smoke.json")
+    assert output_dir == Path("runs/sdxl-service")
+    assert environments == ["sdxl-editor"]
+
+    # A route of another backend is refused before the runner.
+    wrong = [*argv, "--confirm-live"]
+    wrong[wrong.index("sdxl")] = "flux2-klein"
+    assert main(wrong) == 2
+    assert len(calls) == 1
+    capsys.readouterr()
+
+    # A failed run reports failure with a distinct exit code.
+    monkeypatch.setattr(
+        cli_module,
+        "run_sdxl_editor_service_concurrency_smoke",
+        lambda *_args: SimpleNamespace(
+            passed=False, case_count=2, concurrent_overlap_observed=False, service_stopped=True
+        ),
+    )
+    assert main([*argv, "--confirm-live"]) == 3
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"
+
+
+def test_editor_live_smoke_manifest_command_reports_only_bound_digests(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 P4a: the manifest command forwards its paths and never echoes them on failure."""
+
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: fake_resolved())
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    seen: list[dict[str, object]] = []
+
+    def write(_resolved: object, **kwargs: object) -> object:
+        seen.append(kwargs)
+        return SimpleNamespace(
+            schema_version="r1-editor-live-smoke-v1",
+            service_id="sdxl-editor",
+            config_sha256="c" * 64,
+            source=SimpleNamespace(
+                path="runs/smoke/source.png", descriptor=SimpleNamespace(sha256="d" * 64)
+            ),
+        )
+
+    monkeypatch.setattr(cli_module, "write_editor_live_smoke_manifest", write)
+    argv = [
+        "editor-live-smoke-manifest",
+        "--service-id",
+        "sdxl-editor",
+        "--source-image",
+        "runs/smoke/source.png",
+        "--manifest",
+        "runs/smoke/request.json",
+    ]
+    assert main(argv) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "written" and payload["config_sha256"] == "c" * 64
+    assert payload["source_sha256"] == "d" * 64
+    assert seen == [
+        {
+            "service_id": "sdxl-editor",
+            "source_path": Path("runs/smoke/source.png"),
+            "manifest_path": Path("runs/smoke/request.json"),
+        }
+    ]
+
+    def refuse(_resolved: object, **_kwargs: object) -> object:
+        raise cli_module.R1ManifestError("editor smoke manifest source is invalid")
+
+    monkeypatch.setattr(cli_module, "write_editor_live_smoke_manifest", refuse)
+    private = [*argv[:-1], "runs/private-request-name.json"]
+    assert main(private) == 2
+    output = capsys.readouterr().out
+    assert json.loads(output)["reason"] == "editor_live_smoke_manifest"
+    assert "private-request-name" not in output
+
+
 def test_verify_replay_uses_bound_importer_and_never_echoes_manifest_path(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,

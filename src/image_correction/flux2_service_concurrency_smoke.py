@@ -42,6 +42,7 @@ from .editor_contracts import (
     MaskTransport,
     ReferenceSupport,
 )
+from .editor_package_identity import EditorPackageIdentity, require_served_labels
 from .editor_service import (
     EditorBatchObservation,
     EditorBatchObserver,
@@ -49,12 +50,7 @@ from .editor_service import (
     editor_service_config_from_settings,
     editor_service_for_concurrency_qualification_from_settings,
 )
-from .flux2_editor import (
-    FLUX2_BACKEND_ID,
-    FLUX2_MODEL_ID,
-    FLUX2_PROVIDER_ID,
-    Flux2RuntimeRevision,
-)
+from .flux2_editor import FLUX2_BACKEND_ID
 from .flux2_smoke import (
     Flux2QualificationError,
     Flux2QualificationReport,
@@ -98,10 +94,12 @@ class Flux2ServiceReport(_Model):
     passed: Literal[True]
     production_capability_minted: Literal[False]
     backend_id: Literal["flux2_klein_native_mask"]
-    provider_id: Literal["weellm_diffusers"]
-    model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
-    model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Flux2RuntimeRevision
+    # R2 P4a (D3): the labels are exactly the recorded package identity's labels.
+    provider_id: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=128)
+    model_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    runtime_revision: str = Field(min_length=1, max_length=128)
+    package_identity: EditorPackageIdentity
     base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -123,6 +121,14 @@ class Flux2ServiceReport(_Model):
 
     @model_validator(mode="after")
     def validate_service_claim(self) -> Self:
+        require_served_labels(
+            self.package_identity,
+            backend_id=self.backend_id,
+            provider_id=self.provider_id,
+            model_id=self.model_id,
+            model_revision=self.model_revision,
+            runtime_revision=self.runtime_revision,
+        )
         callers = {item.request_id: item for item in self.callers}
         if set(callers) != _HAPPY_IDS or any(
             item.outcome != "completed" for item in callers.values()
@@ -172,12 +178,14 @@ def _default_service_factory(
     capabilities: EditorCapabilities,
     observer: EditorBatchObserver,
     *,
+    package_identity: EditorPackageIdentity,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> ServiceUnderQualification:
     return editor_service_for_concurrency_qualification_from_settings(
         resolved,
         base_capabilities=capabilities,
         batch_observer=observer,
+        package_identity=package_identity,
         resource_inventory_probe=resource_inventory_probe,
     )
 
@@ -271,6 +279,8 @@ def run_flux2_service_concurrency_qualification(
                 resolved,
                 capabilities,
                 observe,
+                # The validated base report's package (R2 P4a D3 gate).
+                package_identity=base.package_identity,
                 resource_inventory_probe=resource_inventory_probe,
             )
             if service_factory is None
@@ -357,6 +367,8 @@ def validate_flux2_service_concurrency_report(
         or report.service_config_sha256 != _service_config_sha256(resolved)
     ):
         raise Flux2ServiceConcurrencyError("FLUX service evidence is stale")
+    if report.package_identity != base.package_identity:
+        raise Flux2ServiceConcurrencyError("FLUX service evidence names another package")
     for candidate in report.candidates:
         path = resolve_project_path(
             paths.root,
@@ -395,8 +407,8 @@ def _qualification_capabilities(
     return EditorCapabilities(
         capability_id=f"flux2-capacity-one-{base_sha256[:24]}",
         backend_id=FLUX2_BACKEND_ID,
-        provider_id=FLUX2_PROVIDER_ID,
-        model_id=FLUX2_MODEL_ID,
+        provider_id=base.provider_id,
+        model_id=base.model_id,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
         mask_transport=MaskTransport.NATIVE_MASK,
@@ -594,10 +606,11 @@ def _build_report(
         passed=True,
         production_capability_minted=False,
         backend_id=cast(Literal["flux2_klein_native_mask"], FLUX2_BACKEND_ID),
-        provider_id=cast(Literal["weellm_diffusers"], FLUX2_PROVIDER_ID),
-        model_id=cast(Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"], FLUX2_MODEL_ID),
+        provider_id=base.provider_id,
+        model_id=base.model_id,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
+        package_identity=base.package_identity,
         base_report_sha256=base_sha256,
         base_implementation_sha256=base.implementation_sha256,
         base_config_sha256=base.config_sha256,
@@ -680,6 +693,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_contracts.py",
     "flux2_editor.py",
     "editor_safetensors.py",
+    "editor_package_identity.py",
 )
 
 

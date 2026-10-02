@@ -19,6 +19,9 @@ from image_correction.flux2_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.config_factories import gguf_package_identity, safetensors_package_identity
+
+FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
 
 def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
@@ -214,6 +217,9 @@ def _prepare_private_run(
         else:
             path.mkdir(exist_ok=True)
     monkeypatch.setattr(smoke, "verify_flux2_artifact_bundle", lambda *_args, **_kwargs: object())
+    # Test double: the temporary root has no reviewed manifests, so the configured
+    # package is the approved GGUF identity recomputed from the tracked manifest.
+    monkeypatch.setattr(smoke, "_configured_identity", lambda *_args: FLUX_IDENTITY)
     monkeypatch.setattr(smoke, "_backend_config", lambda *_args, **_kwargs: backend)
     monkeypatch.setattr(smoke, "_process_config", lambda *_args, **_kwargs: object())
     return _resolved(root), source, output, backend
@@ -341,6 +347,7 @@ def test_flux_report_never_claims_production_or_pixel_exact() -> None:
             "3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f",
             "f316b8133d3b08f9bfbd30647fbd44b51d3f104929544fbc649cff0a81cc97bd",
         ),
+        package_identity=FLUX_IDENTITY,
         implementation_sha256="d" * 64,
         config_sha256="e" * 64,
         resource_envelope={
@@ -446,6 +453,17 @@ def test_flux_report_never_claims_production_or_pixel_exact() -> None:
         case["width"] = case["height"] = 8_208
     with pytest.raises(ValueError, match="less than or equal to 8192"):
         smoke.Flux2QualificationReport.model_validate(payload)
+    # R2 P4a (D3): the labels and manifests are exactly the recorded package's.
+    payload = report.model_dump(mode="python")
+    payload["package_identity"] = safetensors_package_identity(
+        "flux2_klein_native_mask"
+    ).model_dump(mode="python")
+    with pytest.raises(ValueError, match="served labels differ"):
+        smoke.Flux2QualificationReport.model_validate(payload)
+    payload = report.model_dump(mode="python")
+    payload["artifact_manifest_sha256s"] = payload["artifact_manifest_sha256s"][:2]
+    with pytest.raises(ValueError, match="manifests differ"):
+        smoke.Flux2QualificationReport.model_validate(payload)
 
 
 def test_qualification_signature_has_no_retired_license_acknowledgement() -> None:
@@ -520,6 +538,16 @@ def test_flux_run_writes_and_revalidates_private_evidence(
             smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
         setattr(local, field, original)
 
+    # R2 P4a (D3): GGUF evidence never qualifies a configured safetensors package.
+    monkeypatch.setattr(
+        smoke,
+        "_configured_identity",
+        lambda *_args: safetensors_package_identity("flux2_klein_native_mask"),
+    )
+    with pytest.raises(smoke.Flux2QualificationError, match="gguf evidence cannot qualify"):
+        smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
+    monkeypatch.setattr(smoke, "_configured_identity", lambda *_args: FLUX_IDENTITY)
+
     (output / "candidate-full.png").write_bytes(_png(64, 64))
     with pytest.raises(smoke.Flux2QualificationError, match="raw candidate evidence changed"):
         smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
@@ -566,6 +594,62 @@ def test_flux_run_fails_closed_for_runner_failure_or_resource_return(
 
     failure = (output / smoke._FAILURE).read_text(encoding="utf-8")
     assert '"production_capability_minted": false' in failure
+
+
+def test_flux_run_refuses_a_child_runtime_of_another_package(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 P4a (D3): a streamed WeeLLM child never qualifies a safetensors package."""
+
+    resolved, source, output, _ = _prepare_private_run(project_tmp, monkeypatch)
+    monkeypatch.setattr(
+        smoke,
+        "_configured_identity",
+        lambda *_args: safetensors_package_identity("flux2_klein_native_mask"),
+    )
+
+    class Runner:
+        teardown_complete = True
+
+        def __init__(self, plan: smoke.Flux2QualificationPlan, _process: object) -> None:
+            self.plan = plan
+
+        def run(self) -> smoke.Flux2QualificationProcessEvidence:
+            return _valid_evidence(self.plan)
+
+        def close(self) -> None:
+            return None
+
+    with pytest.raises(smoke.Flux2QualificationError, match="another runtime"):
+        smoke.run_flux2_live_qualification(
+            resolved,
+            source,
+            output,
+            prompt="make the editable area red",
+            runner_factory=Runner,  # type: ignore[arg-type]
+            resource_inventory_probe=_resource_probe,
+        )
+    assert not (output / smoke._REPORT).exists()
+
+
+def test_flux_child_runtime_identity_is_one_coherent_runtime() -> None:
+    runtime = _runtime().model_dump(mode="python")
+    materialized = {
+        **runtime,
+        "provider_id": "diffusers_local",
+        "runtime_revision": smoke.SAFETENSORS_RUNTIME_REVISION,
+        "weellm_version": None,
+    }
+    assert smoke.Flux2RuntimeIdentity.model_validate(materialized).weellm_version is None
+    for changes in (
+        {"weellm_version": "0.1.0"},
+        {"runtime_revision": FLUX2_RUNTIME_REVISION},
+        {"provider_id": "weellm_diffusers"},
+    ):
+        with pytest.raises(ValueError, match="inconsistent"):
+            smoke.Flux2RuntimeIdentity.model_validate({**materialized, **changes})
+    with pytest.raises(ValueError, match="inconsistent"):
+        smoke.Flux2RuntimeIdentity.model_validate({**runtime, "weellm_version": None})
 
 
 def test_flux_report_rejects_stale_implementation_and_invalid_truth_claims(
