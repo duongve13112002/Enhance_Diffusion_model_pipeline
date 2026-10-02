@@ -1063,3 +1063,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - This is a recurrence: the editor endpoint had the same bug and was clamped in R2 P2-B. When fixing one `_remaining_*` computation, check every other endpoint that validates a derived remaining time against an upper bound.
   - Clamp a derived remaining time to the bound the callee validates.
   - Test the clamp with an injected value. Never rely on the host clock to trigger the edge case.
+
+## 2026-10-02 D7a: bounded scans must establish completeness
+
+- **Symptom:** self-review found that a record-scan limit could hide an open conflict or omit existing regions from the curation count.
+- **Root cause:** an ordinary paginated/truncated read was reused as an authorization/counting scan, without proving that all current heads were considered.
+- **Prevention:** use a bounded completeness sentinel for curation authorization/counts and refuse capacity overflow. Keep ordinary pagination separate. Cover a hidden record beyond the scan limit and require no mutation/bundle artifact on refusal.

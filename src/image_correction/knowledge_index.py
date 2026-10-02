@@ -16,7 +16,9 @@ from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
     AssertionPayload,
     AssetPayload,
+    AssetRegionPayload,
     ConceptPayload,
+    ConflictPayload,
     EdgePayload,
     FacetState,
     FacetValue,
@@ -348,7 +350,12 @@ def _project_snapshot(
     *,
     evaluated_at: datetime,
 ) -> tuple[_ProjectedDocument, ...]:
-    active = tuple(record for record in current if _is_active_approved(record))
+    active = tuple(
+        record
+        for record in current
+        if _is_active_approved(record)
+        and not isinstance(record.payload, (AssetRegionPayload, ConflictPayload))
+    )
     by_id = {record.record_id: record for record in active}
     if len(by_id) != len(active):
         raise KnowledgeIndexError("active knowledge snapshot repeats a stable identity")

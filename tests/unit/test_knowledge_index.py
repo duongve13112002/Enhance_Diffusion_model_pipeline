@@ -2949,3 +2949,531 @@ async def test_tampered_active_database_size_fails_before_database_read(
             embeddings=_ProductionEmbedding(),
             now=lambda: NOW,
         )
+
+
+def test_index_filters_curation_before_links_on_withdrawn_asset(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from image_correction.knowledge_contracts import (
+        AssetRegionPayload,
+        ConflictPayload,
+        ConflictResolution,
+        NormalizedRegionBox,
+    )
+    from image_correction.knowledge_index import _project_snapshot
+
+    store = _store(project_root, project_tmp)
+    records = _corpus()
+    _write(store, records)
+    asset = next(r for r in records if isinstance(r.payload, AssetPayload))
+    withdrawn_asset = asset.model_copy(
+        update={"lifecycle_state": KnowledgeLifecycleState.WITHDRAWN}
+    )
+    box = NormalizedRegionBox(x0=0.0, y0=0.0, x1=0.5, y1=0.5)
+    region = _record(
+        AssetRegionPayload(
+            region_id="region-1",
+            asset_id=asset.record_id,
+            asset_version_id=asset.version_id,
+            asset_sha256=SHA,
+            label="badge",
+            role="component_evidence",
+            geometry=box,
+            selector=box.selector,
+        )
+    )
+    conflict = _record(
+        ConflictPayload(
+            conflict_id="conflict-1",
+            conflict_type="identity",
+            summary="Dispute",
+            member_record_ids=(asset.record_id, "concept-1"),
+            member_version_ids={asset.record_id: asset.version_id, "concept-1": "concept-1-v1"},
+            resolution=ConflictResolution(winning_record_id=asset.record_id, reason="Winner"),
+        )
+    )
+    with store.read_snapshot() as snapshot:
+        assert (
+            _project_snapshot(snapshot, (withdrawn_asset, region, conflict), evaluated_at=NOW) == ()
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("touch", "state", "refuse"),
+    [
+        ("asset-1", "open", True),
+        ("assertion-1", "open", True),
+        ("assertion-2", "open", True),
+        ("activity-1", "open", False),
+        ("asset-1", "resolved", False),
+        ("asset-1", "dismissed", False),
+    ],
+)
+async def test_bundle_freeze_refuses_open_conflict_but_preserves_existing_bundles(
+    project_root: Path, project_tmp: Path, touch: str, state: str, refuse: bool
+) -> None:
+    from image_correction.knowledge_contracts import ConflictPayload, ConflictResolution
+
+    runtime = _production_runtime(project_root, project_tmp)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    records = _corpus(extra_assertion_value="blue")
+    _write(store, records)
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        await service.start_index_build(actor_id="curator-1", idempotency_key="build")
+        ready = await _wait_until_ready(service)
+        await service.activate_index(
+            build_id=ready.build_id, actor_id="curator-1", expected_etag=ready.etag
+        )
+        ledger = _ledger()
+        req = ledger.requirements[0]
+        retrieval = RetrievalRequest(
+            requirementId=req.id,
+            query=req.text,
+            language="en",
+            domain="vietnamese_uniform",
+            limit=2,
+            ledger=ledger,
+            applicabilityContext=_context(),
+        )
+        result = await service.retrieve(retrieval)
+        request = BundleFreezeRequest(
+            mapping_version="curator-mapping-v1",
+            retrieval_result=result,
+            selected_record_ids=(result.candidates[0].record_id,),
+            retrieval_request=retrieval,
+            ledger=ledger,
+        )
+        original = await service.freeze_bundle(
+            request, actor_id="curator-1", idempotency_key="frozen-before"
+        )
+        by_id = {r.record_id: r for r in records}
+        kwargs = {}
+        lifecycle = KnowledgeLifecycleState.DRAFT
+        review = ReviewState.DRAFT
+        if state == "resolved":
+            kwargs["resolution"] = ConflictResolution(winning_record_id=touch, reason="Winner")
+            lifecycle, review = KnowledgeLifecycleState.ACTIVE, ReviewState.APPROVED
+        elif state == "dismissed":
+            kwargs["dismissal_reason"] = "No contradiction"
+            lifecycle, review = KnowledgeLifecycleState.WITHDRAWN, ReviewState.APPROVED
+        conflict = _record(
+            ConflictPayload(
+                conflict_id="conflict-1",
+                conflict_type="identity",
+                summary="Disputed evidence",
+                member_record_ids=(touch, "concept-1"),
+                member_version_ids={
+                    touch: by_id[touch].version_id,
+                    "concept-1": by_id["concept-1"].version_id,
+                },
+                **kwargs,
+            ),
+            lifecycle=lifecycle,
+            review=review,
+        )
+        _write(store, (conflict,))
+        assert await service.get_bundle(original.bundle_id) == original
+        assert (
+            await service.freeze_bundle(
+                request, actor_id="curator-1", idempotency_key="frozen-before"
+            )
+            == original
+        )
+        if refuse:
+            with pytest.raises(KnowledgeApiError) as failure:
+                await service.freeze_bundle(
+                    request, actor_id="curator-1", idempotency_key="freeze-after"
+                )
+            assert failure.value.status_code == 409 and failure.value.code == "open_conflict"
+            assert not service._bundle_operation_path("freeze-after").exists()
+        else:
+            assert (
+                await service.freeze_bundle(
+                    request, actor_id="curator-1", idempotency_key="freeze-after"
+                )
+            ).status.value == "ready"
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_bundle_freeze_refuses_incomplete_conflict_scan(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from dataclasses import replace
+
+    from image_correction.config import KnowledgeApiSettings
+    from image_correction.knowledge_store import KnowledgeStoreLimitError
+
+    runtime = _production_runtime(project_root, project_tmp)
+    api = KnowledgeApiSettings.model_validate(
+        {**runtime.api.model_dump(mode="python"), "record_scan_limit": 1, "public_page_size": 1}
+    )
+    runtime = replace(runtime, api=api)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus())
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        await service.start_index_build(actor_id="curator-1", idempotency_key="build")
+        ready = await _wait_until_ready(service)
+        await service.activate_index(
+            build_id=ready.build_id, actor_id="curator-1", expected_etag=ready.etag
+        )
+        ledger = _ledger()
+        req = ledger.requirements[0]
+        retrieval = RetrievalRequest(
+            requirementId=req.id,
+            query=req.text,
+            language="en",
+            domain="vietnamese_uniform",
+            limit=2,
+            ledger=ledger,
+            applicabilityContext=_context(),
+        )
+        result = await service.retrieve(retrieval)
+        request = BundleFreezeRequest(
+            mapping_version="curator-mapping-v1",
+            retrieval_result=result,
+            selected_record_ids=(result.candidates[0].record_id,),
+            retrieval_request=retrieval,
+            ledger=ledger,
+        )
+        with pytest.raises(KnowledgeStoreLimitError, match="complete scan"):
+            await service.freeze_bundle(request, actor_id="curator-1", idempotency_key="incomplete")
+        assert not service._bundle_operation_path("incomplete").exists()
+    finally:
+        await service.close()
+
+
+async def _d7a_selected_freeze(
+    service: ConcreteKnowledgeProductionService,
+) -> BundleFreezeRequest:
+    await service.start_index_build(actor_id="curator-1", idempotency_key="build")
+    ready = await _wait_until_ready(service)
+    await service.activate_index(
+        build_id=ready.build_id, actor_id="curator-1", expected_etag=ready.etag
+    )
+    ledger = _ledger()
+    req = ledger.requirements[0]
+    retrieval = RetrievalRequest(
+        requirementId=req.id,
+        query=req.text,
+        language="en",
+        domain="vietnamese_uniform",
+        limit=2,
+        ledger=ledger,
+        applicabilityContext=_context(),
+    )
+    result = await service.retrieve(retrieval)
+    return BundleFreezeRequest(
+        mapping_version="curator-mapping-v1",
+        retrieval_result=result,
+        selected_record_ids=(result.candidates[0].record_id,),
+        retrieval_request=retrieval,
+        ledger=ledger,
+    )
+
+
+@pytest.mark.asyncio
+async def test_selected_assertion_resolution_refuses_and_new_freeze_is_blocked(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from tests.unit import test_knowledge_api as api_tests
+
+    runtime = _production_runtime(project_root, project_tmp)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus(extra_assertion_value="blue"))
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        request = await _d7a_selected_freeze(service)
+        selected = request.retrieval_result.candidates[0].candidate.source_assertion_id
+        assert selected is not None
+        loser = store.get_current(selected)
+        winner = store.get_current("assertion-2" if selected == "assertion-1" else "assertion-1")
+        assert loser is not None and winner is not None
+        original = await service.freeze_bundle(
+            request, actor_id="curator-1", idempotency_key="before-conflict"
+        )
+        with api_tests._client(
+            store, api_settings=api_tests._api_settings(enable_conflicts=True)
+        ) as client:
+            created = api_tests._create_conflict(client, (winner, loser))
+            assert created.status_code == 200, created.text
+            path = f"/knowledge-v1/conflicts/{created.json()['record']['record_id']}"
+            heads, audit = store.list_current(64), store.list_audit_events(64)
+            resolved = client.post(
+                f"{path}/supersession",
+                json={"supersedingRecordId": winner.record_id, "reason": "Newer source"},
+                headers={"If-Match": created.json()["etag"]},
+            )
+            assert resolved.status_code == 409
+            assert resolved.json()["error"]["code"] == "conflict_loser_referenced"
+            assert store.list_current(64) == heads and store.list_audit_events(64) == audit
+            with pytest.raises(KnowledgeApiError) as failure:
+                await service.freeze_bundle(
+                    request, actor_id="curator-1", idempotency_key="after-conflict"
+                )
+            assert failure.value.status_code == 409 and failure.value.code == "open_conflict"
+            assert not service._bundle_operation_path("after-conflict").exists()
+            assert (
+                await service.freeze_bundle(
+                    request, actor_id="curator-1", idempotency_key="before-conflict"
+                )
+                == original
+            )
+            dismissed = client.post(
+                f"{path}/dismissal",
+                json={"reason": "Keep both sources"},
+                headers={"If-Match": created.json()["etag"]},
+            )
+            assert dismissed.status_code == 200, dismissed.text
+        assert (
+            await service.freeze_bundle(
+                request, actor_id="curator-1", idempotency_key="after-dismissal"
+            )
+        ).status.value == "ready"
+        await service.start_index_build(actor_id="curator-1", idempotency_key="rebuild")
+        assert (await _wait_until_ready(service)).state == "ready"
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["remove", "add"])
+@pytest.mark.parametrize("change_version", [False, True])
+async def test_freeze_conflicts_use_snapshot_assertions_in_both_directions(
+    project_root: Path, project_tmp: Path, direction: str, change_version: bool
+) -> None:
+    from image_correction.knowledge_contracts import ConflictPayload
+
+    runtime = _production_runtime(project_root, project_tmp)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    records = list(_corpus(extra_assertion_value="blue"))
+    if direction == "add":
+        asset = next(r for r in records if isinstance(r.payload, AssetPayload))
+        payload = asset.payload.model_copy(
+            update={
+                "asset": asset.payload.asset.model_copy(update={"assertion_ids": ("assertion-1",)})
+            }
+        )
+        records[records.index(asset)] = _record(payload)
+    _write(store, tuple(records))
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        request = await _d7a_selected_freeze(service)
+        asset = store.get_current("asset-1")
+        assert asset is not None and isinstance(asset.payload, AssetPayload)
+        updates = {
+            "assertion_ids": ("assertion-1",)
+            if direction == "remove"
+            else ("assertion-1", "assertion-2")
+        }
+        if change_version:
+            updates["version_id"] = "asset-reference-v2"
+        payload = AssetPayload.model_validate(
+            {
+                **asset.payload.model_dump(mode="python"),
+                "asset": {**asset.payload.asset.model_dump(mode="python"), **updates},
+            }
+        )
+        if change_version:
+            revised = _record(
+                payload, version_id="asset-1-v2", revision_number=2, revision_of=asset.version_id
+            )
+            store.create_version(
+                revised,
+                actor_id="curator-1",
+                idempotency_key="revise-asset",
+                expected_version_id=asset.version_id,
+            )
+        assertion = store.get_current("assertion-2")
+        concept = store.get_current("concept-1")
+        assert assertion is not None and concept is not None
+        conflict = _record(
+            ConflictPayload(
+                conflict_id="conflict-drift",
+                conflict_type="version",
+                summary="Historical assertion",
+                member_record_ids=(assertion.record_id, concept.record_id),
+                member_version_ids={
+                    assertion.record_id: assertion.version_id,
+                    concept.record_id: concept.version_id,
+                },
+            ),
+            lifecycle=KnowledgeLifecycleState.DRAFT,
+            review=ReviewState.DRAFT,
+        )
+        _write(store, (conflict,))
+        if direction == "remove" or change_version:
+            with pytest.raises(KnowledgeApiError) as failure:
+                await service.freeze_bundle(request, actor_id="curator-1", idempotency_key="drift")
+            expected = "open_conflict" if direction == "remove" else "evidence_not_current"
+            assert failure.value.status_code == 409 and failure.value.code == expected
+            assert not service._bundle_operation_path("drift").exists()
+        else:
+            assert (
+                await service.freeze_bundle(request, actor_id="curator-1", idempotency_key="drift")
+            ).status.value == "ready"
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "drift",
+    ["asset-1", "assertion-1", "assertion-2", "version", "hash", "removed-snapshot-assertion"],
+)
+async def test_freeze_refuses_inactive_or_changed_selected_evidence(
+    project_root: Path, project_tmp: Path, drift: str
+) -> None:
+    runtime = _production_runtime(project_root, project_tmp)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus(extra_assertion_value="blue"))
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        request = await _d7a_selected_freeze(service)
+        original = await service.freeze_bundle(
+            request, actor_id="curator-1", idempotency_key="before-drift"
+        )
+        target_id = drift if drift in {"asset-1", "assertion-1", "assertion-2"} else "asset-1"
+        head = store.get_current(target_id)
+        assert head is not None
+        payload, lifecycle = head.payload, KnowledgeLifecycleState.SUPERSEDED
+        if drift in {"version", "hash", "removed-snapshot-assertion"}:
+            assert isinstance(payload, AssetPayload)
+            change = (
+                {"version_id": "asset-reference-v2"}
+                if drift == "version"
+                else (
+                    {"sha256": "b" * 64, "version_id": "asset-reference-v2"}
+                    if drift == "hash"
+                    else {"assertion_ids": ("assertion-1",), "version_id": "asset-reference-v2"}
+                )
+            )
+            payload = AssetPayload.model_validate(
+                {
+                    **payload.model_dump(mode="python"),
+                    "asset": {**payload.asset.model_dump(mode="python"), **change},
+                }
+            )
+            lifecycle = KnowledgeLifecycleState.ACTIVE
+        revision = _record(
+            payload,
+            version_id=f"{head.record_id}-v2",
+            revision_number=2,
+            revision_of=head.version_id,
+            lifecycle=lifecycle,
+        )
+        store.create_version(
+            revision,
+            actor_id="curator-1",
+            idempotency_key="drift-head",
+            expected_version_id=head.version_id,
+        )
+        if drift == "removed-snapshot-assertion":
+            assertion = store.get_current("assertion-2")
+            assert assertion is not None
+            store.create_version(
+                _record(
+                    assertion.payload,
+                    version_id="assertion-2-v2",
+                    revision_number=2,
+                    revision_of=assertion.version_id,
+                    lifecycle=KnowledgeLifecycleState.SUPERSEDED,
+                ),
+                actor_id="curator-1",
+                idempotency_key="supersede-removed",
+                expected_version_id=assertion.version_id,
+            )
+        with pytest.raises(KnowledgeApiError) as failure:
+            await service.freeze_bundle(
+                request, actor_id="curator-1", idempotency_key="after-drift"
+            )
+        assert failure.value.status_code == 409 and failure.value.code == "evidence_not_current"
+        assert not service._bundle_operation_path("after-drift").exists()
+        assert (
+            await service.freeze_bundle(
+                request, actor_id="curator-1", idempotency_key="before-drift"
+            )
+            == original
+        )
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assertion_id", ["assertion-1", "assertion-2"])
+@pytest.mark.parametrize("drift", ["content", "version"])
+async def test_freeze_refuses_active_assertion_revised_after_snapshot(
+    project_root: Path, project_tmp: Path, assertion_id: str, drift: str
+) -> None:
+    # No route can revise an active assertion, so the revision is seeded through the store.
+    runtime = _production_runtime(project_root, project_tmp)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    _write(store, _corpus(extra_assertion_value="blue"))
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        request = await _d7a_selected_freeze(service)
+        original = await service.freeze_bundle(
+            request, actor_id="curator-1", idempotency_key="before-revision"
+        )
+        head = store.get_current(assertion_id)
+        assert head is not None and isinstance(head.payload, AssertionPayload)
+        updates: dict[str, object] = {"version_id": "assertion-reference-v9"}
+        if drift == "content":
+            updates["object_or_value"] = "red"
+        store.create_version(
+            _record(
+                AssertionPayload(assertion=head.payload.assertion.model_copy(update=updates)),
+                version_id=f"{assertion_id}-v2",
+                revision_number=2,
+                revision_of=head.version_id,
+            ),
+            actor_id="curator-1",
+            idempotency_key="revise-assertion",
+            expected_version_id=head.version_id,
+        )
+        revised = store.get_current(assertion_id)
+        assert revised is not None
+        assert revised.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+        assert revised.review.state is ReviewState.APPROVED
+        with pytest.raises(KnowledgeApiError) as failure:
+            await service.freeze_bundle(
+                request, actor_id="curator-1", idempotency_key="after-revision"
+            )
+        assert failure.value.status_code == 409 and failure.value.code == "evidence_not_current"
+        assert not service._bundle_operation_path("after-revision").exists()
+        assert (
+            await service.freeze_bundle(
+                request, actor_id="curator-1", idempotency_key="before-revision"
+            )
+            == original
+        )
+    finally:
+        await service.close()

@@ -135,8 +135,6 @@ def compose_curator_service(
         )
     if authorizer is None and api.development_actor_id is not None:
         authorizer = DevelopmentLoopbackAuthorizer(api.development_actor_id)
-    if api.enable_asset_regions or api.enable_conflicts:
-        raise ValueError("public runtime cannot enable unavailable durable curator features")
 
     store = KnowledgeStore(
         resolved.project_paths.root,
@@ -184,6 +182,11 @@ def compose_curator_service(
             auditHistory=api.enable_audit_history,
         ),
     )
+    if (
+        public_runtime.features.asset_regions != api.enable_asset_regions
+        or public_runtime.features.conflicts != api.enable_conflicts
+    ):
+        raise ValueError("public curation features must match API capability configuration")
     app = create_knowledge_app(
         store=store,
         import_limits=runtime.import_limits,

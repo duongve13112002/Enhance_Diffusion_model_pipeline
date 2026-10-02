@@ -18,21 +18,37 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Respons
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    model_validator,
+)
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from image_correction.config import KnowledgeApiSettings
+from image_correction.contracts import RegistryId
 from image_correction.knowledge_contracts import (
+    MAX_CONFLICT_MEMBERS,
+    MAX_CONFLICT_SUMMARY_CHARS,
+    MAX_REGION_LINKS,
     ApplicabilityPayload,
     AssertionPayload,
     AssetPayload,
+    AssetRegionPayload,
     ConceptPayload,
+    ConflictPayload,
+    ConflictResolution,
     EdgePayload,
     KnowledgeContractError,
     KnowledgeLifecycleState,
     KnowledgePayload,
     KnowledgeRecord,
+    NormalizedRegionBox,
     ProvenanceActivityPayload,
     PublisherPayload,
     ReviewDecision,
@@ -40,6 +56,7 @@ from image_correction.knowledge_contracts import (
     RightsPolicyPayload,
     SourceDocumentPayload,
     TransferPolicyPayload,
+    canonical_json_bytes,
     knowledge_payload_sha256,
     validate_hierarchy_acyclic,
     validate_knowledge_links,
@@ -52,14 +69,16 @@ from image_correction.knowledge_import import (
 )
 from image_correction.knowledge_index import RequirementApplicabilityContext
 from image_correction.knowledge_store import (
+    KnowledgeActiveGraphInvalidError,
     KnowledgeConflictError,
+    KnowledgeLoserReferencedError,
     KnowledgeStore,
     KnowledgeStoreError,
     KnowledgeStoreLimitError,
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_retrieval import RequirementRetrievalResult
-from image_correction.references import RightsPolicy
+from image_correction.references import ReferenceRole, RightsPolicy
 from image_correction.requirement_ledger import RequirementLedger
 
 _API_PREFIX = "/knowledge-v1"
@@ -294,17 +313,37 @@ class RightsUpdateBody(StrictApiModel):
 class RegionCreateBody(StrictApiModel):
     mapping_version: Literal["curator-mapping-v1"]
     label: str = Field(min_length=1, max_length=1_024)
-    selector: str = Field(min_length=1, max_length=4_096)
+    role: ReferenceRole
+    geometry: NormalizedRegionBox
+    assertion_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
+    concept_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
+
+
+class ConflictCreateBody(StrictApiModel):
+    mapping_version: Literal["curator-mapping-v1"]
+    conflict_type: Literal[
+        "version", "identity", "jurisdiction", "context", "negation", "provenance", "rights"
+    ]
+    member_record_ids: tuple[RegistryId, ...] = Field(min_length=2, max_length=MAX_CONFLICT_MEMBERS)
+    member_version_ids: dict[RegistryId, RegistryId] = Field(
+        min_length=2, max_length=MAX_CONFLICT_MEMBERS
+    )
+    summary: str = Field(min_length=1, max_length=MAX_CONFLICT_SUMMARY_CHARS)
 
 
 class SupersessionBody(StrictApiModel):
     superseding_record_id: str = Field(alias="supersedingRecordId", min_length=1, max_length=128)
+    reason: str = Field(min_length=1, max_length=4_096)
 
     model_config = ConfigDict(
         extra="forbid",
         hide_input_in_errors=True,
         populate_by_name=True,
     )
+
+
+class ConflictDismissalBody(StrictApiModel):
+    reason: str = Field(min_length=1, max_length=4_096)
 
 
 class JsonlContentValidator:
@@ -348,6 +387,10 @@ class JsonlContentValidator:
             raise KnowledgeImportError(
                 "asset records require the project-local ZIP import workflow"
             )
+        if any(
+            isinstance(record.payload, (AssetRegionPayload, ConflictPayload)) for record in records
+        ):
+            raise KnowledgeImportError("curation records require the dedicated curator routes")
         try:
             validate_revision_chains(records)
             current = _current_revisions(records)
@@ -576,8 +619,11 @@ def create_knowledge_app(
         api_settings.max_request_bytes, api_settings.max_response_bytes
     ):
         raise ValueError("public payload limit exceeds the server transport boundary")
-    if public_runtime.features.asset_regions or public_runtime.features.conflicts:
-        raise ValueError("public runtime cannot enable unavailable durable curator features")
+    if (
+        public_runtime.features.asset_regions != api_settings.enable_asset_regions
+        or public_runtime.features.conflicts != api_settings.enable_conflicts
+    ):
+        raise ValueError("public curation features must match API capability configuration")
     production_enabled = production_service is not None
     if any(
         feature is not production_enabled
@@ -592,6 +638,8 @@ def create_knowledge_app(
         raise ValueError("public audit feature must match API capability configuration")
 
     content_validator = JsonlContentValidator(import_limits)
+    curation_lock = asyncio.Lock()
+    limits = api_settings.curation_limits
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -627,6 +675,7 @@ def create_knowledge_app(
         return _json_error(error.status_code, error.code, error.message)
 
     @app.exception_handler(RequestValidationError)
+    @app.exception_handler(ValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
         return _json_error(422, "invalid_request", "Request validation failed.")
 
@@ -688,11 +737,28 @@ def create_knowledge_app(
     async def runtime_config() -> dict[str, object]:
         return public_runtime.model_dump(mode="json", by_alias=True)
 
-    router = APIRouter(prefix=_API_PREFIX, dependencies=[Depends(authenticate)])
+    async def curator_identity(
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> str:
+        return _require_actor(principal)
+
+    router = APIRouter(prefix=_API_PREFIX, dependencies=[Depends(curator_identity)])
+    regions = APIRouter()
+    conflicts = APIRouter()
+
+    async def read_resource(record: KnowledgeRecord) -> dict[str, object]:
+        if isinstance(record.payload, AssetRegionPayload):
+            asset = await _run_owned_thread(store.get_current, record.payload.asset_id)
+            return _region_resource(record, asset)
+        if isinstance(record.payload, ConflictPayload):
+            return _conflict_resource(record)
+        return _resource(record)
 
     @router.get("/dashboard")
     async def dashboard() -> dict[str, object]:
-        records = await _run_owned_thread(store.list_current, record_scan_limit)
+        records = await _run_owned_thread(
+            store.list_current, record_scan_limit, require_complete=True
+        )
         events = await _run_owned_thread(store.list_audit_events, record_scan_limit)
         counts = {state.value: 0 for state in KnowledgeLifecycleState}
         for record in records:
@@ -706,7 +772,11 @@ def create_knowledge_app(
             "pendingReviews": sum(
                 record.review.state is ReviewState.PENDING_REVIEW for record in records
             ),
-            "unresolvedConflicts": 0,
+            "unresolvedConflicts": sum(
+                isinstance(record.payload, ConflictPayload)
+                and record.lifecycle_state is KnowledgeLifecycleState.DRAFT
+                for record in records
+            ),
             "activeIndexRevision": active_revision,
             "lastAuditAt": None if not events else events[-1].occurred_at.isoformat(),
         }
@@ -729,7 +799,7 @@ def create_knowledge_app(
             if (state == "all" or record.lifecycle_state.value == state)
             and (not lowered or lowered in _search_text(record).casefold())
         )
-        return _page((_resource(record) for record in filtered), cursor, limit)
+        return _page([await read_resource(r) for r in filtered], cursor, limit)
 
     @router.get("/records/{record_id}")
     async def get_record(record_id: str, response: Response) -> dict[str, object]:
@@ -737,7 +807,7 @@ def create_knowledge_app(
         if record is None:
             raise KnowledgeApiError(404, "record_not_found", "Knowledge record was not found.")
         response.headers["ETag"] = _opaque_etag(record)
-        return _resource(record)
+        return await read_resource(record)
 
     @router.get("/records/{record_id}/versions/{version_id}")
     async def get_record_version(
@@ -749,7 +819,7 @@ def create_knowledge_app(
                 404, "record_version_not_found", "Knowledge version was not found."
             )
         response.headers["ETag"] = _opaque_etag(record)
-        return _resource(record)
+        return await read_resource(record)
 
     @router.put("/records/{record_id}")
     async def update_record(
@@ -761,6 +831,10 @@ def create_knowledge_app(
     ) -> dict[str, object]:
         actor_id = _require_actor(principal)
         current = await _current_for_write(store, record_id, if_match)
+        if isinstance(current.payload, (AssetRegionPayload, ConflictPayload)):
+            raise KnowledgeApiError(
+                422, "dedicated_route_required", "Use curation-specific routes."
+            )
         if (
             current.lifecycle_state is not KnowledgeLifecycleState.DRAFT
             or current.review.state is not ReviewState.DRAFT
@@ -875,20 +949,139 @@ def create_knowledge_app(
         )
         return _page(assets, None, public_runtime.page_size)
 
-    @router.post("/assets/{asset_id}/regions")
-    async def create_region(
-        asset_id: str,
-        body: RegionCreateBody,
-        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+    @regions.get("/assets/{asset_id}/regions")
+    async def list_regions(
+        asset_id: RegistryId,
+        cursor: Annotated[str | None, Query(max_length=32)] = None,
+        limit: Annotated[int, Query(ge=_MIN_PAGE_SIZE, le=_MAX_PAGE_SIZE)] = 25,
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
-    ) -> None:
-        _ = (asset_id, body, if_match)
+    ) -> dict[str, object]:
         _require_actor(principal)
-        raise KnowledgeApiError(
-            501,
-            "asset_regions_unavailable",
-            "The knowledge-v1 asset contract has no mutable region representation.",
+        records = await _run_owned_thread(
+            store.list_current, record_scan_limit, require_complete=True
         )
+        by_id = {record.record_id: record for record in records}
+        asset = by_id.get(asset_id)
+        if asset is None or not isinstance(asset.payload, AssetPayload):
+            raise KnowledgeApiError(404, "asset_not_found", "Asset was not found.")
+        return _page(
+            (
+                _region_resource(r, asset)
+                for r in records
+                if isinstance(r.payload, AssetRegionPayload) and r.payload.asset_id == asset_id
+            ),
+            cursor,
+            limit,
+        )
+
+    @regions.post("/assets/{asset_id}/regions")
+    async def create_region(
+        asset_id: RegistryId,
+        body: RegionCreateBody,
+        response: Response,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        idempotency_key: Annotated[
+            str,
+            Header(
+                alias="Idempotency-Key", min_length=1, max_length=128, pattern=_REGISTRY_PATTERN
+            ),
+        ],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor = _require_actor(principal)
+        record_id = _derived_key("region", actor, idempotency_key)
+        async with curation_lock:
+            previous = await _run_owned_thread(store.get_version, f"{record_id}-v1")
+            if previous is not None:
+                if not isinstance(previous.payload, AssetRegionPayload):
+                    raise KnowledgeApiError(
+                        409, "idempotency_conflict", "Create key was already used."
+                    )
+                pinned_asset = await _run_owned_thread(
+                    store.get_version, previous.payload.asset_version_id
+                )
+                if (
+                    pinned_asset is None
+                    or previous.payload.asset_id != asset_id
+                    or if_match != _opaque_etag(pinned_asset)
+                ):
+                    raise KnowledgeApiError(
+                        409, "idempotency_conflict", "Create key was already used."
+                    )
+                asset = pinned_asset
+            else:
+                asset = await _current_for_write(store, asset_id, if_match)
+            if not isinstance(asset.payload, AssetPayload):
+                raise KnowledgeApiError(422, "wrong_record_kind", "Record is not an asset.")
+            if asset.lifecycle_state not in {
+                KnowledgeLifecycleState.DRAFT,
+                KnowledgeLifecycleState.ACTIVE,
+            }:
+                raise KnowledgeApiError(409, "asset_not_editable", "Asset is no longer editable.")
+            payload = AssetRegionPayload(
+                region_id=record_id,
+                asset_id=asset_id,
+                asset_version_id=asset.version_id,
+                asset_sha256=asset.payload.asset.sha256,
+                label=body.label,
+                role=body.role,
+                geometry=body.geometry,
+                selector=body.geometry.selector,
+                assertion_ids=body.assertion_ids,
+                concept_ids=body.concept_ids,
+            )
+            if body.geometry.area < limits.region_min_normalized_area:
+                raise KnowledgeApiError(
+                    422, "region_area_too_small", "Region area is below the configured minimum."
+                )
+            if len(body.assertion_ids) + len(body.concept_ids) > limits.max_region_links:
+                raise KnowledgeApiError(
+                    422, "region_links_exceeded", "Region link count exceeds the configured limit."
+                )
+            if previous is not None:
+                _require_same_create(previous, payload)
+                response.headers["ETag"] = _opaque_etag(previous)
+                return _region_resource(
+                    previous, await _run_owned_thread(store.get_current, asset_id)
+                )
+            records = await _run_owned_thread(
+                store.list_current, record_scan_limit, require_complete=True
+            )
+            if (
+                sum(
+                    isinstance(r.payload, AssetRegionPayload) and r.payload.asset_id == asset_id
+                    for r in records
+                )
+                >= limits.max_regions_per_asset
+            ):
+                raise KnowledgeApiError(
+                    422, "region_count_exceeded", "Asset region count exceeds the configured limit."
+                )
+            guards = {asset_id: asset.version_id}
+            for link, expected_type in [(i, AssertionPayload) for i in body.assertion_ids] + [
+                (i, ConceptPayload) for i in body.concept_ids
+            ]:
+                linked = await _run_owned_thread(store.get_current, link)
+                if (
+                    linked is None
+                    or not isinstance(linked.payload, expected_type)
+                    or linked.domain != asset.domain
+                ):
+                    raise KnowledgeApiError(
+                        422, "region_link_invalid", "Region link kind or domain is invalid."
+                    )
+                guards[link] = linked.version_id
+            record = _new_curation_record(record_id, payload, asset, actor)
+            await _run_owned_thread(
+                store.create_versions,
+                (record,),
+                actor_id=actor,
+                idempotency_key=record_id,
+                expected_heads={record_id: None},
+                guard_heads=guards,
+            )
+            response.headers["ETag"] = _opaque_etag(record)
+            return _region_resource(record, asset)
 
     @router.get("/rights")
     async def list_rights() -> dict[str, object]:
@@ -911,6 +1104,10 @@ def create_knowledge_app(
     ) -> dict[str, object]:
         actor_id = _require_actor(principal)
         current = await _current_for_write(store, record_id, if_match)
+        if isinstance(current.payload, ConflictPayload):
+            raise KnowledgeApiError(
+                422, "dedicated_route_required", "Use conflict decision routes."
+            )
         if not isinstance(current.payload, RightsPolicyPayload):
             raise KnowledgeApiError(422, "wrong_record_kind", "Record is not a rights policy.")
         if rights_id != record_id or body.rights_policy.policy_id != rights_id:
@@ -980,6 +1177,10 @@ def create_knowledge_app(
                 "review_submission_invalid",
                 "Only an editable draft may be submitted for review.",
             )
+        if isinstance(current.payload, ConflictPayload):
+            raise KnowledgeApiError(
+                422, "dedicated_route_required", "Use conflict decision routes."
+            )
         revised = _revised_record(
             current,
             current.payload,
@@ -1009,58 +1210,241 @@ def create_knowledge_app(
         reviewed = await _run_owned_thread(store.get_version, review_id)
         if reviewed is None:
             raise KnowledgeApiError(404, "review_not_found", "Review item was not found.")
-        current = await _current_for_write(store, reviewed.record_id, if_match)
-        if (
-            current.version_id != review_id
-            or current.review.state is not ReviewState.PENDING_REVIEW
-        ):
-            raise KnowledgeApiError(409, "review_stale", "Review item is no longer current.")
-        now = datetime.now(UTC)
-        review = ReviewDecision(
-            state=ReviewState(body.state),
-            reviewed_by=actor_id,
-            reviewed_at=now,
-            reason=body.reason,
-        )
-        lifecycle = (
-            KnowledgeLifecycleState.ACTIVE
-            if review.state is ReviewState.APPROVED
-            else KnowledgeLifecycleState.REJECTED
-        )
-        revised = _revised_record(current, current.payload, actor_id, review, lifecycle=lifecycle)
-        result = await _run_owned_thread(
-            store.create_version,
-            revised,
-            actor_id=actor_id,
-            idempotency_key=_derived_key("review", actor_id, current.version_id, body.state),
-            expected_version_id=current.version_id,
-        )
-        record = result.records[-1]
-        response.headers["ETag"] = _opaque_etag(record)
-        return _resource(record)
+        async with curation_lock:
+            current = await _current_for_write(store, reviewed.record_id, if_match)
+            if isinstance(current.payload, ConflictPayload):
+                raise KnowledgeApiError(
+                    422, "dedicated_route_required", "Use conflict decision routes."
+                )
+            if (
+                current.version_id != review_id
+                or current.review.state is not ReviewState.PENDING_REVIEW
+            ):
+                raise KnowledgeApiError(409, "review_stale", "Review item is no longer current.")
+            if body.state == "approved":
+                # PM decision pending user review: approval must not link to a record that
+                # can never be active. Draft and pending targets stay allowed because an
+                # asset and its applicability and transfer policy link to each other, so
+                # they can only be approved one at a time.
+                heads = await _run_owned_thread(
+                    store.list_current, record_scan_limit, require_complete=True
+                )
+                if not _approval_links_resolve(heads, current):
+                    raise KnowledgeApiError(
+                        409,
+                        "review_links_unresolved",
+                        "Approval refused: the record links to a missing, rejected, "
+                        "superseded, withdrawn or incompatible record.",
+                    )
+            now = datetime.now(UTC)
+            review = ReviewDecision(
+                state=ReviewState(body.state),
+                reviewed_by=actor_id,
+                reviewed_at=now,
+                reason=body.reason,
+            )
+            lifecycle = (
+                KnowledgeLifecycleState.ACTIVE
+                if review.state is ReviewState.APPROVED
+                else KnowledgeLifecycleState.REJECTED
+            )
+            revised = _revised_record(
+                current, current.payload, actor_id, review, lifecycle=lifecycle
+            )
+            result = await _run_owned_thread(
+                store.create_version,
+                revised,
+                actor_id=actor_id,
+                idempotency_key=_derived_key("review", actor_id, current.version_id, body.state),
+                expected_version_id=current.version_id,
+            )
+            record = result.records[-1]
+            response.headers["ETag"] = _opaque_etag(record)
+            return _resource(record)
 
-    @router.get("/conflicts")
-    async def list_conflicts() -> None:
-        raise KnowledgeApiError(
-            501,
-            "conflict_registry_unavailable",
-            "No production conflict registry is configured.",
+    @conflicts.get("/conflicts")
+    async def list_conflicts(
+        cursor: Annotated[str | None, Query(max_length=32)] = None,
+        limit: Annotated[int, Query(ge=_MIN_PAGE_SIZE, le=_MAX_PAGE_SIZE)] = 25,
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        _require_actor(principal)
+        records = await _run_owned_thread(
+            store.list_current, record_scan_limit, require_complete=True
+        )
+        return _page(
+            (_conflict_resource(r) for r in records if isinstance(r.payload, ConflictPayload)),
+            cursor,
+            limit,
         )
 
-    @router.post("/conflicts/{conflict_id}/supersession")
+    @conflicts.post("/conflicts")
+    async def create_conflict(
+        body: ConflictCreateBody,
+        response: Response,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        idempotency_key: Annotated[
+            str,
+            Header(
+                alias="Idempotency-Key", min_length=1, max_length=128, pattern=_REGISTRY_PATTERN
+            ),
+        ],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor = _require_actor(principal)
+        record_id = _derived_key("conflict", actor, idempotency_key)
+        payload = ConflictPayload(
+            conflict_id=record_id,
+            conflict_type=body.conflict_type,
+            member_record_ids=body.member_record_ids,
+            member_version_ids=body.member_version_ids,
+            summary=body.summary,
+        )
+        _check_conflict_limits(payload, api_settings)
+        async with curation_lock:
+            previous = await _run_owned_thread(store.get_version, f"{record_id}-v1")
+            if previous is not None:
+                _require_same_create(previous, payload)
+                first = await _run_owned_thread(
+                    store.get_version, payload.member_version_ids[payload.member_record_ids[0]]
+                )
+                if first is None or if_match != _opaque_etag(first):
+                    raise KnowledgeApiError(
+                        409, "idempotency_conflict", "Create precondition changed."
+                    )
+                response.headers["ETag"] = _opaque_etag(previous)
+                return _conflict_resource(previous)
+            members = await _conflict_members(store, payload, require_active=False)
+            first = members[0]
+            if if_match != _opaque_etag(first):
+                raise KnowledgeApiError(409, "etag_mismatch", "First member changed.")
+            record = _new_curation_record(record_id, payload, first, actor)
+            try:
+                await _run_owned_thread(
+                    store.create_versions,
+                    (record,),
+                    actor_id=actor,
+                    idempotency_key=record_id,
+                    expected_heads={record_id: None},
+                    guard_heads=body.member_version_ids,
+                )
+            except KnowledgeConflictError:
+                raise KnowledgeApiError(
+                    409, "conflict_stale", "Conflict member pins changed."
+                ) from None
+            response.headers["ETag"] = _opaque_etag(record)
+            return _conflict_resource(record)
+
+    @conflicts.post("/conflicts/{conflict_id}/supersession")
     async def resolve_conflict(
-        conflict_id: str,
+        conflict_id: RegistryId,
         body: SupersessionBody,
+        response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
-    ) -> None:
-        _ = (conflict_id, body, if_match)
-        _require_actor(principal)
-        raise KnowledgeApiError(
-            501,
-            "conflict_registry_unavailable",
-            "No production conflict registry is configured.",
-        )
+    ) -> dict[str, object]:
+        actor = _require_actor(principal)
+        async with curation_lock:
+            current = await _open_conflict(store, conflict_id, if_match)
+            assert isinstance(current.payload, ConflictPayload)
+            members = await _conflict_members(store, current.payload, require_active=True)
+            if body.superseding_record_id not in current.payload.member_record_ids:
+                raise KnowledgeApiError(
+                    422, "conflict_winner_invalid", "Winner must be a pinned member."
+                )
+            payload = ConflictPayload.model_validate(
+                {
+                    **current.payload.model_dump(mode="python"),
+                    "resolution": ConflictResolution(
+                        winning_record_id=body.superseding_record_id, reason=body.reason
+                    ),
+                }
+            )
+            _check_conflict_limits(payload, api_settings)
+            review = ReviewDecision(
+                state=ReviewState.APPROVED,
+                reviewed_by=actor,
+                reviewed_at=datetime.now(UTC),
+                reason=body.reason,
+            )
+            revised = _revised_record(
+                current, payload, actor, review, lifecycle=KnowledgeLifecycleState.ACTIVE
+            )
+            losers = tuple(
+                _revised_record(
+                    m, m.payload, actor, review, lifecycle=KnowledgeLifecycleState.SUPERSEDED
+                )
+                for m in members
+                if m.record_id != body.superseding_record_id
+            )
+            writes = (*losers, revised)
+            try:
+                await _run_owned_thread(
+                    store.create_versions,
+                    writes,
+                    actor_id=actor,
+                    idempotency_key=_derived_key(
+                        "resolve", actor, current.version_id, revised.payload_sha256
+                    ),
+                    expected_heads={r.record_id: r.revision_of for r in writes},
+                    guard_heads=current.payload.member_version_ids,
+                )
+            except KnowledgeActiveGraphInvalidError:
+                raise KnowledgeApiError(
+                    409,
+                    "active_graph_invalid",
+                    "The active knowledge graph is invalid and this resolution would "
+                    "not repair it.",
+                ) from None
+            except KnowledgeLoserReferencedError:
+                raise KnowledgeApiError(
+                    409,
+                    "conflict_loser_referenced",
+                    "Conflict resolution would invalidate active links.",
+                ) from None
+            except KnowledgeConflictError:
+                raise KnowledgeApiError(
+                    409, "conflict_stale", "Conflict member pins changed."
+                ) from None
+            response.headers["ETag"] = _opaque_etag(revised)
+            return _conflict_resource(revised)
+
+    @conflicts.post("/conflicts/{conflict_id}/dismissal")
+    async def dismiss_conflict(
+        conflict_id: RegistryId,
+        body: ConflictDismissalBody,
+        response: Response,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor = _require_actor(principal)
+        async with curation_lock:
+            current = await _open_conflict(store, conflict_id, if_match)
+            assert isinstance(current.payload, ConflictPayload)
+            payload = ConflictPayload.model_validate(
+                {**current.payload.model_dump(mode="python"), "dismissal_reason": body.reason}
+            )
+            _check_conflict_limits(payload, api_settings)
+            review = ReviewDecision(
+                state=ReviewState.APPROVED,
+                reviewed_by=actor,
+                reviewed_at=datetime.now(UTC),
+                reason=body.reason,
+            )
+            revised = _revised_record(
+                current, payload, actor, review, lifecycle=KnowledgeLifecycleState.WITHDRAWN
+            )
+            await _run_owned_thread(
+                store.create_version,
+                revised,
+                actor_id=actor,
+                idempotency_key=_derived_key(
+                    "dismiss", actor, current.version_id, revised.payload_sha256
+                ),
+                expected_version_id=current.version_id,
+            )
+            response.headers["ETag"] = _opaque_etag(revised)
+            return _conflict_resource(revised)
 
     @router.get("/index/status")
     async def index_status() -> dict[str, object]:
@@ -1150,6 +1534,11 @@ def create_knowledge_app(
             public_runtime.page_size,
         )
 
+    # Disabled routes are absent: even malformed JSON reaches 404 before parsing.
+    if api_settings.enable_asset_regions:
+        router.include_router(regions)
+    if api_settings.enable_conflicts:
+        router.include_router(conflicts)
     app.include_router(router)
     return app
 
@@ -1162,6 +1551,123 @@ async def _current_for_write(
         raise KnowledgeApiError(404, "record_not_found", "Knowledge record was not found.")
     if if_match != _opaque_etag(current):
         raise KnowledgeApiError(412, "etag_mismatch", "The record changed before this mutation.")
+    return current
+
+
+_LINKABLE_LIFECYCLES = frozenset({KnowledgeLifecycleState.ACTIVE, KnowledgeLifecycleState.DRAFT})
+
+
+def _approval_links_resolve(heads: Sequence[KnowledgeRecord], candidate: KnowledgeRecord) -> bool:
+    """Check the candidate's own links with the index validator against live targets.
+
+    Rejected, superseded and withdrawn heads are left out, so a link to one of them is
+    dangling. Unrelated broken records do not matter: only the candidate is validated.
+    """
+    context = (
+        *(
+            record
+            for record in heads
+            if record.record_id != candidate.record_id
+            and record.lifecycle_state in _LINKABLE_LIFECYCLES
+        ),
+        candidate,
+    )
+    try:
+        validate_knowledge_links(context, subjects=(candidate,))
+    except ValueError:
+        return False
+    return True
+
+
+def _new_curation_record(
+    record_id: str, payload: KnowledgePayload, owner: KnowledgeRecord, actor: str
+) -> KnowledgeRecord:
+    return KnowledgeRecord(
+        record_id=record_id,
+        version_id=f"{record_id}-v1",
+        domain=owner.domain,
+        revision_number=1,
+        revision_of=None,
+        created_at=datetime.now(UTC),
+        created_by=actor,
+        lifecycle_state=KnowledgeLifecycleState.DRAFT,
+        review=ReviewDecision(state=ReviewState.DRAFT),
+        payload_sha256=knowledge_payload_sha256(payload),
+        payload=payload,
+    )
+
+
+def _require_same_create(record: KnowledgeRecord, payload: KnowledgePayload) -> None:
+    if record.payload_sha256 != knowledge_payload_sha256(payload):
+        raise KnowledgeApiError(409, "idempotency_conflict", "Create key was already used.")
+
+
+def _region_resource(record: KnowledgeRecord, asset: KnowledgeRecord | None) -> dict[str, object]:
+    assert isinstance(record.payload, AssetRegionPayload)
+    return {
+        **_resource(record),
+        "stale": asset is None or asset.version_id != record.payload.asset_version_id,
+    }
+
+
+def _conflict_resource(record: KnowledgeRecord) -> dict[str, object]:
+    status = {
+        KnowledgeLifecycleState.DRAFT: "open",
+        KnowledgeLifecycleState.ACTIVE: "resolved",
+        KnowledgeLifecycleState.WITHDRAWN: "dismissed",
+    }[record.lifecycle_state]
+    return {**_resource(record), "status": status}
+
+
+def _check_conflict_limits(payload: ConflictPayload, settings: KnowledgeApiSettings) -> None:
+    limits = settings.curation_limits
+    if len(payload.member_record_ids) > limits.max_conflict_members:
+        raise KnowledgeApiError(
+            422, "conflict_members_exceeded", "Conflict member count exceeds the configured limit."
+        )
+    if len(payload.summary) > limits.max_conflict_summary_chars:
+        raise KnowledgeApiError(
+            422, "conflict_summary_exceeded", "Conflict summary exceeds the configured limit."
+        )
+    if (
+        len(canonical_json_bytes(payload.model_dump(mode="python")))
+        > limits.max_conflict_payload_bytes
+    ):
+        raise KnowledgeApiError(
+            422, "conflict_payload_exceeded", "Conflict payload exceeds the configured limit."
+        )
+
+
+async def _conflict_members(
+    store: KnowledgeStore, payload: ConflictPayload, *, require_active: bool
+) -> tuple[KnowledgeRecord, ...]:
+    members: list[KnowledgeRecord] = []
+    for member_id in payload.member_record_ids:
+        member = await _run_owned_thread(store.get_current, member_id)
+        if member is None or member.version_id != payload.member_version_ids[member_id]:
+            raise KnowledgeApiError(409, "conflict_stale", "Conflict member pins changed.")
+        if isinstance(member.payload, (AssetRegionPayload, ConflictPayload)):
+            raise KnowledgeApiError(
+                422, "conflict_member_invalid", "Curation records cannot be conflict members."
+            )
+        if members and member.domain != members[0].domain:
+            raise KnowledgeApiError(
+                422, "conflict_member_invalid", "Conflict members must share a domain."
+            )
+        if require_active and member.lifecycle_state is not KnowledgeLifecycleState.ACTIVE:
+            raise KnowledgeApiError(
+                409, "conflict_member_not_active", "Every member must already be active."
+            )
+        members.append(member)
+    return tuple(members)
+
+
+async def _open_conflict(store: KnowledgeStore, record_id: str, if_match: str) -> KnowledgeRecord:
+    current = await _current_for_write(store, record_id, if_match)
+    if not isinstance(current.payload, ConflictPayload):
+        raise KnowledgeApiError(422, "wrong_record_kind", "Record is not a conflict.")
+    if current.lifecycle_state is not KnowledgeLifecycleState.DRAFT:
+        raise KnowledgeApiError(409, "conflict_closed", "Conflict is already closed.")
     return current
 
 

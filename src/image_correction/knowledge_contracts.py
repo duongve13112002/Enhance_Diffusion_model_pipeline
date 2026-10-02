@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -19,6 +20,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    StrictFloat,
     StrictInt,
     field_validator,
     model_validator,
@@ -32,11 +34,18 @@ from image_correction.references import (
     ReferenceAsset,
     ReferenceConcept,
     ReferenceEdge,
+    ReferenceRole,
     RightsPolicy,
     TransferPolicy,
 )
 
 KNOWLEDGE_SCHEMA_VERSION: Literal["knowledge-v1"] = "knowledge-v1"
+# Protocol-bound parser ceilings; deployment limits may only tighten them.
+MAX_REGION_LINKS = 256
+MAX_CONFLICT_MEMBERS = 256
+MAX_CONFLICT_SUMMARY_CHARS = 4_096
+MAX_CONFLICT_PAYLOAD_BYTES = 65_536
+MAX_REGIONS_PER_ASSET = 4_096
 _NETWORK_LOCATOR = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
@@ -61,6 +70,8 @@ class KnowledgeRecordKind(StrEnum):
     ASSET = "asset"
     RIGHTS_POLICY = "rights_policy"
     TRANSFER_POLICY = "transfer_policy"
+    ASSET_REGION = "asset_region"
+    CONFLICT = "conflict"
 
 
 class KnowledgeDomain(StrEnum):
@@ -269,6 +280,96 @@ class TransferPolicyPayload(KnowledgeModel):
     transfer_policy: TransferPolicy
 
 
+class NormalizedRegionBox(KnowledgeModel):
+    x0: StrictFloat = Field(ge=0.0, le=1.0)
+    y0: StrictFloat = Field(ge=0.0, le=1.0)
+    x1: StrictFloat = Field(ge=0.0, le=1.0)
+    y1: StrictFloat = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_box(self) -> NormalizedRegionBox:
+        if not all(math.isfinite(v) for v in (self.x0, self.y0, self.x1, self.y1)):
+            raise ValueError("region coordinates must be finite")
+        if self.x0 >= self.x1 or self.y0 >= self.y1:
+            raise ValueError("region box must have positive width and height")
+        return self
+
+    @property
+    def area(self) -> float:
+        return (self.x1 - self.x0) * (self.y1 - self.y0)
+
+    @property
+    def selector(self) -> str:
+        return "box:" + ",".join(str(v) for v in (self.x0, self.y0, self.x1, self.y1))
+
+
+class AssetRegionPayload(KnowledgeModel):
+    kind: Literal[KnowledgeRecordKind.ASSET_REGION] = KnowledgeRecordKind.ASSET_REGION
+    region_id: RegistryId
+    asset_id: RegistryId
+    asset_version_id: RegistryId
+    asset_sha256: Sha256Digest
+    label: str = Field(min_length=1, max_length=1_024)
+    role: ReferenceRole
+    geometry: NormalizedRegionBox
+    selector: str = Field(min_length=1, max_length=4_096)
+    assertion_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
+    concept_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
+
+    @model_validator(mode="after")
+    def validate_region(self) -> AssetRegionPayload:
+        if self.selector != self.geometry.selector:
+            raise ValueError("region selector must be derived from geometry")
+        links = (*self.assertion_ids, *self.concept_ids)
+        if len(links) > MAX_REGION_LINKS or len(links) != len(set(links)):
+            raise ValueError("region links must be unique and bounded")
+        return self
+
+
+class ConflictResolution(KnowledgeModel):
+    winning_record_id: RegistryId
+    reason: str = Field(min_length=1, max_length=4_096)
+
+
+FrozenMemberPins = Annotated[
+    Mapping[RegistryId, RegistryId],
+    AfterValidator(deep_freeze),
+    PlainSerializer(deep_thaw, return_type=dict[str, str]),
+]
+
+
+class ConflictPayload(KnowledgeModel):
+    kind: Literal[KnowledgeRecordKind.CONFLICT] = KnowledgeRecordKind.CONFLICT
+    conflict_id: RegistryId
+    conflict_type: Literal[
+        "version", "identity", "jurisdiction", "context", "negation", "provenance", "rights"
+    ]
+    member_record_ids: tuple[RegistryId, ...] = Field(min_length=2, max_length=MAX_CONFLICT_MEMBERS)
+    member_version_ids: FrozenMemberPins = Field(min_length=2, max_length=MAX_CONFLICT_MEMBERS)
+    summary: str = Field(min_length=1, max_length=MAX_CONFLICT_SUMMARY_CHARS)
+    resolution: ConflictResolution | None = None
+    dismissal_reason: str | None = Field(default=None, min_length=1, max_length=4_096)
+
+    @model_validator(mode="after")
+    def validate_members(self) -> ConflictPayload:
+        if len(self.member_record_ids) != len(set(self.member_record_ids)):
+            raise ValueError("conflict members must be unique")
+        if set(self.member_version_ids) != set(self.member_record_ids):
+            raise ValueError("conflict pins must cover exactly the members")
+        if len(set(self.member_version_ids.values())) != len(self.member_record_ids):
+            raise ValueError("conflict member versions must be unique")
+        if self.conflict_id in self.member_record_ids:
+            raise ValueError("a conflict cannot contain itself")
+        if self.resolution is not None:
+            if self.resolution.winning_record_id not in self.member_record_ids:
+                raise ValueError("conflict winner must be a member")
+            if self.dismissal_reason is not None:
+                raise ValueError("a conflict cannot be resolved and dismissed")
+        if len(canonical_json_bytes(self.model_dump(mode="python"))) > MAX_CONFLICT_PAYLOAD_BYTES:
+            raise ValueError("conflict payload exceeds the protocol ceiling")
+        return self
+
+
 KnowledgePayload = Annotated[
     PublisherPayload
     | SourceDocumentPayload
@@ -279,7 +380,9 @@ KnowledgePayload = Annotated[
     | AssertionPayload
     | AssetPayload
     | RightsPolicyPayload
-    | TransferPolicyPayload,
+    | TransferPolicyPayload
+    | AssetRegionPayload
+    | ConflictPayload,
     Field(discriminator="kind"),
 ]
 
@@ -401,6 +504,10 @@ def payload_identity(payload: KnowledgePayload) -> str:
         return payload.asset.asset_id
     if isinstance(payload, RightsPolicyPayload):
         return payload.rights_policy.policy_id
+    if isinstance(payload, AssetRegionPayload):
+        return payload.region_id
+    if isinstance(payload, ConflictPayload):
+        return payload.conflict_id
     return payload.transfer_policy_id
 
 
@@ -459,6 +566,26 @@ def validate_revision_transition(previous: KnowledgeRecord, current: KnowledgeRe
         )
     if current.lifecycle_state not in _ALLOWED_LIFECYCLE_TRANSITIONS[previous.lifecycle_state]:
         raise KnowledgeContractError("knowledge lifecycle transition is not permitted")
+
+
+def validate_curation_record(record: KnowledgeRecord) -> None:
+    """Enforce additive kind invariants without changing legacy record serialization."""
+    payload = record.payload
+    if not isinstance(payload, ConflictPayload):
+        return
+    if record.lifecycle_state is KnowledgeLifecycleState.DRAFT:
+        if payload.resolution is not None or payload.dismissal_reason is not None:
+            raise KnowledgeContractError("open conflicts may not carry a decision")
+        if record.review.state is not ReviewState.DRAFT:
+            raise KnowledgeContractError("conflicts use dedicated decision routes")
+    elif record.lifecycle_state is KnowledgeLifecycleState.ACTIVE:
+        if payload.resolution is None or record.review.state is not ReviewState.APPROVED:
+            raise KnowledgeContractError("resolved conflicts require approved resolution evidence")
+    elif record.lifecycle_state is KnowledgeLifecycleState.WITHDRAWN:
+        if payload.dismissal_reason is None or record.review.state is not ReviewState.APPROVED:
+            raise KnowledgeContractError("dismissed conflicts require approved dismissal evidence")
+    else:
+        raise KnowledgeContractError("conflicts support only open, resolved and dismissed states")
 
 
 def _nested_version_id(payload: KnowledgePayload) -> str | None:
@@ -537,8 +664,17 @@ def validate_hierarchy_acyclic(records: Sequence[KnowledgeRecord]) -> None:
         visit(node)
 
 
-def validate_knowledge_links(records: Sequence[KnowledgeRecord]) -> None:
-    """Resolve every typed knowledge link without textual or filename inference."""
+def validate_knowledge_links(
+    records: Sequence[KnowledgeRecord],
+    *,
+    subjects: Sequence[KnowledgeRecord] | None = None,
+) -> None:
+    """Resolve every typed knowledge link without textual or filename inference.
+
+    By default every record is validated. With ``subjects`` only those records' own
+    links are validated, still resolved against ``records``; a subject that is absent
+    from ``records`` cannot be resolved as a link target.
+    """
 
     by_id: dict[str, KnowledgeRecord] = {}
     by_version_id: dict[str, KnowledgeRecord] = {}
@@ -565,9 +701,45 @@ def validate_knowledge_links(records: Sequence[KnowledgeRecord]) -> None:
             KnowledgeRecordKind.ASSET,
         }
     )
-    for record in records:
+    for record in records if subjects is None else subjects:
         payload = record.payload
-        if isinstance(payload, SourceDocumentPayload):
+        if isinstance(payload, AssetRegionPayload):
+            _resolve_knowledge_link(
+                by_id,
+                payload.asset_id,
+                owner=record,
+                allowed_kinds=frozenset({KnowledgeRecordKind.ASSET}),
+                label="region asset",
+            )
+            for link in payload.assertion_ids:
+                _resolve_knowledge_link(
+                    by_id,
+                    link,
+                    owner=record,
+                    allowed_kinds=frozenset({KnowledgeRecordKind.ASSERTION}),
+                    label="region assertion",
+                )
+            for link in payload.concept_ids:
+                _resolve_knowledge_link(
+                    by_id,
+                    link,
+                    owner=record,
+                    allowed_kinds=frozenset({KnowledgeRecordKind.CONCEPT}),
+                    label="region concept",
+                )
+        elif isinstance(payload, ConflictPayload):
+            validate_curation_record(record)
+            for member_id in payload.member_record_ids:
+                member = by_id.get(member_id)
+                if member is None or isinstance(
+                    member.payload, (AssetRegionPayload, ConflictPayload)
+                ):
+                    raise KnowledgeContractError(
+                        "conflict member is missing or has an invalid kind"
+                    )
+                if member.domain != record.domain:
+                    raise KnowledgeContractError("conflict member crosses knowledge domains")
+        elif isinstance(payload, SourceDocumentPayload):
             _resolve_knowledge_link(
                 by_id,
                 payload.publisher_id,

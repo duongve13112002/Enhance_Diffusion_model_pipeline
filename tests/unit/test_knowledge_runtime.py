@@ -99,6 +99,14 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
     api["server_header_enabled"] = True
     api["record_scan_limit"] = 999
     api["public_max_payload_bytes"] = 8_192
+    api["curation_limits"] = {
+        "max_regions_per_asset": 7,
+        "region_min_normalized_area": 0.01,
+        "max_region_links": 3,
+        "max_conflict_members": 3,
+        "max_conflict_summary_chars": 123,
+        "max_conflict_payload_bytes": 8_192,
+    }
     api["public_request_timeout_ms"] = 5_000
     api["public_page_size"] = 10
     api["public_retrieval_default_limit"] = 4
@@ -129,6 +137,7 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
     assert runtime.api.server_header_enabled is True
     assert runtime.api.record_scan_limit == 999
     assert runtime.api.public_max_payload_bytes == 8_192
+    assert runtime.api.curation_limits.model_dump() == api["curation_limits"]
     assert runtime.api.public_request_timeout_ms == 5_000
     assert runtime.api.public_page_size == 10
     assert runtime.api.public_retrieval_default_limit == 4
