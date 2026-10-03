@@ -1,0 +1,842 @@
+"""WP8 live I/O tests: loopback HTTP bounds, multipart parity and strict parsers.
+
+Everything runs on CPU. HTTP responses come from ``httpx.MockTransport`` handlers and
+scripted client doubles (labelled test doubles); no listener, model or provider runs.
+The multipart and envelope round trips go through the real server-side readers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from starlette.requests import Request
+from test_wp8_evaluation import main_unit, prepare, wp8_root  # noqa: F401  (fixture import)
+
+import image_correction
+from image_correction import correction_api, editor_service
+from image_correction.correction_api import CorrectionApiLimits
+from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_jobs_api import (
+    CorrectionJobReceipt,
+    CorrectionJobsApiLimits,
+    CorrectionJobSubmissionEnvelope,
+)
+from image_correction.editor_process import EditorStepTelemetry, _StepClock
+from image_correction.evaluation_cases import load_evaluation_suite
+from image_correction.wp8_evaluation import case_unit_request
+from image_correction.wp8_live_io import (
+    MULTIPART_BOUNDARY,
+    TELEMETRY_PHASES,
+    TELEMETRY_SCHEMA,
+    AdmissionFullError,
+    HttpResponse,
+    JobsApiError,
+    JobsClient,
+    LoopbackHttpClient,
+    LoopbackTransportError,
+    WP8LiveError,
+    encode_submission_multipart,
+    error_code,
+    fetch_telemetry,
+    loopback_origin,
+    parse_job_receipt,
+    parse_operator_output,
+    parse_telemetry,
+    submission_metadata,
+)
+
+WORKTREE = Path(__file__).resolve().parents[2]
+PROPERTY = settings(database=None, derandomize=True, deadline=None, max_examples=150)
+JOB = "wp8-t1-0123456789abcdef0123"
+ETAG = "e" * 64
+DIGEST = "d" * 64
+BASE = "http://127.0.0.1:8070"
+
+
+def test_suite_imports_this_worktree_source() -> None:
+    assert Path(image_correction.__file__).resolve().is_relative_to(WORKTREE / "src")
+
+
+def test_parity_constants_equal_the_server_code() -> None:
+    assert MULTIPART_BOUNDARY.pattern == correction_api._BOUNDARY.pattern
+    assert TELEMETRY_SCHEMA == editor_service.STEP_TELEMETRY_SCHEMA
+    worker_fields = {item.name for item in dataclasses.fields(EditorStepTelemetry)}
+    from image_correction import wp8_live_io
+
+    assert worker_fields | {"slot"} == wp8_live_io._WORKER_KEYS
+    assert set(CorrectionJobReceipt.model_fields) == wp8_live_io._RECEIPT_KEYS
+    assert {item.value for item in CorrectionJobState} == wp8_live_io._JOB_STATES
+
+
+def _drive_clock() -> Iterator[EditorStepTelemetry]:
+    """Every phase the real step clock reports, in its lifecycle order."""
+
+    clock = _StepClock()
+    yield clock.snapshot(0, 1.0)
+    clock = _StepClock(10.0)
+    yield clock.snapshot(1, 11.0)
+    clock.ready_at = 12.0
+    yield clock.snapshot(1, 12.5)
+    clock.step(13.0, 1, 1, 3)
+    yield clock.snapshot(1, 13.5)
+    clock.step(14.0, 2, 2, 3)
+    clock.step(15.5, 3, 3, 3)
+    yield clock.snapshot(1, 16.0)
+    clock.result_at = 17.0
+    clock.completed = True
+    yield clock.snapshot(1, 17.5)
+    clock.active = False
+    yield clock.snapshot(1, 18.0)
+
+
+def _route_payload(items: list[EditorStepTelemetry]) -> bytes:
+    """The editor route's JSON exactly as ``step_telemetry_snapshot`` builds it."""
+
+    return json.dumps(
+        {
+            "schema_version": editor_service.STEP_TELEMETRY_SCHEMA,
+            "workers": [
+                {"slot": slot, **dataclasses.asdict(item)} for slot, item in enumerate(items)
+            ],
+        }
+    ).encode()
+
+
+def test_telemetry_parser_accepts_every_real_clock_phase() -> None:
+    snapshots = list(_drive_clock())
+    assert [item.phase for item in snapshots] == [
+        "idle",
+        "starting",
+        "loaded",
+        "denoising",
+        "decoding",
+        "finishing",
+        "idle",
+    ]
+    assert {item.phase for item in snapshots} == TELEMETRY_PHASES
+    parsed = parse_telemetry(_route_payload(snapshots))
+    assert [item.slot for item in parsed.workers] == list(range(len(snapshots)))
+    decoding = parsed.by_slot()[4]
+    assert decoding.steps_completed == 3 and decoding.total_steps == 3
+    assert decoding.max_step_seconds == pytest.approx(1.5)
+    assert not parsed.all_idle
+    idle = parse_telemetry(_route_payload([snapshots[0], snapshots[-1]]))
+    assert idle.all_idle
+    assert not parse_telemetry(_route_payload([])).all_idle
+
+
+def _worker(**changes: object) -> dict[str, object]:
+    base: dict[str, object] = {"slot": 0, **dataclasses.asdict(list(_drive_clock())[3])}
+    base.update(changes)
+    return base
+
+
+def _telemetry(*workers: Mapping[str, object], schema: str = TELEMETRY_SCHEMA) -> bytes:
+    return json.dumps({"schema_version": schema, "workers": list(workers)}).encode()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _telemetry(_worker(), schema="editor-step-telemetry-v2"),
+        b'{"schema_version":"editor-step-telemetry-v1","workers":[],"extra":1}',
+        _telemetry(_worker(slot=True)),
+        _telemetry(_worker(slot=-1)),
+        _telemetry(_worker(slot=1024)),
+        _telemetry(_worker(generation=1.0)),
+        _telemetry(_worker(steps_completed=None)),
+        _telemetry(_worker(phase="sampling")),
+        _telemetry(_worker(completed=1)),
+        _telemetry(_worker(call_step=0)),
+        _telemetry(_worker(total_steps=65_537)),
+        _telemetry(_worker(seconds_since_start=-0.5)),
+        _telemetry(_worker(seconds_in_phase=3)),
+        _telemetry(_worker(max_step_seconds="1.0")),
+        _telemetry({**_worker(), "request_id": "leak"}),
+        _telemetry({key: value for key, value in _worker().items() if key != "tail_seconds"}),
+        _telemetry(_worker(), _worker()),
+        b'{"schema_version":"editor-step-telemetry-v1","workers":[{"slot":0,"slot":1}]}',
+        b'{"schema_version":"editor-step-telemetry-v1","workers":NaN}',
+        b"[]",
+        b"\xff",
+    ],
+    ids=[
+        "schema",
+        "extra-top-level",
+        "bool-slot",
+        "negative-slot",
+        "slot-bound",
+        "float-generation",
+        "null-steps",
+        "unknown-phase",
+        "int-completed",
+        "zero-call-step",
+        "step-bound",
+        "negative-time",
+        "int-time",
+        "string-time",
+        "extra-worker-field",
+        "missing-worker-field",
+        "duplicate-slot",
+        "duplicate-key",
+        "non-finite",
+        "not-object",
+        "not-utf8",
+    ],
+)
+def test_telemetry_parser_refuses_protocol_drift(payload: bytes) -> None:
+    with pytest.raises(WP8LiveError):
+        parse_telemetry(payload)
+
+
+def test_telemetry_worker_list_and_bytes_are_bounded() -> None:
+    workers = [_worker(slot=index) for index in range(65)]
+    with pytest.raises(WP8LiveError, match="worker list"):
+        parse_telemetry(_telemetry(*workers))
+    with pytest.raises(WP8LiveError, match="strict bounded"):
+        parse_telemetry(b" " * 65_537 + b"{}")
+
+
+_SECONDS = st.one_of(st.none(), st.floats(min_value=0, max_value=1e6, allow_nan=False))
+_STEPS = st.one_of(st.none(), st.integers(min_value=1, max_value=65_536))
+
+
+@st.composite
+def worker_payloads(draw: st.DrawFn, slot: int) -> dict[str, object]:
+    return {
+        "slot": slot,
+        "generation": draw(st.integers(min_value=0, max_value=2**31)),
+        "phase": draw(st.sampled_from(sorted(TELEMETRY_PHASES))),
+        "steps_completed": draw(st.integers(min_value=0, max_value=65_536)),
+        "call_step": draw(_STEPS),
+        "total_steps": draw(_STEPS),
+        "seconds_since_start": draw(_SECONDS),
+        "seconds_in_phase": draw(_SECONDS),
+        "startup_seconds": draw(_SECONDS),
+        "first_step_seconds": draw(_SECONDS),
+        "max_step_seconds": draw(_SECONDS),
+        "mean_step_seconds": draw(_SECONDS),
+        "tail_seconds": draw(_SECONDS),
+        "completed": draw(st.booleans()),
+    }
+
+
+@st.composite
+def telemetry_documents(draw: st.DrawFn) -> list[dict[str, object]]:
+    slots = draw(st.lists(st.integers(min_value=0, max_value=1_023), max_size=6, unique=True))
+    return [draw(worker_payloads(slot)) for slot in slots]
+
+
+@PROPERTY
+@given(workers=telemetry_documents())
+def test_valid_telemetry_round_trips_exactly(workers: list[dict[str, object]]) -> None:
+    parsed = parse_telemetry(_telemetry(*workers))
+    expected = sorted(workers, key=lambda item: int(str(item["slot"])))
+    assert [dataclasses.asdict(item) for item in parsed.workers] == expected
+
+
+@PROPERTY
+@given(
+    workers=telemetry_documents().filter(bool),
+    field=st.sampled_from(
+        ["slot", "generation", "steps_completed", "call_step", "phase", "completed"]
+    ),
+    wrong=st.sampled_from([True, "1", 1.5, -1, [], {}]),
+)
+def test_mistyped_telemetry_fields_are_refused(
+    workers: list[dict[str, object]], field: str, wrong: object
+) -> None:
+    """Invariant: a field outside its typed domain never yields a snapshot."""
+
+    if field == "completed" and wrong is True:
+        return  # a boolean is the completion flag's own domain
+    target = dict(workers[0])
+    target[field] = wrong
+    with pytest.raises(WP8LiveError):
+        parse_telemetry(_telemetry(target, *workers[1:]))
+
+
+class _Scripted:
+    """Labelled test double of the HTTP client: canned responses, recorded calls."""
+
+    def __init__(self, *responses: HttpResponse | Exception) -> None:
+        self.responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    def request(
+        self,
+        method: Literal["GET", "POST"],
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        body: bytes | None,
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> HttpResponse:
+        self.calls.append(
+            {
+                "method": method,
+                "url": url,
+                "headers": dict(headers),
+                "body": body,
+                "timeout": timeout_seconds,
+                "max": max_response_bytes,
+            }
+        )
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def test_fetch_telemetry_targets_the_owned_origin_and_requires_200() -> None:
+    http = _Scripted(
+        HttpResponse(200, _telemetry(_worker()), "application/json"),
+        HttpResponse(401, b'{"detail":"unauthorized"}', "application/json"),
+    )
+    snapshot = fetch_telemetry(http, "http://127.0.0.1:8100", timeout_seconds=2.5)
+    assert snapshot.workers[0].phase == "denoising"
+    assert http.calls[0]["url"] == "http://127.0.0.1:8100/v1/step-telemetry"
+    assert http.calls[0]["timeout"] == 2.5 and http.calls[0]["max"] == 65_536
+    with pytest.raises(WP8LiveError, match="HTTP 401"):
+        fetch_telemetry(http, "http://127.0.0.1:8100", timeout_seconds=2.5)
+    with pytest.raises(WP8LiveError, match="loopback"):
+        fetch_telemetry(http, "http://example.com:8100", timeout_seconds=2.5)
+
+
+@pytest.mark.parametrize(
+    ("url", "origin"),
+    [
+        ("http://127.0.0.1:8070", "http://127.0.0.1:8070"),
+        ("http://127.0.0.1:8070/", "http://127.0.0.1:8070"),
+        ("http://[::1]:8100", "http://[::1]:8100"),
+    ],
+)
+def test_loopback_origin_accepts_explicit_loopback_ports(url: str, origin: str) -> None:
+    assert loopback_origin(url) == origin
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://127.0.0.1:8070",
+        "http://localhost:8070",
+        "http://127.0.0.2:8070",
+        "http://127.0.0.1",
+        "http://user:pw@127.0.0.1:8070",
+        "http://127.0.0.1:8070/v1",
+        "http://127.0.0.1:8070?q=1",
+        "http://127.0.0.1:8070#f",
+        "http://127.0.0.1:99999",
+        "http://[::1",
+    ],
+)
+def test_loopback_origin_refuses_everything_else(url: str) -> None:
+    with pytest.raises(WP8LiveError):
+        loopback_origin(url)
+
+
+def test_loopback_origin_allows_a_path_only_when_asked() -> None:
+    assert loopback_origin("http://127.0.0.1:8070/v1/x", allow_path=True) == BASE
+
+
+def _client(handler: Any) -> LoopbackHttpClient:
+    return LoopbackHttpClient(lambda: httpx.MockTransport(handler))
+
+
+def _get(client: LoopbackHttpClient, *, bound: int = 64, timeout: float = 5.0) -> HttpResponse:
+    return client.request(
+        "GET",
+        f"{BASE}/health",
+        headers={"Accept": "application/json"},
+        body=None,
+        timeout_seconds=timeout,
+        max_response_bytes=bound,
+    )
+
+
+def test_loopback_client_reads_bounded_identity_responses() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        # An iterator body stays a live stream, as a real transport's body does.
+        return httpx.Response(
+            200,
+            content=iter([b'{"ok":', b"true}"]),
+            headers={"content-type": "x/y", "content-length": "11"},
+        )
+
+    response = _get(_client(handler))
+    assert response == HttpResponse(200, b'{"ok":true}', "x/y")
+    assert seen[0].headers["accept-encoding"] == "identity"
+    assert seen[0].headers["accept"] == "application/json"
+
+
+@pytest.mark.parametrize(
+    ("handler", "message"),
+    [
+        (
+            lambda _r: httpx.Response(200, content=b"x", headers={"content-encoding": "gzip"}),
+            "content-encoded",
+        ),
+        (
+            lambda _r: httpx.Response(
+                200, content=iter([b"x" * 65]), headers={"content-length": "65"}
+            ),
+            "exceeds its bound",
+        ),
+        (lambda _r: httpx.Response(200, content=iter([b"x" * 40, b"y" * 40])), "exceeds"),
+        (lambda _r: httpx.Response(200, headers={"content-length": "-1"}), "exceeds"),
+    ],
+    ids=["encoded", "declared-length", "streamed-length", "malformed-length"],
+)
+def test_loopback_client_refuses_unbounded_or_encoded_bodies(handler: Any, message: str) -> None:
+    with pytest.raises(LoopbackTransportError, match=message):
+        _get(_client(handler))
+
+
+def test_loopback_client_reports_only_the_transport_error_type() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("detail that must not leak")
+
+    with pytest.raises(LoopbackTransportError) as caught:
+        _get(_client(handler))
+    assert str(caught.value) == "ConnectError"
+    assert caught.value.__cause__ is None
+
+
+def test_loopback_client_validates_its_own_arguments() -> None:
+    client = _client(lambda _r: httpx.Response(200))
+    with pytest.raises(WP8LiveError, match="timeout"):
+        _get(client, timeout=float("nan"))
+    with pytest.raises(WP8LiveError, match="bound"):
+        _get(client, bound=0)
+    with pytest.raises(WP8LiveError, match="loopback"):
+        client.request(
+            "GET",
+            "http://192.168.0.2:8070/health",
+            headers={},
+            body=None,
+            timeout_seconds=1.0,
+            max_response_bytes=10,
+        )
+
+
+LIMITS = CorrectionApiLimits(
+    max_metadata_bytes=4_096,
+    max_image_bytes=8_192,
+    max_total_body_bytes=16_384,
+    max_image_pixels=1_048_576,
+    max_parts=4,
+    max_deadline_seconds=600.0,
+    cleanup_timeout_seconds=5.0,
+)
+
+
+def _server_read(content_type: str, body: bytes, *, chunk: int = 7) -> Any:
+    """Decode with the real correction server multipart reader (Starlette request)."""
+
+    pieces = [body[index : index + chunk] for index in range(0, len(body), chunk)] or [b""]
+    messages = [
+        {"type": "http.request", "body": piece, "more_body": index < len(pieces) - 1}
+        for index, piece in enumerate(pieces)
+    ]
+
+    async def receive() -> dict[str, object]:
+        return messages.pop(0)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/correction/jobs",
+        "query_string": b"",
+        "headers": [(b"content-type", content_type.encode("latin-1"))],
+    }
+    return asyncio.run(correction_api._read_multipart(Request(scope, receive), LIMITS))
+
+
+MEDIA = ("image/png", "image/jpeg", "image/webp")
+
+
+@PROPERTY
+@given(
+    metadata=st.binary(min_size=1, max_size=300),
+    source=st.binary(min_size=1, max_size=600),
+    media=st.sampled_from(MEDIA),
+    token=st.text(alphabet="0123456789abcdef", min_size=1, max_size=32),
+    chunk=st.integers(min_value=1, max_value=97),
+)
+def test_multipart_round_trips_through_the_server_reader(
+    metadata: bytes, source: bytes, media: str, token: str, chunk: int
+) -> None:
+    """Invariant: the server decodes exactly the two parts the harness encoded."""
+
+    delimiter = f"--wp8-{token}".encode()
+    if delimiter in metadata or delimiter in source:
+        with pytest.raises(WP8LiveError, match="no multipart boundary"):
+            encode_submission_multipart(
+                metadata, source, media, limits=LIMITS, token_factory=lambda: token
+            )
+        return
+    encoded = encode_submission_multipart(
+        metadata, source, media, limits=LIMITS, token_factory=lambda: token
+    )
+    decoded_metadata, parts, media_types = _server_read(
+        encoded.content_type, encoded.body, chunk=chunk
+    )
+    assert decoded_metadata == metadata
+    assert parts == {"source": source}
+    assert media_types == {"metadata": "application/json", "source": media}
+
+
+def test_multipart_skips_a_boundary_that_occurs_in_the_payload() -> None:
+    tokens = iter(["aa", "bb"])
+    metadata = b'{"x":"--wp8-aa"}'
+    encoded = encode_submission_multipart(
+        metadata, b"\x89PNG", "image/png", limits=LIMITS, token_factory=lambda: next(tokens)
+    )
+    assert encoded.content_type == "multipart/form-data; boundary=wp8-bb"
+    assert _server_read(encoded.content_type, encoded.body)[0] == metadata
+    with pytest.raises(WP8LiveError, match="no multipart boundary"):
+        encode_submission_multipart(
+            metadata, b"\x89PNG", "image/png", limits=LIMITS, token_factory=lambda: "aa"
+        )
+
+
+@pytest.mark.parametrize(
+    ("metadata", "source", "media", "limits", "token", "message"),
+    [
+        (b"{}", b"x", "image/gif", LIMITS, "aa", "media type"),
+        (b"", b"x", "image/png", LIMITS, "aa", "metadata"),
+        (b"x" * 4_097, b"x", "image/png", LIMITS, "aa", "metadata"),
+        (b"{}", b"", "image/png", LIMITS, "aa", "source image"),
+        (b"{}", b"x" * 8_193, "image/png", LIMITS, "aa", "source image"),
+        (b"{}", b"x", "image/png", dataclasses.replace(LIMITS, max_parts=1), "aa", "parts"),
+        (
+            b"x" * 4_096,
+            b"x" * 8_192,
+            "image/png",
+            dataclasses.replace(LIMITS, max_total_body_bytes=12_288),
+            "aa",
+            "body exceeds",
+        ),
+        (b"{}", b"x", "image/png", LIMITS, "a b", "boundary token"),
+    ],
+    ids=[
+        "media",
+        "empty-metadata",
+        "metadata-bound",
+        "empty-source",
+        "source-bound",
+        "parts",
+        "total-bound",
+        "token",
+    ],
+)
+def test_multipart_checks_every_bound_before_a_request(
+    metadata: bytes,
+    source: bytes,
+    media: str,
+    limits: CorrectionApiLimits,
+    token: str,
+    message: str,
+) -> None:
+    with pytest.raises(WP8LiveError, match=message):
+        encode_submission_multipart(
+            metadata, source, media, limits=limits, token_factory=lambda: token
+        )
+
+
+def test_submission_metadata_round_trips_like_the_server(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    run = prepare(wp8_root)
+    suite = load_evaluation_suite(wp8_root, run.settings.suite.suite_path)
+    unit = run.unit(main_unit("C01"))
+    request = case_unit_request(suite.case("C01"), unit, run_id=run.run_id)
+    encoded = submission_metadata(
+        request, idempotency_key=unit.job_id, media_type="image/png", byte_count=1_234
+    )
+    envelope = CorrectionJobSubmissionEnvelope.model_validate_json(encoded)
+    assert envelope.request == request and envelope.reference_bundle is None
+    assert envelope.source_media_type == "image/png" and envelope.source_byte_count == 1_234
+    assert envelope.idempotency_key == unit.job_id
+    with pytest.raises(WP8LiveError, match="envelope is invalid"):
+        submission_metadata(
+            request, idempotency_key=unit.job_id, media_type="image/gif", byte_count=1
+        )
+    with pytest.raises(WP8LiveError, match="envelope is invalid"):
+        submission_metadata(
+            request, idempotency_key=unit.job_id, media_type="image/png", byte_count=0
+        )
+
+
+def _receipt(**changes: object) -> dict[str, object]:
+    value = CorrectionJobReceipt(
+        job_id=JOB,
+        state=CorrectionJobState.QUEUED.value,
+        reason_code=None,
+        candidate_index=0,
+        cancel_requested=False,
+        etag=ETAG,
+        version=1,
+    ).model_dump(mode="json")
+    value.update(changes)
+    return value
+
+
+def test_job_receipt_parser_accepts_the_server_model() -> None:
+    receipt = parse_job_receipt(
+        json.dumps(_receipt(reason_code="planning_failed", version=7)).encode(),
+        expected_job_id=JOB,
+        max_bytes=4_096,
+    )
+    assert receipt.state == "queued" and receipt.version == 7
+    assert receipt.reason_code == "planning_failed" and receipt.etag == ETAG
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _receipt(job_id="wp8-t1-another"),
+        _receipt(state="paused"),
+        _receipt(reason_code="Bad Code"),
+        _receipt(reason_code=7),
+        _receipt(candidate_index=True),
+        _receipt(candidate_index=-1),
+        _receipt(candidate_index=1_025),
+        _receipt(cancel_requested=0),
+        _receipt(etag="E" * 64),
+        _receipt(etag="e" * 63),
+        _receipt(version=0),
+        _receipt(version=False),
+        {**_receipt(), "extra": 1},
+        {key: value for key, value in _receipt().items() if key != "version"},
+    ],
+    ids=[
+        "other-job",
+        "unknown-state",
+        "reason-shape",
+        "reason-type",
+        "bool-index",
+        "negative-index",
+        "index-bound",
+        "int-cancel",
+        "etag-case",
+        "etag-length",
+        "zero-version",
+        "bool-version",
+        "extra-field",
+        "missing-field",
+    ],
+)
+def test_job_receipt_parser_refuses_drift(payload: dict[str, object]) -> None:
+    with pytest.raises(WP8LiveError):
+        parse_job_receipt(json.dumps(payload).encode(), expected_job_id=JOB, max_bytes=4_096)
+
+
+def test_job_receipt_size_is_bounded() -> None:
+    with pytest.raises(WP8LiveError, match="strict bounded"):
+        parse_job_receipt(json.dumps(_receipt()).encode(), expected_job_id=JOB, max_bytes=32)
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        (b'{"error":"correction_job_not_found"}', "correction_job_not_found"),
+        (b'{"error":"Not Found"}', None),
+        (b'{"error":"x","detail":"y"}', None),
+        (b'{"detail":"unauthorized"}', None),
+        (b"<html>", None),
+        (b'{"error":"' + b"x" * 5_000 + b'"}', None),
+    ],
+)
+def test_error_code_reads_only_the_protocol_shape(body: bytes, code: str | None) -> None:
+    assert error_code(body) == code
+
+
+JOBS_LIMITS = CorrectionJobsApiLimits(
+    multipart=LIMITS,
+    max_response_bytes=65_536,
+    max_concurrent_jobs=2,
+    max_queue_jobs=4,
+    request_timeout_seconds=30.0,
+    shutdown_timeout_seconds=5.0,
+    allowed_origins=(),
+    trusted_gateway_required=False,
+    development_actor_id="wp8-test-actor",
+)
+
+
+def _ok(status: int, **changes: object) -> HttpResponse:
+    return HttpResponse(status, json.dumps(_receipt(**changes)).encode(), "application/json")
+
+
+def _error(status: int, code: str) -> HttpResponse:
+    return HttpResponse(status, json.dumps({"error": code}).encode(), "application/json")
+
+
+def test_jobs_client_maps_each_route_and_status() -> None:
+    http = _Scripted(
+        _ok(202),
+        _ok(200),
+        _error(429, "correction_queue_full"),
+        _ok(200, state="awaiting_plan_review"),
+        _error(404, "correction_job_not_found"),
+        _ok(202, state="candidate_queued"),
+        _ok(200, state="completed"),
+        _ok(202, state="candidate_running", cancel_requested=True),
+        _error(409, "plan_review_conflict"),
+        _ok(200, state="candidate_queued"),
+    )
+    client = JobsClient(http, BASE, JOBS_LIMITS, local_timeout_seconds=2.0)
+    body = encode_submission_multipart(b"{}", b"x", "image/png", limits=LIMITS)
+    assert client.submit(body, job_id=JOB)[1] is True
+    assert client.submit(body, job_id=JOB)[1] is False
+    with pytest.raises(AdmissionFullError) as full:
+        client.submit(body, job_id=JOB)
+    assert full.value.status == 429 and full.value.code == "correction_queue_full"
+    status = client.status(JOB)
+    assert status is not None and status.state == "awaiting_plan_review"
+    assert client.status(JOB) is None
+    assert client.plan_review(JOB, authorization_id="a-1", expected_etag=ETAG).state == (
+        "candidate_queued"
+    )
+    assert client.candidate_review(JOB, decision="accept", expected_etag=ETAG).state == "completed"
+    assert client.cancel(JOB, expected_etag=ETAG).cancel_requested is True
+    with pytest.raises(JobsApiError) as conflict:
+        client.plan_review(JOB, authorization_id="a-1", expected_etag=ETAG)
+    assert conflict.value.code == "plan_review_conflict"
+    # Plan review is asynchronous: only 202 is the protocol's success.
+    with pytest.raises(JobsApiError):
+        client.plan_review(JOB, authorization_id="a-1", expected_etag=ETAG)
+    urls = [(call["method"], call["url"]) for call in http.calls]
+    assert urls[0] == ("POST", f"{BASE}/v1/correction/jobs")
+    assert urls[3] == ("GET", f"{BASE}/v1/correction/jobs/{JOB}")
+    assert urls[5] == ("POST", f"{BASE}/v1/correction/jobs/{JOB}/plan-review")
+    assert urls[6] == ("POST", f"{BASE}/v1/correction/jobs/{JOB}/candidate-review")
+    assert urls[7] == ("POST", f"{BASE}/v1/correction/jobs/{JOB}/cancel")
+    assert http.calls[0]["headers"]["Content-Type"] == body.content_type
+    assert http.calls[0]["body"] == body.body
+    assert json.loads(http.calls[5]["body"]) == {"authorization_id": "a-1", "expected_etag": ETAG}
+    assert json.loads(http.calls[6]["body"]) == {"decision": "accept", "expected_etag": ETAG}
+    assert http.calls[5]["headers"]["Content-Type"] == "application/json"
+    assert {call["timeout"] for call in http.calls} == {32.0}
+    assert {call["max"] for call in http.calls} == {65_536}
+
+
+def test_jobs_client_refuses_unsafe_ids_other_404s_and_foreign_receipts() -> None:
+    http = _Scripted(_error(404, "not_found"), _ok(200, job_id="wp8-t1-other"))
+    client = JobsClient(http, BASE, JOBS_LIMITS, local_timeout_seconds=2.0)
+    with pytest.raises(WP8LiveError, match="path segment"):
+        client.status("../jobs")
+    with pytest.raises(JobsApiError) as missing:
+        client.status(JOB)
+    assert missing.value.status == 404 and missing.value.code == "not_found"
+    with pytest.raises(WP8LiveError, match="another job"):
+        client.status(JOB)
+    with pytest.raises(WP8LiveError, match="loopback"):
+        JobsClient(http, "http://127.0.0.1:8070/v1", JOBS_LIMITS, local_timeout_seconds=1.0)
+
+
+def _register_line(**changes: object) -> bytes:
+    value: dict[str, object] = {
+        "status": "registered",
+        "job_id": JOB,
+        "authorization_id": f"{JOB}-authorization",
+        "created": True,
+        "model_or_editor_invoked": False,
+    }
+    value.update(changes)
+    return (json.dumps(value, sort_keys=True) + "\n").encode()
+
+
+def _fork_line(**changes: object) -> bytes:
+    value: dict[str, object] = {
+        "status": "imported",
+        "child_job_id": JOB,
+        "child_etag": ETAG,
+        "child_state": "awaiting_plan_review",
+        "review_bundle_sha256": DIGEST,
+        "plan_sha256": DIGEST,
+        "semantic_content_sha256": DIGEST,
+        "lineage_sha256": DIGEST,
+        "created": False,
+        "model_or_editor_invoked": False,
+    }
+    value.update(changes)
+    return (json.dumps(value, sort_keys=True) + "\r\n").encode()
+
+
+def test_operator_output_parser_accepts_the_cli_lines() -> None:
+    register = parse_operator_output(_register_line(), kind="register", exit_code=0)
+    assert register.status == "succeeded" and register.payload is not None
+    assert register.payload["authorization_id"] == f"{JOB}-authorization"
+    fork = parse_operator_output(_fork_line(), kind="fork", exit_code=0)
+    assert fork.status == "succeeded" and fork.payload is not None
+    assert fork.payload["child_state"] == "awaiting_plan_review"
+    failed = json.dumps({"status": "failed", "reason": "correction_review_fork"}) + "\n"
+    assert parse_operator_output(failed.encode(), kind="fork", exit_code=2).status == "refused"
+    failed = json.dumps({"status": "failed", "reason": "correction_review_registration"})
+    assert parse_operator_output(failed.encode(), kind="register", exit_code=2).status == "refused"
+
+
+@pytest.mark.parametrize(
+    ("data", "kind", "exit_code"),
+    [
+        (_register_line(), "register", 1),
+        (_register_line(), "fork", 0),
+        (_register_line(status="imported"), "register", 0),
+        (_register_line(model_or_editor_invoked=True), "register", 0),
+        (_register_line(created=1), "register", 0),
+        (_register_line(job_id=""), "register", 0),
+        (_register_line(extra="x"), "register", 0),
+        (_register_line() + _register_line(), "register", 0),
+        (b"warning\n" + _register_line(), "register", 0),
+        (_fork_line(plan_sha256="x" * 64), "fork", 0),
+        (_fork_line(child_etag=None), "fork", 0),
+        (
+            json.dumps({"status": "failed", "reason": "correction_review_registration"}).encode(),
+            "fork",
+            2,
+        ),
+        (json.dumps({"status": "failed", "reason": "other"}).encode(), "register", 2),
+        (b"", "register", 0),
+        (b"\n", "register", 0),
+        (b"x" * 65_537, "register", 0),
+        (b"not json\n", "register", 0),
+    ],
+    ids=[
+        "exit-1",
+        "wrong-kind",
+        "wrong-status",
+        "model-invoked",
+        "int-created",
+        "empty-field",
+        "extra-field",
+        "two-lines",
+        "noise-line",
+        "non-hex-digest",
+        "null-etag",
+        "other-refusal",
+        "unknown-refusal",
+        "empty",
+        "blank-line",
+        "oversized",
+        "not-json",
+    ],
+)
+def test_operator_output_parser_marks_drift_unresolved(
+    data: bytes, kind: Literal["register", "fork"], exit_code: int
+) -> None:
+    assert parse_operator_output(data, kind=kind, exit_code=exit_code).status == "unresolved"

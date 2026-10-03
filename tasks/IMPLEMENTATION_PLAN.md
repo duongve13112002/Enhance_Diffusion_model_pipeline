@@ -1,5 +1,11 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-03 R2 WP8 code accepted (CPU scope)
+
+Attempt 3 code is accepted in CPU/source scope after Sol and Gemini READY delta reviews and the single final Opus review; its one integration finding (the N1 placement code missing from the WP8 wire-code copy) was fixed in the merge commit. See [acceptance and residuals](R2_P7_WP8_HARNESS_TASK.md#acceptance). Under decision 113 the documentation update is made once here; no runtime/test/config changes or new configuration impact are introduced.
+
+Next steps: the pending WP8 GPU live run in the final batch using the [operator sequence](../tests/CPU_GPU_TEST_PLAN.md#wp8-editor-comparison-operator-run). GPU live, Linux live and CI are `not_run`; quality/performance and private publication remain unestablished. Retain F4 verification/per-stage measurement, F6 reference-width and recovered lifecycle/timing residuals. Do not repeat closed F1-F7 repairs or unchanged mutation tests; do not treat a sealed/delivered report as complete without all four receipt-derived gates.
+
 ## 2026-10-03 R2 C2R accepted
 
 PM accepted Attempt 6 after Sol 6.1 and Gemini returned READY; central documentation is updated once under decision 113, with residuals and integration handoff in [C2R Acceptance](R2_C2R_RESIDUALS_TASK.md#acceptance).
@@ -1520,3 +1526,5 @@ PM selected bounded active lease observation without a producer/schema change. T
 ### B3 launcher Attempt 2 delta plan (2026-10-03)
 
 Execute T1-T7 as mapped in tasks/R2_P6_B3_LAUNCHER_TASK.md: owned-tree cleanup with first-error retention; correct subset device semantics; shared abort and nonwaiting pool cancellation; configured public SAM/editor probes; generated-tree ignore rules and reviewer-mutant regressions. No contract, dependency, correction authorization or bound-profile changes. Finish with lean changed-file gates, focused changed-line mutants, one final serial suite, scratch cleanup and manifest refreeze. Independent delta review and live acceptance remain PM-owned.
+
+N1 accepted at Attempt 8 (decision 137), pending the single final Opus review; capability cost recorded in [N1 acceptance](R2_C2R_RESIDUALS_TASK.md#n1-acceptance), with F4 approved-placement execution pending under decision 137b.

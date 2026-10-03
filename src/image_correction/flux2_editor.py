@@ -43,6 +43,7 @@ from .editor_contracts import (
     reference_input_manifest,
 )
 from .editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
+from .editor_progress import pipeline_step_total, report_denoise_step
 from .flux_prompt_contract import FLUX_QUALIFIED_PROJECT_CEILING_TOKENS
 from .local_editor import (
     BackendCompatibilityKey,
@@ -654,13 +655,15 @@ def _finite_denoise_callback(
     torch: ModuleType,
 ) -> Callable[[Any, int, Any, dict[str, Any]], dict[str, Any]]:
     def callback(
-        _pipeline: Any, _step: int, _timestep: Any, callback_kwargs: dict[str, Any]
+        pipeline: Any, step: int, _timestep: Any, callback_kwargs: dict[str, Any]
     ) -> dict[str, Any]:
         if "latents" not in callback_kwargs:
             raise LocalEditorError(
                 "flux_non_finite_mask_blend", "FLUX mask-blend instrumentation is unavailable."
             )
         _require_finite(callback_kwargs.get("latents"), torch, "mask_blend")
+        # After the finite check, so a reported step is a step whose latents passed it.
+        report_denoise_step(step + 1, pipeline_step_total(pipeline))
         return callback_kwargs
 
     return callback

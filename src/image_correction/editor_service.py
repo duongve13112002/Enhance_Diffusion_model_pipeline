@@ -117,6 +117,8 @@ from .resources import run_non_abandonable_thread
 
 _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
+# Protocol-bound schema identifier of the authenticated step-telemetry route.
+STEP_TELEMETRY_SCHEMA = "editor-step-telemetry-v1"
 # Evidence-bound capability ID prefixes minted by each backend's qualification or
 # route binding (protocol-bound), with the provider and the artifact-bound reference
 # ceiling of that backend: the service admits references only for these.
@@ -460,6 +462,23 @@ class EditorManagedService:
                 ),
                 "workers": workers,
             }
+
+    def step_telemetry_snapshot(self) -> dict[str, Any]:
+        """Live denoising-step timing of every supervised worker slot (no request data)."""
+
+        with self._lock:
+            adapters = [
+                (slot, registry.resolve(self.capabilities.backend_id))
+                for slot, registry in self._registries.items()
+            ]
+        return {
+            "schema_version": STEP_TELEMETRY_SCHEMA,
+            "workers": [
+                {"slot": slot, **asdict(backend.step_telemetry())}
+                for slot, backend in adapters
+                if isinstance(backend, EditorProcessAdapter)
+            ],
+        }
 
     def close(self, *, timeout_seconds: float | None = None) -> None:
         effective_timeout = (
@@ -1295,6 +1314,12 @@ def create_editor_app(
                 ),
             )
         return result
+
+    @app.get("/v1/step-telemetry")
+    async def step_telemetry(request: Request) -> dict[str, Any]:
+        # Same service-key boundary as service-info; timing only, no request content.
+        authorize(request)
+        return service.step_telemetry_snapshot()
 
     @app.post("/v1/edit")
     async def edit(request: Request) -> Any:

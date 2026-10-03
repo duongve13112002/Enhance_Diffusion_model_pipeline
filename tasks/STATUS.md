@@ -3207,3 +3207,96 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - **Bare-noun capability cost.**
   - Review reports are archived in `.tmp/pm-archive/c2r/`.
   - Next: lint and mypy, then the delta tests on main; WP8 reviews when its Opus implementation finishes; code freeze; the final GPU batch.
+- 2026-10-03 PM: **User decision 137 (the user is back).**
+  - (a) Fix N1-residual before the final GPU batch. Negating or plural-meaning open-slot modifiers (`a missing cup`, `stacked cups`) must not authorize. This is the C2R chain, Astra attempt 2 of 3. Bug-class discipline applies: Gemini writes the pre-mortem first, then Sol 6.1 plus Gemini review, then Opus reviews once, the final candidate. C02 and C05 must keep authorizing.
+  - (b) Sol F4 is in R2: a missing-object placement that a human reviewer approves is executed. The reviewer may only **accept or reject** the exact hash-bound proposal (placement, host and count), with no edits. Execution goes through the **WP8 reviewed-plan fork** (W2), with no parallel approval mechanism. It is high-risk, so it gets a plan, a pre-mortem and reviews.
+  - (c) Order: N1 starts now, in parallel with WP8. The F4 plan is written now; F4 code starts after WP8 merges. The final GPU batch waits for N1, WP8 and F4.
+  - (d) WP8: Opus finishes its attempt. The PM messaged it that C2/C2R are merged into main (`e5d7119`), so it merges main into its branch, finishes the accepted-C2 W4 tests, then runs its final gates once.
+- 2026-10-03 PM: **F4 plan written (Astra), and N1 attempt started.**
+  - **F4 plan:** `tasks/R2_F4_REVIEWED_PLACEMENT_PLAN.md` in worktree `f4-20261003`, 213 lines. Each approval is bound to one immutable proposal; the reviewer may only accept or reject it, through a versioned extension of WP8 W2; atomic claims enforce single use; execution revalidates, and any drift refuses.
+  - **F4 plan review (PM decision pending user review):** one fresh Sol 6.1 review of the plan. Gemini will instead write the pre-mortem before F4 code, after WP8 merges. Opus reviews once, on the final F4 code candidate.
+  - **N1:** the Gemini pre-mortem is done (an allowlist of modifier classes, about 60 attack rows), saved as `.tmp/c2n1/N1_PREMORTEM_GEMINI38.md` in worktree `c2n1-20261003`. Astra attempt 2 of 3 is running.
+  - **agy notes:**
+    - A review-only `agy -p` under the user account had `read_file` denied, so the pre-mortem ran through agy-runner.
+    - The wrapper breaks prompts that contain double quotes on PowerShell 5.1; a chip task was raised to fix it and to auto-delete agy-runner conversations.
+    - Finished user-account agy conversations were deleted (78 items, 23 MB) at the user's request.
+- 2026-10-03 PM: **F4 plan review: Sol 6.1 READY**, no P0-P2 findings. The PM fixed its one P3 (the C05 positive control needs an explicit test-profile cap of three, plus a row showing the default cap refuses) in the plan, test row T05. F4 code waits for the WP8 merge and a Gemini pre-mortem.
+- 2026-10-03 PM: **WP8 harness attempt 1 (Opus) delivered.**
+  - W1-W6 are complete, and the accepted-C2 W4 runs on V08. The merge with main exposed a gap: `placement_planning` was not in the planning identity. Opus fixed it and added 3 tests; mutants M01-M11 were all killed. The branch is committed: checkpoint `a8bb4b4`, merge `333184e` and `8d62988`.
+  - The PM ran the root-`.venv` tests on a trial merge in the main checkout (`--no-commit`, then aborted).
+    - One new test failed: `test_editor_progress_before_ready_is_a_protocol_error`. Progress before readiness was refused, but under the generic "IPC failed" error, because the trailing-data check fired first.
+    - PM fix `12852d9`: `read_generation_frames` raises "progress before readiness" at once, and IPC-thread protocol errors keep their cause. One unit test was updated to the new contract.
+    - Retest: 133 passed, 1 Linux-only skip. The manifest was refrozen for the two changed files: 47 entries, `bad 0`.
+  - Reviews running: a fresh Sol 6.1 (`WP8_REVIEW_SOL61.md`) and Gemini through agy-runner (job `wp8-review-1`). Opus reviews once, on the final candidate.
+- 2026-10-03 PM: **N1 round 1.**
+  - Gemini: READY (one diagnostic-code note).
+  - Sol 6.1: FAIL, one reproduced P2 class. The modifier's meaning depends on the head noun: `stone lion`, `plastic flower`, `glass eye`, `wooden horse` and `flat tire` authorize total 1, although they name a representation, an artifact or a privation.
+  - Sol also confirmed: the clean focused run passed (2,310 + 17); 6,896 differential rows with 0 new authorizations; C02/C05/N4 give 1/3/2.
+  - **Triage:** the P2 is accepted as in scope of N1, under the representation class. Astra attempt 8 (C2R chain 3 of 3, the last) fixes the class with a head-independence invariant: the material class leaves the allowlist, and every other member is rechecked.
+  - If `coherent` (C02) cannot be justified as head-independent, Astra stops and the PM decides.
+  - If a wrong-authorization class remains after round 2, decision 136(a) applies.
+- 2026-10-03 PM: **WP8 round 1.**
+  - Gemini: READY, low-weight. It cited files absent from its snapshot, so it reasoned from the diff only.
+  - Sol 6.1: FAIL, 7 P2 classes:
+    - F1: the watchdog is bypassed at completion;
+    - F2: the matched comparison identity is not enforced;
+    - F3: an empty or substituted preservation-verdict list passes visual acceptance;
+    - F4: a stage gate uses whole-job timing;
+    - F5: measured and complete claims are made without any work done;
+    - F6: W cells are hard-excluded from dilation and reported as `no_eligible_defect`;
+    - F7: an imported baseline accepts an unverified hash-shaped provenance.
+  - **Triage:** all 7 are accepted.
+    - F4 is bounded: the gate stays off without per-stage measurements, and the verification seam is a residual.
+    - F6 is bounded: a truthful reason code, and reference dilation is a residual.
+    - **PM decision pending user review:** WP8 attempt 2 goes to Astra (decision 135 moves the Opus rung to Codex).
+  - Sol's leftover scratch was deleted by the PM: 20 MB.
+- 2026-10-03 PM: **N1 round 2: Sol 6.1 READY, Gemini READY.**
+  - Attempt 8 narrowed the head-independent allowlist to `coherent`, `intact` and `lakeside`.
+  - Sol's checks: 6,235-row differential with 0 new authorizations; 5,684 strict refusals; 144 bare nouns unchanged; C02/C05/N4 give 1/3/2; 3,607 focused tests passed; 3/3 mutants killed.
+  - **PM accepts, pending the single final Opus review.** Sol 6.1 is writing the docs at acceptance.
+  - **Capability cost:** any other adjective on a missing object now goes to human review. F4 will execute approved placements.
+  - **Locked scratch for the user's elevated takeown:** `.tmp/worktrees/c2n1-20261003/.tmp/review/n1r2-SOL61/basetemps`.
+- 2026-10-03 PM: **N1 accepted and integrated (decision 137a).**
+  - The final Opus 5.5 integration review returned READY: no P0-P2 findings, 3,607 focused tests passed, and its property of 1,500 examples found 0 violations.
+  - The PM fixed its W1 wording note: bare nouns keep their base behaviour unless an outside requirement shares a word with the target, in which case the requirement goes to review. W2 (the ungrammatical `a intact table` fixture text) is cosmetic and left as is.
+  - A pre-existing pronoun and hypernym outside-sentence residual is recorded.
+  - Branch commit `1ee88aa` was merged into main as `11f80c6`. On main: ruff, format and flake8 clean; mypy clean on 155 files; 3,607 delta tests passed.
+  - Review reports are archived in `.tmp/pm-archive/c2n1/`.
+  - **N1-residual is closed.** Modifier-bearing missing objects outside `coherent`, `intact` and `lakeside` now go to review; F4 will execute approved ones.
+- 2026-10-03 PM: **F4 pre-mortem started early.** The Gemini job `f4pm-1` runs through agy-runner, review-only, on the accepted plan and the current W2 shape, while Astra runs WP8 attempt 2.
+  - **PM decision pending user review:** the attack catalogue is class-level, so it does not need the merged W2 code. F4 code still waits for the WP8 merge (decision 137c). The implementer re-checks the catalogue against merged W2.
+- 2026-10-03 PM: **The F4 Gemini pre-mortem is done** (`f4pm-1`, SUCCESS, no denied actions).
+  - The catalogue is saved in the F4 worktree at `.tmp/f4/F4_PREMORTEM_GEMINI38.md`. Its classes are Unicode, negation and quantity, binding, concurrency, protocol and failure paths.
+  - **Top gaps the F4 implementer must close:**
+    1. Placement authority must never be a field of the serializable `AuditPlanValidationContext`. Use an in-process registry sentinel instead.
+    2. For accepted proposals, the fork must take its plan only from the durable proposal artifact, never from a caller-supplied `reviewed_plan`.
+    3. `approved_placement_region_ids` must be derived from the frozen proposal, not decoded from the operator decision file.
+    4. The proposal needs a typed artifact kind, so that stopped-planning failure evidence can never be accepted as a proposal.
+    5. Negative requirements are checked against the proposed target before dispatch. The hypernym case, such as `no animals` against a kitten, goes to review.
+  - The workspace and result files are deleted.
+- 2026-10-03 PM: **WP8 attempt 2 (Astra) is delivered.**
+  - Astra closed F1-F7. Its checks: 635 focused cases, 8/8 mutants killed, lint and mypy clean, manifest of 85 entries with `bad 0`.
+  - The PM committed it on the branch as `653c6f3`. A trial merge into main `7e33ab9`, running the 7 changed test files on the root `.venv`, gave 445 passed; the merge was then aborted.
+  - **Round 2 is the last round.** A fresh Sol 6.1 (PID 27108) and Gemini (agy job `wp8r2-1`) are reviewing it.
+- 2026-10-03 PM: **WP8 round 2: Gemini READY, Sol 6.1 FAIL (one P2, class F5).**
+  - **The finding:** rows still waiting for a plan decision (stored `PLAN_READY`, mapped to `not_run: plan_review_decision_absent` at seal) escape the pending check at `wp8_report.py:867`. Sol reproduced this for 14 native, 1 reference and 3 cancel-probe rows. Each reports run accounting and the gallery as complete, and a local delivery receipt then marks the comparison complete.
+  - It is a success-shaped completeness claim, not wrong authorization. All other classes are closed.
+  - **PM decision (decision 130, after the last round):** the F5 accounting class goes back for a redesign as attempt 3, with a stated invariant: a row counts as processed only through an explicit terminal allowlist computed from the receipt state before remapping; one accounting verdict is shared by gallery, accounting and delivery; delivery never upgrades it.
+  - Astra runs attempt 3 (PID 26848; Astra budget 2 of 3 for WP8). Its review will be a fresh Sol 6.1 plus Gemini on the delta, then the single Opus final review.
+  - **Recorded residual:** Sol's non-blocking review miss in unchanged code. Debit recovery at `wp8_live.py:1605`-`1665` keeps recovered rows lifecycle-incomplete; recovered timing is never claimed as measured.
+  - Sol's scratch was deleted by the PM: 20.8 MB. Its probe evidence was copied to `.tmp/wp8h/` for Astra.
+- 2026-10-03 PM: **WP8 attempt 3 (Astra) accepted on the delta.**
+  - The F5 redesign classifies completeness from the stored receipt and phase state through explicit terminal allowlists, before remapping. One verdict serves gallery, accounting and delivery.
+  - Astra's checks: 200 focused cases, a 2,000-example property, 5/5 mutants killed, lint and mypy clean, manifest of 122 entries with `bad 0`. Committed on the branch as `59b196c`.
+  - A PM trial merge ran `test_wp8_report.py` and `test_wp8_review_classes.py` on the root `.venv`: 177 passed.
+  - **Delta reviews:** Sol 6.1 READY (28 tests, Sol's own repro now fails closed, 3/3 mutants killed, 2,000 explore examples) and Gemini READY.
+  - **Next:** Sol writes the docs at acceptance, then the single Opus final review, then the merge.
+- 2026-10-03 PM: **WP8 harness merged into main as `9ba5d14`.**
+  - **Final Opus 5.5 review:** FAIL on one P2 integration finding (F-OP1). `wp8_grounding.PLACEMENT_WIRE_CODES` lacked N1's `placement_modifier_uncertified`, which N1 added without a revision bump. It would turn a tracked test red, and would latently stop the ground phase on that code. Everything else was clean: authorization, lifecycle, F5, all 118 configuration fields and the docs.
+  - **PM fix in the merge commit:** the wire code is added, with a comment. Wording fixes:
+    - the `wp8_report.py` gate comment;
+    - the operator interpreter path in `tests/CPU_GPU_TEST_PLAN.md` is now root-relative;
+    - the "pending Opus" lines.
+  - **On the merged main:** ruff, format and flake8 clean; mypy clean on 165 files; the 17 WP8-changed test files plus `test_wp8_grounding.py` on the root `.venv`: 4,413 passed.
+  - Reviews are archived in `.tmp/pm-archive/wp8h/`. The PM trial scratch was deleted: 181 MB.
+  - **Next:** F4 code (decision 137c), on the merged W2.

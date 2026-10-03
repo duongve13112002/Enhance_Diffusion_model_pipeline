@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-10-03 WP8: presentation outcomes hid pending work
+
+- **Symptom:** planned generation rows awaiting a review decision escaped the completeness check, allowing a complete gallery and delivery claim.
+- **Root cause:** completeness classified presentation-mapped outcomes, so a stored pending state looked like a terminal `not_run` result.
+- **Prevention:** classify stored receipt outcome, reason and stage through an explicit terminal allowlist before remapping. Missing receipts and unknown/pending meanings stay incomplete. Use one verdict for every consumer, and require delivery to preserve accounting, scoring and lifecycle gates. Test both each allowlist component and the combined verdict so another failing gate cannot mask an unsafe classification. See [WP8 acceptance](R2_P7_WP8_HARNESS_TASK.md#acceptance) and [regressions](../tests/unit/test_wp8_review_classes.py).
+
 ## 2026-10-01: Follow the runtime mapper before overriding an adapter setting
 
 - **Symptom:** D2's first CPU fixture used the dev profile's three transport attempts, which the no-retry harness refused. A repair placed `max_safe_transport_attempts` under `editor.gemini`, and strict configuration rejected the extra field.
@@ -1128,3 +1134,6 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **C2R root cause:** invariants were stated as noun-phrase rules, while identity also lives in predicates, leads and modifiers.
 - **C2R prevention:** state an identity invariant over every parsed slot before code is written.
 
+- **N1 symptom:** a perceptual allowlist still leaked kind changes.
+- **N1 root cause:** token membership is not semantic safety when meaning depends on the head.
+- **N1 prevention:** require head-independence for any context-free lexical allowlist.

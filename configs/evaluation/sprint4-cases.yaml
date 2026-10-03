@@ -34,7 +34,7 @@ cases:
         requirement_ids: [c01-q1]
         expected_applicability: applied
         rejection_reason: null
-        send_to_editor: false
+        send_to_editor: true
     requirements:
       - requirement_id: c01-q1
         kind: attribute
@@ -539,7 +539,7 @@ cases:
         requirement_ids: [c13-q1]
         expected_applicability: rejected
         rejection_reason: wrong_version
-        send_to_editor: false
+        send_to_editor: true
     requirements:
       - requirement_id: c13-q1
         kind: identity

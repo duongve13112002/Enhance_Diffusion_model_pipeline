@@ -35,6 +35,7 @@ from image_correction.editor_contracts import EditorResult, EditorResultStatus
 from image_correction.editor_worker_protocol import (
     envelope,
     parse_requests,
+    progress_payload,
     read_frame,
     result_payload,
     write_frame,
@@ -61,8 +62,18 @@ if mode == 'oom':
     error = envelope(generation, 'error', code='out_of_memory')
     write_frame(sys.stdout.buffer, error, limit)
     raise SystemExit(1)
-if mode != 'result_without_ready':
+if mode == 'progress_before_ready':
+    step = progress_payload(generation, steps_completed=1, call_step=1, total_steps=None)
+    write_frame(sys.stdout.buffer, step, limit)
+if mode not in {'result_without_ready', 'progress_before_ready'}:
     write_frame(sys.stdout.buffer, envelope(generation, 'ready'), limit)
+if mode == 'progress':
+    for index in (1, 2, 3):
+        time.sleep(0.05)
+        step = progress_payload(
+            generation, steps_completed=index, call_step=index, total_steps=3
+        )
+        write_frame(sys.stdout.buffer, step, limit)
 if mode == 'hang':
     time.sleep(10)
     raise SystemExit(0)
@@ -459,6 +470,35 @@ def test_editor_result_without_ready_frame_is_a_protocol_error(project_root: Pat
     try:
         with pytest.raises(EditorWorkerProtocolError, match="readiness"):
             adapter.edit_batch((work(),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_editor_progress_before_ready_is_a_protocol_error(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "progress_before_ready")
+    try:
+        with pytest.raises(EditorWorkerProtocolError, match="readiness"):
+            adapter.edit_batch((work(),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_editor_progress_frames_drive_live_step_telemetry(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "progress")
+    assert adapter.step_telemetry().phase == "idle"
+    try:
+        assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
+        telemetry = adapter.step_telemetry()
+        assert telemetry.generation == adapter.snapshot().generation == 1
+        assert telemetry.phase == "idle" and telemetry.completed
+        assert (telemetry.steps_completed, telemetry.call_step, telemetry.total_steps) == (3, 3, 3)
+        assert telemetry.startup_seconds is not None and telemetry.startup_seconds > 0
+        assert telemetry.first_step_seconds is not None and telemetry.first_step_seconds > 0
+        assert telemetry.max_step_seconds is not None and telemetry.max_step_seconds > 0
+        assert telemetry.mean_step_seconds is not None
+        assert telemetry.tail_seconds is not None and telemetry.tail_seconds >= 0
         assert_reaped(adapter)
     finally:
         adapter.unload()

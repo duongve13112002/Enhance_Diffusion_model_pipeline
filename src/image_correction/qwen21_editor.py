@@ -49,6 +49,7 @@ from .editor_contracts import (
     ReferenceSupport,
     reference_input_manifest,
 )
+from .editor_progress import pipeline_step_total, report_denoise_step
 from .flux2_editor import (
     FLUX2_PROVIDER_ID,
     FLUX2_RUNTIME_REVISION,
@@ -813,13 +814,15 @@ def _finite_denoise_callback(
     torch: ModuleType,
 ) -> Callable[[Any, int, Any, dict[str, Any]], dict[str, Any]]:
     def callback(
-        _pipeline: Any, _step: int, _timestep: Any, callback_kwargs: dict[str, Any]
+        pipeline: Any, step: int, _timestep: Any, callback_kwargs: dict[str, Any]
     ) -> dict[str, Any]:
         if "latents" not in callback_kwargs:
             raise LocalEditorError(
                 _FINITE_STAGE_CODES["denoise"], "Qwen denoise instrumentation is unavailable."
             )
         _require_finite(callback_kwargs.get("latents"), torch, "denoise")
+        # After the finite check, so a reported step is a step whose latents passed it.
+        report_denoise_step(step + 1, pipeline_step_total(pipeline))
         return callback_kwargs
 
     return callback
