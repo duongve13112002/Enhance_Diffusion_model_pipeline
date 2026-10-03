@@ -16,7 +16,7 @@ An optional v3 `depends_on` array names zero-based indexes in this reply's immut
 }
 ```
 
-This example assumes segment 0 contains `red cup`. Exact copying, multilingual source binding, atomic-unit checks and coverage thresholds are unchanged. An omitted or null binding keeps inference; an explicit empty array asserts no entity targets. Empty arrays on entity/global items carry no dependency. Nonempty bindings are allowed only for attribute, count, identity, relation, event and negative items.
+This example assumes segment 0 contains `red cup`. Exact copying, multilingual source binding, atomic-unit checks and coverage thresholds are unchanged. An omitted or null binding keeps inference; an explicit empty array asserts no entity targets. Empty arrays on entity/global items carry no dependency in historical v3 replies. New Qwen and Gemini output schemas require entity/global items to omit the field entirely, using disjoint `anyOf` kind branches. Nonempty bindings are allowed only for attribute, count, identity, relation, event and negative items.
 
 | Refusal | Condition |
 |---|---|
@@ -34,7 +34,7 @@ This example assumes segment 0 contains `red cup`. Exact copying, multilingual s
 | `planner_binding_duplicate_conflict` | Duplicate source obligation has different normalized declarations, including explicit versus absent. |
 | `planner_binding_inference_conflict` | A nonempty inferred target set differs from the complete explicit set, including empty or extra targets. |
 
-Schema failures use redacted fixed labels. Domain binding failures are blocking repair feedback and produce `needs_review`, untrusted coverage and no executable requirements. They never drop or reattach an invalid binding. The bounded Qwen-first call sequence and edit-permission gates are unchanged.
+Schema failures use redacted fixed labels. The bounded Qwen repair receives the previous attempt's labels in `schema_validation_codes`, including the precise `planner_binding_*` code for each binding refusal. Domain binding failures are blocking repair feedback and produce `needs_review`, untrusted coverage and no executable requirements. They never drop or reattach an invalid binding. The bounded Qwen-first call sequence and edit-permission gates are unchanged.
 
 Optional ledger `planner_payload_version: "3"` labels v3 replies, including omitted bindings. Per-item `binding_evidence` records `explicit_agrees` or `explicit_no_inference`. Absent fields are omitted from v2/structured dumps, preserving historical ledger shapes and hashes. Durable decoding rechecks the evidence version, dependent kind, same-segment entity targets, exact offsets and inference agreement. V1 upgrade refuses the new fields and remains review-only.
 

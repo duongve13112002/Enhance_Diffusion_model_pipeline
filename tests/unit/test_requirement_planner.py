@@ -20,6 +20,7 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerIssueCode,
     PlannerQwenFailureCode,
 )
 from image_correction.requirement_planner import (
@@ -58,7 +59,7 @@ def invocation(
             raw_content="Add a blue collar and dramatic lighting.",
             declared_format=PromptFormat.NATURAL_LANGUAGE,
         ),
-        source_image={
+        source_image={  # type: ignore[arg-type]  # Exercise Pydantic's dict input validation.
             "image_id": "source-1",
             "sha256": hashlib.sha256(PNG).hexdigest(),
             "media_type": "image/png",
@@ -162,12 +163,13 @@ async def test_incomplete_v3_rebuild_preserves_binding_provenance(
             ],
         }
     )
-    second = {
+    retry_outputs: dict[str, str | PlannerProviderError] = {
         "incomplete": reply,
         "schema": "invalid JSON",
         "response": PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE),
         "deadline": PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED),
-    }[repair]
+    }
+    second = retry_outputs[repair]
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, [reply, second])
     fallback = ScriptedProvider(
         PlannerProviderKind.GEMINI_FLASH_LITE,
@@ -901,7 +903,9 @@ def test_planner_prompt_lists_segments_as_data_and_binds_a_character_restricted_
     assert payload["output_schema_sha256"] == requirement_planner_wire_schema_sha256(
         rendered.response_schema
     )
-    excerpt = rendered.response_schema["properties"]["requirements"]["items"]["properties"]
+    excerpt = rendered.response_schema["properties"]["requirements"]["items"]["anyOf"][0][
+        "properties"
+    ]
     assert "ố" in excerpt["excerpt"]["pattern"]
     assert excerpt["segment"]["enum"] == [0, 1]
     assert "at most 4 words" in rendered.system_text
@@ -956,7 +960,9 @@ def test_repair_prompt_carries_previous_reply_and_precise_problems() -> None:
         "binding_inference_conflict",
     ],
 )
-def test_repair_prompt_names_binding_refusals_without_coverage_wording(code: str) -> None:
+def test_repair_prompt_names_binding_refusals_without_coverage_wording(
+    code: PlannerIssueCode,
+) -> None:
     from image_correction.requirement_ledger import PlannerIssue
 
     issue = PlannerIssue(code, 0, "Explicit binding detail.")

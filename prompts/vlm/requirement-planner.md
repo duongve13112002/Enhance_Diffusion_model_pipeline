@@ -2,7 +2,7 @@
 
 The runtime source of truth is `_PLANNER_SYSTEM_TEXT` in `src/image_correction/requirement_planner.py`, rendered with wire v4. This document explains that prompt; it is not a separately loaded template.
 
-Use payload version 3, exact original-language atomic spans and zero-based `depends_on` indexes to entity items in the same reply and segment. Separate objects, properties and counts. Never translate excerpts or expand edit permissions from JSON validity.
+Use payload version 3, exact original-language atomic spans and zero-based `depends_on` indexes to entity items in the same reply and segment. Entity/global items omit `depends_on` entirely, even empty arrays; dependent items use unique existing entity indexes without cycles. Separate objects, properties and counts. Never translate excerpts or expand edit permissions from JSON validity. Schema repair includes fixed application labels in `schema_validation_codes`.
 
 Neutral examples:
 

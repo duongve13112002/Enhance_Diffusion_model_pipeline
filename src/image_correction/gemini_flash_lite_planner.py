@@ -21,6 +21,7 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
+from image_correction.planner_wire_schema import project_planner_requirement_item_schema
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -321,6 +322,7 @@ _CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS = frozenset(
         "items",
         "maxItems",
         "minimum",
+        "maximum",
         "anyOf",
         "properties",
         "additionalProperties",
@@ -336,9 +338,14 @@ def _provider_response_json_schema() -> dict[str, Any]:
     schema = RequirementPlannerPayload.model_json_schema()
     # New calls advertise only v3; local validation still accepts historical v2.
     schema["properties"]["contract_version"] = {"type": "string", "const": "3"}
+    schema["required"] = ["contract_version", "stage", "requirements", "non_visual"]
     definitions = schema.get("$defs", {})
     if not isinstance(definitions, dict):
         raise ValueError("Gemini planner schema definitions must be an object")
+    item = definitions["PlannerRequirementItem"]["properties"]
+    definitions["PlannerRequirementItem"] = project_planner_requirement_item_schema(
+        item["segment"], item["excerpt"]
+    )
     return _project_provider_json_schema(schema, definitions)
 
 

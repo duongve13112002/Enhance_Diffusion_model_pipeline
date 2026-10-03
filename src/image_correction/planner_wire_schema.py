@@ -16,6 +16,7 @@ from typing import Any
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.requirement_ledger import (
+    _DEPENDENT_KINDS,
     MAX_LEDGER_REQUIREMENTS,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
 )
@@ -63,6 +64,49 @@ def excerpt_character_pattern(texts: Sequence[str]) -> str:
     return f"^[{escaped}]+$"
 
 
+def project_planner_requirement_item_schema(
+    segment: dict[str, Any], excerpt: dict[str, Any]
+) -> dict[str, Any]:
+    """Project the existing binding-kind invariant into disjoint grammar branches."""
+
+    branches = []
+    for dependent in (False, True):
+        # Keep excerpt before kind in each branch for the small-model grammar.
+        properties = {
+            "segment": segment,
+            "excerpt": excerpt,
+            "kind": {
+                "type": "string",
+                "enum": [
+                    kind.value
+                    for kind in RequirementKind
+                    if (kind in _DEPENDENT_KINDS) == dependent
+                ],
+            },
+        }
+        if dependent:
+            properties["depends_on"] = {
+                "type": "array",
+                "maxItems": MAX_LEDGER_REQUIREMENTS,
+                "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_LEDGER_REQUIREMENTS - 1,
+                },
+            }
+        branches.append(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["segment", "excerpt", "kind"],
+                "properties": properties,
+            }
+        )
+    # b10883's Python and C++ converters implement anyOf as a grammar union.
+    # The kind enums are disjoint; no branch can admit entity/global bindings.
+    return {"anyOf": branches}
+
+
 def project_requirement_planner_wire_schema(
     segment_indices: Sequence[int],
     excerpt_pattern: str,
@@ -93,31 +137,7 @@ def project_requirement_planner_wire_schema(
                 "type": "array",
                 "minItems": 1,
                 "maxItems": MAX_LEDGER_REQUIREMENTS,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["segment", "excerpt", "kind"],
-                    # Grammar converters emit properties in this order. Quoting the excerpt
-                    # before choosing its kind stops a small model from committing to a
-                    # label first and then repeating it for every later item.
-                    "properties": {
-                        "segment": segment,
-                        "excerpt": excerpt,
-                        "kind": {
-                            "type": "string",
-                            "enum": [item.value for item in RequirementKind],
-                        },
-                        "depends_on": {
-                            "type": "array",
-                            "maxItems": MAX_LEDGER_REQUIREMENTS,
-                            "items": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": MAX_LEDGER_REQUIREMENTS - 1,
-                            },
-                        },
-                    },
-                },
+                "items": project_planner_requirement_item_schema(segment, excerpt),
             },
             "non_visual": {
                 "type": "array",

@@ -30,19 +30,21 @@ def _schema(indices: list[int] | None = None, texts: list[str] | None = None) ->
 
 def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     schema = _schema()
-    item = schema["properties"]["requirements"]["items"]
+    independent, item = schema["properties"]["requirements"]["items"]["anyOf"]
     assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v4"
     assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
     assert schema["additionalProperties"] is False
     assert item["properties"]["segment"]["enum"] == [0, 2]
+    assert independent["properties"]["kind"]["enum"] == ["entity", "global"]
+    assert "depends_on" not in independent["properties"]
+    assert independent["additionalProperties"] is False
+    assert item["additionalProperties"] is False
     assert item["properties"]["kind"]["enum"] == [
-        "entity",
         "attribute",
         "count",
         "identity",
         "relation",
         "event",
-        "global",
         "negative",
     ]
     assert item["required"] == ["segment", "excerpt", "kind"]
@@ -153,5 +155,13 @@ def test_pinned_python_converter_compiles_segment_enum_and_character_class_when_
     converter = converter_class(prop_order={}, allow_fetch=False, dotall=False, raw_pattern=False)
     converter.visit(_schema([0, 3], ["cốc sứ", "蓝色", "a-b]"]), "")
     grammar = converter.format_grammar()
+    rules = dict(line.split(" ::= ", 1) for line in grammar.splitlines())
+    assert rules["requirements-item"] == "requirements-item-0 | requirements-item-1"
+    assert "depends-on" not in rules["requirements-item-0"]
+    assert "entity" in rules["requirements-item-0-kind"]
+    assert "global" in rules["requirements-item-0-kind"]
+    assert json.dumps(json.dumps("entity")) not in rules["requirements-item-1-kind"]
+    assert json.dumps(json.dumps("global")) not in rules["requirements-item-1-kind"]
+    assert "requirements-item-1-depends-on-kv" in rules["requirements-item-1"]
     assert '"0" | "3"' in grammar or '("0" | "3")' in grammar
     assert "蓝" in grammar and "ố" in grammar

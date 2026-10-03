@@ -331,7 +331,7 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
         GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
-        client_factory=factory,  # type: ignore[arg-type]
+        client_factory=factory,
     )
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 0.03
@@ -467,17 +467,17 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
     assert schema["properties"]["contract_version"]["enum"] == ["3"]
     assert schema["properties"]["stage"]["enum"] == ["requirement_planning"]
     assert schema["additionalProperties"] is False
-    assert schema["$defs"]["PlannerRequirementItem"]["additionalProperties"] is False
+    branches = schema["$defs"]["PlannerRequirementItem"]["anyOf"]
+    assert all(branch["additionalProperties"] is False for branch in branches)
     assert schema["properties"]["requirements"]["items"] == {
         "$ref": "#/$defs/PlannerRequirementItem"
     }
     assert _schema_wire_field_names(schema) <= _JSON_SCHEMA_FIELDS
-    assert schema["required"] == ["requirements"]
-    assert schema["$defs"]["PlannerRequirementItem"]["required"] == [
-        "segment",
-        "kind",
-        "excerpt",
-    ]
+    assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
+    assert all(branch["required"] == ["segment", "excerpt", "kind"] for branch in branches)
+    assert branches[0]["properties"]["kind"]["enum"] == ["entity", "global"]
+    assert "depends_on" not in branches[0]["properties"]
+    assert "depends_on" in branches[1]["properties"]
     assert "responseSchema" not in body["generationConfig"]
     assert "candidateCount" not in body["generationConfig"]
     if sampling_temperature is None:
@@ -558,9 +558,11 @@ def test_provider_projection_keeps_strict_objects_and_required_identity() -> Non
     projected = _provider_response_json_schema()
     assert original["additionalProperties"] is False
     assert projected["additionalProperties"] is False
-    assert projected["$defs"]["PlannerRequirementItem"]["additionalProperties"] is False
+    branches = projected["$defs"]["PlannerRequirementItem"]["anyOf"]
+    assert all(branch["additionalProperties"] is False for branch in branches)
     assert projected["properties"]["contract_version"]["enum"] == ["3"]
-    assert "depends_on" in projected["$defs"]["PlannerRequirementItem"]["properties"]
+    assert "depends_on" not in branches[0]["properties"]
+    assert "depends_on" in branches[1]["properties"]
     assert projected["properties"]["stage"]["enum"] == ["requirement_planning"]
     assert "default" not in json.dumps(projected)
     assert "pattern" not in json.dumps(projected)
@@ -874,9 +876,11 @@ async def test_invalid_source_media_or_secret_error_stops_before_transport(
 
 def test_provider_model_and_fallback_binding_are_strict() -> None:
     with pytest.raises(ValueError):
-        GeminiFlashLitePlannerSettings()
+        GeminiFlashLitePlannerSettings()  # type: ignore[call-arg]  # Required-field refusal.
     with pytest.raises(ValueError):
-        GeminiFlashLitePlannerSettings(response_format_mode="unrecognized")
+        GeminiFlashLitePlannerSettings(
+            response_format_mode="unrecognized"  # type: ignore[arg-type]
+        )
     with pytest.raises(ValueError, match="model binding"):
         GeminiFlashLitePlannerProvider(
             GeminiFlashLitePlannerSettings(response_format_mode="provider_json_schema"),
