@@ -134,6 +134,21 @@ def test_suite_imports_this_worktree_source() -> None:
     assert Path(image_correction.__file__).resolve().is_relative_to(WORKTREE / "src")
 
 
+@pytest.mark.parametrize("decision", ["accept", "reject"])
+def test_fork_packet_refuses_an_f4_placement_decision(decision: str) -> None:
+    # The shared operator parser also decodes F4 accept/reject packets; WP8 must refuse them.
+    data = json.dumps(
+        {
+            "schema_version": "correction-placement-decision-v1",
+            "proposal_id": "proposal-1",
+            "proposal_sha256": "a" * 64,
+            "decision": decision,
+        }
+    ).encode()
+    with pytest.raises(WP8EvaluationError, match="reviewer fork packet is invalid"):
+        parse_fork_packet(data, max_bytes=65_536)
+
+
 class _NoAliasDumper(yaml.SafeDumper):  # type: ignore[misc]  # PyYAML is untyped
     def ignore_aliases(self, data: Any) -> bool:
         return True

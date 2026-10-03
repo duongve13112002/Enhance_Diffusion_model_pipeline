@@ -2914,8 +2914,10 @@ def test_profile_payload_round_trips_through_the_loader(tmp_path: Path, profile:
 
 def test_round_trip_covers_a_disabled_profile_and_dev() -> None:
     profiles = _round_trip_profiles()
-    assert {"configs/dev.yaml", "configs/linux-h200.yaml"} <= set(profiles)
-    disabled = load_runtime_settings("configs/linux-h200.yaml", ROOT).settings
+    # F4 enables reviewed proposals on linux-h200, so a single-host example keeps the null case.
+    disabled_profile = "configs/r1-white-mug-e2e.example.yaml"
+    assert {"configs/dev.yaml", disabled_profile} <= set(profiles)
+    disabled = load_runtime_settings(disabled_profile, ROOT).settings
     assert disabled.placement_planning is None
     # The hash dump still omits the null block; only the profile serializer keeps it.
     assert "placement_planning" not in disabled.model_dump(mode="json")

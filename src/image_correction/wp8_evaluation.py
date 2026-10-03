@@ -2378,9 +2378,13 @@ def validate_fork_packet(packet: ReviewedForkPacketFile, expectation: Mapping[st
 
 def parse_fork_packet(data: bytes, *, max_bytes: int) -> ReviewedForkPacketFile:
     try:
-        return parse_reviewed_fork_packet(data, max_bytes=max_bytes)
+        packet = parse_reviewed_fork_packet(data, max_bytes=max_bytes)
     except (OperatorReviewError, ValueError) as error:
         raise WP8EvaluationError("reviewer fork packet is invalid") from error
+    # WP8 forks reviewed plans only; an F4 placement accept/reject decision never enters it.
+    if not isinstance(packet, ReviewedForkPacketFile):
+        raise WP8EvaluationError("reviewer fork packet is invalid")
+    return packet
 
 
 def parse_plan_decision(data: bytes, *, max_bytes: int) -> HumanPlanReview:
