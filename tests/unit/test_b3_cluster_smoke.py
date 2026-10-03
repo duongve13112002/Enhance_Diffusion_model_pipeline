@@ -1,0 +1,2020 @@
+"""Labelled CPU process doubles and owned loopback TLS; no models or real credentials."""
+
+from __future__ import annotations
+
+import _thread
+import asyncio
+import base64
+import concurrent.futures
+import hashlib
+import importlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Literal, cast
+
+import httpx
+import pytest
+import yaml
+from PIL import Image
+from pydantic import ValidationError
+from starlette.requests import Request
+from wp12_tls_material import loopback_server
+
+import image_correction.b3_cluster_smoke as driver
+from image_correction.images_edit_endpoint import (
+    ImagesEditInputError,
+    ImagesEditLimits,
+    read_images_edit_upload,
+)
+from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
+from image_correction.sam3_process_ownership import WindowsJob, WindowsOwnedProcess
+from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
+
+
+@pytest.fixture
+def root(tmp_path: Path, project_root: Path) -> Path:
+    for directory in ("configs/services", "scripts"):
+        (tmp_path / directory).mkdir(parents=True)
+    for name in ("vlm", "sam3", "editor-sdxl", "embedding", "knowledge", "correction"):
+        shutil.copyfile(
+            project_root / "configs/services" / f"{name}.example.yaml",
+            tmp_path / "configs/services" / f"{name}.example.yaml",
+        )
+    shutil.copyfile(
+        project_root / "scripts/b3-launcher.example.json",
+        tmp_path / "scripts/b3-launcher.example.json",
+    )
+    return tmp_path
+
+
+@pytest.fixture
+def settings(root: Path) -> driver.LauncherSettings:
+    raw = json.loads((root / "scripts/b3-launcher.example.json").read_text())
+    raw.update(
+        readiness_seconds=0.06,
+        health_poll_seconds=0.005,
+        graceful_seconds=0.03,
+        kill_seconds=0.03,
+        port_release_seconds=0.03,
+        jobs_seconds=0.25,
+        gpu_return_seconds=0.03,
+        observation_window_seconds=0.06,
+        observation_interval_seconds=0.005,
+        request_seconds=0.05,
+        sam_probe={
+            "request_count": 1,
+            "width": 64,
+            "height": 64,
+            "deadline_seconds": 0.2,
+            "prompt": "object",
+        },
+        editor_probe={
+            "request_count": 1,
+            "width": 64,
+            "height": 64,
+            "deadline_seconds": 0.2,
+            "prompt": "A red cube",
+            "seed": 9,
+            "strength": 0.7,
+        },
+        report_path=".tmp/report.json",
+    )
+    return driver.LauncherSettings.model_validate(raw)
+
+
+class ProcessDouble:
+    """Explicit test-only owned handle; no OS signals are sent."""
+
+    def __init__(
+        self, pid: int, stop: Path, *, ignore: bool = False, crashed: bool = False
+    ) -> None:
+        self.pid = pid
+        self.stop = stop
+        self.ignore = ignore
+        self.crashed = crashed
+        self.kills = 0
+        self.closed = False
+        self.returncode: int | None = 7 if crashed else None
+        self.cleanup_verified = crashed
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.returncode is None:
+            if self.stop.exists() and not self.ignore:
+                self.returncode = 0
+                self.cleanup_verified = True
+            else:
+                raise subprocess.TimeoutExpired(["labelled-double"], timeout or 0.0)
+        return self.returncode
+
+    def kill(self) -> None:
+        self.kills += 1
+        self.returncode = -1
+        self.cleanup_verified = True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def images_edit_parts(body: Any, content_type: Any) -> dict[str, bytes]:
+    """Parse with the real served Images Edit parser, never a lenient MIME parser."""
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "headers": [(b"content-type", str(content_type).encode())],
+        },
+        receive,
+    )
+    limits = ImagesEditLimits(
+        max_image_bytes=16_777_216, max_request_body_bytes=67_108_864, max_images=1
+    )
+    upload = asyncio.run(read_images_edit_upload(request, limits))
+    assert upload.mask is not None
+    return {
+        **{name: value.encode() for name, value in upload.fields.items()},
+        "image[]": upload.images[0][1],
+        "mask": upload.mask[1],
+    }
+
+
+class RuntimeDouble:
+    """Labelled process/network/GPU double, not model or hardware evidence."""
+
+    evidence_type: Literal["cpu_process_double"] = "cpu_process_double"
+
+    def __init__(self, settings: driver.LauncherSettings, owned: driver.OwnedScratch) -> None:
+        self.settings = settings
+        self.owned = owned
+        self.children: list[Any] = []
+        self.overlays: dict[str, driver.Overlay] = {}
+        self.qualifications = 0
+        self.active = False
+        self.active_requests = dict.fromkeys(driver.GPU_SERVICES, 0)
+        self.probe_requests: list[tuple[str, dict[str, bytes], float]] = []
+        self.miss = False
+        self.wrong_device = False
+        self.timeout = False
+        self.crash = False
+        self.ignore = False
+        self.inject: BaseException | None = None
+        self.busy_port = False
+        self.gpu_leak = False
+        self.readbacks = 0
+        self.posts = 0
+        self.overlap = threading.Barrier(settings.concurrency)
+
+    def qualify(self, overlays: Any, owned: Any, settings: Any) -> Any:
+        self.qualifications += 1
+        self.overlays = overlays
+
+    def spawn(self, overlay: Any, owned: Any, settings: Any) -> Any:
+        stop = owned.run / (overlay.service + driver.STOP_SUFFIX)
+        child = driver.Child(
+            overlay.service,
+            ProcessDouble(5000 + len(self.children), stop, ignore=self.ignore, crashed=self.crash),
+            stop,
+        )
+        self.children.append(child)
+        return child
+
+    def request(
+        self,
+        service: Any,
+        method: Any,
+        path: Any,
+        *,
+        timeout: Any,
+        wrong_key: Any = False,
+        data: Any = None,
+        content_type: Any = None,
+    ) -> Any:
+        if self.inject:
+            raise self.inject
+        if self.timeout:
+            raise driver.LauncherError("boundary_refused")
+        if wrong_key:
+            return 401, {}
+        if path == "/v1/correction/jobs/b3-readiness":
+            return 404, {}
+        if path == "/v1/service-info":
+            ids = self.overlays[service].gpu_ids
+            held = (
+                [99]
+                if self.wrong_device and self.active_requests[service]
+                else list(ids)
+                if self.active_requests[service] and not self.miss
+                else []
+            )
+            return 200, {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": held}}
+        if method == "POST" and service == "correction":
+            self.posts += 1
+            count = self.posts
+            self.active = True
+            self.active_requests["vlm"] += 1
+            self.overlap.wait(timeout=1)
+            time.sleep(0.03)
+            self.active_requests["vlm"] -= 1
+            return 202, self.receipt(f"job-{count}", "queued", 1)
+        if method == "POST" and service == "embedding":
+            self.active = True
+            self.active_requests["embedding"] += 1
+            time.sleep(0.03)
+            self.active_requests["embedding"] -= 1
+            embedding = self.overlays[service].raw["knowledge"]["embedding"]
+            return 200, {
+                "object": "list",
+                "model": embedding["model"],
+                "data": [
+                    {
+                        "index": 0,
+                        "object": "embedding",
+                        "embedding": [0.5] * embedding["dimensions"],
+                    }
+                ],
+                "usage": {"prompt_tokens": 3, "total_tokens": 3},
+            }
+        if method == "POST" and service in {"sam3", "editor"}:
+            assert path == ("/v1/segment" if service == "sam3" else "/v1/images/edits")
+            if service == "editor":
+                try:
+                    parts = images_edit_parts(data, content_type)
+                except ImagesEditInputError:
+                    return 400, {}
+            else:
+                message = BytesParser(policy=policy.default).parsebytes(
+                    f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode() + data
+                )
+                parts = {}
+                for part in message.iter_parts():
+                    name = part.get_param("name", header="content-disposition")
+                    value = part.get_payload(decode=True)
+                    assert isinstance(name, str) and isinstance(value, bytes)
+                    parts[name] = value
+            self.probe_requests.append((service, parts, timeout))
+            self.active_requests[service] += 1
+            try:
+                time.sleep(0.03)
+                if service == "sam3":
+                    metadata = json.loads(parts["metadata"])
+                    return 200, {
+                        "schema_version": "0.1",
+                        "request_id": metadata["request_id"],
+                        "image_id": metadata["image_id"],
+                        "results": [
+                            {"query_id": "probe", "status": "not_detected", "candidates": []}
+                        ],
+                        "provenance": {
+                            "model_repository": "facebook/sam3",
+                            "model_revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+                            "transformers_version": "5.17.0",
+                            "device": "cuda",
+                            "dtype": "float16",
+                        },
+                    }
+                return 200, {"data": [{"b64_json": base64.b64encode(parts["image[]"]).decode()}]}
+            finally:
+                self.active_requests[service] -= 1
+        if path.startswith("/v1/correction/jobs/"):
+            self.readbacks += 1
+            return 200, self.receipt(path.rsplit("/", 1)[1], "awaiting_plan_review", 2)
+        return 200, {}
+
+    @staticmethod
+    def receipt(job_id: Any, state: Any, version: Any) -> Any:
+        return {
+            "job_id": job_id,
+            "state": state,
+            "version": version,
+            "reason_code": None,
+            "candidate_index": 0,
+            "cancel_requested": False,
+            "etag": "f" * 64,
+        }
+
+    def plaintext_refused(self, service: Any, timeout: Any) -> Any:
+        return True
+
+    def port_free(self, port: Any, host: Any) -> Any:
+        return not (self.busy_port and self.children)
+
+    def gpu_snapshot(self, ids: Any, timeout: Any) -> Any:
+        return dict.fromkeys(ids, 100 if self.gpu_leak and self.children else 0)
+
+
+def job_inputs(root: Path, settings: driver.LauncherSettings) -> driver.LauncherSettings:
+    from image_correction.images_edit_qualification import uniform_png
+
+    source = uniform_png(64, 64)
+    (root / ".tmp").mkdir(exist_ok=True)
+    (root / ".tmp/source.png").write_bytes(source)
+    envelope = {
+        "schema_version": "correction-job-v1",
+        "idempotency_key": "cpu-submit",
+        "source_media_type": "image/png",
+        "source_byte_count": len(source),
+        "reference_bundle": None,
+        "request": {
+            "schema_version": "0.5",
+            "request_id": "cpu-job",
+            "original_prompt": "A red cube",
+            "source_image_id": "cpu-image",
+            "source_sha256": hashlib.sha256(source).hexdigest(),
+            "source_size": {"width": 64, "height": 64},
+            "user_selections": {},
+            "explicit_reference_ids": [],
+            "policy": {"allow_cloud": False},
+            "provider_profile_id": "cpu-profile",
+            "output_dir": "runs/cpu-job",
+            "upstream_metadata": {"fixture": "cpu-synthetic"},
+        },
+    }
+    (root / ".tmp/envelope.json").write_text(json.dumps(envelope))
+    return driver.LauncherSettings.model_validate(
+        settings.model_dump()
+        | {
+            "jobs": [{"source_path": ".tmp/source.png", "envelope_path": ".tmp/envelope.json"}]
+            * settings.job_count
+        }
+    )
+
+
+def run_double(root: Any, settings: Any, **flags: Any) -> Any:
+    instances = []
+
+    def factory(current: Any, owned: Any) -> Any:
+        instance = RuntimeDouble(current, owned)
+        for name, value in flags.items():
+            setattr(instance, name, value)
+        instances.append(instance)
+        return instance
+
+    result = driver.run_cluster(
+        settings,
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=factory,
+    )
+    return result, instances[0]
+
+
+def test_dry_run_validates_six_overlays_and_removes_credentials(root: Any, settings: Any) -> None:
+    created = []
+
+    def factory(current: Any, owned: Any) -> Any:
+        instance = RuntimeDouble(current, owned)
+        created.append(instance)
+        return instance
+
+    report = driver.run_cluster(
+        settings,
+        root,
+        dry_run=True,
+        confirm_live=False,
+        qualify_editor=False,
+        runtime_factory=factory,
+    )
+    assert report.outcome == "dry_run_validated"
+    assert report.scratch_removed and report.reclaimed_bytes > 0
+    assert not created[0].children and not created[0].qualifications
+    assert not list((root / ".tmp").glob("b3-*"))
+    assert not (root / ".secrets").exists()
+
+
+def test_overlay_identity_devices_and_shared_lease(root: Any, settings: Any) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        assert [overlays[name].gpu_ids for name in driver.GPU_SERVICES] == [(2,), (0,), (1,), (3,)]
+        for name, overlay in overlays.items():
+            assert overlay.resolved.settings.service_profile == name
+            assert overlay.resolved.service_credential_root == owned.run
+            assert (
+                overlay.raw["loopback_test_security"]["credential_project_root"]
+                == owned.run.relative_to(root).as_posix()
+            )
+        assert len(set(owned.tokens.values())) == 6
+        embedding = overlays["embedding"].raw["knowledge"]["embedding"]
+        assert embedding["gpu_sharing"]["lease_timeout_seconds"] == settings.lease_timeout_seconds
+        assert embedding["gpu_sharing"]["lease_directory"].startswith(".tmp/b3-")
+        assert (
+            overlays["correction"].raw["correction"]["service"]["max_concurrent_jobs"]
+            == settings.concurrency
+        )
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("bind_host", "localhost"),
+        ("bind_host", "0.0.0.0"),
+        ("concurrency", 1),
+        ("job_count", 1),
+        ("observation_interval_seconds", 0),
+        ("observation_window_seconds", 0),
+        ("readiness_seconds", float("nan")),
+        ("jobs_seconds", float("inf")),
+    ],
+)
+def test_settings_refuse_unsafe_values(settings: Any, field: Any, value: Any) -> None:
+    with pytest.raises(ValidationError):
+        driver.LauncherSettings.model_validate(settings.model_dump() | {field: value})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "startup_seconds",
+        "readiness_seconds",
+        "request_seconds",
+        "health_poll_seconds",
+        "graceful_seconds",
+        "kill_seconds",
+        "port_release_seconds",
+        "jobs_seconds",
+        "gpu_return_seconds",
+        "gpu_probe_seconds",
+        "lease_timeout_seconds",
+        "observation_window_seconds",
+        "observation_interval_seconds",
+    ],
+)
+def test_every_deadline_interval_override_and_failure(settings: Any, field: Any) -> None:
+    current = settings.model_dump()
+    current[field] = current[field] * 0.8
+    changed = driver.LauncherSettings.model_validate(current)
+    assert getattr(changed, field) == current[field]
+    with pytest.raises(ValidationError):
+        driver.LauncherSettings.model_validate(current | {field: 0})
+
+
+def test_ports_counts_and_tolerance_overrides(settings: Any) -> None:
+    raw = settings.model_dump()
+    raw.update(
+        ports={name: 19000 + index for index, name in enumerate(driver.SERVICES)},
+        vlm_private_port_base=19020,
+        concurrency=3,
+        job_count=4,
+        gpu_memory_tolerance_mib=7,
+    )
+    changed = driver.LauncherSettings.model_validate(raw)
+    assert changed.concurrency == 3 and changed.job_count == 4
+    assert changed.gpu_memory_tolerance_mib == 7 and changed.vlm_private_port_base == 19020
+    assert changed.ports["vlm"] == 19000
+    with pytest.raises(ValidationError):
+        driver.LauncherSettings.model_validate(
+            raw | {"ports": dict.fromkeys(driver.SERVICES, 19000)}
+        )
+
+
+def test_full_profile_refused_and_scratch_removed(root: Any, settings: Any) -> None:
+    profile = root / settings.profile_paths["vlm"]
+    raw = yaml.safe_load(profile.read_text())
+    raw["service_profile"] = None
+    profile.write_text(yaml.safe_dump(raw))
+    result = driver.run_cluster(
+        settings, root, dry_run=True, confirm_live=False, qualify_editor=False
+    )
+    assert result.outcome == "failed" and result.reason == "setup_refused"
+    assert result.scratch_removed
+
+
+def test_success_is_boundary_only_and_all_children_reaped(root: Any, settings: Any) -> None:
+    report, runtime = run_double(root, job_inputs(root, settings), ignore=True)
+    assert report.outcome == "boundary_observed"
+    assert report.evidence_type == "cpu_process_double"
+    assert report.concurrent_submission and len(report.jobs) == 2 and runtime.readbacks == 2
+    assert all(child.process.kills == 1 and child.process.closed for child in runtime.children)
+    assert all(
+        check.device_observation == "observed"
+        for name, check in report.services.items()
+        if name in driver.GPU_SERVICES
+    )
+    assert report.scratch_removed and report.ports_free
+
+
+@pytest.mark.parametrize(
+    "flags,reason",
+    [
+        ({"timeout": True}, "startup_timeout"),
+        ({"crash": True}, "child_crashed"),
+        (
+            {"inject": RuntimeError("private-looking message must not persist")},
+            "unexpected_exception",
+        ),
+        ({"inject": KeyboardInterrupt()}, "interrupted"),
+        ({"busy_port": True}, "cleanup_failed"),
+        ({"gpu_leak": True}, "gpu_not_returned"),
+        ({"wrong_device": True}, "device_mismatch"),
+    ],
+)
+def test_failure_exit_paths_teardown(root: Any, settings: Any, flags: Any, reason: Any) -> None:
+    report, runtime = run_double(root, job_inputs(root, settings), **flags)
+    assert report.outcome == "failed" and report.reason == reason
+    assert all(
+        child.process.closed and child.process.poll() is not None for child in runtime.children
+    )
+    assert report.scratch_removed
+    assert b"private-looking" not in (root / settings.report_path).read_bytes()
+
+
+def test_missed_device_observation_is_fixed_incomplete(root: Any, settings: Any) -> None:
+    report, _ = run_double(root, job_inputs(root, settings), miss=True)
+    assert report.outcome == "incomplete"
+    assert all(
+        report.services[name].device_observation == "not_observed" for name in driver.GPU_SERVICES
+    )
+
+
+def test_window_and_interval_drive_bounded_sampling(root: Any, settings: Any) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        original = driver.ServiceCheck(configured_gpu_ids=(3,))
+        empty = {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": []}}
+        observed = driver.observe_devices(empty, (3,), original)
+        assert observed.device_observation == "not_observed"
+        active = {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": [3]}}
+        observed = driver.observe_devices(active, (3,), observed)
+        assert observed.device_observation == "observed" and observed.samples == 2
+        assert driver.observe_devices(empty, (3,), observed).device_observation == "observed"
+        with pytest.raises(driver.LauncherError, match="device_mismatch"):
+            driver.observe_devices(active, (0,), observed)
+    finally:
+        owned.remove()
+
+
+def test_owned_run_root_and_pid_identity_refused(root: Any, settings: Any) -> None:
+    owned = driver.OwnedScratch.create(root)
+    actual = owned.run
+    foreign = ProcessDouble(9000, actual / "foreign.stop")
+    try:
+        child = driver.Child("vlm", foreign, root / "unowned.stop")
+        with pytest.raises(driver.LauncherError):
+            driver.stop_child(child, owned, settings)
+        assert foreign.kills == 0 and not foreign.closed
+        owned.run = root / "other"
+        with pytest.raises(driver.LauncherError):
+            owned.assert_run()
+        owned.run = root / ".tmp/b3-other"
+        with pytest.raises(driver.LauncherError):
+            owned.assert_run()
+    finally:
+        owned.run = actual
+        owned.remove()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junction probe")
+def test_junction_run_and_nested_junction_refusal(root: Any) -> None:
+    owned = driver.OwnedScratch.create(root)
+    outside = root / "outside"
+    outside.mkdir()
+    marker = outside / "keep.txt"
+    marker.write_text("must survive")
+    link = owned.run / "linked"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True, check=True
+    )
+    try:
+        with pytest.raises(driver.LauncherError):
+            owned.remove()
+        assert marker.read_text() == "must survive"
+    finally:
+        os.rmdir(link)
+        owned.remove()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink probe; Windows junction covered")
+def test_symlink_run_refused(root: Any) -> None:
+    (root / ".tmp").symlink_to(root / "configs", target_is_directory=True)
+    with pytest.raises(driver.LauncherError):
+        driver.OwnedScratch.create(root)
+
+
+def test_report_schema_and_secret_scanning(root: Any, settings: Any) -> None:
+    report = driver.run_cluster(
+        settings, root, dry_run=True, confirm_live=False, qualify_editor=False
+    )
+    raw = report.model_dump()
+    with pytest.raises(ValidationError):
+        driver.ClusterReport.model_validate(raw | {"schema_version": "future"})
+    with pytest.raises(ValidationError):
+        driver.ClusterReport.model_validate(raw | {"outcome": "boundary_observed"})
+    owned = driver.OwnedScratch.create(root)
+    try:
+        owned.tokens["vlm"] = "dummy-credential-should-never-leave-owned-memory"
+        polluted = report.model_copy(
+            update={
+                "jobs": (
+                    driver.JobCheck(
+                        job_id=owned.tokens["vlm"], state="failed", durable_readback=True
+                    ),
+                )
+            }
+        )
+        with pytest.raises(Exception, match="credential"):
+            driver.write_report(root / ".tmp/secret-report.json", polluted, owned)
+        assert not (root / ".tmp/secret-report.json").exists()
+    finally:
+        owned.remove()
+
+
+def test_unconfirmed_live_and_missing_qualification_start_nothing(root: Any, settings: Any) -> None:
+    for confirm, qualify, reason in (
+        (False, False, "live_confirmation_required"),
+        (True, False, "editor_evidence_required"),
+    ):
+        current = driver.LauncherSettings.model_validate(
+            settings.model_dump() | {"report_path": f".tmp/{reason}.json"}
+        )
+        result = driver.run_cluster(
+            current, root, dry_run=False, confirm_live=confirm, qualify_editor=qualify
+        )
+        assert result.reason == reason and not result.children and result.scratch_removed
+
+
+@pytest.mark.serial_lifecycle
+def test_real_owned_loopback_tls_keys_plaintext_and_port_release(root: Any, settings: Any) -> None:
+    from fastapi import FastAPI
+
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlay = driver.build_overlays(settings, owned)["embedding"]
+        knowledge = overlay.resolved.settings.knowledge
+        assert knowledge is not None
+        api = knowledge.embedding_service
+        security = load_inbound_security(
+            overlay.resolved.project_paths,
+            inbound_api_key_file=api.inbound_api_key_file,
+            tls=api.tls,
+            credential_context=overlay.resolved,
+        )
+        app = FastAPI()
+
+        @app.get("/v1/service-info")
+        def info() -> Any:
+            return {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": []}}
+
+        with loopback_server(
+            wrap_inbound_app(app, security, bearer=True), **security.uvicorn_kwargs()
+        ) as address:
+            port = int(address.rsplit(":", 1)[1])
+            current = driver.LauncherSettings.model_validate(
+                settings.model_dump() | {"ports": settings.ports | {"embedding": port}}
+            )
+            runtime = driver.SystemRuntime(current, owned)
+            assert not runtime.port_free(port, "127.0.0.1")
+            assert runtime.request("embedding", "GET", "/v1/service-info", timeout=2)[0] == 200
+            assert (
+                runtime.request("embedding", "GET", "/v1/service-info", timeout=2, wrong_key=True)[
+                    0
+                ]
+                == 401
+            )
+            assert runtime.plaintext_refused("embedding", 2)
+        assert driver.wait_ports(runtime, {("127.0.0.1", port)}, settings)
+    finally:
+        owned.remove()
+
+
+def test_sampling_window_and_interval_change_sample_count(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    """Deterministic clock/futures doubles establish both settings actually bound the sampler."""
+    owned = driver.OwnedScratch.create(root)
+    try:
+
+        class Clock:
+            now = 0.0
+            window = 0.0
+
+            def monotonic(self) -> Any:
+                return self.now
+
+            def sleep(self, seconds: Any) -> Any:
+                self.now += seconds
+
+        clocks: list[Any] = []
+
+        class Future:
+            def __init__(self, result: Any) -> None:
+                self.value = result
+
+            def done(self) -> Any:
+                # Outstanding for the whole sampling window, then complete.
+                return clocks[-1].now >= clocks[-1].window
+
+            def result(self, timeout: Any = None) -> Any:
+                return self.value
+
+        class Pool:
+            def __init__(self, **kwargs: Any) -> None:
+                self.count = 0
+                assert kwargs["max_workers"] == settings.concurrency
+
+            def shutdown(self, **kwargs: Any) -> None:
+                assert kwargs == {"wait": False, "cancel_futures": True}
+                pass
+
+            def submit(self, function: Any, *args: Any, **kwargs: Any) -> Any:
+                self.count += 1
+                return Future(
+                    driver.JobCheck(
+                        job_id=f"job-{self.count}",
+                        state="awaiting_plan_review",
+                        durable_readback=True,
+                    )
+                    if args[0] is driver.run_job
+                    else (200, {})
+                )
+
+        monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", Pool)
+        monkeypatch.setattr(driver, "load_jobs", lambda *_: [(None, b""), (None, b"")])
+        counts = []
+        for window, interval in ((0.06, 0.02), (0.06, 0.01), (0.09, 0.01)):
+            clock = Clock()
+            clock.window = window
+            clocks.append(clock)
+            monkeypatch.setattr(driver, "time", clock)
+            current = driver.LauncherSettings.model_validate(
+                settings.model_dump()
+                | {"observation_window_seconds": window, "observation_interval_seconds": interval}
+            )
+            runtime = RuntimeDouble(current, owned)
+            overlays: dict[str, Any] = {
+                name: SimpleNamespace(
+                    gpu_ids=(3,),
+                    raw={"knowledge": {"embedding": {"model": "dummy", "dimensions": 4}}},
+                )
+                for name in driver.GPU_SERVICES
+            }
+            runtime.overlays = overlays
+            checks = {name: driver.ServiceCheck() for name in driver.GPU_SERVICES}
+            driver.exercise(runtime, current, owned, overlays, checks, [])
+            counts.append(checks["vlm"].samples)
+            assert window <= clock.now < window + interval
+            assert all(check.device_observation == "not_observed" for check in checks.values())
+        assert counts[0] < counts[1] < counts[2]
+    finally:
+        owned.remove()
+
+
+def test_foreign_child_with_plausible_stop_path_is_never_killed(root: Any, settings: Any) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        foreign = ProcessDouble(123456, owned.run / "vlm.stop", ignore=True)
+        child = driver.Child("vlm", foreign, owned.run / "vlm.stop")
+        with pytest.raises(driver.LauncherError, match="cleanup_failed"):
+            driver.stop_child(child, owned, settings)
+        assert not foreign.closed and foreign.kills == 0
+        legitimate = ProcessDouble(34567, owned.run / "vlm.stop", ignore=True)
+        registered = driver.Child("vlm", legitimate, owned.run / "vlm.stop")
+        owned.child_owners[id(registered)] = (legitimate, legitimate.pid)
+        registered.process = foreign
+        with pytest.raises(driver.LauncherError, match="cleanup_failed"):
+            driver.stop_child(registered, owned, settings)
+        assert not foreign.closed and foreign.kills == 0
+    finally:
+        owned.remove()
+
+
+def test_credential_write_outside_owned_run_is_refused(root: Any) -> None:
+    owned = driver.OwnedScratch.create(root)
+    outside = root / "unowned/test.api-key"
+    try:
+        with pytest.raises(driver.LauncherError, match="setup_refused"):
+            owned.write(outside, b"dummy-test-owned-token")
+        assert not outside.exists()
+    finally:
+        owned.remove()
+
+
+def test_cli_dry_run_validates_and_cleans_fake_root(root: Any, settings: Any, capsys: Any) -> None:
+    path = root / "scripts/dry-run.json"
+    path.write_text(settings.model_dump_json())
+    assert driver.main(["--project-root", str(root), "--settings", str(path), "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["outcome"] == "dry_run_validated"
+    assert not list((root / ".tmp").glob("b3-*"))
+
+
+def test_cleanup_failure_preserves_run_for_still_running_child(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(driver, "stop_child", lambda *_: (_ for _ in ()).throw(RuntimeError()))
+    result, runtime = run_double(root, job_inputs(root, settings), crash=True)
+    assert result.reason == "child_crashed" and not result.scratch_removed
+    try:
+        assert runtime.owned.run.is_dir()
+    finally:
+        for child in runtime.children:
+            child.process.kill()
+            child.process.close()
+        runtime.owned.retained.clear()
+        runtime.owned.remove()
+
+
+@pytest.mark.parametrize("mutate", ["cloud", "hash", "count", "outside", "envelope"])
+def test_job_input_failures_precede_startup(root: Any, settings: Any, mutate: Any) -> None:
+    current = job_inputs(root, settings)
+    path = root / ".tmp/envelope.json"
+    raw = json.loads(path.read_text())
+    if mutate == "cloud":
+        raw["request"]["policy"]["allow_cloud"] = True
+    elif mutate == "hash":
+        raw["request"]["source_sha256"] = "1" * 64
+    elif mutate == "count":
+        raw["source_byte_count"] += 1
+    elif mutate == "outside":
+        current = driver.LauncherSettings.model_validate(
+            current.model_dump()
+            | {
+                "jobs": [{"source_path": "../outside.png", "envelope_path": ".tmp/envelope.json"}]
+                * 2
+            }
+        )
+    else:
+        raw["unexpected"] = "refused"
+    path.write_text(json.dumps(raw))
+    report, runtime = run_double(root, current)
+    assert report.outcome == "failed" and not runtime.children and not runtime.qualifications
+    assert report.scratch_removed
+
+
+def test_qualification_settings_overrides_and_invalid_strength() -> None:
+    raw = {
+        "source_path": "runs/cpu/source.png",
+        "source_sha256": "1" * 64,
+        "output_directory": "runs/cpu/qualification",
+        "service_output_directory": "runs/cpu/service-concurrency",
+        "prompt": "Paint the cube blue",
+        "seed": 7,
+        "strength": 0.8,
+        "rounds": 2,
+        "poll_milliseconds": 40,
+    }
+    settings = driver.QualificationSettings.model_validate(raw)
+    assert settings.seed == 7 and settings.rounds == 2 and settings.poll_milliseconds == 40
+    with pytest.raises(ValidationError):
+        driver.QualificationSettings.model_validate(raw | {"strength": 1.0})
+
+
+def test_private_material_never_written_to_report(root: Any, settings: Any) -> None:
+    report = driver.run_cluster(
+        settings, root, dry_run=True, confirm_live=False, qualify_editor=False
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        owned.private_material.append("test-private-material")
+        polluted = report.model_copy(update={"jobs": [{"note": "test-private-material"}]})
+        with pytest.raises(Exception, match="credential"):
+            driver.write_report(root / ".tmp/private.json", polluted, owned)
+        polluted = report.model_copy(update={"jobs": [{"note": "BEGIN PRIVATE KEY"}]})
+        with pytest.raises(driver.LauncherError, match="secret_scan_refused"):
+            driver.write_report(root / ".tmp/private.json", polluted, owned)
+        assert not (root / ".tmp/private.json").exists()
+    finally:
+        owned.remove()
+
+
+def test_gpu_tolerance_override_changes_return_verdict(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        runtime = RuntimeDouble(settings, owned)
+        monkeypatch.setattr(runtime, "gpu_snapshot", lambda ids, timeout: dict.fromkeys(ids, 7))
+        generous = driver.LauncherSettings.model_validate(
+            settings.model_dump() | {"gpu_memory_tolerance_mib": 7}
+        )
+        strict = driver.LauncherSettings.model_validate(
+            settings.model_dump() | {"gpu_memory_tolerance_mib": 6}
+        )
+        assert driver.gpu_return(runtime, {0: 0}, generous)
+        assert not driver.gpu_return(runtime, {0: 0}, strict)
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_system_spawn_platform_adapters_propagate_bounds_and_isolation(
+    root: Any, settings: Any, monkeypatch: Any, platform: Any
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        executable = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        monkeypatch.setattr(
+            driver, "sys", SimpleNamespace(platform=platform, prefix=str(root / ".venv"))
+        )
+        captured = []
+        process = ProcessDouble(6789, owned.run / "vlm.stop")
+
+        class Job:
+            def spawn_project_python(self, **kwargs: Any) -> Any:
+                captured.append(kwargs)
+                return process
+
+            def close(self) -> Any:
+                pass
+
+        class Linux:
+            @classmethod
+            def spawn(cls, **kwargs: Any) -> Any:
+                captured.append(kwargs)
+                return process
+
+        monkeypatch.setattr(driver, "WindowsJob", Job)
+        monkeypatch.setattr(driver, "LinuxOwnedProcess", Linux)
+        overlay: Any = SimpleNamespace(service="vlm", path=root / "configs/vlm.yaml")
+        child = driver.SystemRuntime(settings, owned).spawn(overlay, owned, settings)
+        assert child.process is process
+        call = captured[0]
+        assert call["stdout"] == subprocess.DEVNULL and call["stderr"] == subprocess.DEVNULL
+        assert call["env"]["PYTHONNOUSERSITE"] == "1"
+        assert call["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+        assert (
+            Path(call["env"]["PYTHONPATH"]).resolve() == Path(driver.__file__).resolve().parents[1]
+        )
+        assert call["env"]["TMP"] == str(owned.run)
+        if platform == "linux":
+            assert call["lease_custody"]
+            assert call["startup_timeout_seconds"] == settings.startup_seconds
+            assert call["shutdown_seconds"] == settings.graceful_seconds
+            assert call["kill_seconds"] == settings.kill_seconds
+        else:
+            assert call["creationflags"] == 0x08000000
+            assert (
+                call["cleanup_timeout_seconds"] == settings.graceful_seconds + settings.kill_seconds
+            )
+    finally:
+        owned.remove()
+
+
+def test_serve_child_uses_existing_cli_and_graceful_mailbox(root: Any, monkeypatch: Any) -> None:
+    import image_correction.cli as cli
+
+    source = str(Path(driver.__file__).resolve().parents[1])
+    monkeypatch.setenv("PYTHONPATH", source)
+    stop = root / ".tmp/owned.stop"
+    stop.parent.mkdir(exist_ok=True)
+    observed = threading.Event()
+    calls = []
+    monkeypatch.setattr(_thread, "interrupt_main", lambda sig: observed.set())
+
+    def serve(arguments: Any) -> Any:
+        calls.append(arguments)
+        stop.write_text("stop")
+        assert observed.wait(1)
+        return 0
+
+    monkeypatch.setattr(cli, "main", serve)
+    assert driver.serve_child("editor", root, root / "configs/editor.yaml", stop, 0.005) == 0
+    assert calls[0][0] == "editor-serve" and calls[0][-2:] == ["--service-id", "sdxl"]
+
+
+@pytest.mark.serial_lifecycle
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_native_owned_process_reaped_without_foreign_signals(
+    root: Any, settings: Any, platform: Any
+) -> None:
+    if sys.platform != platform:
+        pytest.skip(f"native {platform} ownership is unavailable on {sys.platform}")
+    owned = driver.OwnedScratch.create(root)
+    process: driver.Process | None = None
+    job = None
+    try:
+        canonical_root = Path(sys.prefix).resolve().parent
+        origin_file = owned.run / "child-origin.txt"
+        expected_origin = Path(driver.__file__).resolve().with_name("__init__.py")
+        code = (
+            "import time; from pathlib import Path; import image_correction; "
+            "origin=Path(image_correction.__file__).resolve(); "
+            f"assert origin == Path({str(expected_origin)!r}); "
+            f"Path({str(origin_file)!r}).write_text(str(origin)); time.sleep(30)"
+        )
+        argv = [sys.executable, "-c", code]
+        if platform == "win32":
+            job = WindowsJob()
+            process = job.spawn_project_python(
+                project_root=canonical_root,
+                argv=argv,
+                cwd=root,
+                env=dict(os.environ),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=0x08000000,
+                cleanup_timeout_seconds=3.0,
+            )
+        else:
+            process = LinuxOwnedProcess.spawn(
+                argv=argv,
+                cwd=root,
+                env=dict(os.environ),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                startup_timeout_seconds=3.0,
+                shutdown_seconds=0.2,
+                kill_seconds=2.0,
+            )
+        deadline = time.monotonic() + 3.0
+        while not origin_file.exists() and time.monotonic() < deadline:
+            assert process.poll() is None
+            time.sleep(0.01)
+        assert origin_file.read_text() == str(expected_origin)
+        child = driver.Child("vlm", process, owned.run / "vlm.stop", job)
+        owned.child_owners[id(child)] = (process, process.pid)
+        current = driver.LauncherSettings.model_validate(
+            settings.model_dump() | {"graceful_seconds": 0.2, "kill_seconds": 3.0}
+        )
+        result = driver.stop_child(child, owned, current)
+        assert result.reaped and result.tree_reaped
+    finally:
+        if process:
+            process.close()
+        if job:
+            job.close()
+        owned.remove()
+
+
+def test_explicit_qualification_calls_service_then_keyed_qualifier(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    """Qualification API doubles test wiring only; no GPU report is minted as live evidence."""
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        base = (
+            root / overlays["editor"].raw["editor"]["local"]["service"]["capability_evidence_path"]
+        )
+        base.parent.mkdir(parents=True)
+        base.write_text("{}")
+        qualification = driver.QualificationSettings(
+            source_path="runs/cpu/source.png",
+            source_sha256="1" * 64,
+            output_directory="runs/cpu/http",
+            service_output_directory="runs/cpu/service",
+            prompt="Paint the cube blue",
+            seed=7,
+            strength=0.8,
+            rounds=2,
+            poll_milliseconds=40,
+        )
+        current = driver.LauncherSettings.model_validate(
+            settings.model_dump() | {"qualification": qualification.model_dump()}
+        )
+        calls = []
+        service_report = (
+            root / qualification.service_output_directory / "sdxl-editor-service-concurrency.json"
+        )
+
+        def service_qualifier(resolved: Any, base_report: Any, output: Any) -> Any:
+            calls.append("service")
+            assert base_report == base
+            service_report.parent.mkdir(parents=True)
+            service_report.write_text("{}")
+            return SimpleNamespace(passed=True, service_stopped=True)
+
+        def plan(resolved: Any, **kwargs: Any) -> Any:
+            assert calls == ["service"]
+            local = resolved.settings.editor.local
+            assert local.service.concurrency_evidence_sha256 == hashlib.sha256(b"{}").hexdigest()
+            assert kwargs["seed"] == 7 and kwargs["strength"] == 0.8
+            assert kwargs["concurrent_rounds"] == 2 and kwargs["poll_milliseconds"] == 40
+            return SimpleNamespace(output_directory=root / qualification.output_directory)
+
+        def http_qualifier(resolved: Any, plan: Any, **kwargs: Any) -> Any:
+            calls.append("keyed")
+            plan.output_directory.mkdir(parents=True)
+            evidence = plan.output_directory / "evidence.json"
+            evidence.write_text("{}")
+            return {"evidence": evidence.relative_to(root).as_posix()}
+
+        monkeypatch.setattr(driver, "run_sdxl_editor_service_concurrency_smoke", service_qualifier)
+        monkeypatch.setattr(driver, "plan_images_edit_qualification", plan)
+        monkeypatch.setattr(driver, "run_images_edit_qualification", http_qualifier)
+        driver.SystemRuntime(current, owned).qualify(overlays, owned, current)
+        assert calls == ["service", "keyed"]
+        bound = overlays["correction"].resolved.settings.editor.openai_images_routes[
+            "editor-images-edit"
+        ]
+        assert bound.capability_evidence_sha256 == hashlib.sha256(b"{}").hexdigest()
+        assert bound.capability_evidence_path == "runs/cpu/http/evidence.json"
+    finally:
+        owned.remove()
+
+
+def test_startup_deadline_override_is_applied_after_owned_spawn(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    class Clock:
+        now = 0.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def sleep(self, seconds: float) -> None:
+            self.now += seconds
+
+    clock = Clock()
+    monkeypatch.setattr(driver, "time", clock)
+    original_spawn = RuntimeDouble.spawn
+
+    def slow_spawn(instance: Any, *args: Any) -> Any:
+        child = original_spawn(instance, *args)
+        clock.now += 2.0
+        return child
+
+    monkeypatch.setattr(RuntimeDouble, "spawn", slow_spawn)
+    current = driver.LauncherSettings.model_validate(
+        settings.model_dump() | {"startup_seconds": 1.0}
+    )
+    report, runtime = run_double(root, job_inputs(root, current))
+    assert report.reason == "startup_timeout" and len(runtime.children) == 1
+    assert runtime.children[0].process.closed and report.scratch_removed
+
+
+@pytest.mark.parametrize(
+    "mode,held,reason",
+    [
+        ("dedicated", [], "idle_lease_refused"),
+        ("host_lease", [0], "idle_lease_refused"),
+    ],
+)
+def test_idle_checks_mode_and_empty_holders_only(
+    root: Any, settings: Any, monkeypatch: Any, mode: Any, held: Any, reason: Any
+) -> None:
+    original = RuntimeDouble.request
+
+    def request(instance: Any, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+        if service == "sam3" and path == "/v1/service-info" and not kwargs.get("wrong_key"):
+            return 200, {"gpu_lease": {"mode": mode, "held_gpu_ids": held}}
+        return original(instance, service, method, path, **kwargs)
+
+    monkeypatch.setattr(RuntimeDouble, "request", request)
+    report, runtime = run_double(root, job_inputs(root, settings))
+    assert report.reason == reason and len(runtime.children) == 2
+    assert report.scratch_removed
+
+
+def test_failed_linux_spawn_owner_is_retained_for_teardown(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        executable = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        process: Any = ProcessDouble(54321, owned.run / "vlm.stop", ignore=True)
+
+        class Linux:
+            @classmethod
+            def spawn(cls, **kwargs: Any) -> Any:
+                raise LinuxLaunchError("test-owned failed handshake", process)
+
+        monkeypatch.setattr(
+            driver, "sys", SimpleNamespace(platform="linux", prefix=str(root / ".venv"))
+        )
+        monkeypatch.setattr(driver, "LinuxOwnedProcess", Linux)
+        overlay: Any = SimpleNamespace(service="vlm", path=root / "configs/vlm.yaml")
+        with pytest.raises(driver.LauncherError, match="setup_refused"):
+            driver.SystemRuntime(settings, owned).spawn(overlay, owned, settings)
+        assert len(owned.failed_children) == 1
+        stopped = driver.stop_child(owned.failed_children[0], owned, settings)
+        assert stopped.reaped and stopped.tree_reaped and process.kills == 1
+    finally:
+        owned.remove()
+
+
+def test_configured_gpu_override_comes_from_overlay_profile(root: Any, settings: Any) -> None:
+    profile = root / settings.profile_paths["embedding"]
+    raw = yaml.safe_load(profile.read_text())
+    raw["knowledge"]["embedding"]["device_ids"] = ["CUDA7"]
+    profile.write_text(yaml.safe_dump(raw))
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        assert overlays["embedding"].gpu_ids == (7,)
+    finally:
+        owned.remove()
+
+
+class LinuxCloseDouble(ProcessDouble):
+    """Use the actual Linux owner close method, with test-owned handle resources."""
+
+    def close(self) -> None:
+        cast(Any, LinuxOwnedProcess.close)(self)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._process = self
+        self.stdin = self.stdout = None
+        self._control = SimpleNamespace(close=lambda: setattr(self, "closed", True))
+
+
+@pytest.mark.parametrize("failure", [PermissionError("mailbox"), KeyboardInterrupt()])
+@pytest.mark.parametrize("phase", ["write", "wait"])
+def test_mailbox_failure_forces_reap_before_linux_close(
+    root: Any, settings: Any, monkeypatch: Any, failure: Any, phase: Any
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    process = LinuxCloseDouble(54321, owned.run / "vlm.stop", ignore=True)
+    child = driver.Child("vlm", process, process.stop)
+    owned.child_owners[id(child)] = (process, process.pid)
+
+    def fail(*_: Any) -> None:
+        raise failure
+
+    if phase == "write":
+        monkeypatch.setattr(owned, "write", fail)
+    else:
+        original_wait = process.wait
+        calls = []
+
+        def interrupted_wait(timeout: Any = None) -> Any:
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise failure
+            assert 0 <= timeout <= settings.kill_seconds
+            return original_wait(timeout)
+
+        monkeypatch.setattr(process, "wait", interrupted_wait)
+    try:
+        with pytest.raises(type(failure)) as caught:
+            driver.stop_child(child, owned, settings)
+        assert caught.value is failure
+        assert process.kills == 1 and process.closed and process.cleanup_verified
+        assert child.cleanup_check is not None and child.cleanup_check.tree_reaped
+    finally:
+        ProcessDouble.kill(process)
+        process.close()
+        owned.remove()
+
+
+def test_mailbox_failure_keeps_first_error_and_unproven_scratch(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    instances = []
+    first = PermissionError("test-owned mailbox failure")
+    original_write = driver.OwnedScratch.write
+
+    def write(owned: Any, path: Any, value: Any) -> None:
+        if path.suffix == ".stop":
+            raise first
+        original_write(owned, path, value)
+
+    class UnreapableDouble(RuntimeDouble):
+        def spawn(self, overlay: Any, owned: Any, current: Any) -> Any:
+            child = super().spawn(overlay, owned, current)
+            process = LinuxCloseDouble(child.process.pid, child.stop_file, ignore=True)
+            monkeypatch.setattr(process, "kill", lambda: None)
+            child.process = process
+            return child
+
+    def factory(current: Any, owned: Any) -> Any:
+        instance = UnreapableDouble(current, owned)
+        instances.append(instance)
+        return instance
+
+    monkeypatch.setattr(driver.OwnedScratch, "write", write)
+    try:
+        report = driver.run_cluster(
+            job_inputs(root, settings),
+            root,
+            dry_run=False,
+            confirm_live=True,
+            qualify_editor=True,
+            runtime_factory=factory,
+        )
+        assert report.reason == "cleanup_failed" and not report.scratch_removed
+        assert instances[0].owned.run.exists()
+        assert all(not child.tree_reaped for child in report.children)
+    finally:
+        for child in instances[0].children:
+            ProcessDouble.kill(child.process)
+            child.process.close()
+        instances[0].owned.retained.clear()
+        instances[0].owned.remove()
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+def test_exited_leader_live_descendant_is_escalated_and_deleted(
+    root: Any, settings: Any, platform: Any
+) -> None:
+    instances = []
+
+    class JobDouble:
+        def __init__(self) -> None:
+            self.terminated = False
+            self.closed = False
+            self.polls = 0
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def process_ids(self) -> Any:
+            assert not self.closed
+            if self.terminated:
+                self.polls += 1
+            return () if self.polls >= 3 else (55555,)
+
+        def close(self) -> None:
+            assert self.polls >= 3
+            self.closed = True
+
+    class LeaderDouble(LinuxCloseDouble):
+        _job: Any
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, crashed=True, **kwargs)
+            self.cleanup_verified = False
+
+        def wait(self, timeout: Any = None) -> Any:
+            assert timeout is not None and 0 <= timeout <= settings.kill_seconds
+            if platform == "linux" and self.kills:
+                self.cleanup_verified = True
+            return 7
+
+        def kill(self) -> None:
+            if platform == "windows":
+                cast(Any, WindowsOwnedProcess.kill)(self)  # Preserve the leader-only condition.
+            else:
+                self.kills += 1  # Guardian kill controls descendants even after worker exit.
+
+        def terminate(self) -> None:
+            cast(Any, WindowsOwnedProcess.terminate)(self)
+
+        def close(self) -> None:
+            if platform == "windows":
+                assert not self._job.process_ids() and not self._job.closed
+                self.closed = True
+            else:
+                super().close()
+
+    class DescendantDouble(RuntimeDouble):
+        def spawn(self, overlay: Any, owned: Any, current: Any) -> Any:
+            child = super().spawn(overlay, owned, current)
+            child.process = LeaderDouble(child.process.pid, child.stop_file)
+            if platform == "windows":
+                job = JobDouble()
+                child.job = job
+                child.process._job = job
+            return child
+
+    def factory(current: Any, owned: Any) -> Any:
+        instance = DescendantDouble(current, owned)
+        instances.append(instance)
+        return instance
+
+    report = driver.run_cluster(
+        job_inputs(root, settings),
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=factory,
+    )
+    assert report.reason == "child_crashed"
+    assert report.scratch_removed and all(
+        child.reaped and child.tree_reaped for child in report.children
+    )
+    assert not instances[0].owned.run.exists()
+    assert not (root / "configs" / instances[0].owned.run.name).exists()
+    assert all(child.process.closed for child in instances[0].children)
+
+
+@pytest.mark.parametrize(
+    "samples,expected_state",
+    [([[0, 1], [0], []], "observed"), ([[0], []], "not_observed"), ([[0], [0, 1]], "observed")],
+)
+def test_device_exact_subset_history(samples: Any, expected_state: Any) -> None:
+    check = driver.ServiceCheck(configured_gpu_ids=(0, 1))
+    for sample in samples:
+        check = driver.observe_devices(
+            {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": sample}}, (0, 1), check
+        )
+    assert check.device_observation == expected_state and check.samples == len(samples)
+
+
+def test_device_foreign_id_refused_after_exact() -> None:
+    check = driver.observe_devices(
+        {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": [0, 1]}}, (0, 1), driver.ServiceCheck()
+    )
+    with pytest.raises(driver.LauncherError, match="device_mismatch"):
+        driver.observe_devices(
+            {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": [0, 9]}}, (0, 1), check
+        )
+
+
+@pytest.mark.parametrize("failure", ["device_mismatch", "interrupted"])
+def test_abort_stops_children_promptly_and_no_queued_submission(
+    root: Any, settings: Any, monkeypatch: Any, failure: Any
+) -> None:
+    current = driver.LauncherSettings.model_validate(
+        settings.model_dump()
+        | {
+            "job_count": 4,
+            "jobs_seconds": 3.0,
+            "observation_window_seconds": 2.0,
+            "request_seconds": 0.2,
+        }
+    )
+    instances = []
+    failure_time = []
+    stop_times = []
+    original = driver.stop_child
+    release = threading.Event()
+    completed = threading.Event()
+
+    def stop(*args: Any) -> Any:
+        stop_times.append(time.monotonic())
+        release.set()
+        return original(*args)
+
+    class NeverTerminalDouble(RuntimeDouble):
+        def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+            if path == "/v1/service-info" and service == "vlm" and self.readbacks:
+                failure_time.append(time.monotonic())
+                if failure == "interrupted":
+                    raise KeyboardInterrupt
+                return 200, {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": [99]}}
+            if (
+                path.startswith("/v1/correction/jobs/")
+                and path != "/v1/correction/jobs/b3-readiness"
+            ):
+                self.readbacks += 1
+                try:
+                    release.wait(1)
+                finally:
+                    completed.set()
+                return 200, self.receipt(path.rsplit("/", 1)[1], "queued", 2)
+            return super().request(service, method, path, **kwargs)
+
+    def factory(current: Any, owned: Any) -> Any:
+        instance = NeverTerminalDouble(current, owned)
+        instances.append(instance)
+        return instance
+
+    monkeypatch.setattr(driver, "stop_child", stop)
+    report = driver.run_cluster(
+        job_inputs(root, current),
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=factory,
+    )
+    assert report.reason == failure and report.scratch_removed
+    assert 0 <= stop_times[0] - failure_time[0] < current.request_seconds
+    assert completed.wait(1)
+    time.sleep(0.05)  # Let the test-owned current request finish; queued jobs remain cancelled.
+    assert instances[0].posts == current.concurrency
+    reads = instances[0].readbacks
+    time.sleep(0.01)
+    assert instances[0].readbacks == reads
+
+
+@pytest.mark.parametrize("failure", ["boundary_refused", "interrupted"])
+def test_embedding_abort_does_not_wait_for_probe(
+    root: Any, settings: Any, monkeypatch: Any, failure: Any
+) -> None:
+    release = threading.Event()
+    finished = threading.Event()
+    failure_time = []
+    stop_times = []
+    original = driver.stop_child
+
+    def stop(*args: Any) -> Any:
+        stop_times.append(time.monotonic())
+        return original(*args)
+
+    class BlockedEmbeddingDouble(RuntimeDouble):
+        def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+            if service == "embedding" and method == "POST":
+                self.active_requests[service] += 1
+                try:
+                    assert release.wait(2)
+                    return super().request(service, method, path, **kwargs)
+                finally:
+                    self.active_requests[service] -= 1
+                    finished.set()
+            if (
+                service == "embedding"
+                and path == "/v1/service-info"
+                and self.active_requests[service]
+            ):
+                failure_time.append(time.monotonic())
+                if failure == "interrupted":
+                    raise KeyboardInterrupt
+                raise driver.LauncherError(failure)
+            return super().request(service, method, path, **kwargs)
+
+    monkeypatch.setattr(driver, "stop_child", stop)
+    try:
+        report = driver.run_cluster(
+            job_inputs(root, settings),
+            root,
+            dry_run=False,
+            confirm_live=True,
+            qualify_editor=True,
+            runtime_factory=BlockedEmbeddingDouble,
+        )
+        assert report.reason == failure
+        assert 0 <= stop_times[0] - failure_time[0] < settings.request_seconds
+    finally:
+        release.set()
+        assert finished.wait(1)
+
+
+@pytest.mark.parametrize("service", ["sam_probe", "editor_probe"])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("request_count", 2),
+        ("width", 80),
+        ("height", 96),
+        ("deadline_seconds", 0.15),
+        ("prompt", "A blue sphere"),
+    ],
+)
+def test_probe_setting_override_applied(
+    root: Any, settings: Any, service: Any, field: Any, value: Any
+) -> None:
+    raw = settings.model_dump()
+    raw[service][field] = value
+    current = driver.LauncherSettings.model_validate(raw)
+    report, runtime = run_double(root, job_inputs(root, current))
+    assert report.outcome == "boundary_observed"
+    requests = [
+        entry
+        for entry in runtime.probe_requests
+        if entry[0] == ("sam3" if service == "sam_probe" else "editor")
+    ]
+    probe = getattr(current, service)
+    assert len(requests) == probe.request_count
+    for name, parts, timeout in requests:
+        assert 0 < timeout <= probe.deadline_seconds
+        source = parts["image"] if name == "sam3" else parts["image[]"]
+        with Image.open(io.BytesIO(source)) as image:
+            assert image.size == (probe.width, probe.height)
+        if name == "sam3":
+            metadata = json.loads(parts["metadata"])
+            assert metadata["timeout_seconds"] == probe.deadline_seconds
+            assert metadata["image_sha256"] == hashlib.sha256(source).hexdigest()
+            assert metadata["queries"][0]["text"] == probe.prompt
+        else:
+            assert parts["prompt"].decode() == probe.prompt
+            assert parts["size"].decode() == f"{probe.width}x{probe.height}"
+            with Image.open(io.BytesIO(parts["mask"])) as mask:
+                assert mask.size == (probe.width, probe.height)
+
+
+@pytest.mark.parametrize("field,value", [("seed", 123), ("strength", 0.6)])
+def test_editor_probe_quality_override_applied(
+    root: Any, settings: Any, field: Any, value: Any
+) -> None:
+    raw = settings.model_dump()
+    raw["editor_probe"][field] = value
+    report, runtime = run_double(
+        root, job_inputs(root, driver.LauncherSettings.model_validate(raw))
+    )
+    assert report.outcome == "boundary_observed"
+    parts = next(parts for name, parts, _ in runtime.probe_requests if name == "editor")
+    assert parts[field].decode() == str(value)
+
+
+@pytest.mark.parametrize("service", ["sam_probe", "editor_probe"])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("request_count", 0),
+        ("width", 65),
+        ("height", 0),
+        ("deadline_seconds", 0.0),
+        ("deadline_seconds", float("inf")),
+        ("prompt", ""),
+    ],
+)
+def test_probe_setting_invalid_refused(settings: Any, service: Any, field: Any, value: Any) -> None:
+    raw = settings.model_dump()
+    raw[service][field] = value
+    with pytest.raises(ValidationError):
+        driver.LauncherSettings.model_validate(raw)
+
+
+def test_planning_pause_observes_only_actual_service_requests(root: Any, settings: Any) -> None:
+    report, runtime = run_double(root, job_inputs(root, settings))
+    assert all(job.state == "awaiting_plan_review" for job in report.jobs)
+    assert report.outcome == "boundary_observed"
+    assert {name for name, _, _ in runtime.probe_requests} == {"sam3", "editor"}
+    assert not any(runtime.active_requests.values())
+    for service in driver.GPU_SERVICES:
+        _, info = runtime.request(service, "GET", "/v1/service-info", timeout=0.05)
+        assert info["gpu_lease"]["held_gpu_ids"] == []
+
+
+def test_wrong_key_accepted_is_boundary_refused(root: Any, settings: Any) -> None:
+    class WrongKeyDouble(RuntimeDouble):
+        def request(self, *args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("wrong_key"):
+                return 200, {}
+            return super().request(*args, **kwargs)
+
+    report = driver.run_cluster(
+        job_inputs(root, settings),
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=WrongKeyDouble,
+    )
+    assert report.reason == "boundary_refused" and report.scratch_removed
+
+
+def test_live_data_and_runs_retained(root: Any, settings: Any) -> None:
+    report, runtime = run_double(root, job_inputs(root, settings))
+    assert report.outcome == "boundary_observed"
+    assert not runtime.owned.run.exists()
+    for directory in ("runs", "data"):
+        assert (root / directory / runtime.owned.run.name).is_dir()
+
+
+def test_unverified_launch_preserves_scratch(root: Any, settings: Any) -> None:
+    instances = []
+
+    class UnverifiedDouble(RuntimeDouble):
+        def spawn(self, overlay: Any, owned: Any, current: Any) -> Any:
+            owned.unverified_launch = True
+            raise driver.LauncherError("setup_refused")
+
+    def factory(current: Any, owned: Any) -> Any:
+        instance = UnverifiedDouble(current, owned)
+        instances.append(instance)
+        return instance
+
+    try:
+        report = driver.run_cluster(
+            job_inputs(root, settings),
+            root,
+            dry_run=False,
+            confirm_live=True,
+            qualify_editor=True,
+            runtime_factory=factory,
+        )
+        assert report.reason == "setup_refused" and not report.scratch_removed
+        assert instances[0].owned.run.is_dir()
+    finally:
+        instances[0].owned.retained.clear()
+        instances[0].owned.remove()
+
+
+def test_generated_data_and_configs_are_ignored(project_root: Any) -> None:
+    paths = [
+        "data/b3-20261003t120000-0123456789abcdef/correction.sqlite3",
+        "configs/b3-20261003t120000-0123456789abcdef/vlm.yaml",
+    ]
+    completed = subprocess.run(
+        ["git", "check-ignore", "--", *paths],
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0 and completed.stdout.splitlines() == paths
+
+
+@pytest.mark.parametrize("service", ["sam3", "editor"])
+def test_probe_remaining_timeout_clamped(
+    root: Any, settings: Any, monkeypatch: Any, service: Any
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        runtime.overlays = overlays
+        probe = settings.sam_probe if service == "sam3" else settings.editor_probe
+        monkeypatch.setattr(driver, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+        driver.run_service_probe(
+            runtime, service, probe, overlays[service], "clamped-probe", threading.Event(), 1000.2
+        )
+        assert 0 < runtime.probe_requests[0][2] <= probe.deadline_seconds
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize(
+    ("service", "path", "bearer"),
+    [
+        ("editor", "/v1/images/edits", True),
+        ("editor", "/v1/service-info", False),
+        ("editor", "/v1/edit", False),
+        ("sam3", "/v1/segment", False),
+        ("sam3", "/v1/service-info", False),
+        ("vlm", "/v1/service-info", True),
+        ("embedding", "/v1/embeddings", True),
+        ("knowledge", "/v1/service-info", True),
+        ("correction", "/v1/correction/jobs", True),
+    ],
+)
+def test_authorization_scheme_follows_the_producer_route(
+    service: Any, path: Any, bearer: Any
+) -> None:
+    value = driver.authorization_value(service, path, "dummy-token")
+    assert value == ("Bearer dummy-token" if bearer else "dummy-token")
+
+
+def test_probe_multipart_text_parts_carry_no_content_type() -> None:
+    body, content_type = driver.probe_multipart(
+        [("prompt", None, None, b"red"), ("image[]", "source.png", "image/png", b"png-bytes")]
+    )
+    boundary = content_type.rsplit("boundary=", 1)[1]
+    text_part, file_part = body.decode().split(f"--{boundary}\r\n")[1:]
+    assert "Content-Type" not in text_part.split("\r\n\r\n", 1)[0]
+    assert "Content-Type: image/png" in file_part.split("\r\n\r\n", 1)[0]
+    # The real served parser accepts a text part only without a Content-Type header.
+    full, full_type = driver.probe_multipart(
+        [
+            ("prompt", None, None, b"red"),
+            ("image[]", "source.png", "image/png", b"i"),
+            ("mask", "mask.png", "image/png", b"m"),
+        ]
+    )
+    assert images_edit_parts(full, full_type) == {"prompt": b"red", "image[]": b"i", "mask": b"m"}
+    typed, typed_type = driver.probe_multipart(
+        [
+            ("prompt", None, "text/plain", b"red"),
+            ("image[]", "source.png", "image/png", b"i"),
+            ("mask", "mask.png", "image/png", b"m"),
+        ]
+    )
+    with pytest.raises(ImagesEditInputError, match="invalid_text_part"):
+        images_edit_parts(typed, typed_type)
+
+
+class AppTransport(httpx.BaseTransport):
+    """Test-only wire transport that forwards a request into an in-process ASGI app."""
+
+    def __init__(self, client: Any) -> None:
+        self.client = client
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        forwarded = {name: value for name, value in request.headers.items() if name != "host"}
+        answer = self.client.request(
+            request.method, request.url.path, headers=forwarded, content=request.read()
+        )
+        return httpx.Response(
+            answer.status_code, headers=dict(answer.headers), content=answer.content
+        )
+
+
+@pytest.fixture
+def served(root: Path, settings: driver.LauncherSettings) -> Any:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        yield owned, driver.build_overlays(settings, owned)
+    finally:
+        owned.remove()
+
+
+def probe_through_real_app(
+    monkeypatch: Any, owned: Any, settings: Any, overlays: Any, service: Any, client: Any
+) -> None:
+    """Run the real SystemRuntime.request path and the real probe against a real service app."""
+    monkeypatch.setattr(driver, "_owned_https_transport", lambda *_, **__: AppTransport(client))
+    runtime = driver.SystemRuntime(settings, owned)
+    probe = settings.sam_probe if service == "sam3" else settings.editor_probe
+    driver.run_service_probe(
+        runtime,
+        service,
+        probe,
+        overlays[service],
+        f"{owned.run.name}-{service}-real",
+        threading.Event(),
+        time.monotonic() + 5,
+    )
+
+
+def test_editor_probe_is_accepted_by_the_real_images_edit_route(
+    served: Any, settings: Any, monkeypatch: Any
+) -> None:
+    from starlette.testclient import TestClient
+
+    from image_correction.editor_service import create_editor_app
+
+    # The sibling editor tests own the labelled fake service; they are untyped, so they are
+    # imported dynamically rather than pulled into this file's strict type check.
+    endpoint_tests = importlib.import_module("test_images_edit_endpoint")
+    local_editor_tests = importlib.import_module("test_local_editor")
+    owned, overlays = served
+    served_edit = overlays["editor"].raw["editor"]["local"]["images_edit"]
+    record = endpoint_tests._record()
+    app = create_editor_app(
+        endpoint_tests._service(record, local_editor_tests.capabilities()),
+        authorization_value=owned.tokens["editor"],
+        images_edit=endpoint_tests.Settings(
+            served_edit["mask_encoding"], tuple(served_edit["extension_fields"])
+        ),
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        # Pin the producer contract: the raw key is refused on this route, Bearer is accepted.
+        raw = client.post("/v1/images/edits", headers={"Authorization": owned.tokens["editor"]})
+        assert raw.status_code == 401
+        probe_through_real_app(monkeypatch, owned, settings, overlays, "editor", client)
+    ((received,),) = record["batches"]
+    probe = settings.editor_probe
+    assert received.transport_prompt == probe.prompt
+    assert received.seed == probe.seed and received.strength == probe.strength
+    assert received.native_mask is not None
+
+
+def test_sam_probe_is_accepted_by_the_real_segment_route(
+    served: Any, settings: Any, monkeypatch: Any
+) -> None:
+    from starlette.testclient import TestClient
+
+    from image_correction.sam3_contracts import SamProvenance, SamQueryResult, SamResponse
+    from image_correction.sam3_service import (
+        Sam3ManagedService,
+        Sam3ServiceConfig,
+        create_sam3_app,
+    )
+
+    provenance = SamProvenance(
+        model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+        transformers_version="5.17.0",
+        device="cpu",
+        dtype="float32",
+    )
+    batches: list[tuple[str, ...]] = []
+
+    class LabelledAdapter:
+        def process_batch(self, items: Any) -> Any:
+            batches.append(tuple(item.request.request_id for item in items))
+            return tuple(
+                SamResponse(
+                    request_id=item.request.request_id,
+                    image_id=item.request.image_id,
+                    results=tuple(
+                        SamQueryResult(query_id=query.query_id, status="not_detected")
+                        for query in item.request.queries
+                    ),
+                    provenance=provenance,
+                )
+                for item in items
+            )
+
+        def unload(self) -> None:
+            pass
+
+    owned, overlays = served
+    service = Sam3ManagedService(
+        Sam3ServiceConfig(
+            max_image_bytes=1_000_000,
+            max_request_body_bytes=1_100_000,
+            max_queries_per_request=4,
+            max_query_bytes=128,
+            max_queue_size=4,
+            max_batch_size=2,
+            max_concurrent_requests=2,
+            batch_window_seconds=0.05,
+            request_deadline_seconds=2.0,
+            worker_startup_timeout_seconds=2.0,
+        ),
+        lambda _: LabelledAdapter(),
+        provenance=provenance,
+    )
+    app = create_sam3_app(service, authorization_value=owned.tokens["sam3"])
+    with TestClient(app, raise_server_exceptions=False) as client:
+        probe_through_real_app(monkeypatch, owned, settings, overlays, "sam3", client)
+    assert len(batches) == 1
+
+
+def test_stuck_probe_is_refused_at_its_wave_deadline(
+    root: Any, settings: Any, monkeypatch: Any
+) -> None:
+    raw = settings.model_dump()
+    raw["sam_probe"]["deadline_seconds"] = 0.15
+    current = job_inputs(root, driver.LauncherSettings.model_validate(raw))
+    release = threading.Event()
+    started: list[float] = []
+    stopped: list[float] = []
+    original = driver.stop_child
+
+    def stop(*args: Any) -> Any:
+        stopped.append(time.monotonic())
+        release.set()
+        return original(*args)
+
+    class Stuck(RuntimeDouble):
+        def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+            if service == "sam3" and method == "POST":
+                started.append(time.monotonic())
+                release.wait(3)
+            return super().request(service, method, path, **kwargs)
+
+    monkeypatch.setattr(driver, "stop_child", stop)
+    try:
+        report = driver.run_cluster(
+            current,
+            root,
+            dry_run=False,
+            confirm_live=True,
+            qualify_editor=True,
+            runtime_factory=Stuck,
+        )
+    finally:
+        release.set()
+    assert report.reason == "probe_refused" and report.scratch_removed
+    assert 0.1 <= stopped[0] - started[0] < 1.0
+
+
+@pytest.mark.parametrize(
+    ("failing", "reason"), [("editor_probe", "probe_refused"), ("job", "jobs_refused")]
+)
+def test_late_worker_failure_starts_teardown_promptly(
+    root: Any, settings: Any, monkeypatch: Any, failing: Any, reason: Any
+) -> None:
+    """A failure after the sampling window must not wait behind an earlier running request."""
+    raw = settings.model_dump()
+    raw["sam_probe"]["deadline_seconds"] = 0.8
+    raw["editor_probe"]["deadline_seconds"] = 0.8
+    raw.update(observation_window_seconds=0.06, request_seconds=0.3, jobs_seconds=1.0)
+    current = job_inputs(root, driver.LauncherSettings.model_validate(raw))
+    release = threading.Event()
+    lock = threading.Lock()
+    reads: list[int] = []
+    failure_at: list[float] = []
+    stop_at: list[float] = []
+    original = driver.stop_child
+
+    def stop(*args: Any) -> Any:
+        stop_at.append(time.monotonic())
+        release.set()
+        return original(*args)
+
+    class LateFailure(RuntimeDouble):
+        def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+            if failing == "editor_probe" and method == "POST":
+                if service == "sam3":
+                    release.wait(3)
+                if service == "editor":
+                    time.sleep(0.1)
+                    failure_at.append(time.monotonic())
+                    return 503, {}
+            if (
+                failing == "job"
+                and path.startswith("/v1/correction/jobs/")
+                and path != "/v1/correction/jobs/b3-readiness"
+            ):
+                with lock:
+                    reads.append(len(reads))
+                    first = len(reads) == 1
+                if first:
+                    release.wait(3)
+                else:
+                    time.sleep(0.1)
+                    failure_at.append(time.monotonic())
+                    return 500, {}
+            return super().request(service, method, path, **kwargs)
+
+    monkeypatch.setattr(driver, "stop_child", stop)
+    try:
+        report = driver.run_cluster(
+            current,
+            root,
+            dry_run=False,
+            confirm_live=True,
+            qualify_editor=True,
+            runtime_factory=LateFailure,
+        )
+    finally:
+        release.set()
+    assert report.reason == reason and report.scratch_removed
+    assert 0 <= stop_at[0] - failure_at[0] < current.request_seconds

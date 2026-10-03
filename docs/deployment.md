@@ -549,8 +549,18 @@ changed qualifier/validator source stales existing implementation-bound served e
 and every dependent capability binding/authorization. Requalify after integration; do
 not bypass source checks to retain an obsolete report. See [N049](note/N049-b3-loopback-qualifier-design-input.md).
 This mode proves a local test boundary only; it does not qualify GPU models or
-public authentication. CPU TLS tests use backend/process doubles; the B3 launcher,
-GPU live qualification and independent review of the P3-A2-3 follow-up are separate work.
+public authentication. The [B3 launcher](../scripts/README.md#b3-cluster-launcher)
+now supplies a CPU dry-run and an explicitly confirmed six-service driver. Idle
+checks require lease mode/empty holders. Active sampling refuses only IDs outside
+the configured set; exact equality establishes observation once. Subsets/empty
+samples preserve prior observation, or remain `not_observed` and incomplete.
+Fresh service and keyed editor evidence are explicit; embedding endpoint evidence
+is exercised before knowledge starts. Configured bounded SAM segmentation and
+real editor probes run during sampling only after `--confirm-live`; correction
+jobs still pause for plan review. Windows Jobs/Linux guardians and a graceful
+mailbox bound owned teardown. CPU evidence uses labelled doubles, dummy TLS and
+a tiny owned Windows child. GPU live, native Linux, image quality and independent
+review remain separate gates.
 
 ## 11. Troubleshooting
 

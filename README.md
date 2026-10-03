@@ -1,5 +1,7 @@
 # Generative Image Correction: Agent Handoff Repository
 
+The [B3 cluster launcher](scripts/README.md#b3-cluster-launcher) provides a CPU dry-run and separately confirmed six-service loopback HTTPS smoke. CPU/source evidence does not qualify GPU inference or editing quality; live execution and independent review remain PM-owned.
+
 The R2 planner now advertises [payload v3 / wire v4 explicit entity bindings](contracts/REQUIREMENT_PLANNER.md), with code-owned prompt V11 and backward parsing of v2 replies. This is a CPU/source contract extension; live planner quality and affected evidence require P5 requalification. See the [binding task report](tasks/R2_PLANNER_BINDING_TASK.md).
 
 Documentation release **0.15 (English)**. Foundation package **0.1.0**. Application wire schemas **0.5 and additive 0.6**. Runtime prompt revision **V06**. Updated **2026-09-19**.

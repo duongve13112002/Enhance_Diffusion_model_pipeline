@@ -28,6 +28,8 @@ logs/
 data/private/
 data/knowledge/
 data/correction/
+data/b3-*/
+configs/b3-*/
 *.gguf
 *.safetensors
 *.ckpt
