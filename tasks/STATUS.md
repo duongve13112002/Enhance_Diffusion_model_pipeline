@@ -3176,3 +3176,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Gemini (decision 133 extra reviewer, read-only snapshot): FAIL.** It flagged a placeless count merging across frames. Opus refuted scenario B and judged A and C ambiguous, but the hint led to the real class.
   - **Opus 5.5 review: FAIL F1 (P2, reproduced).** Count leads `has`/`have`/`with`/`is`/`are` carry a holder or place but are dropped, so `the shelf has two cups` + `the table has a cup` authorizes total 2 where the text needs 3. The same happens on base and A4. Fix: remove those leads from the allowed count leads, or bind them as unknown-holder counts.
   - The Sol 6.1 review is still running.
+- 2026-10-03 PM: **User decision 135, Claude-scarce mode.** The user reports about 10% of Claude's weekly quota left, about 90% of the GPT weekly quota, and Gemini on 5-hour limits. Choices:
+  - Reviews go to Codex and Gemini; Opus reviews high-risk work once, on the final candidate.
+  - C2R Attempt 6 goes to Astra.
+  - WP8 Opus finishes.
+  - When the PM runs low, it stops with a resume point.
+  AGENTS.md and CLAUDE.md release 0.20.
+- 2026-10-03 PM: **C2R Attempt 5 Sol 6.1 review: FAIL F2 (P2, reproduced).** Plural matching also changes modifiers: `a news stand` + `a new stand` authorize total 1 (36 sibling rows). Differential: 6,018 inputs, 0 new authorizations. **Triage for Attempt 6:**
+  - F1 (Opus, holder or place in the count lead);
+  - F2 (Sol, head-only plural equality);
+  - N1-N3 (masked owner guard, dead helper, wording).
+  **N4 (PM decision pending user review):** a placeless plain-lead count may still merge with one sentence.
+  Gemini scenario B is refuted. Attempt 6 runs on Astra (tier 4, 1 of 3, decision 135); the brief is `.tmp/c2r/prompt-a6.md` in the c2r worktree.

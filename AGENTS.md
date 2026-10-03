@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.19. Updated: 2026-10-03.
+Documentation release: 0.20. Updated: 2026-10-03.
 
 AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identical. Update and validate both in one change set. Neither file is a pointer to the other. Also apply the parent-workspace instructions, and reconcile them rather than overwrite another repository's rules.
 
@@ -279,6 +279,17 @@ AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identica
   - **Never pass `--dangerously-skip-permissions`.** With it, even `--sandbox` let the agent write outside the workspace and print a file outside it.
 - **Workspace.** The working directory is a PM-built snapshot under `.tmp/` that holds only the brief, the diff and the relevant files. It never contains `.secrets/`. Gemini returns findings in its JSON response, and the PM saves them.
 - **Lifecycle.** A trial `agy` process outlived its run and could not be stopped without elevation. The PM checks for leftover `agy` processes after each run and reports any it cannot stop.
+
+### Claude-scarce mode (user decision 135, 2026-10-03)
+
+While the user reports that Claude's weekly quota is low, Claude subagents run only when truly necessary. Claude usage is reserved for the PM.
+- **Reviews:**
+  - Ordinary work: Gemini reviews Codex work, and Sol 6.1 reviews Gemini work.
+  - High-risk work: a fresh Sol 6.1 plus Gemini review it. Opus 5.5 reviews only once, on the final integration candidate.
+- **Implementation:** Codex and Gemini. A task that would go to a Claude rung moves to the next Codex rung. For example, C2R Attempt 6 went to Astra instead of the remaining Opus tier-3 attempts. Fable stays unused.
+- **Running Claude agents:** they finish their current task. WP8's Opus implementation continues, and its reviews use Sol 6.1 plus Gemini.
+- **PM quota:** when the PM's own quota runs low, the PM writes a full resume point in `tasks/STATUS.md` and stops. It does not hand the PM role to another model.
+- **End:** this mode ends when the user says the quota has reset.
 
 ### Independent review
 
