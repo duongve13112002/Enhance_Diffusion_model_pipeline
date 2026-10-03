@@ -1,5 +1,13 @@
 # Project Context Snapshot
 
+## 2026-10-04 F4 code accepted in CPU scope; final Opus pending
+
+- **Objective/state:** REVIEWING final integration. F4 Attempt 1 accepted under decisions 137/138 after Sol 6.1 READY and Gemini READY; single final Opus review pending. Worktree `f4-20261003` stays at `6283edd`, with no commit or push by this docs task.
+- **Completed:** exact hash-bound accept/reject proposal, registry-only authority, one W2 child/dispatch, C2/N1 and all-negative revalidation; PM fix explicitly refuses F4 packets in the WP8 parser and keeps a disabled profile roundtrip. Decision 113 acceptance documentation updated once. See [the durable acceptance/audit](R2_F4_REVIEWED_PLACEMENT_TASK.md#acceptance).
+- **Affected docs:** architecture, upstream operator instructions, configuration reference, N042 historical audit/index, implementation notes, lesson, task acceptance and plan/status/snapshot. Prompt protocol and AGENTS/CLAUDE rules unchanged.
+- **Risks/assumptions:** human acceptance grants permission, not semantic or visual truth. Hypernym/synonym negation (138b), wrong visual counts, permanent placement-graph retention, inherited typing debt and prior blocked scratch cleanup remain explicit residuals. H200 settings are recommendations, not measurements.
+- **Next agent:** final Opus review, PM integration/freeze, fresh qualification of all seven changed top scopes in the final GPU batch, then CI/release decisions. GPU live, Linux live, CI and quality/performance are `not_run`. Do not rebind historical evidence, waive C2/N1 failures, replay spent claims, add another approval mechanism or repeat unchanged tests/mutants.
+
 ## 2026-10-03 N1 integrated; WP8 attempt 2 running; F4 plan accepted
 
 - **N1 (decision 137a):** merged into main as `11f80c6`; the final Opus review returned READY.

@@ -1,5 +1,28 @@
 # R2 F4 Attempt 1 — exact reviewed placement
 
+## Acceptance
+
+2026-10-04, decisions 113, 137 and 138: Attempt 1 code is accepted in CPU/source scope, pending the single final Opus integration review. The fresh Sol 6.1 review returned **READY** (seven independent probes and one killed reviewer mutant); the Gemini 3.8 review returned **READY**, with no blocking finding under decision 138. These are agent reviews under user delegation, not human image-quality acceptance.
+
+PM fix **`6283edd`** explicitly refuses F4 decisions in `wp8_evaluation.parse_fork_packet`, adds its regression and retains a disabled placement profile in the legacy round-trip test. It closes an unchanged caller affected by the widened public parser return type; it does not relax F4 or W2 authority.
+
+Residuals: semantic hypernym/synonym negation (decision 138b), self-consistent wrong visual counts, permanent placement-graph retention until a safe explicit reclamation operation exists, inherited test typing debt, and previously blocked author/reviewer scratch cleanup. All seven top evidence scopes require fresh qualification in the final GPU batch; no historical evidence is rebound.
+
+**not_run:** GPU live, Linux live, CI, quality/performance and final Opus review (pending). Runtime suites/static/mutants are not rerun by this docs-only task; the recorded CPU results below remain their original evidence. No runtime, test, configuration, prompt-protocol or agent-rule change, network, install, commit or push is made. Configuration impact: none for this documentation delta; the row-by-row runtime audit and its tests below are retained without modification.
+
+Acceptance documentation covers architecture, operator commands, profile settings, the historical placement audit, implementation notes, lesson and plan/status/snapshot. Relative links and the refrozen candidate manifest are checked after these edits; final command results are recorded in the acceptance validation below.
+
+**Current status:** REVIEWING final integration; CPU code accepted. **What was already done:** exact-proposal implementation, independent READY reviews, PM fixes and one acceptance docs pass. **What the next agent must do:** final Opus review, PM integration/freeze and authorized seven-scope requalification/final GPU batch, then CI and release decisions. **What must not be repeated:** no editable approval, second authority path, spent-claim replay, stale-evidence rebind, unchanged mutant replay or cleanup workaround.
+
+### Acceptance validation (documentation only)
+
+- Command: canonical Python `-B .tmp/f4/docs-scratch/check_links.py`, with user-site/bytecode disabled and TMP/TEMP set to that owned project-local directory. Result: **11 documents, 714 relative links, bad 0**, including Markdown heading anchors. The validator was corrected to accept directory links; an existing B3 heading link in `configs/README.md` was repaired to include `-only`.
+- Self-review: checked changed prose against proposal reconstruction, registry authority, operator packet/CLI, store retention and profile schemas; inspected the docs-only diff and retained the runtime audit without changing its evidence. `git diff --check` passed. No prompt protocol change, so `prompts/README.md` stays unchanged; AGENTS/CLAUDE stay unchanged.
+- Cleanup: automatic approval review rejected contained native PowerShell removal of the one owned script and empty parent directory with **blocked by policy**, before execution. No alternate deletion tool or escalation was attempted. Reclaimed **0 bytes**; `.tmp/f4/docs-scratch/check_links.py` remains, excluded from candidate evidence. PM must remove it when policy permits. Prior author/reviewer scratch remains untouched.
+- Manifest commands: canonical Python runs PM `refreeze.py <worktree> .tmp/f4/reports/candidate-manifest.json` with the three PM fix files and all 11 changed documents, then `verify_any.py <worktree> .tmp/f4/reports/candidate-manifest.json`. The manifest retains prior evidence entries and excludes its own hash and scratch. No release/live claim follows from integrity verification.
+- Manifest result: **entries 143 bad 0**. Branch remains `f4-20261003`, HEAD `6283edd2dd038146cd28ed96e1e6c816cfe23b96`; the tracked delta contains only the 11 documents. No commit or push. This result entry is refrozen and verified again before handoff.
+- Four labels: **Implementation:** CPU/source code accepted; docs complete. **Tests:** reused CPU evidence; documentation links pass; runtime/static/mutation reruns `not_run`. **Review:** Sol/Gemini READY, final Opus pending. **Release:** pending; GPU live, Linux live and CI `not_run`; documentation scratch cleanup blocked.
+
 ## Task brief
 
 - Responsible role: implementation under PM delegation; Codex GPT-6 Astra, high effort; attempt 1 of 3, decision 135.
@@ -25,7 +48,7 @@ W2: `correction_jobs.py` schema 7 preserves the schema-6 generation/commit-token
 
 W3: `reviewed_placement.py` owns strict frozen proposal data, canonical hashes, typed artifact/media, original response bytes, source/config/ledger/request counterparts and C2 reconstruction. `PlacementPlanData` is nonexecutable. `placement_authority.py` holds a non-model, non-pickleable exact-class token guarded by a private sentinel. Only `ReviewedExecutionRegistry` resolves it after reading the immutable store. W2 v2 lineage identifies accepted placement separately from planner authorship; v1 canonical encoding remains unchanged. The accept/reject packet has only schema, proposal ID/hash and decision. No caller plan, regions, seed, reference or deadline is accepted. The operator derives support, builds the existing W2 fork, registers once through the existing reviewed registry, and queues that child.
 
-W4: `support_assembly.py`, composer and both editor routes carry explicit in-process authority, derive exact box masks, refuse dilation and post-assembly geometry changes, and revalidate just before dispatch. `candidate_coordinator.py` permits only the frozen first route and candidate ordinal zero. A rejected/failed candidate cannot obtain a fallback attempt. The inherited deadline is the minimum of the parent deadline and configured window; no review/fork/restart renews it. `cli.py` adds offline create-only proposal display and routes the existing fork command through the exact packet. Display includes source overlay, kept boxes, requirements, all negatives, hashes, route and expiry.
+W4: `support_assembly.py`, composer and the editor routes carry explicit in-process authority (the Gemini route currently ends an accepted placement as unsupported, because its request rename breaks the exact-request comparison; this fails closed), derive exact box masks, refuse dilation and post-assembly geometry changes, and revalidate just before dispatch. `candidate_coordinator.py` permits only the frozen first route and candidate ordinal zero. A rejected/failed candidate cannot obtain a fallback attempt. The inherited deadline is the minimum of the parent deadline and configured window; no review/fork/restart renews it. `cli.py` adds offline create-only proposal display and routes the existing fork command through the exact packet. Display includes source overlay, kept boxes, requirements, all negatives, hashes, route and expiry.
 
 W5: updated D/E/P/H profiles, strict seed setting, bounded metadata/image reads and writes, exact source-closure inventories and tracked tests. Actual source-package hashes bind proposals; stale candidates must be rebuilt, never rebound. No prompt protocol change or new provider interface.
 
@@ -201,3 +224,15 @@ Nested strict JSON models need explicit canonical roundtrip checks where Pydanti
 - **What was already done:** exact accept/reject W2 integration, immutable lifecycle, C2/support revalidation, profile/audit work, bounded CPU regressions/properties/mutations and evidence-closure computation; no publication.
 - **What the next agent must do:** inspect frozen manifest (`verify_any.py` must return `bad 0`), review code and residuals independently, resolve cleanup authorization and inherited static-check scope with PM, run canonical-root trial merge checks, update acceptance docs once, then seek separately authorized qualification.
 - **What must not be repeated:** do not rebind historical evidence, treat data as authority, loosen review_required, add another approval mechanism, replay spent accepts, retry cleanup through a different tool after rejection, run live providers or rerun unchanged mutants without cause.
+
+### Final Opus review (2026-10-04)
+
+READY, with no blocking findings. Its notes are recorded as fail-closed residuals:
+- the Gemini route always refuses an accepted placement;
+- an unrunnable route (Gemini, dilation, resize) is refused only after the claim, so the acceptance is spent;
+- after a restart, an already-sent child is labelled FAILED `interrupted_placement_fork` rather than NEEDS_REVIEW;
+- a crash between the decision and the child claim strands the accept;
+- a service restart during a fork spends the acceptance;
+- one parse uses the default 1 MiB bound after the configured bound was already checked on the same immutable file.
+
+The PM corrected the wording on the Gemini route and on `automatic` review mode.

@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-10-04 F4: type-check unchanged callers after a public signature change
+
+- **Symptom:** changed-file mypy missed `wp8_evaluation.parse_fork_packet`, whose unchanged caller assumed the public fork parser returned only a W2 packet after F4 widened its return type.
+- **Root cause:** checking only modified modules excluded a caller affected by the public API change.
+- **Prevention:** run mypy on all of `src` whenever a public signature changes, on both configured platforms. Follow the call sites and test explicit refusal of unsupported union variants. PM fix `6283edd` adds that refusal and regression; it also keeps a disabled placement profile in the legacy configuration round-trip test. See [F4 acceptance](R2_F4_REVIEWED_PLACEMENT_TASK.md#acceptance).
+
 ## 2026-10-03 WP8: presentation outcomes hid pending work
 
 - **Symptom:** planned generation rows awaiting a review decision escaped the completeness check, allowing a complete gallery and delivery claim.

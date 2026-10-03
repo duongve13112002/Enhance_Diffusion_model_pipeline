@@ -47,7 +47,28 @@ Every profile with a planner declares `requirement_planner.include_source_image`
 
 Every `requirement_planner.gemini_fallback` block declares `sampling_temperature`. `null` deliberately leaves the Gemini 3 model default in force; a finite 0–2 override is validated and forwarded. The Flash-Lite planner does not send `candidate_count`, which current Gemini 3 guidance marks unsupported. The value in the profile is not proof of a successful live provider call; see the bounded evaluation ledger and N010.
 
-`placement_planning` (R2 C2, user decision 123) must be declared in every full and correction profile: `null` or `enabled: false` sends an object that a requirement adds to review with `placement_not_configured`. A declared block must set every field (call and repair budget, size and occlusion bounds, host contact, adjacency gap, scale ratio and a per-call timeout no larger than `vision.request_timeout_seconds`) and needs the observation-first audit. With a correction service, the worst case (objects x (1 + repairs) x timeout) must fit `correction.service.planning_timeout_seconds`. `dev.yaml`, `external-qwen.example.yaml` and `services/correction.example.yaml` enable it; the other full profiles, including `linux-h200.yaml`, declare `null`. Placement edits still need `policy.placement_approval: approved_scope`. See [architecture](../docs/architecture.md#logical-flow).
+`placement_planning` (R2 C2/F4, decisions 123, 137 and 138) must be declared in every full and correction profile: `null` or `enabled: false` sends an object that a requirement adds to review with `placement_not_configured`. A declared block must set every field and needs the observation-first audit. With a correction service, the worst case (groups x (1 + repairs) x timeout) must fit `correction.service.planning_timeout_seconds`, and the per-call timeout cannot exceed `vision.request_timeout_seconds`. `dev.yaml`, `external-qwen.example.yaml`, `services/correction.example.yaml` and now `linux-h200.yaml` enable bounded planning. Under `policy.placement_approval: review_required`, this produces only a non-executable proposal; execution requires the exact human accept through the existing registry. Disabled/null settings still make no placement call. Acceptance spends no additional Qwen call. See [F4 architecture](../docs/architecture.md#f4-reviewed-missing-object-placement-decisions-137-and-138).
+
+### F4 placement profile settings
+
+The H200 activation reuses the correction example's conservative values below. These are configuration recommendations, **not measured H200 resource, latency, quality or GPU evidence**. All four enabled profiles retain `review_required`; acceptance never rewrites that policy. The external-Qwen example does not host a durable correction service.
+
+| Setting | Validation / effect | `linux-h200.yaml` recommendation |
+|---|---|---|
+| `placement_planning.enabled` | Strict boolean; proposal call only when eligible | `true` |
+| `.max_placements_per_audit` | Exactly one ADD group, a safety bound; several footprints may belong to that group | `1` |
+| `.max_added_instances` | Integer 1–8; bounds trusted additions | `2` |
+| `.min_box_area_fraction` / `.max_box_area_fraction` | Finite positive ordered bounds, maximum at most 1 | `0.002` / `0.25` |
+| `.max_occlusion_fraction` | Finite 0–1 union-occlusion cap | `0.3` |
+| `.min_host_contact_fraction` | Finite 0.1–1; applied to actual SAM host support | `0.2` |
+| `.max_adjacency_gap_fraction` | Finite 0–1 relation bound | `0.05` |
+| `.max_instance_scale_ratio` | Finite 1–100 scale ratio | `3.0` |
+| `.max_schema_repairs` | Integer 0–1; also consumes the shared extra-call budget | `1` |
+| `.request_timeout_seconds` | Finite >0 and <=600; cross-checked against vision/planning timeouts | `60.0` |
+| `correction.review.placement_editor_seed` | Strict nullable integer, 0 through `MAX_SEED`; frozen in proposal/configuration and checked at dispatch | `null` (provider-selected) |
+| `correction.service.job_timeout_seconds` | Existing parent review/execution window; child never renews it | `4800.0` (dev/correction example: `2400.0`) |
+
+The new seed is explicit `null` in dev, correction and H200 profiles. To choose it, set an integer before planning; the decision packet cannot override it. F4 reuses the configured stage deadlines, store locations/transaction bounds, metadata/image byte and pixel limits, review mode and route list. It honors these bounds but permits only the frozen first route and candidate ordinal zero, even with an ordered-fallback candidate policy. No new TTL, provider, device or directory default is introduced. Placement graphs remain retained beyond the normal store retention window. The [row-by-row audit and override/failure tests](../tasks/R2_F4_REVIEWED_PLACEMENT_TASK.md#configuration-audit) cover every consuming boundary, including seed 37, cap 3 and disabled-profile roundtrips. All live commands remain `not_run`.
 
 Every runtime profile declares the R2 WP9 `vlm_diagnostic` key; omitting it fails loading. It is an evaluation-only Gemini diagnostic arm that sends a VLM stage's exact Qwen prompt, images and schema to `gemini-3.1-flash-lite`. It is labelled `purpose: evaluation_only` and `data_boundary: third_party`, and it is never a production fallback. The Qwen-first rule and `requirement_planner.gemini_fallback` are unchanged.
 
@@ -164,7 +185,7 @@ are read from its `.secrets/` child. All listeners must bind loopback IPs with
 service TLS and keys; every downstream service URL must use a loopback IP, HTTPS,
 an explicit CA and a key. Set `model_setup.hf_token_file: null` and keep all
 acquisition and cloud policies off. Public CA files stay under the canonical
-`tls/` directory. See [deployment B3 guidance](../docs/deployment.md#10-b3-loopback-test-credentials-cpu-boundary)
+`tls/` directory. See [deployment B3 guidance](../docs/deployment.md#10-b3-loopback-test-credentials-cpu-boundary-only)
 for the full boundary and the current anonymous qualification-runner limit.
 
 **Listener fields.** They apply to SAM and editor `service`, `vision.service`, `knowledge.api`, `knowledge.embedding_service` and `correction.service`. All are required, with no default:
