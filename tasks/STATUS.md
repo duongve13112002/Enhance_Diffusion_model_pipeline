@@ -3221,3 +3221,45 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - The wrapper breaks prompts that contain double quotes on PowerShell 5.1; a chip task was raised to fix it and to auto-delete agy-runner conversations.
     - Finished user-account agy conversations were deleted (78 items, 23 MB) at the user's request.
 - 2026-10-03 PM: **F4 plan review: Sol 6.1 READY**, no P0-P2 findings. The PM fixed its one P3 (the C05 positive control needs an explicit test-profile cap of three, plus a row showing the default cap refuses) in the plan, test row T05. F4 code waits for the WP8 merge and a Gemini pre-mortem.
+- 2026-10-03 PM: **WP8 harness attempt 1 (Opus) delivered.**
+  - W1-W6 are complete, and the accepted-C2 W4 runs on V08. The merge with main exposed a gap: `placement_planning` was not in the planning identity. Opus fixed it and added 3 tests; mutants M01-M11 were all killed. The branch is committed: checkpoint `a8bb4b4`, merge `333184e` and `8d62988`.
+  - The PM ran the root-`.venv` tests on a trial merge in the main checkout (`--no-commit`, then aborted).
+    - One new test failed: `test_editor_progress_before_ready_is_a_protocol_error`. Progress before readiness was refused, but under the generic "IPC failed" error, because the trailing-data check fired first.
+    - PM fix `12852d9`: `read_generation_frames` raises "progress before readiness" at once, and IPC-thread protocol errors keep their cause. One unit test was updated to the new contract.
+    - Retest: 133 passed, 1 Linux-only skip. The manifest was refrozen for the two changed files: 47 entries, `bad 0`.
+  - Reviews running: a fresh Sol 6.1 (`WP8_REVIEW_SOL61.md`) and Gemini through agy-runner (job `wp8-review-1`). Opus reviews once, on the final candidate.
+- 2026-10-03 PM: **N1 round 1.**
+  - Gemini: READY (one diagnostic-code note).
+  - Sol 6.1: FAIL, one reproduced P2 class. The modifier's meaning depends on the head noun: `stone lion`, `plastic flower`, `glass eye`, `wooden horse` and `flat tire` authorize total 1, although they name a representation, an artifact or a privation.
+  - Sol also confirmed: the clean focused run passed (2,310 + 17); 6,896 differential rows with 0 new authorizations; C02/C05/N4 give 1/3/2.
+  - **Triage:** the P2 is accepted as in scope of N1, under the representation class. Astra attempt 8 (C2R chain 3 of 3, the last) fixes the class with a head-independence invariant: the material class leaves the allowlist, and every other member is rechecked.
+  - If `coherent` (C02) cannot be justified as head-independent, Astra stops and the PM decides.
+  - If a wrong-authorization class remains after round 2, decision 136(a) applies.
+- 2026-10-03 PM: **WP8 round 1.**
+  - Gemini: READY, low-weight. It cited files absent from its snapshot, so it reasoned from the diff only.
+  - Sol 6.1: FAIL, 7 P2 classes:
+    - F1: the watchdog is bypassed at completion;
+    - F2: the matched comparison identity is not enforced;
+    - F3: an empty or substituted preservation-verdict list passes visual acceptance;
+    - F4: a stage gate uses whole-job timing;
+    - F5: measured and complete claims are made without any work done;
+    - F6: W cells are hard-excluded from dilation and reported as `no_eligible_defect`;
+    - F7: an imported baseline accepts an unverified hash-shaped provenance.
+  - **Triage:** all 7 are accepted.
+    - F4 is bounded: the gate stays off without per-stage measurements, and the verification seam is a residual.
+    - F6 is bounded: a truthful reason code, and reference dilation is a residual.
+    - **PM decision pending user review:** WP8 attempt 2 goes to Astra (decision 135 moves the Opus rung to Codex).
+  - Sol's leftover scratch was deleted by the PM: 20 MB.
+- 2026-10-03 PM: **N1 round 2: Sol 6.1 READY, Gemini READY.**
+  - Attempt 8 narrowed the head-independent allowlist to `coherent`, `intact` and `lakeside`.
+  - Sol's checks: 6,235-row differential with 0 new authorizations; 5,684 strict refusals; 144 bare nouns unchanged; C02/C05/N4 give 1/3/2; 3,607 focused tests passed; 3/3 mutants killed.
+  - **PM accepts, pending the single final Opus review.** Sol 6.1 is writing the docs at acceptance.
+  - **Capability cost:** any other adjective on a missing object now goes to human review. F4 will execute approved placements.
+  - **Locked scratch for the user's elevated takeown:** `.tmp/worktrees/c2n1-20261003/.tmp/review/n1r2-SOL61/basetemps`.
+- 2026-10-03 PM: **N1 accepted and integrated (decision 137a).**
+  - The final Opus 5.5 integration review returned READY: no P0-P2 findings, 3,607 focused tests passed, and its property of 1,500 examples found 0 violations.
+  - The PM fixed its W1 wording note: bare nouns keep their base behaviour unless an outside requirement shares a word with the target, in which case the requirement goes to review. W2 (the ungrammatical `a intact table` fixture text) is cosmetic and left as is.
+  - A pre-existing pronoun and hypernym outside-sentence residual is recorded.
+  - Branch commit `1ee88aa` was merged into main as `11f80c6`. On main: ruff, format and flake8 clean; mypy clean on 155 files; 3,607 delta tests passed.
+  - Review reports are archived in `.tmp/pm-archive/c2n1/`.
+  - **N1-residual is closed.** Modifier-bearing missing objects outside `coherent`, `intact` and `lakeside` now go to review; F4 will execute approved ones.
