@@ -42,6 +42,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.contracts import CorrectionPolicy
+from image_correction.immutables import deep_freeze
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
@@ -1665,6 +1666,24 @@ class PlacementOutcome:
         return tuple(dict.fromkeys(indexed[index].value for index in sorted(indexed)))
 
 
+@dataclass(frozen=True, slots=True)
+class PlacementProposalEvidence:
+    """Frozen proposal data, never an executable plan or placement authority.
+
+    Wire replies retain the grammar's original integer coordinates for strict replay.
+    The candidate payload requires contextual revalidation through the reviewed fork.
+    """
+
+    verdicts: tuple[ObservationVerdict, ...]
+    proposals: Mapping[int, EditProposal]
+    placement_reply_payloads: tuple[Mapping[str, Any], ...]
+    candidate_plan_payload: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        for name in ("proposals", "placement_reply_payloads", "candidate_plan_payload"):
+            object.__setattr__(self, name, deep_freeze(getattr(self, name)))
+
+
 # Protocol-bound closed list of irregular English plurals the number-tolerant matcher
 # knows, plus the "-fe" nouns that a lexicon-free "-ves" rule cannot undo without
 # equating unrelated words ("caves" and "cafe"). It is finite and reviewed, not a
@@ -2489,7 +2508,48 @@ def placement_groups(
     policy: CorrectionPolicy,
     limits: PlacementLimits | None,
 ) -> PlacementPlan:
-    """Group add proposals by canonical target, or record why no call may be made.
+    """Group executable placements only when the request already approves scope."""
+
+    return _placement_groups(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=proposals,
+        policy=policy,
+        limits=limits,
+        proposal_only=False,
+    )
+
+
+def placement_proposal_groups(
+    *,
+    ledger: RequirementLedger,
+    verdicts: tuple[ObservationVerdict, ...],
+    proposals: Mapping[int, EditProposal],
+    policy: CorrectionPolicy,
+    limits: PlacementLimits | None,
+) -> PlacementPlan:
+    """Plan non-executable proposal data without changing request permissions."""
+
+    return _placement_groups(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=proposals,
+        policy=policy,
+        limits=limits,
+        proposal_only=True,
+    )
+
+
+def _placement_groups(
+    *,
+    ledger: RequirementLedger,
+    verdicts: tuple[ObservationVerdict, ...],
+    proposals: Mapping[int, EditProposal],
+    policy: CorrectionPolicy,
+    limits: PlacementLimits | None,
+    proposal_only: bool,
+) -> PlacementPlan:
+    """Shared eligibility preserves every C2 refusal in proposal and execution paths.
 
     I1: a plan places exactly one group. Two or more groups refuse with
     ``placement_target_ambiguous`` whatever their nouns, so no count can be applied twice
@@ -2514,7 +2574,9 @@ def placement_groups(
     blocked: PlacementCode | None = None
     if limits is None:
         blocked = PlacementCode.NOT_CONFIGURED
-    elif policy.placement_approval != "approved_scope":
+    elif policy.placement_approval != "approved_scope" and not (
+        proposal_only and policy.placement_approval == "review_required"
+    ):
         # Placement support needs trusted approval; never widen it to save a review.
         blocked = PlacementCode.NOT_PERMITTED
     elif failures or _routes_to_review(ledger, verdicts, proposals):
@@ -3008,8 +3070,10 @@ def validate_placement(
     def reject(code: PlacementCode) -> PlacementDecision:
         return PlacementDecision(group=group, code=code)
 
-    # Rebinding repeats every trusted-text refusal and pins the group to what the ledger
-    # says, so a caller-built group cannot carry another total, relation or anchor.
+    # Rebinding repeats every trusted-text refusal, including lexical overlap against
+    # every NEGATIVE in the ledger regardless of group.forbidden_indices. Hypernym
+    # conflicts remain a semantic residual; this does not prove semantic negation.
+    # A caller-built group cannot carry another total, relation or anchor.
     bound = _bind_group(ledger, group.indices, group.target)
     if isinstance(bound, PlacementCode):
         return reject(bound)
@@ -3138,6 +3202,7 @@ __all__ = [
     "PlacementLimits",
     "PlacementOutcome",
     "PlacementPlan",
+    "PlacementProposalEvidence",
     "PlacementReply",
     "assemble_audit_plan",
     "edit_schema",
@@ -3148,6 +3213,7 @@ __all__ = [
     "parse_observations",
     "parse_placement_reply",
     "placement_groups",
+    "placement_proposal_groups",
     "placement_schema",
     "preservation_goals",
     "render_edit_prompt",

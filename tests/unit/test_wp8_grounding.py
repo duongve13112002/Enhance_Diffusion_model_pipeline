@@ -219,7 +219,9 @@ async def v08_planning_evidence(
             data=Path(source.path).read_bytes(),
         ),
     )
-    transport = placement_tests.ScriptedTransport(placement_tests._scripted_cat_calls())
+    transport = placement_tests.ScriptedTransport(
+        [*placement_tests._scripted_cat_calls(), json.dumps(placement_tests.cat_reply())]
+    )
     coordinator = RequirementAuditCoordinator(
         planner=TrustedLedgerPlanner(
             min_blocking_uncovered_run_units=1,
@@ -272,8 +274,9 @@ async def test_real_v08_review_evidence_makes_the_accepted_gate_unreachable(
 ) -> None:
     policy = wp8_policy(placement_tests.approved(max_extra_vlm_calls=1))
     outcome, data, calls = await v08_planning_evidence(project_tmp, policy, dev_placement_limits())
-    # Observation and proposal calls only: review_required spends no placement call.
-    assert calls == 2
+    # F4 retains a bounded placement proposal; execution remains unapproved.
+    assert calls == 3
+    assert outcome.placement_proposal is not None
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW
     assert outcome.review_bundle is None
     assert PLACEMENT_NOT_PERMITTED in outcome.reason_codes

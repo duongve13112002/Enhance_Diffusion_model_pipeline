@@ -246,6 +246,7 @@ def assemble_correction_pipeline_input(
     cancel_requested: Callable[[], bool] = lambda: False,
     monotonic: Callable[[], float] = time.monotonic,
     min_host_contact_fraction: float | None = None,
+    placement_authority: object = None,
 ) -> CorrectionPipelineInput:
     """Create one pipeline input, stopping conservatively on missing support.
 
@@ -315,7 +316,7 @@ def assemble_correction_pipeline_input(
             None,
         )
     source = _source_payload(request)
-    preflight = _preflight(request, strategy)
+    preflight = _preflight(request, strategy, placement_authority=placement_authority)
     if preflight is not None:
         return _pipeline_input(
             request,
@@ -395,6 +396,8 @@ def assemble_correction_pipeline_input(
 def _preflight(
     request: SupportAssemblyRequest,
     strategy: PreservationStrategy,
+    *,
+    placement_authority: object = None,
 ) -> _SupportFailure | None:
     plan = request.reviewed_plan.plan
     capabilities = request.capabilities
@@ -437,7 +440,24 @@ def _preflight(
     if global_ids != evidence.approved_global_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "global_evidence_missing")
     if placement_ids and request.policy.placement_approval != "approved_scope":
-        return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
+        from .placement_authority import RegistryResolvedPlacement, placement_authorizes_plan
+
+        if not placement_authorizes_plan(placement_authority, plan, request.policy):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
+        assert isinstance(placement_authority, RegistryResolvedPlacement)
+        # Safety-bound: an accepted box cannot authorize an expanded mask band.
+        if strategy.mask_dilation_px != 0:
+            return _SupportFailure(
+                SupportStatus.UNSUPPORTED, "placement_support_dilation_forbidden"
+            )
+        if (
+            placement_authority.job_id != request.job_id
+            or placement_authority.config_sha256 != provenance.config_sha256
+            or placement_authority.region_ids != evidence.approved_placement_region_ids
+            or placement_authority.capability_id != capabilities.capability_id
+            or placement_authority.editor_seed != request.editor_seed
+        ):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_authority_stale")
     if global_ids and not request.policy.allow_global_edit:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "global_edit_not_permitted")
     if any(item.kind is RegionKind.EXISTING for item in plan.regions) and (

@@ -265,6 +265,8 @@ IMPLEMENTATION_FILES = (
     "requirement_runtime.py",
     "result_gate.py",
     "reviewed_authorizations.py",
+    "reviewed_placement.py",
+    "placement_authority.py",
     "reviewed_plan_lineage.py",
     "sam3_client.py",
     "support_assembly.py",

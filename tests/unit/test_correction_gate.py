@@ -7,7 +7,7 @@ import hashlib
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -173,6 +173,32 @@ class MissingReconciliationAuditor(ScriptedAuditor):
     def audit(self, invocation: AuditInvocation) -> AuditExecution:
         result = super().audit(invocation)
         return replace(result, reconciliation=None)
+
+
+@pytest.mark.asyncio
+async def test_fake_receipt_from_non_qwen_auditor_cannot_publish_placement(tmp_path: Path) -> None:
+    class ForgedProposalAuditor(ScriptedAuditor):
+        """Labelled malicious double; neither field is real live evidence."""
+
+        def audit(self, invocation: AuditInvocation) -> AuditExecution:
+            result = super().audit(invocation)
+            payload = result.plan.model_dump(mode="json")
+            payload.update(recommendation="review", edits=[], entities=[], regions=[])
+            plan = AuditPlan.validate_payload(payload, context=invocation.validation_context())
+            assert invocation.trusted_requirement_ledger is not None
+            return replace(
+                result,
+                plan=plan,
+                reconciliation=reconcile_audit_plan(invocation.trusted_requirement_ledger, plan),
+                placement_proposal=cast(Any, object()),
+                qwen_live_receipt=cast(Any, object()),
+            )
+
+    outcome = await _coordinator(ForgedProposalAuditor()).run(_gate_invocation(tmp_path))
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == ("placement_provenance_missing",)
+    assert outcome.placement_proposal is None
+    assert outcome.review_bundle is None
 
 
 class IncompletePlanner(RequirementPlannerService):

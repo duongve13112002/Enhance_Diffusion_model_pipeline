@@ -1,0 +1,294 @@
+"""Real F4 proposal/store fixtures built from labeled CPU observation data."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from PIL import Image
+
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.config import PlacementPlanningSettings
+from image_correction.contracts import CorrectionRequest, ImageSize
+from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobState,
+    CorrectionJobStore,
+    CorrectionStoreLimits,
+    PlacementPublicationRecord,
+)
+from image_correction.correction_runtime import correction_request_sha256
+from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.observation_audit import (
+    PLACEMENT_REVISION,
+    PlacementOutcome,
+    PlacementProposalEvidence,
+    assemble_audit_plan,
+    finalize_placements,
+    parse_placement_reply,
+    placement_proposal_groups,
+    validate_placement,
+)
+from image_correction.reviewed_placement import (
+    PLACEMENT_PROPOSAL_MEDIA_TYPE,
+    PendingPlacementEvidence,
+    PlacementProposal,
+    data_plan_sha256,
+    encode_proposal,
+    placement_implementation_sha256,
+    proposal_sha256,
+)
+from tests.unit import test_missing_object_placement as fixture
+
+CPU_RESPONSE = b'{"label":"CPU synthetic Qwen response"}'
+CPU_RESPONSE_SHA = hashlib.sha256(CPU_RESPONSE).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementFixture:
+    proposal: PlacementProposal
+    source_bytes: bytes
+    stopped_evidence_bytes: bytes
+
+
+def placement_fixture(
+    case: Literal["C02", "C05"] = "C02", *, max_added_instances: int | None = None
+) -> PlacementFixture:
+    """Replay actual C02/C05 requirement texts; image/verdict/receipt data are CPU doubles.
+
+    Like the existing C2 regression, the natural-language prompt concatenates fixture
+    requirements; this is not a replay of the original prompt/image or live evidence.
+    """
+    cases = yaml.safe_load((fixture.ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    case_data = next(item for item in cases["cases"] if item["case_id"] == case)
+    items = [(item["kind"], item["text"]) for item in case_data["requirements"]]
+    prompt = " ".join(text for _, text in items)
+    ledger = fixture.make_ledger(prompt, items, max_excerpt_units=16)
+    if case == "C02":
+        target = "balcony"
+        verdicts = fixture.verdicts(fixture.MISSING, fixture.SAT, fixture.SAT)
+        edits = {0: fixture.add(target)}
+        boxes = [[100, 100, 200, 200]]
+        cap = 2
+    else:
+        target = "children"
+        verdicts = fixture.verdicts(fixture.MISSING, fixture.MISSING, fixture.SAT)
+        edits = {0: fixture.add(target), 1: fixture.add(target)}
+        boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
+        cap = 3
+    reply_payload = {
+        "object": target,
+        "required_total": len(boxes),
+        "visible_count": 0,
+        "existing_boxes": [],
+        "scene_objects": [],
+        "new_boxes": boxes,
+        "status": "proposed",
+    }
+    if case == "C02":
+        reply_payload["keep"] = {"k0": {"item": items[1][1], "boxes": [[0, 800, 1000, 1000]]}}
+    limits = replace(
+        fixture.LIMITS,
+        max_placements_per_audit=1,
+        max_added_instances=cap if max_added_instances is None else max_added_instances,
+    )
+    policy = fixture.approved(placement_approval="review_required")
+    groups = placement_proposal_groups(
+        ledger=ledger, verdicts=verdicts, proposals=edits, policy=policy, limits=limits
+    )
+    (group,) = groups.groups
+    parsed = parse_placement_reply(ledger, group, limits, reply_payload)
+    decision = validate_placement(ledger, group, parsed, limits)
+    assert decision.code is None
+    candidate = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=edits,
+        placements=finalize_placements(groups, (decision,), limits),
+    )
+    evidence = PendingPlacementEvidence.from_execution(
+        PlacementProposalEvidence(verdicts, edits, (reply_payload,), candidate)
+    )
+    stopped = AuditPlan.validate_payload(
+        assemble_audit_plan(
+            ledger=ledger, verdicts=verdicts, proposals=edits, placements=PlacementOutcome()
+        ),
+        context=AuditPlanValidationContext(original_prompt=prompt, policy=policy),
+    )
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8), (20, 40, 60)).save(image, format="PNG")
+    source = image.getvalue()
+    request = CorrectionRequest(
+        request_id="placement-parent",
+        original_prompt=prompt,
+        enhanced_prompt=None,
+        source_image_id="placement-source",
+        source_sha256=hashlib.sha256(source).hexdigest(),
+        source_size=ImageSize(width=8, height=8),
+        user_selections={},
+        explicit_reference_ids=(),
+        policy=policy,
+        provider_profile_id="test-profile",
+        output_dir="runs/placement-parent",
+        upstream_metadata={"fixture": "CPU scripted placement"},
+    )
+    child = request.model_copy(
+        update={"request_id": "placement-child", "output_dir": "runs/placement-parent/child"}
+    )
+    receipt = QwenAuditExecutionReceipt(
+        request_id=request.request_id,
+        source_sha256=request.source_sha256,
+        original_prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+        plan_sha256=canonical_plan_sha256(stopped),
+        model_id="qwen35-2b",
+        response_stage="audit_plan",
+        response_sha256=CPU_RESPONSE_SHA,
+        response_artifact_relative_path="runs/placement-parent/cpu-scripted-reply.json",
+    )
+    stopped_bytes = (
+        PreEditorOutcome(
+            status=PreEditorStatus.NEEDS_REVIEW,
+            reason_codes=("placement_acceptance_required",),
+            request_id=request.request_id,
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=canonical_plan_sha256(stopped),
+            placement_proposal=evidence,
+            placement_receipt=receipt,
+            placement_prompt_sha256="b" * 64,
+            placement_response_sha256s=(CPU_RESPONSE_SHA,),
+        )
+        .model_dump_json()
+        .encode("utf-8")
+    )
+    now = datetime.now(UTC)
+    proposal = PlacementProposal(
+        schema_version="placement-proposal-v1",
+        proposal_id="placement-proposal",
+        parent_job_id=request.request_id,
+        parent_actor_id="placement-actor",
+        parent_request_sha256=correction_request_sha256(
+            request, source_bytes=source, reference_bundle=None
+        ),
+        planning_evidence_sha256=hashlib.sha256(stopped_bytes).hexdigest(),
+        stopped_plan_sha256=canonical_plan_sha256(stopped),
+        parent_request=request,
+        child_request=child,
+        child_request_sha256=correction_request_sha256(
+            child, source_bytes=source, reference_bundle=None
+        ),
+        ledger=ledger,
+        evidence=evidence,
+        plan_payload=candidate,
+        plan_sha256=data_plan_sha256(candidate),
+        placement_settings=PlacementPlanningSettings(enabled=True, **asdict(limits)),
+        config_sha256="a" * 64,
+        implementation_sha256=placement_implementation_sha256(),
+        service_id="sdxl",
+        capability_id="test-sdxl-capability",
+        editor_seed=None,
+        expected_sam_provenance=None,
+        planner_provider_id="qwen-primary",
+        planner_model_id="qwen35-2b",
+        prompt_revision=PLACEMENT_REVISION,
+        prompt_sha256="b" * 64,
+        response_sha256s=(CPU_RESPONSE_SHA,),
+        response_artifact_ids=("cpu-response",),
+        source_media_type="image/png",
+        max_metadata_bytes=1_048_576,
+        max_image_bytes=1_048_576,
+        max_image_pixels=1024,
+        created_at=now,
+        deadline_at=now + timedelta(minutes=5),
+    )
+    return PlacementFixture(proposal, source, stopped_bytes)
+
+
+def persist_placement_fixture(
+    tmp_path: Path, value: PlacementFixture | None = None
+) -> tuple[CorrectionJobStore, PlacementFixture]:
+    """Publish actual encoded proposal bytes through the public store APIs."""
+    value = value or placement_fixture()
+    proposal = value.proposal
+    store = CorrectionJobStore(
+        Path(__file__).resolve().parents[2],
+        tmp_path / "jobs.sqlite3",
+        tmp_path / "artifacts",
+        CorrectionStoreLimits(
+            busy_timeout_ms=1000,
+            max_transaction_records=3,
+            max_recovery_jobs=10,
+            retention_seconds=0,
+        ),
+    )
+    parent, _ = store.create_job(
+        proposal.parent_job_id,
+        actor_id=proposal.parent_actor_id,
+        idempotency_key="placement-parent-submit",
+        request_sha256=proposal.parent_request_sha256,
+        deadline_at=proposal.deadline_at,
+    )
+    for state in (
+        CorrectionJobState.QUEUED,
+        CorrectionJobState.PLANNING,
+        CorrectionJobState.NEEDS_REVIEW,
+    ):
+        parent = store.transition(parent.job_id, state, expected_etag=parent.etag)
+    proposal = proposal.model_copy(update={"created_at": parent.updated_at})
+    value = replace(value, proposal=proposal)
+    store.add_artifact(
+        parent.job_id,
+        CorrectionArtifactKind.REQUEST,
+        "application/json",
+        proposal.parent_request.model_dump_json().encode("utf-8"),
+    )
+    store.add_artifact(
+        parent.job_id,
+        CorrectionArtifactKind.SOURCE_IMAGE,
+        proposal.source_media_type,
+        value.source_bytes,
+    )
+    evidence, _ = store.add_artifact(
+        parent.job_id,
+        CorrectionArtifactKind.PLANNING_EVIDENCE,
+        "application/json",
+        value.stopped_evidence_bytes,
+    )
+    response, _ = store.add_artifact(
+        parent.job_id,
+        CorrectionArtifactKind.PLACEMENT_RESPONSE,
+        "text/plain;charset=utf-8",
+        CPU_RESPONSE,
+    )
+    proposal = proposal.model_copy(update={"response_artifact_ids": (response.artifact_id,)})
+    value = replace(value, proposal=proposal)
+    artifact, _ = store.add_artifact(
+        parent.job_id,
+        CorrectionArtifactKind.PLACEMENT_PROPOSAL,
+        PLACEMENT_PROPOSAL_MEDIA_TYPE,
+        encode_proposal(proposal),
+    )
+    store.publish_placement_proposal(
+        PlacementPublicationRecord(
+            proposal.proposal_id,
+            parent.job_id,
+            parent.actor_id,
+            parent.etag,
+            artifact.artifact_id,
+            proposal_sha256(proposal),
+            evidence.sha256,
+            proposal.child_request.request_id,
+            proposal.child_request_sha256,
+            proposal.config_sha256,
+            proposal.deadline_at,
+            proposal.created_at,
+        )
+    )
+    return store, value

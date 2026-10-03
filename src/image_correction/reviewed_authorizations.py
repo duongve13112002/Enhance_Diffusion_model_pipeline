@@ -41,6 +41,7 @@ from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionAuthorizationRecord,
     CorrectionJobConflictError,
+    CorrectionJobState,
     CorrectionJobStore,
     _validate_authorization,
 )
@@ -52,6 +53,11 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.immutables import deep_thaw
+from image_correction.placement_authority import (
+    _PLACEMENT_RESOLUTION_KEY,
+    RegistryResolvedPlacement,
+    placement_authorizes_plan,
+)
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import (
@@ -269,12 +275,14 @@ class ReviewedExecutionRegistry:
         *,
         config_sha256: str,
         now: Callable[[], datetime] | None = None,
+        resolved: object | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("authorization registry store is invalid")
         _validate_sha256(config_sha256, "registry config_sha256")
         self._store = store
         self._config_sha256 = config_sha256
+        self._resolved = resolved
         self._now = now or (lambda: datetime.now(UTC))
         self._register_lock = threading.Lock()
 
@@ -307,7 +315,17 @@ class ReviewedExecutionRegistry:
                 raise CorrectionJobConflictError(
                     "correction route already has an immutable authorization"
                 )
-            payload = _encode_authorization(authorization)
+            payload = _encode_authorization(
+                authorization,
+                placement_authority=self.resolve_placement(
+                    authorization.job_id, actor_id=authorization.actor_id
+                ),
+            )
+            limit = self._placement_metadata_limit(authorization.job_id)
+            if limit is not None and len(payload) > limit:
+                raise ReviewedAuthorizationError(
+                    "placement authorization metadata exceeds its bound"
+                )
             artifact, _ = self._store.add_artifact(
                 authorization.job_id,
                 CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
@@ -381,6 +399,97 @@ class ReviewedExecutionRegistry:
             _key=_REGISTRY_RESOLUTION_KEY,
         )
 
+    def resolve_placement(
+        self, child_job_id: str, *, actor_id: str
+    ) -> RegistryResolvedPlacement | None:
+        """Resolve only the one durable, accepted and claimed placement child."""
+        from image_correction.audit_plan import PlacementPlanData
+
+        publication = self._store.placement_for_child(child_job_id)
+        if publication is None:
+            return None
+        from image_correction.config import ResolvedRuntimeSettings
+        from image_correction.reviewed_placement import (
+            validate_placement_child_lineage,
+            validate_proposal_configuration,
+            validate_stored_proposal,
+        )
+
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            raise ReviewedAuthorizationError("placement resolution requires current settings")
+        correction_settings = self._resolved.settings.correction
+        if correction_settings is None:
+            raise ReviewedAuthorizationError("placement resolution requires correction settings")
+
+        claim = self._store.placement_claim(publication.proposal_id)
+        decision = self._store.placement_decision(publication.proposal_id)
+        child = self._store.get_job(child_job_id)
+        now = self._now()
+        if (
+            child is None
+            or child.actor_id != actor_id
+            or child.cancel_requested
+            or child.state
+            not in {
+                CorrectionJobState.SUBMITTED,
+                CorrectionJobState.QUEUED,
+                CorrectionJobState.PLANNING,
+                CorrectionJobState.AWAITING_PLAN_REVIEW,
+                CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                CorrectionJobState.CANDIDATE_RUNNING,
+            }
+            or publication.parent_actor_id != actor_id
+            or claim is None
+            or decision is None
+            or decision.decision != "accept"
+            or decision.proposal_sha256 != publication.proposal_sha256
+            or claim.decision_id != decision.decision_id
+            or claim.child_job_id != child_job_id
+            or child.request_sha256 != publication.child_request_sha256
+            or publication.config_sha256 != self._config_sha256
+            or child.deadline_at != publication.deadline_at
+            or now >= publication.deadline_at
+        ):
+            raise ReviewedAuthorizationError("placement acceptance/claim binding changed")
+        try:
+            proposal = validate_stored_proposal(
+                self._store,
+                publication.proposal_id,
+                config_sha256=self._config_sha256,
+                evaluated_at=now,
+                max_metadata_bytes=correction_settings.service.max_metadata_bytes,
+            )
+            validate_proposal_configuration(proposal, self._resolved)
+            validate_placement_child_lineage(self._store, proposal)
+        except (TypeError, ValueError) as error:
+            raise ReviewedAuthorizationError("placement proposal binding changed") from error
+        request = proposal.child_request
+        context = AuditPlanValidationContext(
+            original_prompt=request.original_prompt,
+            policy=request.policy,
+        )
+        plan = PlacementPlanData.validate_payload(proposal.plan_payload, context=context)
+        return RegistryResolvedPlacement(
+            job_id=child_job_id,
+            actor_id=actor_id,
+            proposal_id=publication.proposal_id,
+            proposal_sha256=publication.proposal_sha256,
+            config_sha256=self._config_sha256,
+            policy_sha256=policy_sha256(request.policy),
+            plan_sha256=proposal.plan_sha256,
+            edit_ids=frozenset(edit.id for edit in plan.edits),
+            region_ids=frozenset(
+                region.id for region in plan.regions if region.kind is RegionKind.PLACEMENT
+            ),
+            deadline_at=publication.deadline_at,
+            evaluated_at=self._now(),
+            service_id=proposal.service_id,
+            capability_id=proposal.capability_id,
+            editor_seed=proposal.editor_seed,
+            _key=_PLACEMENT_RESOLUTION_KEY,
+        )
+
     def resolve_authority(
         self, authorization: ReviewedExecutionAuthorization
     ) -> RegistryResolvedReview:
@@ -399,7 +508,11 @@ class ReviewedExecutionRegistry:
 
     def resolve_manifest(self, payload: bytes) -> ReviewedExecutionAuthorization:
         """Parse external bytes and require the exact revalidated registry authorization."""
-        parsed = _decode_authorization(payload)
+        wire = _AuthorizationWire.model_validate_json(_canonical_json(_strict_json(payload)))
+        parsed = _decode_authorization(
+            payload,
+            placement_authority=self.resolve_placement(wire.job_id, actor_id=wire.actor_id),
+        )
         self.resolve_authority(parsed)
         return parsed
 
@@ -416,6 +529,22 @@ class ReviewedExecutionRegistry:
         )
         if record is None or self._load(record) != authorization:
             raise ReviewedAuthorizationError("reviewed route authorization changed")
+        placement = self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id)
+        if placement is not None:
+            job = self._store.get_job(authorization.job_id)
+            dispatch = self._store.placement_dispatch(placement.proposal_id)
+            if (
+                job is None
+                or job.state is not CorrectionJobState.CANDIDATE_RUNNING
+                or job.cancel_requested
+                or self._now() >= job.deadline_at
+                or dispatch is None
+                or dispatch.child_job_id != authorization.job_id
+                or dispatch.authorization_id != authorization.authorization_id
+                or placement.service_id != authorization.service_id
+                or placement.capability_id != authorization.capability_id
+            ):
+                raise ReviewedAuthorizationError("placement dispatch claim is not current")
         self._validate(authorization, destination_references=destination_references)
 
     def _load(self, record: CorrectionAuthorizationRecord) -> ReviewedExecutionAuthorization:
@@ -425,8 +554,22 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("authorization index is invalid") from error
         if record.config_sha256 != self._config_sha256:
             raise ReviewedAuthorizationError("authorization is stale for current configuration")
+        limit = self._placement_metadata_limit(record.job_id)
+        if limit is not None:
+            metadata = [
+                item
+                for item in self._store.artifacts_for_job(record.job_id)
+                if item.artifact_id == record.payload_artifact_id
+            ]
+            if len(metadata) != 1 or metadata[0].size_bytes > limit:
+                raise ReviewedAuthorizationError(
+                    "placement authorization metadata exceeds its bound"
+                )
         payload = self._store.read_artifact(record.payload_artifact_id)
-        authorization = _decode_authorization(payload)
+        authorization = _decode_authorization(
+            payload,
+            placement_authority=self.resolve_placement(record.job_id, actor_id=record.actor_id),
+        )
         artifacts = [
             item
             for item in self._store.artifacts_for_job(authorization.job_id)
@@ -578,6 +721,40 @@ class ReviewedExecutionRegistry:
         provenance = support.reviewed_plan.provenance
         plan = support.reviewed_plan.plan
         evidence = support.evidence
+        placement_authority = self.resolve_placement(
+            authorization.job_id, actor_id=authorization.actor_id
+        )
+        if placement_authority is not None and (
+            not placement_authorizes_plan(placement_authority, plan, support.policy)
+            or placement_authority.service_id != authorization.service_id
+            or placement_authority.capability_id != authorization.capability_id
+            or placement_authority.editor_seed != support.editor_seed
+            or evidence is None
+            or evidence.approved_placement_region_ids != placement_authority.region_ids
+        ):
+            raise ReviewedAuthorizationError("authorization placement scope changed")
+        if placement_authority is not None:
+            from image_correction.reviewed_placement import (
+                placement_support_masks,
+                validate_stored_proposal,
+            )
+
+            proposal = validate_stored_proposal(
+                self._store,
+                placement_authority.proposal_id,
+                config_sha256=self._config_sha256,
+                evaluated_at=self._now(),
+            )
+            if (
+                evidence is None
+                or evidence.protected_masks != placement_support_masks(proposal)
+                or not evidence.protected_evidence_complete
+                or evidence.accepted_candidates
+                or evidence.approved_global_region_ids
+                or support.expected_sam_provenance != proposal.expected_sam_provenance
+                or support.max_image_pixels != proposal.max_image_pixels
+            ):
+                raise ReviewedAuthorizationError("authorization placement support recipe changed")
         if evidence is not None:
             if (
                 evidence.plan_sha256 != binding["audit_plan_sha256"]
@@ -741,6 +918,9 @@ class ReviewedExecutionRegistry:
         if len(records) != 1:
             raise ReviewedAuthorizationError("planning review evidence is unavailable")
         record = records[0]
+        limit = self._placement_metadata_limit(job_id)
+        if limit is not None and record.size_bytes > limit:
+            raise ReviewedAuthorizationError("placement review metadata exceeds its bound")
 
         def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             value: dict[str, Any] = {}
@@ -777,7 +957,14 @@ class ReviewedExecutionRegistry:
                 or policy_sha256(audit_context.policy) != payload["policy_sha256"]
             ):
                 raise ReviewedAuthorizationError("stored review audit context binding changed")
-            plan = AuditPlan.validate_payload(payload["audit_plan"], context=audit_context)
+            job = self._store.get_job(job_id)
+            if job is None:
+                raise ReviewedAuthorizationError("review bundle job is unavailable")
+            plan = AuditPlan.validate_payload(
+                payload["audit_plan"],
+                context=audit_context,
+                placement_authority=self.resolve_placement(job_id, actor_id=job.actor_id),
+            )
             plan_sha256 = canonical_plan_sha256(plan)
             if plan_sha256 != payload["audit_plan_sha256"]:
                 raise ReviewedAuthorizationError("stored review audit plan canonical hash mismatch")
@@ -843,6 +1030,18 @@ class ReviewedExecutionRegistry:
             return result
         except (KeyError, TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
+
+    def _placement_metadata_limit(self, job_id: str) -> int | None:
+        from image_correction.config import ResolvedRuntimeSettings
+
+        if self._store.placement_for_child(job_id) is None:
+            return None
+        if (
+            not isinstance(self._resolved, ResolvedRuntimeSettings)
+            or self._resolved.settings.correction is None
+        ):
+            raise ReviewedAuthorizationError("placement resolution requires current settings")
+        return self._resolved.settings.correction.service.max_metadata_bytes
 
 
 def _validate_reference_requirement_scope(
@@ -942,7 +1141,9 @@ def runtime_config_sha256(resolved: object) -> str:
     return hashlib.sha256(_canonical_json(settings.model_dump(mode="json"))).hexdigest()
 
 
-def _encode_authorization(authorization: ReviewedExecutionAuthorization) -> bytes:
+def _encode_authorization(
+    authorization: ReviewedExecutionAuthorization, *, placement_authority: object = None
+) -> bytes:
     support = _SUPPORT_ADAPTER.dump_python(
         authorization.support_request,
         mode="python",
@@ -968,11 +1169,13 @@ def _encode_authorization(authorization: ReviewedExecutionAuthorization) -> byte
         "created_at": authorization.created_at.isoformat(),
     }
     encoded = _canonical_json(payload)
-    _decode_authorization(encoded)
+    _decode_authorization(encoded, placement_authority=placement_authority)
     return encoded
 
 
-def _decode_authorization(payload: bytes) -> ReviewedExecutionAuthorization:
+def _decode_authorization(
+    payload: bytes, *, placement_authority: object = None
+) -> ReviewedExecutionAuthorization:
     def reject_constant(_: str) -> None:
         raise ValueError("non-finite authorization value")
 
@@ -999,7 +1202,10 @@ def _decode_authorization(payload: bytes) -> ReviewedExecutionAuthorization:
             _canonical_json(wire.support_request),
             strict=True,
             extra="forbid",
-            context=audit_context,
+            context={
+                "audit_plan_validation_context": audit_context,
+                "placement_authority": placement_authority,
+            },
         )
         support_values = _wire_values(support_wire)
         replay_wire = support_values["reviewed_plan"]

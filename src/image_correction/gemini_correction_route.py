@@ -392,6 +392,9 @@ class GeminiCorrectionRouteExecutor:
                 external_cancel_requested=lambda: (
                     owned.cancelled.is_set() or context.cancel_requested()
                 ),
+                placement_authority=self._registry.resolve_placement(
+                    authorization.job_id, actor_id=authorization.actor_id
+                ),
             )
             work = binding.work
             if work.edit_request is not None:

@@ -402,7 +402,11 @@ class CandidateCoordinator:
                         CorrectionJobState.NEEDS_REVIEW,
                         expected_etag=current.etag,
                         reason_code="candidate_routes_exhausted",
-                        candidate_index=next_index,
+                        candidate_index=(
+                            ordinal
+                            if self._store.placement_for_child(job_id) is not None
+                            else next_index
+                        ),
                     )
                 job = self._store.transition(
                     job_id,
@@ -642,7 +646,11 @@ class CandidateCoordinator:
                     CorrectionJobState.NEEDS_REVIEW,
                     expected_etag=current.etag,
                     reason_code="candidate_routes_exhausted",
-                    candidate_index=next_index,
+                    candidate_index=(
+                        ordinal
+                        if self._store.placement_for_child(job_id) is not None
+                        else next_index
+                    ),
                 )
             job = self._store.transition(
                 job_id,
@@ -718,6 +726,13 @@ class CandidateCoordinator:
                 CorrectionJobState.NEEDS_REVIEW,
                 expected_etag=job.etag,
                 reason_code="evaluation_candidate_not_production_eligible",
+            )
+        if self._store.placement_for_child(job_id) is not None:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.NEEDS_REVIEW,
+                expected_etag=job.etag,
+                reason_code="placement_candidate_rejected",
             )
         return self._store.transition(
             job_id,
@@ -796,7 +811,8 @@ class CandidateCoordinator:
             await run_non_abandonable_thread(active_route.cancel_and_cleanup, job_id)
 
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
-        del job_id
+        if self._store.placement_for_child(job_id) is not None:
+            return self._routes[:1]
         return self._routes[: self._settings.max_edit_rounds]
 
     def _persist_candidate(

@@ -456,7 +456,7 @@ def _require_acyclic(graph: Mapping[str, tuple[str, ...]], label: str) -> None:
         visit(node)
 
 
-class AuditPlan(AuditModel):
+class _PlanData(AuditModel):
     schema_version: Literal["0.5"]
     stage: Literal["audit_plan"]
     requirements: Annotated[tuple[Requirement, ...], Field(min_length=1, max_length=MAX_PLAN_ITEMS)]
@@ -489,10 +489,14 @@ class AuditPlan(AuditModel):
         payload: object,
         *,
         context: AuditPlanValidationContext,
+        placement_authority: object = None,
     ) -> Self:
         """Validate model output against trusted request registries and policy."""
 
-        return cls.model_validate(payload, context={_AUDIT_CONTEXT_KEY: context})
+        return cls.model_validate(
+            payload,
+            context={_AUDIT_CONTEXT_KEY: context, "placement_authority": placement_authority},
+        )
 
     @model_validator(mode="after")
     def validate_against_trusted_context(self, info: ValidationInfo) -> Self:
@@ -648,7 +652,19 @@ class AuditPlan(AuditModel):
                 any(region.kind is RegionKind.PLACEMENT for region in edit_regions)
                 and context.policy.placement_approval != "approved_scope"
             ):
-                raise ValueError("placement support requires trusted placement approval")
+                # Candidate data cannot enter an executable AuditPlan by deserialization.
+                # Only registry resolution can grant the exact proposal's permission.
+                from image_correction.placement_authority import placement_authorizes_plan
+
+                authority = (
+                    info.context.get("placement_authority")
+                    if isinstance(info.context, Mapping)
+                    else None
+                )
+                if type(self) is not PlacementPlanData and not placement_authorizes_plan(
+                    authority, self, context.policy
+                ):
+                    raise ValueError("placement support requires trusted placement approval")
             if (
                 edit.operation
                 in {
@@ -705,4 +721,24 @@ class AuditPlan(AuditModel):
             )
             if not has_review_reason:
                 raise ValueError("review recommendation requires an explicit unresolved condition")
+        return self
+
+
+class AuditPlan(_PlanData):
+    """An executable plan whose contextual placement permission was checked."""
+
+
+class PlacementPlanData(_PlanData):
+    """Non-executable candidate data sharing every structural plan validation."""
+
+    @model_validator(mode="after")
+    def require_one_placement_group(self) -> Self:
+        # F4's single-group restriction is an explicit safety-bound invariant.
+        if (
+            self.recommendation is not Recommendation.EDIT
+            or len(self.edits) != 1
+            or self.edits[0].operation is not EditOperationKind.ADD
+            or not any(region.kind is RegionKind.PLACEMENT for region in self.regions)
+        ):
+            raise ValueError("placement proposal requires one ADD group")
         return self

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
@@ -27,6 +28,9 @@ LINEAGE_SCHEMA_VERSION: Literal["reviewed-plan-lineage-v1"] = "reviewed-plan-lin
 # Media type of the child job's PLANNING_EVIDENCE artifact; a child's planning evidence
 # is its lineage, because no planner or auditor ran for the child.
 LINEAGE_MEDIA_TYPE = "application/vnd.image-correction.reviewed-plan-lineage+json;version=1"
+PLACEMENT_LINEAGE_MEDIA_TYPE = (
+    "application/vnd.image-correction.reviewed-plan-lineage+json;version=2"
+)
 # Protocol-bound domain separators for the two lineage digests.
 _SEMANTIC_PREFIX = b"reviewed-plan-semantic-v1\0"
 MAX_LINEAGE_BYTES = 1_048_576
@@ -42,6 +46,7 @@ class ReviewedPlanSource(StrEnum):
     REVIEWER_CORRECTED = "reviewer_corrected"
     # Qwen failed its bounded attempts; a stronger agent simulated the plan for review.
     STRONGER_MODEL_SIMULATION = "stronger_model_simulation"
+    ACCEPTED_PLACEMENT_PROPOSAL = "accepted_placement_proposal"
 
     @property
     def evidence_source(self) -> PlannerEvidenceSource:
@@ -49,6 +54,7 @@ class ReviewedPlanSource(StrEnum):
             ReviewedPlanSource.QWEN_LIVE_PARENT: PlannerEvidenceSource.QWEN_LIVE,
             ReviewedPlanSource.REVIEWER_CORRECTED: PlannerEvidenceSource.REVIEWER_CORRECTED,
             ReviewedPlanSource.STRONGER_MODEL_SIMULATION: PlannerEvidenceSource.AGENT_SIMULATION,
+            ReviewedPlanSource.ACCEPTED_PLACEMENT_PROPOSAL: PlannerEvidenceSource.QWEN_LIVE,
         }[self]
 
 
@@ -63,7 +69,7 @@ class LineageParent(_LineageModel):
     actor_id: RegistryId
     request_sha256: Sha256Digest
     state: Literal["awaiting_plan_review", "needs_review"]
-    evidence_kind: Literal["plan_review_bundle", "planning_evidence"]
+    evidence_kind: Literal["plan_review_bundle", "planning_evidence", "placement_proposal"]
     evidence_sha256: Sha256Digest
     output_dir: str = Field(min_length=1, max_length=4_096)
     ledger_id: RegistryId
@@ -79,11 +85,12 @@ class LineageParent(_LineageModel):
     @model_validator(mode="after")
     def validate_parent_shape(self) -> Self:
         awaiting = self.state == "awaiting_plan_review"
+        placement = self.evidence_kind == "placement_proposal"
         if awaiting != (self.evidence_kind == "plan_review_bundle"):
             raise ValueError("parent evidence kind does not match its state")
         if awaiting == bool(self.failure_codes):
             raise ValueError("only a parent that needs review records failure codes")
-        if awaiting != (self.qwen_receipt is not None):
+        if (awaiting or placement) != (self.qwen_receipt is not None):
             raise ValueError("only a reviewed parent carries its live Qwen receipt")
         if self.qwen_receipt is not None and self.qwen_receipt.model_id != self.qwen_model_id:
             raise ValueError("parent Qwen model differs from its receipt")
@@ -139,7 +146,7 @@ class LineageChild(_LineageModel):
 class ReviewedPlanLineage(_LineageModel):
     """Immutable reviewed-fork record stored as the child's planning evidence."""
 
-    schema_version: Literal["reviewed-plan-lineage-v1"]
+    schema_version: Literal["reviewed-plan-lineage-v1", "reviewed-plan-lineage-v2"]
     lineage_id: RegistryId
     parent: LineageParent
     child: LineageChild
@@ -151,6 +158,11 @@ class ReviewedPlanLineage(_LineageModel):
     plan_sha256: Sha256Digest
     semantic_content_sha256: Sha256Digest
     references: Annotated[tuple[LineageReference, ...], Field(max_length=MAX_LINEAGE_ITEMS)]
+    placement_proposal_id: RegistryId | None = None
+    placement_proposal_sha256: Sha256Digest | None = None
+    placement_decision_id: RegistryId | None = None
+    placement_parent_etag: Sha256Digest | None = None
+    placement_deadline_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def validate_lineage_semantics(self) -> Self:
@@ -165,6 +177,33 @@ class ReviewedPlanLineage(_LineageModel):
         if (not self.references) != (self.child.reference_bundle_sha256 is None):
             raise ValueError("lineage references require exactly the child reference bundle")
         receipt = parent.qwen_receipt
+        placement = self.plan_source is ReviewedPlanSource.ACCEPTED_PLACEMENT_PROPOSAL
+        placement_fields = (
+            self.placement_proposal_id,
+            self.placement_proposal_sha256,
+            self.placement_decision_id,
+            self.placement_parent_etag,
+            self.placement_deadline_at,
+        )
+        if placement:
+            if (
+                self.schema_version != "reviewed-plan-lineage-v2"
+                or any(item is None for item in placement_fields)
+                or parent.evidence_kind != "placement_proposal"
+                or parent.state != "needs_review"
+                or receipt is None
+                or self.references
+                or self.planner_model_id != parent.qwen_model_id
+                or self.placement_deadline_at is None
+                or self.reviewed_at >= self.placement_deadline_at
+            ):
+                raise ValueError("placement lineage requires exact versioned proposal evidence")
+        elif (
+            self.schema_version != "reviewed-plan-lineage-v1"
+            or any(item is not None for item in placement_fields)
+            or parent.evidence_kind == "placement_proposal"
+        ):
+            raise ValueError("ordinary lineage cannot carry placement authority")
         if self.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT:
             if (
                 receipt is None
@@ -178,7 +217,7 @@ class ReviewedPlanLineage(_LineageModel):
             # Only a reviewed parent stores the plan content a correction starts from.
             if parent.state != "awaiting_plan_review" or self.plan_sha256 == parent.plan_sha256:
                 raise ValueError("a corrected fork must change a reviewed parent plan")
-        else:
+        elif not placement:
             if parent.state != "needs_review":
                 raise ValueError("simulation is permitted only after the parent Qwen failed")
             if self.planner_model_id == parent.qwen_model_id:
@@ -200,10 +239,22 @@ def semantic_content_sha256(plan: AuditPlan) -> str:
 
     if not isinstance(plan, AuditPlan):
         raise TypeError("plan must be an AuditPlan")
-    payload = plan.model_dump(mode="json")
-    for edit in payload["edits"]:
+    return semantic_payload_sha256(plan.model_dump(mode="json"))
+
+
+def semantic_payload_sha256(payload: Mapping[str, Any]) -> str:
+    """Hash plan data with the W2 recipe without creating execution authority.
+
+    This helper grants no structural validation or permission. Its canonical copy
+    keeps removing variant reference assignments from mutating frozen proposal data.
+    """
+    data = json.loads(_canonical(dict(payload)))
+    edits = data.get("edits")
+    if not isinstance(edits, list) or any(not isinstance(edit, dict) for edit in edits):
+        raise ValueError("semantic plan data requires an edit array")
+    for edit in edits:
         edit["reference_ids"] = []
-    return hashlib.sha256(_SEMANTIC_PREFIX + _canonical(payload)).hexdigest()
+    return hashlib.sha256(_SEMANTIC_PREFIX + _canonical(data)).hexdigest()
 
 
 def encode_lineage(lineage: ReviewedPlanLineage) -> bytes:
@@ -211,10 +262,19 @@ def encode_lineage(lineage: ReviewedPlanLineage) -> bytes:
 
     if not isinstance(lineage, ReviewedPlanLineage):
         raise TypeError("lineage is invalid")
-    encoded = _canonical(lineage.model_dump(mode="json"))
+    encoded = _canonical(_lineage_payload(lineage))
     if len(encoded) > MAX_LINEAGE_BYTES or decode_lineage(encoded) != lineage:
         raise ValueError("lineage does not round-trip within its byte bound")
     return encoded
+
+
+def _lineage_payload(lineage: ReviewedPlanLineage) -> dict[str, Any]:
+    payload = lineage.model_dump(mode="json")
+    if lineage.schema_version == "reviewed-plan-lineage-v1":
+        for name in tuple(payload):
+            if name.startswith("placement_"):
+                payload.pop(name)
+    return payload
 
 
 def decode_lineage(payload: bytes) -> ReviewedPlanLineage:
@@ -271,4 +331,5 @@ __all__ = [
     "lineage_sha256",
     "require_aware",
     "semantic_content_sha256",
+    "semantic_payload_sha256",
 ]

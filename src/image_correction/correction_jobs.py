@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -104,6 +104,8 @@ class CorrectionArtifactKind(StrEnum):
     SOURCE_IMAGE = "source_image"
     REFERENCE_BUNDLE = "reference_bundle"
     PLANNING_EVIDENCE = "planning_evidence"
+    PLACEMENT_PROPOSAL = "placement_proposal"
+    PLACEMENT_RESPONSE = "placement_response"
     PLAN_REVIEW_BUNDLE = "plan_review_bundle"
     REVIEWED_PLAN = "reviewed_plan"
     REVIEWED_AUTHORIZATION = "reviewed_authorization"
@@ -211,6 +213,56 @@ class CorrectionAuthorizationRecord:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class PlacementPublicationRecord:
+    """Immutable index of a stopped parent's exact placement proposal."""
+
+    proposal_id: str
+    parent_job_id: str
+    parent_actor_id: str
+    parent_etag: str
+    proposal_artifact_id: str
+    proposal_sha256: str
+    planning_evidence_sha256: str
+    child_job_id: str
+    child_request_sha256: str
+    config_sha256: str
+    deadline_at: datetime
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementDecisionRecord:
+    """One immutable human decision, never an editable replacement proposal."""
+
+    proposal_id: str
+    proposal_sha256: str
+    decision_id: str
+    reviewer_id: str
+    decision: Literal["accept", "reject"]
+    decided_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementClaimRecord:
+    """A permanently consumed acceptance bound to exactly one child."""
+
+    proposal_id: str
+    child_job_id: str
+    decision_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementDispatchRecord:
+    """One dispatch, retained even when its external outcome is ambiguous."""
+
+    proposal_id: str
+    child_job_id: str
+    authorization_id: str
+    candidate_index: int
+    dispatched_at: datetime
+
+
 _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = {
     CorrectionJobState.SUBMITTED: frozenset(
         {
@@ -289,8 +341,9 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
 class CorrectionJobStore:
     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
 
-    # Version 6 adds the immutable per-commit token table (R2 WP12-A0 P3-1).
-    _SCHEMA_VERSION = 6
+    # Version 7 prevents older workers from recovering placement children unguarded.
+    _SCHEMA_VERSION = 7
+    _PRE_PLACEMENT_SCHEMA_VERSION = 6
     _PRE_TOKEN_SCHEMA_VERSION = 5
     # Schema 4 predates the persistent identity columns.
     _LEGACY_SCHEMA_VERSION = 4
@@ -469,6 +522,456 @@ class CorrectionJobStore:
             ).fetchone()
             return None if row is None else self._load_job(connection, job_id)
 
+    def publish_placement_proposal(self, record: PlacementPublicationRecord) -> None:
+        """Publish once per stopped parent, independently of proposal names/nonces."""
+
+        _validate_placement_publication(record)
+        self._require_transaction_capacity(1)
+        with self._write_transaction() as connection:
+            self._placement_parent(connection, record, evaluated_at=datetime.now(UTC))
+            if connection.execute(
+                "SELECT 1 FROM correction_placement_publications "
+                "WHERE proposal_id = ? OR parent_job_id = ? OR child_job_id = ?",
+                (record.proposal_id, record.parent_job_id, record.child_job_id),
+            ).fetchone():
+                raise CorrectionJobConflictError("placement proposal was already published")
+            if connection.execute(
+                "SELECT 1 FROM correction_jobs WHERE job_id = ?", (record.child_job_id,)
+            ).fetchone():
+                raise CorrectionJobConflictError("placement child already exists")
+            connection.execute(
+                "INSERT INTO correction_placement_publications "
+                "(proposal_id, parent_job_id, parent_actor_id, parent_etag, "
+                "proposal_artifact_id, proposal_sha256, planning_evidence_sha256, "
+                "child_job_id, child_request_sha256, config_sha256, deadline_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record.proposal_id,
+                    record.parent_job_id,
+                    record.parent_actor_id,
+                    record.parent_etag,
+                    record.proposal_artifact_id,
+                    record.proposal_sha256,
+                    record.planning_evidence_sha256,
+                    record.child_job_id,
+                    record.child_request_sha256,
+                    record.config_sha256,
+                    record.deadline_at.isoformat(),
+                    record.created_at.isoformat(),
+                ),
+            )
+
+    def get_placement_publication(self, proposal_id: str) -> PlacementPublicationRecord | None:
+        _validate_identifier(proposal_id, "proposal_id")
+        with self._connection() as connection:
+            return self._load_placement_publication(connection, proposal_id)
+
+    def placement_for_child(self, child_job_id: str) -> PlacementPublicationRecord | None:
+        _validate_identifier(child_job_id, "child_job_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT proposal_id FROM correction_placement_publications WHERE child_job_id = ?",
+                (child_job_id,),
+            ).fetchone()
+            return (
+                None if row is None else self._load_placement_publication(connection, str(row[0]))
+            )
+
+    def placement_for_parent(self, parent_job_id: str) -> PlacementPublicationRecord | None:
+        _validate_identifier(parent_job_id, "parent_job_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT proposal_id FROM correction_placement_publications WHERE parent_job_id = ?",
+                (parent_job_id,),
+            ).fetchone()
+            return (
+                None if row is None else self._load_placement_publication(connection, str(row[0]))
+            )
+
+    def record_placement_decision(
+        self,
+        record: PlacementDecisionRecord,
+        *,
+        expected_parent_etag: str,
+        evaluated_at: datetime,
+    ) -> None:
+        """Append one decision under the same lock used by competing operators."""
+
+        _validate_placement_decision(record)
+        _validate_sha256(expected_parent_etag, "expected_parent_etag")
+        now = _validate_time(evaluated_at, "evaluated_at")
+        self._require_transaction_capacity(1)
+        with self._write_transaction() as connection:
+            publication = self._require_placement_publication(connection, record.proposal_id)
+            self._placement_parent(connection, publication, evaluated_at=now)
+            if (
+                publication.parent_etag != expected_parent_etag
+                or publication.proposal_sha256 != record.proposal_sha256
+                or not publication.created_at <= record.decided_at <= now
+                or record.decided_at >= publication.deadline_at
+            ):
+                raise CorrectionJobConflictError("placement decision binding or chronology differs")
+            if connection.execute(
+                "SELECT 1 FROM correction_placement_decisions "
+                "WHERE proposal_id = ? OR decision_id = ?",
+                (record.proposal_id, record.decision_id),
+            ).fetchone():
+                raise CorrectionJobConflictError("placement decision is already immutable")
+            connection.execute(
+                "INSERT INTO correction_placement_decisions "
+                "(proposal_id, proposal_sha256, decision_id, reviewer_id, decision, decided_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    record.proposal_id,
+                    record.proposal_sha256,
+                    record.decision_id,
+                    record.reviewer_id,
+                    record.decision,
+                    record.decided_at.isoformat(),
+                ),
+            )
+
+    def placement_decision(self, proposal_id: str) -> PlacementDecisionRecord | None:
+        _validate_identifier(proposal_id, "proposal_id")
+        with self._connection() as connection:
+            return self._load_placement_decision(connection, proposal_id)
+
+    def placement_claim(self, proposal_id: str) -> PlacementClaimRecord | None:
+        _validate_identifier(proposal_id, "proposal_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT proposal_id, child_job_id, decision_id FROM correction_placement_claims "
+                "WHERE proposal_id = ?",
+                (proposal_id,),
+            ).fetchone()
+            return None if row is None else PlacementClaimRecord(*(str(item) for item in row))
+
+    def placement_dispatch(self, proposal_id: str) -> PlacementDispatchRecord | None:
+        _validate_identifier(proposal_id, "proposal_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT proposal_id, child_job_id, authorization_id, "
+                "candidate_index, dispatched_at "
+                "FROM correction_placement_dispatches WHERE proposal_id = ?",
+                (proposal_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return PlacementDispatchRecord(
+                str(row[0]),
+                str(row[1]),
+                str(row[2]),
+                int(row[3]),
+                _validate_time(datetime.fromisoformat(str(row[4])), "dispatched_at"),
+            )
+
+    def claim_reviewed_placement_fork(
+        self,
+        proposal_id: str,
+        *,
+        proposal_sha256: str,
+        config_sha256: str,
+        child_idempotency_key: str,
+        evaluated_at: datetime,
+    ) -> tuple[DurableCorrectionJob, bool]:
+        """Atomically consume acceptance and create only its prebound child."""
+
+        _validate_identifier(proposal_id, "proposal_id")
+        _validate_identifier(child_idempotency_key, "child_idempotency_key")
+        _validate_sha256(proposal_sha256, "proposal_sha256")
+        _validate_sha256(config_sha256, "config_sha256")
+        now = _validate_time(evaluated_at, "evaluated_at")
+        # The child head, its event and immutable claim are one indivisible write.
+        self._require_transaction_capacity(3)
+        with self._write_transaction() as connection:
+            publication = self._require_placement_publication(connection, proposal_id)
+            parent = self._placement_parent(connection, publication, evaluated_at=now)
+            decision = self._load_placement_decision(connection, proposal_id)
+            if (
+                publication.proposal_sha256 != proposal_sha256
+                or publication.config_sha256 != config_sha256
+                or decision is None
+                or decision.decision != "accept"
+                or decision.proposal_sha256 != publication.proposal_sha256
+                or not publication.created_at <= decision.decided_at <= now
+            ):
+                raise CorrectionJobConflictError("placement acceptance does not bind this fork")
+            if connection.execute(
+                "SELECT 1 FROM correction_placement_claims WHERE proposal_id = ?",
+                (proposal_id,),
+            ).fetchone():
+                raise CorrectionJobConflictError("placement acceptance is already consumed")
+            key_sha256 = hashlib.sha256(child_idempotency_key.encode()).hexdigest()
+            if connection.execute(
+                "SELECT 1 FROM correction_jobs WHERE job_id = ? OR idempotency_key_sha256 = ?",
+                (publication.child_job_id, key_sha256),
+            ).fetchone():
+                raise CorrectionJobConflictError("placement child or submission key already exists")
+            deadline = min(publication.deadline_at, parent.deadline_at)
+            etag = _job_etag(
+                job_id=publication.child_job_id,
+                actor_id=publication.parent_actor_id,
+                request_sha256=publication.child_request_sha256,
+                state=CorrectionJobState.SUBMITTED,
+                reason_code=None,
+                candidate_index=0,
+                cancel_requested=False,
+                version=1,
+                updated_at=now,
+                deadline_at=deadline,
+            )
+            connection.execute(
+                "INSERT INTO correction_jobs "
+                "(job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code, "
+                "candidate_index, cancel_requested, version, etag, created_at, "
+                "updated_at, deadline_at) "
+                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)",
+                (
+                    publication.child_job_id,
+                    publication.parent_actor_id,
+                    key_sha256,
+                    publication.child_request_sha256,
+                    CorrectionJobState.SUBMITTED.value,
+                    etag,
+                    now.isoformat(),
+                    now.isoformat(),
+                    deadline.isoformat(),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO correction_placement_claims (proposal_id, child_job_id, decision_id) "
+                "VALUES (?, ?, ?)",
+                (proposal_id, publication.child_job_id, decision.decision_id),
+            )
+            self._insert_event(
+                connection,
+                job_id=publication.child_job_id,
+                from_state=None,
+                to_state=CorrectionJobState.SUBMITTED,
+                reason_code=None,
+                occurred_at=now,
+                version=1,
+            )
+            return self._load_job(connection, publication.child_job_id), True
+
+    @staticmethod
+    def _load_placement_publication(
+        connection: sqlite3.Connection,
+        proposal_id: str,
+    ) -> PlacementPublicationRecord | None:
+        row = connection.execute(
+            "SELECT proposal_id, parent_job_id, parent_actor_id, parent_etag, "
+            "proposal_artifact_id, "
+            "proposal_sha256, planning_evidence_sha256, child_job_id, child_request_sha256, "
+            "config_sha256, deadline_at, created_at FROM correction_placement_publications "
+            "WHERE proposal_id = ?",
+            (proposal_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        record = PlacementPublicationRecord(
+            proposal_id=str(row[0]),
+            parent_job_id=str(row[1]),
+            parent_actor_id=str(row[2]),
+            parent_etag=str(row[3]),
+            proposal_artifact_id=str(row[4]),
+            proposal_sha256=str(row[5]),
+            planning_evidence_sha256=str(row[6]),
+            child_job_id=str(row[7]),
+            child_request_sha256=str(row[8]),
+            config_sha256=str(row[9]),
+            deadline_at=datetime.fromisoformat(str(row[10])),
+            created_at=datetime.fromisoformat(str(row[11])),
+        )
+        _validate_placement_publication(record)
+        return record
+
+    def _require_placement_publication(
+        self,
+        connection: sqlite3.Connection,
+        proposal_id: str,
+    ) -> PlacementPublicationRecord:
+        record = self._load_placement_publication(connection, proposal_id)
+        if record is None:
+            raise CorrectionJobConflictError("placement proposal is not published")
+        return record
+
+    @staticmethod
+    def _load_placement_decision(
+        connection: sqlite3.Connection,
+        proposal_id: str,
+    ) -> PlacementDecisionRecord | None:
+        row = connection.execute(
+            "SELECT proposal_id, proposal_sha256, decision_id, reviewer_id, decision, decided_at "
+            "FROM correction_placement_decisions WHERE proposal_id = ?",
+            (proposal_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        record = PlacementDecisionRecord(
+            str(row[0]),
+            str(row[1]),
+            str(row[2]),
+            str(row[3]),
+            cast(Literal["accept", "reject"], str(row[4])),
+            datetime.fromisoformat(str(row[5])),
+        )
+        _validate_placement_decision(record)
+        return record
+
+    def _placement_parent(
+        self,
+        connection: sqlite3.Connection,
+        publication: PlacementPublicationRecord,
+        *,
+        evaluated_at: datetime,
+    ) -> DurableCorrectionJob:
+        # Data decoding is deliberately local and never creates execution authority.
+        from image_correction.reviewed_placement import (
+            PLACEMENT_PROPOSAL_MEDIA_TYPE,
+            PROPOSAL_MAX_BYTES,
+            decode_proposal,
+            proposal_sha256,
+        )
+
+        evaluated_at = max(evaluated_at, datetime.now(UTC))
+        parent = self._load_job(connection, publication.parent_job_id)
+        if (
+            parent.state is not CorrectionJobState.NEEDS_REVIEW
+            or parent.cancel_requested
+            or parent.etag != publication.parent_etag
+            or parent.actor_id != publication.parent_actor_id
+            or not parent.created_at <= publication.created_at <= evaluated_at
+            or not evaluated_at < publication.deadline_at <= parent.deadline_at
+        ):
+            raise CorrectionJobConflictError("placement parent is stale, cancelled or expired")
+        row = connection.execute(
+            "SELECT job_id, kind, media_type FROM correction_artifacts WHERE artifact_id = ?",
+            (publication.proposal_artifact_id,),
+        ).fetchone()
+        if row is None or tuple(row) != (
+            parent.job_id,
+            CorrectionArtifactKind.PLACEMENT_PROPOSAL.value,
+            PLACEMENT_PROPOSAL_MEDIA_TYPE,
+        ):
+            raise CorrectionJobConflictError("placement proposal artifact role or owner differs")
+        payload = self.read_artifact(publication.proposal_artifact_id)
+        proposal = decode_proposal(payload, max_bytes=PROPOSAL_MAX_BYTES)
+        if (
+            proposal_sha256(proposal) != publication.proposal_sha256
+            or proposal.proposal_id != publication.proposal_id
+            or proposal.parent_job_id != publication.parent_job_id
+            or proposal.parent_actor_id != publication.parent_actor_id
+            or proposal.parent_request_sha256 != parent.request_sha256
+            or proposal.planning_evidence_sha256 != publication.planning_evidence_sha256
+            or proposal.child_request.request_id != publication.child_job_id
+            or proposal.child_request_sha256 != publication.child_request_sha256
+            or proposal.config_sha256 != publication.config_sha256
+            or proposal.deadline_at != publication.deadline_at
+            or proposal.created_at != publication.created_at
+        ):
+            raise CorrectionJobConflictError("placement publication differs from proposal payload")
+        evidence = connection.execute(
+            "SELECT artifact_id FROM correction_artifacts WHERE job_id = ? AND kind = ? "
+            "AND sha256 = ?",
+            (
+                parent.job_id,
+                CorrectionArtifactKind.PLANNING_EVIDENCE.value,
+                publication.planning_evidence_sha256,
+            ),
+        ).fetchall()
+        if len(evidence) != 1:
+            raise CorrectionJobConflictError("placement stopped planning evidence differs")
+        self.read_artifact(str(evidence[0][0]))
+        return parent
+
+    def _placement_transition(
+        self,
+        connection: sqlite3.Connection,
+        current: DurableCorrectionJob,
+        to_state: CorrectionJobState,
+        candidate_index: int,
+        now: datetime,
+    ) -> None:
+        row = connection.execute(
+            "SELECT proposal_id FROM correction_placement_publications WHERE child_job_id = ?",
+            (current.job_id,),
+        ).fetchone()
+        if row is None:
+            return
+        publication = self._require_placement_publication(connection, str(row[0]))
+        if candidate_index != 0:
+            raise CorrectionJobConflictError("placement acceptance permits only candidate zero")
+        # Stopping a stale or partially populated child must always remain possible.
+        if to_state in {
+            CorrectionJobState.FAILED,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.TIMED_OUT,
+            CorrectionJobState.NEEDS_REVIEW,
+        }:
+            return
+        if current.cancel_requested or now >= current.deadline_at:
+            raise CorrectionJobConflictError("placement child is cancelled or expired")
+        self._placement_parent(connection, publication, evaluated_at=now)
+        decision = self._load_placement_decision(connection, publication.proposal_id)
+        claim = connection.execute(
+            "SELECT child_job_id, decision_id FROM correction_placement_claims "
+            "WHERE proposal_id = ?",
+            (publication.proposal_id,),
+        ).fetchone()
+        if (
+            decision is None
+            or decision.decision != "accept"
+            or decision.proposal_sha256 != publication.proposal_sha256
+            or not publication.created_at <= decision.decided_at <= now
+            or claim is None
+            or tuple(claim) != (current.job_id, decision.decision_id)
+            or current.request_sha256 != publication.child_request_sha256
+            or current.actor_id != publication.parent_actor_id
+            or current.deadline_at > publication.deadline_at
+        ):
+            raise CorrectionJobConflictError("placement child has no matching acceptance claim")
+        spent = connection.execute(
+            "SELECT 1 FROM correction_placement_dispatches WHERE proposal_id = ?",
+            (publication.proposal_id,),
+        ).fetchone()
+        if spent and to_state in {
+            CorrectionJobState.QUEUED,
+            CorrectionJobState.PLANNING,
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            CorrectionJobState.CANDIDATE_RUNNING,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        }:
+            raise CorrectionJobConflictError("placement dispatch is spent; fallback is forbidden")
+        if to_state is not CorrectionJobState.CANDIDATE_RUNNING:
+            return
+        self._require_transaction_capacity(3)
+        authorizations = connection.execute(
+            "SELECT authorization_id, actor_id, request_sha256, config_sha256, expires_at "
+            "FROM correction_authorizations WHERE job_id = ?",
+            (current.job_id,),
+        ).fetchall()
+        if len(authorizations) != 1:
+            raise CorrectionJobConflictError(
+                "placement dispatch requires one registered authorization"
+            )
+        authorization = authorizations[0]
+        if tuple(authorization[1:4]) != (
+            publication.parent_actor_id,
+            publication.child_request_sha256,
+            publication.config_sha256,
+        ) or (
+            authorization[4] is not None and now >= datetime.fromisoformat(str(authorization[4]))
+        ):
+            raise CorrectionJobConflictError("placement dispatch authorization is stale")
+        connection.execute(
+            "INSERT INTO correction_placement_dispatches "
+            "(proposal_id, child_job_id, authorization_id, candidate_index, dispatched_at) "
+            "VALUES (?, ?, ?, 0, ?)",
+            (publication.proposal_id, current.job_id, str(authorization[0]), now.isoformat()),
+        )
+
     def transition(
         self,
         job_id: str,
@@ -501,6 +1004,7 @@ class CorrectionJobStore:
                 )
             next_index = current.candidate_index if candidate_index is None else candidate_index
             now = datetime.now(UTC)
+            self._placement_transition(connection, current, to_state, next_index, now)
             version = current.version + 1
             etag = _job_etag(
                 job_id=job_id,
@@ -560,7 +1064,13 @@ class CorrectionJobStore:
             current = self._load_job(connection, job_id)
             if current.etag != expected_etag:
                 raise CorrectionJobConflictError("correction job ETag is stale")
-            if current.state.is_terminal:
+            if current.state.is_terminal and not (
+                current.state is CorrectionJobState.NEEDS_REVIEW
+                and connection.execute(
+                    "SELECT 1 FROM correction_placement_publications WHERE parent_job_id = ?",
+                    (job_id,),
+                ).fetchone()
+            ):
                 return current
             if current.cancel_requested:
                 return current
@@ -613,6 +1123,16 @@ class CorrectionJobStore:
             raise ValueError("artifact media type is invalid")
         if type(data) is not bytes or not data:
             raise ValueError("artifact data must be non-empty immutable bytes")
+        if kind is CorrectionArtifactKind.PLACEMENT_PROPOSAL:
+            from image_correction.reviewed_placement import (
+                PLACEMENT_PROPOSAL_MEDIA_TYPE,
+                PROPOSAL_MAX_BYTES,
+                decode_proposal,
+            )
+
+            if media_type != PLACEMENT_PROPOSAL_MEDIA_TYPE:
+                raise CorrectionJobConflictError("placement proposal media type differs")
+            decode_proposal(data, max_bytes=PROPOSAL_MAX_BYTES)
         self._require_transaction_capacity(1)
         digest = hashlib.sha256(data).hexdigest()
         identity_digest = hashlib.sha256(f"{job_id}\0{kind.value}\0{digest}".encode()).hexdigest()
@@ -1178,12 +1698,15 @@ class CorrectionJobStore:
             rows = connection.execute(
                 """
                 SELECT job_id FROM correction_jobs
-                WHERE state IN (?, ?, ?) ORDER BY created_at LIMIT ?
+                WHERE state IN (?, ?, ?) OR (state = ? AND job_id IN (
+                    SELECT child_job_id FROM correction_placement_claims
+                )) ORDER BY created_at LIMIT ?
                 """,
                 (
                     CorrectionJobState.SUBMITTED.value,
                     CorrectionJobState.PLANNING.value,
                     CorrectionJobState.CANDIDATE_RUNNING.value,
+                    CorrectionJobState.QUEUED.value,
                     self._limits.max_recovery_jobs + 1,
                 ),
             ).fetchall()
@@ -1194,6 +1717,16 @@ class CorrectionJobStore:
             if job is None:
                 continue
             try:
+                if self.placement_for_child(job.job_id) is not None:
+                    recovered.append(
+                        self.transition(
+                            job.job_id,
+                            CorrectionJobState.FAILED,
+                            expected_etag=job.etag,
+                            reason_code="interrupted_placement_fork",
+                        )
+                    )
+                    continue
                 if job.state is CorrectionJobState.SUBMITTED:
                     complete = self._submitted_inputs_complete(job.job_id)
                     recovered.append(
@@ -1275,6 +1808,9 @@ class CorrectionJobStore:
                 """
                 SELECT job_id FROM correction_jobs
                 WHERE state IN (?, ?) AND cancel_requested = 0
+                  AND NOT (state = 'queued' AND job_id IN (
+                      SELECT child_job_id FROM correction_placement_claims
+                  ))
                 ORDER BY created_at LIMIT ?
                 """,
                 (
@@ -1303,6 +1839,10 @@ class CorrectionJobStore:
                 f"""
                 SELECT job_id FROM correction_jobs
                 WHERE state IN ({placeholders}) AND updated_at < ?
+                  AND job_id NOT IN (
+                      SELECT parent_job_id FROM correction_placement_publications
+                      UNION SELECT child_job_id FROM correction_placement_publications
+                  )
                 ORDER BY updated_at LIMIT ?
                 """,
                 (*terminal, cutoff.isoformat(), self._limits.max_recovery_jobs),
@@ -1677,11 +2217,12 @@ class CorrectionJobStore:
         known = (
             self._LEGACY_SCHEMA_VERSION,
             self._PRE_TOKEN_SCHEMA_VERSION,
+            self._PRE_PLACEMENT_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         )
         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
             raise CorrectionJobStoreError("correction database schema is incompatible")
-        if versions[0] == self._SCHEMA_VERSION:
+        if versions[0] in (self._PRE_PLACEMENT_SCHEMA_VERSION, self._SCHEMA_VERSION):
             token_table = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                 (self._COMMIT_TOKEN_TABLE,),
@@ -1781,6 +2322,78 @@ class CorrectionJobStore:
                     FOREIGN KEY (payload_artifact_id)
                         REFERENCES correction_artifacts(artifact_id)
                 );
+                CREATE TABLE IF NOT EXISTS correction_placement_publications (
+                    proposal_id TEXT PRIMARY KEY,
+                    parent_job_id TEXT NOT NULL UNIQUE REFERENCES correction_jobs(job_id),
+                    parent_actor_id TEXT NOT NULL,
+                    parent_etag TEXT NOT NULL,
+                    proposal_artifact_id TEXT NOT NULL UNIQUE
+                        REFERENCES correction_artifacts(artifact_id),
+                    proposal_sha256 TEXT NOT NULL,
+                    planning_evidence_sha256 TEXT NOT NULL,
+                    child_job_id TEXT NOT NULL UNIQUE,
+                    child_request_sha256 TEXT NOT NULL,
+                    config_sha256 TEXT NOT NULL,
+                    deadline_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS correction_placement_decisions (
+                    proposal_id TEXT PRIMARY KEY
+                        REFERENCES correction_placement_publications(proposal_id),
+                    proposal_sha256 TEXT NOT NULL,
+                    decision_id TEXT NOT NULL UNIQUE,
+                    reviewer_id TEXT NOT NULL,
+                    decision TEXT NOT NULL CHECK (decision IN ('accept', 'reject')),
+                    decided_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS correction_placement_claims (
+                    proposal_id TEXT PRIMARY KEY
+                        REFERENCES correction_placement_publications(proposal_id),
+                    child_job_id TEXT NOT NULL UNIQUE REFERENCES correction_jobs(job_id),
+                    decision_id TEXT NOT NULL UNIQUE
+                        REFERENCES correction_placement_decisions(decision_id)
+                );
+                CREATE TABLE IF NOT EXISTS correction_placement_dispatches (
+                    proposal_id TEXT PRIMARY KEY
+                        REFERENCES correction_placement_claims(proposal_id),
+                    child_job_id TEXT NOT NULL UNIQUE REFERENCES correction_jobs(job_id),
+                    authorization_id TEXT NOT NULL UNIQUE
+                        REFERENCES correction_authorizations(authorization_id),
+                    candidate_index INTEGER NOT NULL CHECK (candidate_index = 0),
+                    dispatched_at TEXT NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS correction_placement_publications_no_update
+                BEFORE UPDATE ON correction_placement_publications BEGIN
+                    SELECT RAISE(ABORT, 'placement publications are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_placement_publications_no_delete
+                BEFORE DELETE ON correction_placement_publications BEGIN
+                    SELECT RAISE(ABORT, 'placement publications are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_placement_decisions_no_update
+                BEFORE UPDATE ON correction_placement_decisions BEGIN
+                    SELECT RAISE(ABORT, 'placement decisions are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_placement_decisions_no_delete
+                BEFORE DELETE ON correction_placement_decisions BEGIN
+                    SELECT RAISE(ABORT, 'placement decisions are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_placement_claims_no_update
+                BEFORE UPDATE ON correction_placement_claims BEGIN
+                    SELECT RAISE(ABORT, 'placement claims are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_placement_claims_no_delete
+                BEFORE DELETE ON correction_placement_claims BEGIN
+                    SELECT RAISE(ABORT, 'placement claims are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_placement_dispatches_no_update
+                BEFORE UPDATE ON correction_placement_dispatches BEGIN
+                    SELECT RAISE(ABORT, 'placement dispatches are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_placement_dispatches_no_delete
+                BEFORE DELETE ON correction_placement_dispatches BEGIN
+                    SELECT RAISE(ABORT, 'placement dispatches are immutable');
+                END;
                 CREATE TRIGGER IF NOT EXISTS correction_events_no_update
                 BEFORE UPDATE ON correction_events BEGIN
                     SELECT RAISE(ABORT, 'correction events are immutable');
@@ -1887,7 +2500,11 @@ class CorrectionJobStore:
                     )
                 elif (
                     len(rows) == 1
-                    and rows[0][0] == self._SCHEMA_VERSION
+                    and rows[0][0]
+                    in (
+                        self._PRE_PLACEMENT_SCHEMA_VERSION,
+                        self._SCHEMA_VERSION,
+                    )
                     and isinstance(rows[0][1], str)
                     and re.fullmatch(r"[0-9a-f]{32}", rows[0][1]) is not None
                     and type(rows[0][2]) is int
@@ -1900,6 +2517,11 @@ class CorrectionJobStore:
                     ).fetchone()
                     if current_token is None or not is_commit_token(current_token[0]):
                         raise _missing_commit_token(rows[0][2])
+                    if rows[0][0] == self._PRE_PLACEMENT_SCHEMA_VERSION:
+                        connection.execute(
+                            "UPDATE correction_store_meta SET schema_version = ?",
+                            (self._SCHEMA_VERSION,),
+                        )
                 else:
                     raise CorrectionJobStoreError("correction database schema is incompatible")
                 self._commit_write(connection)
@@ -2072,6 +2694,42 @@ def _validate_authorization(record: CorrectionAuthorizationRecord) -> None:
             raise ValueError("authorization expiry must follow creation")
 
 
+def _validate_placement_publication(record: PlacementPublicationRecord) -> None:
+    if type(record) is not PlacementPublicationRecord:
+        raise TypeError("placement publication record is invalid")
+    for name in (
+        "proposal_id",
+        "parent_job_id",
+        "parent_actor_id",
+        "proposal_artifact_id",
+        "child_job_id",
+    ):
+        _validate_identifier(getattr(record, name), name)
+    for name in (
+        "parent_etag",
+        "proposal_sha256",
+        "planning_evidence_sha256",
+        "child_request_sha256",
+        "config_sha256",
+    ):
+        _validate_sha256(getattr(record, name), name)
+    _validate_time(record.created_at, "publication created_at")
+    _validate_time(record.deadline_at, "publication deadline_at")
+    if record.child_job_id == record.parent_job_id or record.deadline_at <= record.created_at:
+        raise ValueError("placement publication child or deadline is invalid")
+
+
+def _validate_placement_decision(record: PlacementDecisionRecord) -> None:
+    if type(record) is not PlacementDecisionRecord:
+        raise TypeError("placement decision record is invalid")
+    for name in ("proposal_id", "decision_id", "reviewer_id"):
+        _validate_identifier(getattr(record, name), name)
+    _validate_sha256(record.proposal_sha256, "proposal_sha256")
+    if type(record.decision) is not str or record.decision not in {"accept", "reject"}:
+        raise ValueError("placement decision must be accept or reject")
+    _validate_time(record.decided_at, "decided_at")
+
+
 def _authorization_identity(record: CorrectionAuthorizationRecord) -> tuple[str, ...]:
     return (
         record.authorization_id,
@@ -2160,4 +2818,8 @@ __all__ = [
     "CorrectionJobStoreError",
     "CorrectionStoreLimits",
     "DurableCorrectionJob",
+    "PlacementClaimRecord",
+    "PlacementDecisionRecord",
+    "PlacementDispatchRecord",
+    "PlacementPublicationRecord",
 ]

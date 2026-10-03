@@ -400,6 +400,7 @@ class ReviewedCorrectionComposer:
         request: SupportAssemblyRequest,
         *,
         external_cancel_requested: Callable[[], bool] | None = None,
+        placement_authority: object = None,
     ) -> ReviewedCorrectionBinding:
         """Assemble trusted support and return an exact pre-registered API binding."""
 
@@ -428,6 +429,7 @@ class ReviewedCorrectionComposer:
             sam_executor=self._sam_executor,
             cancel_requested=cancel_requested,
             min_host_contact_fraction=self._min_host_contact_fraction,
+            placement_authority=placement_authority,
         )
         edit_request = work.edit_request
         if edit_request is None:
@@ -471,8 +473,22 @@ class ReviewedCorrectionComposer:
                 cleanup_called = True
             route.cancel_and_cleanup()
 
+        def editor_with_exact_placement_support(
+            request: EditRequest, instruction: CompiledEditorInstruction
+        ) -> EditorResult:
+            # F4 currently qualifies source-canvas box support only. Compare after
+            # every pipeline transform; resizing or mask drift needs a new proposal.
+            if placement_authority is not None and request != edit_request:
+                return EditorResult(
+                    request_id=request.request_id,
+                    capability_id=request.capabilities.capability_id,
+                    status=EditorResultStatus.UNSUPPORTED,
+                    reason_codes=("placement_support_transform_unqualified",),
+                )
+            return route.editor(request, instruction)
+
         pipeline = CorrectionPipeline(
-            editor=route.editor,
+            editor=editor_with_exact_placement_support,
             compiler=route.compiler,
             technical_verifier=PipelineTechnicalVerifier(
                 route.technical_profile,

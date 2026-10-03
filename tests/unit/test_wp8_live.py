@@ -1688,7 +1688,8 @@ async def test_accepted_ground_phase_reads_real_v08_evidence_and_closes_continua
         outcome, evidence, calls = await v08_planning_evidence(
             wp8_root.parent / f"v08-{case_id}", policy, limits
         )
-        assert calls == 2 and outcome.review_bundle is None
+        assert calls == 3 and outcome.review_bundle is None
+        assert outcome.placement_proposal is not None
         plan_unit(
             run,
             main_unit(case_id),

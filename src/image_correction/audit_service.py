@@ -7,7 +7,6 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
@@ -16,7 +15,12 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator
 
-from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.audit_plan import (
+    AuditPlan,
+    AuditPlanValidationContext,
+    EditOperationKind,
+    Recommendation,
+)
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
@@ -26,14 +30,18 @@ from image_correction.observation_audit import (
     ObservationVerdict,
     PlacementCode,
     PlacementDecision,
+    PlacementGroup,
     PlacementLimits,
     PlacementOutcome,
+    PlacementProposalEvidence,
+    PlacementReply,
     assemble_audit_plan,
     finalize_placements,
     parse_edit_proposals,
     parse_observations,
     parse_placement_reply,
     placement_groups,
+    placement_proposal_groups,
     render_edit_prompt,
     render_observation_prompt,
     render_placement_prompt,
@@ -200,6 +208,7 @@ class AuditExecution:
     qwen_live_receipt: QwenAuditExecutionReceipt | None = None
     # Non-sensitive placement reason codes that explain a REVIEW plan to the gate.
     review_reason_codes: tuple[str, ...] = ()
+    placement_proposal: PlacementProposalEvidence | None = None
 
 
 # Qwen client failures that judge the reply rather than the endpoint. A placement reply
@@ -378,7 +387,7 @@ class QwenAuditService:
                         )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
-                        placements, prompt = self._place_missing_objects(
+                        placements, prompt, placement_proposal = self._place_missing_objects(
                             client,
                             invocation,
                             ledger=ledger,
@@ -389,6 +398,7 @@ class QwenAuditService:
                         )
                     else:
                         placements = None
+                        placement_proposal = None
                 finally:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
@@ -416,6 +426,7 @@ class QwenAuditService:
             raw_responses=tuple(responses),
             repaired=False,
             review_reason_codes=(() if placements is None else placements.review_reason_codes()),
+            placement_proposal=placement_proposal,
         )
 
     def _place_missing_objects(
@@ -428,12 +439,14 @@ class QwenAuditService:
         proposals: Mapping[int, EditProposal],
         responses: list[OwnedRawResponse],
         prompt: RenderedVlmPrompt,
-    ) -> tuple[PlacementOutcome, RenderedVlmPrompt]:
+    ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
         """Spend one call, plus at most the configured repair, per object to add."""
 
         request = invocation.request
         limits = self._placement
-        plan = placement_groups(
+        proposal_only = request.policy.placement_approval == "review_required"
+        grouper = placement_proposal_groups if proposal_only else placement_groups
+        plan = grouper(
             ledger=ledger,
             verdicts=verdicts,
             proposals=proposals,
@@ -441,6 +454,7 @@ class QwenAuditService:
             limits=limits,
         )
         decisions: list[PlacementDecision] = []
+        reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
         remaining_extra_calls = request.policy.max_extra_vlm_calls
         for group in plan.groups:
@@ -454,12 +468,27 @@ class QwenAuditService:
                 original_prompt=request.original_prompt,
                 source=invocation.source_image.manifest,
             )
+            captured_payload: Mapping[str, Any] | None = None
+
+            def capture_reply(
+                payload: Mapping[str, Any],
+                *,
+                _group: PlacementGroup = group,
+                _limits: PlacementLimits = limits,
+            ) -> PlacementReply:
+                nonlocal captured_payload
+                reply = parse_placement_reply(ledger, _group, _limits, payload)
+                # Capture only a reply that passed the strict wire parser, including
+                # the repaired payload when the configured repair budget is used.
+                captured_payload = deep_freeze(payload)
+                return reply
+
             try:
                 placed = client.request_validated(
                     prompt=prompt,
                     images=(invocation.source_image,),
                     owner_run_id=request.request_id,
-                    validator=partial(parse_placement_reply, ledger, group, limits),
+                    validator=capture_reply,
                     repair_renderer=self._renderer,
                     expected_schema=schema,
                     # The request policy may lower, never raise, the configured repairs.
@@ -476,7 +505,49 @@ class QwenAuditService:
             responses.extend(placed.raw_responses)
             remaining_extra_calls -= len(placed.raw_responses) - 1
             decisions.append(validate_placement(ledger, group, placed.value, limits))
-        return finalize_placements(plan, tuple(decisions), limits), prompt
+            assert captured_payload is not None
+            reply_payloads.append(captured_payload)
+        outcome = finalize_placements(plan, tuple(decisions), limits)
+        if not proposal_only:
+            return outcome, prompt, None
+
+        evidence = None
+        # Safety-bound single-group admission: no partially resolved audit becomes a
+        # reviewable exact proposal, and no non-ADD operation inherits its acceptance.
+        if (
+            len(plan.groups) == 1
+            and not outcome.failures
+            and len(outcome.accepted()) == len(plan.groups)
+            and len(reply_payloads) == len(plan.groups)
+        ):
+            candidate = assemble_audit_plan(
+                ledger=ledger, verdicts=verdicts, proposals=proposals, placements=outcome
+            )
+            if (
+                candidate["recommendation"] == Recommendation.EDIT.value
+                and candidate["edits"]
+                and all(
+                    edit["operation"] == EditOperationKind.ADD.value for edit in candidate["edits"]
+                )
+            ):
+                evidence = PlacementProposalEvidence(
+                    verdicts=verdicts,
+                    proposals=proposals,
+                    placement_reply_payloads=tuple(reply_payloads),
+                    candidate_plan_payload=candidate,
+                )
+        # The ordinary AuditPlan always stops at REVIEW under review_required. Retain
+        # validation failures when there is no candidate, so refusal reasons stay useful.
+        stopped = PlacementOutcome(
+            decisions=tuple(
+                PlacementDecision(item.group, PlacementCode.NOT_PERMITTED)
+                if item.code is None
+                else item
+                for item in outcome.decisions
+            ),
+            failures=outcome.failures,
+        )
+        return stopped, prompt, evidence
 
     def _finish(
         self,
@@ -487,6 +558,7 @@ class QwenAuditService:
         raw_responses: tuple[OwnedRawResponse, ...],
         repaired: bool,
         review_reason_codes: tuple[str, ...] = (),
+        placement_proposal: PlacementProposalEvidence | None = None,
     ) -> AuditExecution:
         artifacts = self._persist_raw_responses_redacted(invocation.request, raw_responses)
         if not artifacts or len(artifacts) != len(raw_responses):
@@ -526,6 +598,7 @@ class QwenAuditService:
             reconciliation=reconciliation,
             qwen_live_receipt=receipt,
             review_reason_codes=review_reason_codes,
+            placement_proposal=placement_proposal,
         )
 
     def cancel(self, request_id: str) -> None:

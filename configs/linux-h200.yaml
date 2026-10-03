@@ -622,6 +622,7 @@ correction:
     retention_seconds: 604800
     recovery_policy: pause_incomplete
   review:
+    placement_editor_seed: null
     mode: policy_selectable
   candidate_policy:
     mode: ordered
@@ -657,6 +658,20 @@ correction:
     retry_ambiguous_outcomes: false
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
-# C2: added-object placement is not configured here; null routes every object a
-# requirement adds to review (placement_not_configured).
-placement_planning: null
+# F4: retain bounded box proposals for exact human acceptance through the W2 fork.
+# The 60 s call and one repair fit this profile's 600 s planning stage. These are
+# configured limits, not measured H200 qualification or placement quality evidence.
+policy:
+  placement_approval: review_required
+placement_planning:
+  enabled: true
+  max_placements_per_audit: 1
+  max_added_instances: 2
+  min_box_area_fraction: 0.002
+  max_box_area_fraction: 0.25
+  max_occlusion_fraction: 0.3
+  min_host_contact_fraction: 0.2
+  max_adjacency_gap_fraction: 0.05
+  max_instance_scale_ratio: 3.0
+  max_schema_repairs: 1
+  request_timeout_seconds: 60.0

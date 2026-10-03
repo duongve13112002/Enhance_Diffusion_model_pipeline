@@ -36,6 +36,8 @@ from .correction_production import (
 )
 from .correction_review_operator import (
     OperatorReviewError,
+    PlacementAcceptancePacket,
+    PlacementDecisionResult,
     fork_reviewed_child,
     parse_operator_review_decision,
     parse_reviewed_fork_packet,
@@ -492,6 +494,15 @@ def _build_parser() -> argparse.ArgumentParser:
     correction_fork.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     correction_fork.add_argument("--fork-packet", type=Path, required=True)
     correction_fork.add_argument("--confirm-reviewed-fork", action="store_true")
+
+    placement_show = subparsers.add_parser(
+        "correction-placement-show",
+        help="Write an offline exact placement review with negative requirements",
+    )
+    placement_show.add_argument("--project-root", type=Path, default=Path.cwd())
+    placement_show.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    placement_show.add_argument("--proposal-id", required=True)
+    placement_show.add_argument("--output", type=Path, required=True)
 
     retention = subparsers.add_parser(
         "correction-retention-plan",
@@ -1699,11 +1710,32 @@ def _correction_review_fork(args: argparse.Namespace) -> int:
         with packet_path.open("rb") as packet_file:
             payload = packet_file.read(maximum + 1)
         packet = parse_reviewed_fork_packet(payload, max_bytes=maximum)
-        if packet.parent_actor_id != correction.service.development_actor_id:
+        if (
+            not isinstance(packet, PlacementAcceptancePacket)
+            and packet.parent_actor_id != correction.service.development_actor_id
+        ):
             raise OperatorReviewError("fork actor differs from the local service actor")
         composition = correction_production_from_settings(resolved)
         try:
-            result = fork_reviewed_child(composition, packet, evaluated_at=datetime.now(UTC))
+            if isinstance(packet, PlacementAcceptancePacket):
+                publication = composition.runtime.store.get_placement_publication(
+                    packet.proposal_id
+                )
+                if (
+                    publication is None
+                    or publication.parent_actor_id != correction.service.development_actor_id
+                ):
+                    raise OperatorReviewError(
+                        "placement actor differs from the local service actor"
+                    )
+                result = fork_reviewed_child(
+                    composition,
+                    packet,
+                    evaluated_at=datetime.now(UTC),
+                    reviewer_id=correction.service.development_actor_id,
+                )
+            else:
+                result = fork_reviewed_child(composition, packet, evaluated_at=datetime.now(UTC))
         finally:
             asyncio.run(composition.runtime.close())
     except (
@@ -1715,6 +1747,20 @@ def _correction_review_fork(args: argparse.Namespace) -> int:
     ):
         print(json.dumps({"status": "failed", "reason": "correction_review_fork"}))
         return 2
+    if isinstance(result, PlacementDecisionResult):
+        print(
+            json.dumps(
+                {
+                    "status": result.decision,
+                    "proposal_id": result.proposal_id,
+                    "child_job_id": result.child_job_id,
+                    "authorization_id": result.authorization_id,
+                    "model_or_editor_invoked": False,
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
     print(
         json.dumps(
             {
@@ -1730,6 +1776,55 @@ def _correction_review_fork(args: argparse.Namespace) -> int:
                 "model_or_editor_invoked": False,
             },
             sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _correction_placement_show(args: argparse.Namespace) -> int:
+    from image_correction.correction_jobs import CorrectionArtifactKind
+    from image_correction.correction_runtime import correction_store_from_runtime
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+    from image_correction.reviewed_placement import (
+        placement_review_html,
+        validate_proposal_configuration,
+        validate_stored_proposal,
+    )
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        store = correction_store_from_runtime(resolved)
+        if resolved.settings.correction is None:
+            raise ValueError("placement correction settings are unavailable")
+        proposal = validate_stored_proposal(
+            store,
+            args.proposal_id,
+            config_sha256=runtime_config_sha256(resolved),
+            evaluated_at=datetime.now(UTC),
+            max_metadata_bytes=resolved.settings.correction.service.max_metadata_bytes,
+        )
+        validate_proposal_configuration(proposal, resolved)
+        record = next(
+            item
+            for item in store.artifacts_for_job(proposal.parent_job_id)
+            if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+        )
+        content = placement_review_html(proposal, store.read_artifact(record.artifact_id))
+        output = resolved.project_paths.resolve(args.output, approved_directories={"runs"})
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("xb") as destination:
+            destination.write(content)
+    except (ConfigurationError, OSError, ValueError, RuntimeError):
+        print(json.dumps({"status": "failed", "reason": "placement_review_display"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "display_written",
+                "proposal_id": proposal.proposal_id,
+                "output": output.relative_to(resolved.project_paths.root).as_posix(),
+            }
         )
     )
     return 0
@@ -1838,6 +1933,8 @@ def main(
         return _correction_review_register(args)
     if args.command == "correction-review-fork":
         return _correction_review_fork(args)
+    if args.command == "correction-placement-show":
+        return _correction_placement_show(args)
     if args.command == "correction-retention-plan":
         return _correction_retention_plan(args)
     if args.command == "service-info":

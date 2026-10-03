@@ -137,9 +137,12 @@ requirement_planner:
     response_format_mode: provider_json_schema
 # C2 (user decision 123): Qwen proposes a footprint for an object a requirement
 # adds; the application validates it before any edit. Placement edits still need
-# policy.placement_approval approved_scope, so review_required keeps them in review.
+# exact human acceptance through the F4/W2 reviewed fork. review_required allows
+# bounded proposal-only work and never grants execution permission itself.
 # Autonomous placement is single-object in this release (safety invariant I1), so
 # max_placements_per_audit accepts only 1; two or more objects go to review.
+policy:
+  placement_approval: review_required
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
