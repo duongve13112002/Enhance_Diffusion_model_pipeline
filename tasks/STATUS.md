@@ -3300,3 +3300,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **On the merged main:** ruff, format and flake8 clean; mypy clean on 165 files; the 17 WP8-changed test files plus `test_wp8_grounding.py` on the root `.venv`: 4,413 passed.
   - Reviews are archived in `.tmp/pm-archive/wp8h/`. The PM trial scratch was deleted: 181 MB.
   - **Next:** F4 code (decision 137c), on the merged W2.
+- 2026-10-03 PM: **F4 code started (decision 137c).**
+  - The F4 branch committed its plan (`469cb05`) and merged main (`2e537b7`), so it now holds N1 and WP8.
+  - Astra runs attempt 1, PID 40640. **PM decision pending user review:** decision 135 moves the Opus tier-3 rung to Codex, so this is Astra budget 1 of 3 for F4.
+  - The brief binds the plan's I1-I9 and T01-T13, plus the five pre-mortem corrections G1-G5:
+    - an in-process authority sentinel;
+    - the plan only from the durable proposal;
+    - regions derived from the proposal;
+    - a typed proposal artifact;
+    - a negative-requirement recheck, with the hypernym case recorded honestly as a residual.
+  - **Review:** a fresh Sol 6.1 plus Gemini, then the single Opus final review.
