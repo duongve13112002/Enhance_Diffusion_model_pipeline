@@ -4548,14 +4548,18 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
 class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
-    The upper bounds of the two count limits are the protocol limits
-    ``MAX_PLACEMENT_GROUPS`` and ``MAX_ADDED_INSTANCES`` in ``observation_audit``;
-    a unit test keeps them equal. Every setting must be declared explicitly.
+    The upper bound of ``max_added_instances`` is the protocol limit ``MAX_ADDED_INSTANCES``
+    in ``observation_audit``, and ``max_placements_per_audit`` is pinned to the safety
+    invariant ``MAX_AUTONOMOUS_PLACEMENT_GROUPS``; a unit test keeps both equal. Every
+    setting must be declared explicitly.
     """
 
     enabled: StrictBool
-    # Objects to add that one audit may place; one Qwen call (plus repair) each.
-    max_placements_per_audit: StrictInt = Field(ge=1, le=8)
+    # Objects to add that one audit may place; one Qwen call (plus repair) each. Autonomous
+    # placement is single-object in this release (safety invariant I1: no pairwise proof
+    # that two texts name different objects), so 1 is the only accepted value and any
+    # larger one fails at load. Two or more objects in a plan go to review.
+    max_placements_per_audit: StrictInt = Field(ge=1, le=1)
     # Instances of one object that a single placement may add (count requirements).
     max_added_instances: StrictInt = Field(ge=1, le=8)
     # Footprint area of one added instance, as a fraction of the image area.
@@ -4722,7 +4726,8 @@ class RuntimeSettings(FrozenConfigModel):
         correction = self.correction
         if correction is not None:
             # Worst case: every object to add spends its call and its repair at the full
-            # per-call timeout, all inside the correction planning stage.
+            # per-call timeout, all inside the correction planning stage. The object count is
+            # the validated ``max_placements_per_audit``, which is always 1 in this release.
             worst_case = (
                 placement.max_placements_per_audit
                 * (1 + placement.max_schema_repairs)

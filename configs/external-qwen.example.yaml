@@ -138,9 +138,11 @@ requirement_planner:
 # C2 (user decision 123): Qwen proposes a footprint for an object a requirement
 # adds; the application validates it before any edit. Placement edits still need
 # policy.placement_approval approved_scope, so review_required keeps them in review.
+# Autonomous placement is single-object in this release (safety invariant I1), so
+# max_placements_per_audit accepts only 1; two or more objects go to review.
 placement_planning:
   enabled: true
-  max_placements_per_audit: 2
+  max_placements_per_audit: 1
   max_added_instances: 2
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25

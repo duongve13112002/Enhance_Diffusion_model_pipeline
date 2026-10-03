@@ -1124,4 +1124,7 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** C2 failed eight attempts. Each review found one more spelling of the same defect: apostrophes, contractions, Roman numerals, plurals.
 - **Root cause:** the first design was a denylist. Reviewers reported instances, implementers closed only those, and the PM triaged instance lists instead of demanding a fail-closed invariant.
 - **Prevention:** follow AGENTS.md 'Bug-class discipline' (decision 130): a pre-mortem attack catalogue, class-level findings with sibling sweeps, Hypothesis property tests of the invariant, and at most two review rounds before an accept-or-redesign decision.
+- **C2R symptom:** the residual repair still needed six attempts.
+- **C2R root cause:** invariants were stated as noun-phrase rules, while identity also lives in predicates, leads and modifiers.
+- **C2R prevention:** state an identity invariant over every parsed slot before code is written.
 

@@ -27,7 +27,7 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from itertools import combinations, pairwise
+from itertools import pairwise
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, cast
 
@@ -818,7 +818,13 @@ PLACEMENT_REVISION: Literal["PLACEMENT_REFINE_V08"] = "PLACEMENT_REFINE_V08"
 # Protocol-bound: boxes travel as integers on a 0..1000 grid; 0 is the left or top
 # edge and 1000 the right or bottom edge. Integer bounds keep the grammar simple.
 PLACEMENT_COORDINATE_SCALE = 1000
-# Protocol-bound wire limits. Configuration may lower the first two, never raise them.
+# Safety-bound (I1): one audit places one object. Two objects would need a proof that their
+# texts name different things, which a lexicon-free parser cannot give, so a plan with two
+# or more objects goes to review. Configuration accepts exactly this value for
+# ``placement_planning.max_placements_per_audit`` (a unit test keeps them equal); the wire
+# bound ``MAX_PLACEMENT_GROUPS`` below is only the protocol ceiling of ``PlacementLimits``.
+MAX_AUTONOMOUS_PLACEMENT_GROUPS = 1
+# Protocol-bound wire limits. Configuration may lower the second, never raise it.
 MAX_PLACEMENT_GROUPS = 8
 MAX_ADDED_INSTANCES = 8
 MAX_EXISTING_INSTANCES = 16
@@ -973,7 +979,8 @@ _QUANTITY_WORDS = frozenset(_NUMBER_WORDS) | frozenset(
         "triple",
     }
 )
-# Protocol-bound complete lead phrases, not arbitrary sequences of lead words.
+# Protocol-bound complete leads: plain totals or determiners bound separately by I4.
+# Holder/place verbs ("has", "with", "are", ...) cannot establish a scene total.
 _COUNT_LEADS = frozenset(
     {
         (),
@@ -987,11 +994,6 @@ _COUNT_LEADS = frozenset(
         ("his",),
         ("her",),
         ("their",),
-        ("with",),
-        ("has",),
-        ("have",),
-        ("is",),
-        ("are",),
         ("there", "is"),
         ("there", "are"),
         ("there", "is", "exactly"),
@@ -1502,7 +1504,13 @@ def _unit_fraction(value: object, *, low_open: bool) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class PlacementLimits:
-    """Validated placement settings, mapped from ``placement_planning`` configuration."""
+    """Validated placement settings, mapped from ``placement_planning`` configuration.
+
+    ``max_placements_per_audit`` is checked against the wire ceiling only. Planning admits
+    ``MAX_AUTONOMOUS_PLACEMENT_GROUPS`` groups whatever it says, and the configuration
+    schema accepts no other value, so a loaded profile never carries a number planning
+    would ignore.
+    """
 
     max_placements_per_audit: int
     max_added_instances: int
@@ -1677,13 +1685,45 @@ _IRREGULAR_PLURALS: Mapping[str, str] = MappingProxyType(
 )
 
 
-def _word_forms(word: str) -> frozenset[str]:
+# Protocol-bound compound suffix floor; short accidental prefixes ("po" in "police")
+# do not establish a compound. These extra forms are used only to refuse ambiguity.
+_IRREGULAR_COMPOUND_MIN_PREFIX = 3
+
+# I2, safety-bound. A text that decides an authorization may use only ASCII letters and
+# digits, single ASCII spaces and one final period. An apostrophe is accepted only in a
+# NEGATIVE contraction whose apostrophe-free spelling is a closed function word ("don't",
+# "don\u2019t"). Every other code point, including ASCII controls, DEL, a punctuation
+# mark inside a word, a combining or format character and any non-ASCII letter, makes the
+# text uncertain, so the plan goes to review rather than trusting a lossy reading.
+_CLOSED_WORD = r"[A-Za-z0-9]+(?:['\u2019][A-Za-z]+)?"
+_CLOSED_TEXT = re.compile(rf"{_CLOSED_WORD}(?: {_CLOSED_WORD})*\.?")
+_APOSTROPHE = re.compile(r"['\u2019]")
+
+
+def _closed_alphabet(text: str, *, contractions: bool = False) -> bool:
+    """Whether the raw text and its NFKC form use only the closed alphabet (I2)."""
+
+    for variant in (text, unicodedata.normalize("NFKC", text)):
+        body = variant.strip(" ")
+        if _CLOSED_TEXT.fullmatch(body) is None:
+            return False
+        for token in body.removesuffix(".").split(" "):
+            joined = _APOSTROPHE.sub("", token)
+            if joined != token and not (
+                contractions and joined.casefold() in _NOMINAL_FUNCTION_WORDS
+            ):
+                return False
+    return True
+
+
+def _word_forms(word: str, *, compound_irregular: bool = False) -> frozenset[str]:
     """A word and its English singular forms, for plural-tolerant matching.
 
     Regular ``-s`` and ``-es`` endings, ``-ies`` ("puppies"), ``-ves`` ("wolves") and
     ``-men`` ("women") are undone without a lexicon, so some forms are not words; a
     form matters only when another phrase spells it. Irregular plurals come from the
-    closed ``_IRREGULAR_PLURALS`` list.
+    closed ``_IRREGULAR_PLURALS`` list. Compound suffixes are opt-in only for refusal
+    comparisons; count, target and host acceptance retain the exact-list semantics.
     """
 
     folded = word.casefold()
@@ -1701,6 +1741,12 @@ def _word_forms(word: str) -> frozenset[str]:
     singular = _IRREGULAR_PLURALS.get(folded)
     if singular is not None:
         forms.add(singular)
+    if compound_irregular:
+        for plural, singular in _IRREGULAR_PLURALS.items():
+            if folded.endswith(plural) and len(folded) - len(plural) >= (
+                _IRREGULAR_COMPOUND_MIN_PREFIX
+            ):
+                forms.add(folded[: -len(plural)] + singular)
     return frozenset(forms)
 
 
@@ -1719,12 +1765,28 @@ def _named_in(phrase: str, text: str) -> bool:
 
 
 def _shares_word(phrase: str, text: str) -> bool:
-    available = {form for word in _content_words(text) for form in _word_forms(word)}
-    return any(_word_forms(word) & available for word in _content_words(phrase))
+    # Extra compound forms can only trigger negation/count refusal, never acceptance.
+    available = {
+        form for word in _content_words(text) for form in _word_forms(word, compound_irregular=True)
+    }
+    return any(
+        _word_forms(word, compound_irregular=True) & available for word in _content_words(phrase)
+    )
 
 
 def _same_word(left: str, right: str) -> bool:
     return bool(_word_forms(left) & _word_forms(right))
+
+
+def _same_nominal(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+    """Compare normalized noun phrases: only the head may change number.
+
+    Safety-bound identity rule: modifiers must match exactly, so "news stand" and
+    "new stand" cannot describe one object merely because "news" has a noun-like suffix.
+    Callers normalize case and articles before this comparison.
+    """
+
+    return bool(left and right) and left[:-1] == right[:-1] and _same_word(left[-1], right[-1])
 
 
 def _phrase_ends_with(phrase: tuple[str, ...], name: str) -> bool:
@@ -1738,7 +1800,7 @@ def _phrase_ends_with(phrase: tuple[str, ...], name: str) -> bool:
     return (
         bool(words)
         and len(words) <= len(phrase)
-        and all(map(_same_word, phrase[len(phrase) - len(words) :], words))
+        and _same_nominal(phrase[len(phrase) - len(words) :], words)
     )
 
 
@@ -1789,6 +1851,8 @@ def _carries_quantity(text: str) -> bool:
 def _certified_nominal(text: str) -> tuple[str, ...] | None:
     """Certify the entire bounded nominal slot; never discard a predicate suffix."""
 
+    if _carries_quantity(text):
+        return None
     words = unicodedata.normalize("NFKC", text).casefold().split()
     if words and words[0] in _NOMINAL_DETERMINERS:
         words = words[1:]
@@ -1807,14 +1871,16 @@ def _cardinal(token: str) -> int | None:
 
 def _count_phrase(
     text: str, entity_names: tuple[str, ...] = ()
-) -> tuple[int, tuple[str, ...]] | None:
+) -> tuple[int, tuple[str, ...], tuple[str, ...]] | None:
     """Consume the entire normalized requirement under the closed count grammar.
 
     Grammar: lead cardinal noun-phrase [tail] [period]. Leads and affirmative tails
     are complete phrases; a location tail is only "on the" plus a ledger entity's
-    exact noun phrase. Nothing after a recognized prefix or tail is ignored.
+    exact noun phrase. Nothing after a recognized prefix or tail is ignored. Returns the
+    cardinal, the counted noun phrase and the location entity (empty without one).
     """
 
+    raw_tokens = text.casefold().strip().removesuffix(".").split()
     text = unicodedata.normalize("NFKC", text).casefold().strip()
     if _COUNT_TEXT.fullmatch(text) is None:
         return None
@@ -1827,6 +1893,17 @@ def _count_phrase(
     if len(found) != 1:
         return None
     ((position, value),) = found
+    if len(raw_tokens) != len(tokens):
+        return None
+    raw_cardinal = raw_tokens[position]
+    # One compatibility numeric character remains an established cardinal. Multiple
+    # characters must be decimal digits: "2²" must never silently become "22".
+    if any(character.isnumeric() for character in raw_cardinal) and not (
+        raw_cardinal.isdecimal() or len(raw_cardinal) == 1
+    ):
+        return None
+    if _carries_quantity(" ".join(raw_tokens[:position] + raw_tokens[position + 1 :])):
+        return None
     if _carries_quantity(" ".join(tokens[:position] + tokens[position + 1 :])):
         return None
     if tuple(tokens[:position]) not in _COUNT_LEADS:
@@ -1837,6 +1914,7 @@ def _count_phrase(
     if _certified_nominal(" ".join(words)) != words or tuple(following[: len(words)]) != words:
         return None
     tail = tuple(following[len(words) :])
+    location: tuple[str, ...] = ()
     if tail not in _COUNT_TAILS:
         if tail[: len(_COUNT_LOCATION)] != _COUNT_LOCATION:
             return None
@@ -1847,13 +1925,21 @@ def _count_phrase(
             for name in entity_names
         ):
             return None
-    return value, words
+    return value, words, location
 
 
 def trusted_count(text: str, target: str, *, entity_names: tuple[str, ...] = ()) -> int | None:
     """An exact total only for the proposal's whole noun phrase (N5), else None."""
 
     nominal = _certified_nominal(target)
+    count_words = unicodedata.normalize("NFKC", text).casefold().split()
+    target_words = unicodedata.normalize("NFKC", target).casefold().split()
+    if (
+        count_words
+        and count_words[0] in _IDENTITY_DETERMINERS
+        and count_words[:1] != target_words[:1]
+    ):
+        return None
     parsed = _count_phrase(text, entity_names)
     if nominal is None or parsed is None or not _same_phrase(parsed[1], " ".join(nominal)):
         return None
@@ -1905,22 +1991,63 @@ def _relation_parts(text: str) -> tuple[PlacementRelation, str, str] | Placement
 
 @dataclass(frozen=True, slots=True)
 class _Binding:
-    """The trusted-text bindings of one group.
-
-    ``counted`` holds the ledger positions whose quantity set ``total``; a position may
-    set the total of one placed object only, or the same count would be applied twice.
-    """
+    """The trusted-text bindings of one group."""
 
     total: int
     relation: PlacementRelation | None
     anchor_name: str | None
-    counted: frozenset[int]
 
 
 # Identity drops only an article: "the cup" and "a cup" name the object "cup". A
 # possessive or demonstrative determiner can separate objects ("his cup", "her cup"),
 # so it stays in the identity (protocol-bound).
 _ARTICLES = frozenset({"a", "an", "the"})
+_IDENTITY_DETERMINERS = _NOMINAL_DETERMINERS - _ARTICLES
+# H1/I5, safety-bound: a requirement bound to an added object is certified only as a whole
+# sentence of this closed grammar. A genitive or "<word> of <noun>" frame, a second noun
+# phrase, "and", a passive, a relative clause or a predicate of several tokens is outside it,
+# so the subject stays uncertified and the plan goes to review.
+#
+#   sentence := [there is | there are] NP [COPULA ADJECTIVE | [COPULA] RELATION anchor-NP]
+#             | NP (has | have) NP
+#   NP       := [article | owner determiner] 1-5 open-class words
+#
+# The target must be the whole head of the one NP that names it. The RELATION frame belongs
+# to RELATION requirements, the only kind whose relation the geometry checks bind.
+_EXISTENCE_LEADS = frozenset({("there", "is"), ("there", "are")})
+_COPULAS = frozenset({"is", "are", "was", "were"})
+_HAS_VERBS = frozenset({"has", "have"})
+# H3/I3, protocol-bound: the one measure frame, "<NP> remains two stories tall". A closed
+# unit and dimension vocabulary measures a size and counts no object, so an open noun
+# ("a queue two dogs long") never takes the exemption.
+_MEASURE_COPULAS = _COPULAS | frozenset({"remains", "remain", "stays", "stay"})
+_MEASURE_UNITS = frozenset(
+    {
+        "story",
+        "stories",
+        "storey",
+        "storeys",
+        "floor",
+        "floors",
+        "level",
+        "levels",
+        "meter",
+        "meters",
+        "metre",
+        "metres",
+        "foot",
+        "feet",
+        "inch",
+        "inches",
+        "centimeter",
+        "centimeters",
+        "centimetre",
+        "centimetres",
+        "year",
+        "years",
+    }
+)
+_MEASURE_ADJECTIVES = frozenset({"tall", "high", "wide", "long", "deep", "thick", "old"})
 
 
 def _target_identity(target: str) -> tuple[str, ...] | None:
@@ -1928,8 +2055,8 @@ def _target_identity(target: str) -> tuple[str, ...] | None:
 
     NFKC, casefold and an article are normalization, so ``cup``, ``Cup``, a full-width
     spelling and ``the cup`` share one identity. A possessive or demonstrative
-    determiner is kept: ``his cup`` and ``her cup`` are distinct identities whose shared
-    head ``_ambiguous_targets`` refuses, never merges. An uncertifiable target has none;
+    determiner is kept: ``his cup`` and ``her cup`` are distinct identities, and two
+    identities in one plan refuse (I1). An uncertifiable target has none;
     ``_bind_group`` refuses it.
     """
 
@@ -1943,95 +2070,340 @@ def _target_identity(target: str) -> tuple[str, ...] | None:
     return determiner + nominal
 
 
-def _same_object(left: str, right: str) -> bool:
-    """Whether two targets share one head noun phrase under the grammar's equivalence.
+def _leading_owner(text: str) -> str | None:
+    """The identity determiner that opens ``text``, or None (an article carries none)."""
 
-    The certified nominals are compared without their determiners, equal or differing
-    only in number under ``_word_forms``, because ``trusted_count`` binds both to one
-    count: ``cup``/``cups``, ``child``/``children`` and ``his cup``/``her cup`` are one
-    object to this check.
+    words = unicodedata.normalize("NFKC", text).casefold().split()
+    return words[0] if words and words[0] in _IDENTITY_DETERMINERS else None
+
+
+def _open_class(tokens: list[str], position: int) -> bool:
+    token = tokens[position]
+    return (
+        _NOMINAL_WORD.fullmatch(token) is not None
+        and token not in _NOMINAL_FUNCTION_WORDS
+        and not _starts_relation(tokens, position)
+    )
+
+
+# H1 (Attempt 5), safety-bound: a certified sentence is compared by every identity-bearing
+# slot, not by its subject alone. The frames are the closed productions of the sentence
+# grammar above; "noun" also covers "there is/are NP", whose lead names no other object.
+_NOUN_FRAME = "noun"
+_PREDICATE_FRAME = "predicate"
+_RELATION_FRAME = "relation"
+_HAS_FRAME = "has"
+# A count's location tail "on the X" is the place of the "on" relation (protocol-bound).
+_COUNT_PLACE_RELATION = "on"
+# A place slot: the relation (or "has") and the anchor or holder phrase, article dropped
+# and any owner determiner kept.
+_Place = tuple[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Subject:
+    """A certified sentence: the target's noun phrase and every other identity slot.
+
+    ``owner`` is the determiner of the target's noun phrase and ``phrase`` its words,
+    article dropped. ``frame`` names the production; ``predicate`` is the one adjective
+    after a copula and ``place`` the relation and anchor, or the ``has`` holder. The
+    copula, the ``has``/``have`` verb and an article carry no identity.
     """
 
-    first, second = _certified_nominal(left), _certified_nominal(right)
-    return first is not None and second is not None and _same_phrase(first, " ".join(second))
+    owner: str | None
+    phrase: tuple[str, ...]
+    frame: str
+    predicate: str | None
+    place: _Place | None
+
+    def slots(self) -> tuple[str, str | None, _Place | None]:
+        """Every identity-bearing slot outside the noun phrase and its owner."""
+
+        return self.frame, self.predicate, self.place
+
+
+def _tokens(text: str) -> list[str]:
+    return unicodedata.normalize("NFKC", text).casefold().strip().removesuffix(".").split()
+
+
+def _certified_phrase(
+    tokens: list[str], start: int
+) -> tuple[str | None, tuple[str, ...], int] | None:
+    """The bounded noun phrase that begins at ``start``: owner, words and end position.
+
+    An optional article or owner determiner, then 1-5 open-class words. Every other token,
+    including each owner word, ends the phrase, so a determiner is the only place an owner
+    can sit.
+    """
+
+    position = start
+    owner = None
+    if position < len(tokens) and tokens[position] in _ARTICLES | _IDENTITY_DETERMINERS:
+        owner = tokens[position] if tokens[position] in _IDENTITY_DETERMINERS else None
+        position += 1
+    first = position
+    while position < len(tokens) and _open_class(tokens, position):
+        position += 1
+    if not 1 <= position - first <= _NOMINAL_MAX_WORDS:
+        return None
+    return owner, tuple(tokens[first:position]), position
+
+
+def _is_head(words: tuple[str, ...], nominal: tuple[str, ...]) -> bool:
+    """Whether the target's whole noun phrase ends ``words`` ("cup handle" is not a cup)."""
+
+    return len(words) >= len(nominal) and _same_nominal(words[len(words) - len(nominal) :], nominal)
+
+
+def _names_only_here(tokens: list[str], end: int, nominal: tuple[str, ...]) -> bool:
+    """Whether the target occurs exactly once: as the last words of the phrase ending at ``end``."""
+
+    forms = {form for word in nominal for form in _word_forms(word)}
+    hits = [index for index, token in enumerate(tokens) if _word_forms(token) & forms]
+    return hits == list(range(end - len(nominal), end))
+
+
+def _without_article(words: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """The phrase with one leading article dropped; an owner determiner stays (identity)."""
+
+    return tuple(words[1:] if words and words[0] in _ARTICLES else words)
+
+
+def _closed_predicate(
+    kind: RequirementKind, rest: list[str]
+) -> tuple[str, str | None, _Place | None] | None:
+    """The tokens after the subject NP as (frame, predicate, place), or None.
+
+    Nothing, a copula and one adjective, or (RELATION only) an optional copula, one
+    relation phrase and a certified anchor phrase. An unsupported relation keeps its
+    phrase as the place key; its own relation code refuses it before any merge.
+    """
+
+    if not rest:
+        return _NOUN_FRAME, None, None
+    if rest[0] in _COPULAS and len(rest) == 2 and _open_class(rest, 1):
+        return _PREDICATE_FRAME, rest[1], None
+    if kind is not RequirementKind.RELATION:
+        return None
+    tail = rest[1:] if rest[0] in _COPULAS else rest
+    for phrase, relation in _RELATION_PHRASES:
+        if tuple(tail[: len(phrase)]) == phrase:
+            anchor = tail[len(phrase) :]
+            if _certified_nominal(" ".join(anchor)) is None:
+                return None
+            name = relation if relation is not None else " ".join(phrase)
+            return _RELATION_FRAME, None, (name, _without_article(anchor))
+    return None
+
+
+def _certify_subject(kind: RequirementKind, text: str, nominal: tuple[str, ...]) -> _Subject | None:
+    """Parse the whole requirement under the closed sentence grammar, or return None (H1).
+
+    The target must be the head of the one noun phrase that names it, the subject of the
+    sentence or the object of ``has``. An earlier open-class run, a preposition, ``of``, a
+    second noun phrase and a second mention of the target all leave the text uncertified.
+    The result keeps every identity-bearing slot of the parse (``_Subject``), so grouping
+    can compare whole sentences.
+    """
+
+    tokens = _tokens(text)
+    lead = 2 if tuple(tokens[:2]) in _EXISTENCE_LEADS else 0
+    subject = _certified_phrase(tokens, lead)
+    if subject is not None:
+        owner, words, end = subject
+        if _is_head(words, nominal) and _names_only_here(tokens, end, nominal):
+            predicate = _closed_predicate(kind, tokens[end:])
+            if predicate is not None:
+                return _Subject(owner, words, *predicate)
+    if lead or kind is RequirementKind.RELATION:
+        return None
+    host = _certified_phrase(tokens, 0)
+    if host is None or host[2] >= len(tokens) or tokens[host[2]] not in _HAS_VERBS:
+        return None
+    held = _certified_phrase(tokens, host[2] + 1)
+    if held is None or held[2] != len(tokens):
+        return None
+    owner, words, end = held
+    if _is_head(words, nominal) and _names_only_here(tokens, end, nominal):
+        holder = ((host[0],) if host[0] is not None else ()) + host[1]
+        return _Subject(owner, words, _HAS_FRAME, None, (_HAS_FRAME, holder))
+    return None
+
+
+def _is_measure_phrase(text: str) -> bool:
+    """Whether the whole text is "<NP> <copula> <cardinal> <unit> <dimension>" (H3)."""
+
+    tokens = _tokens(text)
+    for position, token in enumerate(tokens):
+        if token not in _MEASURE_COPULAS:
+            continue
+        subject = _certified_phrase(tokens[:position], 0)
+        rest = tokens[position + 1 :]
+        return (
+            subject is not None
+            and subject[2] == position
+            and len(rest) == 3
+            and _cardinal(rest[0]) is not None
+            and rest[1] in _MEASURE_UNITS
+            and rest[2] in _MEASURE_ADJECTIVES
+        )
+    return False
+
+
+def _bound_relation(target: str, text: str) -> tuple[PlacementRelation, str] | PlacementCode:
+    """The relation and anchor a RELATION text binds, with the target as its subject."""
+
+    parsed = _relation_parts(text)
+    if isinstance(parsed, PlacementCode):
+        return parsed
+    relation, name, subject = parsed
+    # The object to add must be the relation's subject, never its anchor:
+    # "the dog is left of the cat" does not place a missing cat.
+    if not _named_in(target, subject) or _named_in(target, name):
+        return PlacementCode.RELATION_UNESTABLISHED
+    return relation, name
 
 
 def _bind_group(
     ledger: RequirementLedger,
     indices: tuple[int, ...],
     target: str,
-    forbidden: tuple[int, ...],
 ) -> _Binding | PlacementCode:
     """Bind the model-named target, count and relation to the trusted ledger text.
 
-    Every grouped requirement must name the target itself; one that refers to the
-    object only by a pronoun refuses the group, so a merged proposal cannot ride on
-    its sibling's text. The total comes from every group requirement that carries a
-    quantity, whatever its kind, which must count exactly the target noun phrase, and
-    from every other quantity-bearing requirement that shares a word with the target,
-    which must count exactly the target's noun phrase, so an addition cannot break a
-    satisfied count. A quantity outside the grammar of ``_count_phrase``, a count of
-    another noun phrase ("two cat bowls" for a cat) or two different totals leave the
-    total unestablished rather than guessed. Without any quantity the total is one.
-    The positions that set the total are returned so no two groups can consume one
-    count.
+    An allowlist (decision 130): the binding succeeds only when every text that could
+    affect the plan is certified, and anything else routes to review.
+
+    - I2: every ledger text uses the closed alphabet (``_closed_alphabet``) before any text
+      is classified, so an obfuscated quantity or noun cannot hide from the checks below.
+    - H1: a group requirement without a quantity parses as a whole under the closed
+      sentence grammar (``_certify_subject``); one with a quantity parses as a whole under
+      the closed count grammar (``trusted_count``). Grouped requirements merge only when
+      their whole parses agree (Attempt 5): the source noun phrases are equal, modifiers
+      included, article dropped, number tolerance at the head only; every sentence has
+      the same frame, predicate adjective
+      and place (relation anchor or ``has`` holder, owner included); and every bound count
+      has the same location. A located count totals that place only, so a sentence beside
+      it must state the same place. A placeless count with a plain lead totals the whole
+      noun phrase; a sentence describes members of that set without adding an object.
+      Holder/place leads are not certified; determiner owners remain bound by I4.
+    - I3: a quantity text counts exactly the target noun phrase or is the closed measure
+      frame. Spelling cannot prove which other object a quantity counts, so any other
+      quantity-bearing requirement refuses. Conflicting totals refuse; without any quantity
+      the total is one.
+    - I4: an owner is accepted only as the determiner of a certified noun phrase. The
+      target, every bound count and every group requirement state the same owner, or none
+      of them states one.
+    - I5: the target is the whole head of the one noun phrase that names it.
+
+    Every grouped requirement must name the target itself, so a merged proposal cannot
+    ride on its sibling's text.
     """
 
-    target = unicodedata.normalize("NFKC", target).casefold()
-    if _certified_nominal(target) is None:
+    nominal = _certified_nominal(target)
+    if nominal is None:
         return PlacementCode.COUNT_UNESTABLISHED
+    target = unicodedata.normalize("NFKC", target).casefold()
     requirements = [ledger.requirements[index] for index in indices]
+    if not all(_closed_alphabet(item.text) for item in requirements):
+        return PlacementCode.COUNT_UNESTABLISHED
     if not all(
-        _named_in(target, unicodedata.normalize("NFKC", requirement.text).casefold())
-        for requirement in requirements
+        _named_in(target, unicodedata.normalize("NFKC", item.text).casefold())
+        for item in requirements
     ):
         return PlacementCode.TARGET_UNBOUND
+    # Every NEGATIVE of the ledger applies, whichever indices the caller names.
+    negatives = [item for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE]
     if any(
-        _shares_word(
-            target, unicodedata.normalize("NFKC", ledger.requirements[index].text).casefold()
-        )
-        for index in forbidden
+        _shares_word(target, unicodedata.normalize("NFKC", item.text).casefold())
+        for item in negatives
     ):
         return PlacementCode.CONFLICTS_WITH_NEGATION
+    # H4: an uncertain text could be a quantity or name the target, so it refuses before
+    # any text is classified.
+    if not all(
+        _closed_alphabet(item.text, contractions=item.kind is RequirementKind.NEGATIVE)
+        for item in ledger.requirements
+    ):
+        return PlacementCode.COUNT_UNESTABLISHED
     entity_names = tuple(
         item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     )
     totals: set[int] = set()
-    counted: set[int] = set()
+    count_owners: list[str | None] = []
+    group_owners: list[str | None] = []
+    phrases: list[tuple[str, ...]] = []
+    sentence_slots: set[tuple[str, str | None, _Place | None]] = set()
+    count_places: set[_Place | None] = set()
     for position, item in enumerate(ledger.requirements):
         text = unicodedata.normalize("NFKC", item.text).casefold()
-        if item.kind is not RequirementKind.COUNT and not _carries_quantity(item.text):
+        in_group = position in indices
+        quantified = item.kind is RequirementKind.COUNT or _carries_quantity(item.text)
+        names_target = in_group or _shares_word(target, text)
+        if not (quantified or names_target):
             continue
-        if position in indices or _shares_word(target, text):
-            value = trusted_count(text, target, entity_names=entity_names)
-        else:
+        if not quantified:
+            if in_group:
+                if item.kind is RequirementKind.RELATION:
+                    # A relation text reports its own reason before the sentence parse.
+                    pending = _bound_relation(target, item.text)
+                    if isinstance(pending, PlacementCode):
+                        return pending
+                subject = _certify_subject(item.kind, item.text, nominal)
+                if subject is None:
+                    return PlacementCode.COUNT_UNESTABLISHED
+                group_owners.append(subject.owner)
+                phrases.append(subject.phrase)
+                sentence_slots.add(subject.slots())
             continue
-        if value is None:
+        if not names_target:
+            if not _is_measure_phrase(item.text):
+                return PlacementCode.COUNT_UNESTABLISHED
+            continue
+        value = trusted_count(item.text, target, entity_names=entity_names)
+        counted = _count_phrase(item.text, entity_names)
+        if value is None or counted is None:
             return PlacementCode.COUNT_UNESTABLISHED
         totals.add(value)
-        counted.add(position)
+        count_owners.append(_leading_owner(item.text))
+        count_places.add((_COUNT_PLACE_RELATION, counted[2]) if counted[2] else None)
+        if in_group:
+            phrases.append(counted[1])
     if len(totals) > 1:
         return PlacementCode.COUNT_UNESTABLISHED
     total = totals.pop() if totals else 1
+    # H1: two source noun phrases ("a red cup", "a blue cup") are two objects, whatever
+    # single target the model names for both; only a number change ("cat", "cats") merges.
+    if any(not _same_nominal(phrase, phrases[0]) for phrase in phrases):
+        return PlacementCode.TARGET_AMBIGUOUS
+    # H1 (Attempt 5): the rest of the parse is identity too. "a cup is red" and "a cup is
+    # blue", "the table has a cup" and "the shelf has a cup", or two frames that cannot be
+    # compared slot by slot ("the table has a cup", "a cup is red") are two objects.
+    if len(sentence_slots) > 1 or len(count_places) > 1:
+        return PlacementCode.TARGET_AMBIGUOUS
+    # A located count ("two cups on the table") totals that place only, so every sentence
+    # must state that same place; a placeless count totals the whole noun phrase.
+    (count_place,) = count_places or {None}
+    if count_place is not None and any(slots[2] != count_place for slots in sentence_slots):
+        return PlacementCode.TARGET_AMBIGUOUS
+    # I4: the target, every bound count and every group requirement state the same owner,
+    # or none of them states one (an article or a bare noun states none).
+    if len({_leading_owner(target), *count_owners, *group_owners}) > 1:
+        return PlacementCode.COUNT_UNESTABLISHED
     relations: set[tuple[PlacementRelation, str]] = set()
     for item in requirements:
         if item.kind is not RequirementKind.RELATION:
             continue
-        parsed = _relation_parts(item.text)
-        if isinstance(parsed, PlacementCode):
-            return parsed
-        relation, name, subject = parsed
-        # The object to add must be the relation's subject, never its anchor:
-        # "the dog is left of the cat" does not place a missing cat.
-        if not _named_in(target, subject) or _named_in(target, name):
-            return PlacementCode.RELATION_UNESTABLISHED
-        relations.add((relation, name))
+        bound_relation = _bound_relation(target, item.text)
+        if isinstance(bound_relation, PlacementCode):
+            return bound_relation
+        relations.add(bound_relation)
     if len(relations) > 1:
         return PlacementCode.RELATION_UNESTABLISHED
     if not relations:
-        return _Binding(total, None, None, frozenset(counted))
+        return _Binding(total, None, None)
     ((relation, name),) = relations
-    return _Binding(total, relation, name, frozenset(counted))
+    return _Binding(total, relation, name)
 
 
 def _routes_to_review(
@@ -2058,31 +2430,6 @@ def _routes_to_review(
     return False
 
 
-def _ambiguous_targets(
-    bindings: Mapping[tuple[str, ...], _Binding | PlacementCode],
-    targets: Mapping[tuple[str, ...], str],
-) -> frozenset[tuple[str, ...]]:
-    """Keys of groups that name one object twice, so no total can be applied twice.
-
-    Two groups are one object when their head nominals match under ``_same_object``
-    (number variants, or identities that differ only in a possessive or demonstrative
-    determiner), or when one quantity-bearing requirement sets both totals. They are
-    refused, not merged: number tolerance and ownership are heuristics without a
-    lexicon, so the review decides.
-    """
-
-    ambiguous: set[tuple[str, ...]] = set()
-    for left, right in combinations(targets, 2):
-        first, second = bindings[left], bindings[right]
-        if _same_object(targets[left], targets[right]) or (
-            isinstance(first, _Binding)
-            and isinstance(second, _Binding)
-            and first.counted & second.counted
-        ):
-            ambiguous.update((left, right))
-    return frozenset(ambiguous)
-
-
 def placement_groups(
     *,
     ledger: RequirementLedger,
@@ -2091,7 +2438,12 @@ def placement_groups(
     policy: CorrectionPolicy,
     limits: PlacementLimits | None,
 ) -> PlacementPlan:
-    """Group add proposals by canonical target, or record why no call may be made."""
+    """Group add proposals by canonical target, or record why no call may be made.
+
+    I1: a plan places exactly one group. Two or more groups refuse with
+    ``placement_target_ambiguous`` whatever their nouns, so no count can be applied twice
+    by construction.
+    """
 
     add_indices = [
         index for index in sorted(proposals) if proposals[index].scope == "add_missing_object"
@@ -2129,6 +2481,10 @@ def placement_groups(
         by_target.setdefault(identity, []).append(index)
     if blocked is None and limits is not None and len(by_target) > limits.max_placements_per_audit:
         blocked = PlacementCode.LIMIT_EXCEEDED
+    # I1, safety-bound: an unproven relation between two groups (dice/die, dogs/animal)
+    # cannot double a count when no plan carries more than one group.
+    if blocked is None and len(by_target) > MAX_AUTONOMOUS_PLACEMENT_GROUPS:
+        blocked = PlacementCode.TARGET_AMBIGUOUS
     forbidden = tuple(
         index
         for index, requirement in enumerate(ledger.requirements)
@@ -2149,48 +2505,30 @@ def placement_groups(
     if blocked is not None:
         failures.update(dict.fromkeys(eligible, blocked))
         return PlacementPlan((), failures)
-    targets = {key: proposals[indices[0]].target for key, indices in by_target.items()}
-    bindings = {
-        key: _bind_group(ledger, tuple(indices), targets[key], forbidden)
-        for key, indices in by_target.items()
-    }
-    ambiguous = _ambiguous_targets(bindings, targets)
-    groups: list[PlacementGroup] = []
-    unbound: dict[int, PlacementCode] = {}
-    for slot, ((key, indices), keep) in enumerate(zip(by_target.items(), keeps, strict=True)):
-        bound = bindings[key]
-        if key in ambiguous:
-            unbound.update(dict.fromkeys(indices, PlacementCode.TARGET_AMBIGUOUS))
-            continue
-        if isinstance(bound, PlacementCode):
-            unbound.update(dict.fromkeys(indices, bound))
-            continue
-        groups.append(
-            PlacementGroup(
-                slot=slot,
-                target=targets[key],
-                indices=tuple(indices),
-                keep_indices=keep,
-                forbidden_indices=forbidden,
-                required_total=bound.total,
-                relation=bound.relation,
-                anchor_name=bound.anchor_name,
-                visible_keep_indices=tuple(
-                    index
-                    for index in keep
-                    if ledger.requirements[index].kind in _OBJECT_KINDS
-                    and verdicts[index].observation_type is ObservationType.VISIBLE
-                ),
-            )
-        )
-    if unbound:
-        # The plan routes to review anyway, so no other placement call is spent.
-        failures.update(unbound)
-        failures.update(
-            {index: PlacementCode.NOT_ATTEMPTED for index in eligible if index not in unbound}
-        )
+    (indices,) = by_target.values()
+    target = proposals[indices[0]].target
+    bound = _bind_group(ledger, tuple(indices), target)
+    if isinstance(bound, PlacementCode):
+        failures.update(dict.fromkeys(indices, bound))
         return PlacementPlan((), failures)
-    return PlacementPlan(tuple(groups), failures)
+    (keep,) = keeps
+    group = PlacementGroup(
+        slot=0,
+        target=target,
+        indices=tuple(indices),
+        keep_indices=keep,
+        forbidden_indices=forbidden,
+        required_total=bound.total,
+        relation=bound.relation,
+        anchor_name=bound.anchor_name,
+        visible_keep_indices=tuple(
+            index
+            for index in keep
+            if ledger.requirements[index].kind in _OBJECT_KINDS
+            and verdicts[index].observation_type is ObservationType.VISIBLE
+        ),
+    )
+    return PlacementPlan((group,), failures)
 
 
 def _keep_key(position: int) -> str:
@@ -2619,11 +2957,15 @@ def validate_placement(
     def reject(code: PlacementCode) -> PlacementDecision:
         return PlacementDecision(group=group, code=code)
 
-    # Rebinding preserves trusted-text refusals; it does not compare successful bindings
-    # with a caller-supplied group's total/relation. Production groups use this ledger.
-    bound = _bind_group(ledger, group.indices, group.target, group.forbidden_indices)
+    # Rebinding repeats every trusted-text refusal and pins the group to what the ledger
+    # says, so a caller-built group cannot carry another total, relation or anchor.
+    bound = _bind_group(ledger, group.indices, group.target)
     if isinstance(bound, PlacementCode):
         return reject(bound)
+    if bound.total != group.required_total:
+        return reject(PlacementCode.COUNT_UNESTABLISHED)
+    if (bound.relation, bound.anchor_name) != (group.relation, group.anchor_name):
+        return reject(PlacementCode.RELATION_UNESTABLISHED)
     if reply.status == "unresolved":
         return reject(PlacementCode.UNRESOLVED)
     anchor = reply.anchor
@@ -2706,55 +3048,29 @@ def finalize_placements(
     decisions: tuple[PlacementDecision, ...],
     limits: PlacementLimits | None,
 ) -> PlacementOutcome:
-    """Recheck each accepted object against every earlier accepted one.
+    """Refuse every accepted decision when the plan holds more than one group (I1).
 
-    No two decisions may place one object (targets with the same head noun phrase under
-    ``_same_object``), whatever built their groups. A later footprint may not touch an
-    earlier group's kept boxes (nor an earlier footprint this group's), and the union
-    of all accepted footprints stays within the occlusion limit for every occludable
-    box of every accepted group.
+    Planning already refuses a second group, so this gate matters only for decisions that
+    a caller builds by hand: two groups can never both be accepted, whatever their nouns,
+    and the single group's own validation is final. ``limits`` is kept for the stable call
+    signature of the audit service.
     """
 
-    if limits is None:
-        return PlacementOutcome(decisions=decisions, failures=plan.failures)
-    duplicated: set[int] = set()
-    for (first, left), (second, right) in combinations(enumerate(decisions), 2):
-        if _same_object(left.group.target, right.group.target):
-            duplicated.update((first, second))
-    accepted_boxes: tuple[Box, ...] = ()
-    occludables: tuple[Box, ...] = ()
-    protected: tuple[Box, ...] = ()
-    checked: list[PlacementDecision] = []
-    for position, decision in enumerate(decisions):
-        if decision.code is None and position in duplicated:
-            decision = PlacementDecision(group=decision.group, code=PlacementCode.TARGET_AMBIGUOUS)
-        if decision.code is None:
-            code: PlacementCode | None = None
-            if any(
-                _intersection(new, kept) > 0
-                for new, kept in (
-                    *((new, kept) for new in decision.new_boxes for kept in protected),
-                    *((new, kept) for new in accepted_boxes for kept in decision.protected),
-                )
-            ):
-                code = PlacementCode.TOUCHES_PROTECTED
-            elif _occlusion_exceeded(
-                (*occludables, *decision.occludables), decision.new_boxes, limits, accepted_boxes
-            ):
-                code = PlacementCode.OCCLUSION_EXCEEDED
-            if code is None:
-                accepted_boxes = (*accepted_boxes, *decision.new_boxes)
-                occludables = (*occludables, *decision.occludables)
-                protected = (*protected, *decision.protected)
-            else:
-                decision = PlacementDecision(group=decision.group, code=code)
-        checked.append(decision)
-    return PlacementOutcome(decisions=tuple(checked), failures=plan.failures)
+    del limits
+    if len(decisions) > 1:
+        decisions = tuple(
+            PlacementDecision(group=item.group, code=PlacementCode.TARGET_AMBIGUOUS)
+            if item.code is None
+            else item
+            for item in decisions
+        )
+    return PlacementOutcome(decisions=decisions, failures=plan.failures)
 
 
 __all__ = [
     "HOST_MATCH_MIN_IOU",
     "MAX_ADDED_INSTANCES",
+    "MAX_AUTONOMOUS_PLACEMENT_GROUPS",
     "MAX_PLACEMENT_GROUPS",
     "MAX_SCENE_OBJECTS",
     "MIN_HOST_SUPPORT_FRACTION",
