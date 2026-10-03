@@ -17,9 +17,12 @@ from typing import Any, cast
 
 import pytest
 import yaml
+from hypothesis import assume, event, given, settings
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 import image_correction.support_assembly as assembly_module
+from image_correction import observation_audit as observation_module
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
@@ -27,6 +30,7 @@ from image_correction.audit_plan import (
     ObservationType,
     Recommendation,
     RegionKind,
+    RequirementKind,
     RequirementStatus,
 )
 from image_correction.audit_service import (
@@ -191,13 +195,6 @@ def cat_ledger() -> RequirementLedger:
             ("entity", "a cat"),
             ("negative", "no dog"),
         ],
-    )
-
-
-def cup_ledger() -> RequirementLedger:
-    return make_ledger(
-        CUP_PROMPT,
-        [("entity", "a wooden table"), ("entity", "a cup"), ("relation", "a cup on the table")],
     )
 
 
@@ -480,7 +477,7 @@ def _manifest() -> Any:
         ("2 cats+", "cat", None),
         ("2 ~ cats", "cat", None),
         ("two cups on \uff12 plates", "cup", None),
-        ("2\u00b2 cats", "cat", 22),
+        ("2\u00b2 cats", "cat", None),
         ("(two cups)", "cup", None),
         ("two cups or more", "cup", None),
         ("two cups each", "cup", None),
@@ -1116,7 +1113,13 @@ def test_size_bounds_follow_configuration() -> None:
     )
 
 
-def test_later_objects_are_checked_against_every_earlier_accepted_one() -> None:
+def test_finalize_never_accepts_a_second_decision_whatever_its_geometry() -> None:
+    """I1: with at most one group per plan, two hand-built decisions are both refused.
+
+    The Attempt 2 cross-group geometry (occlusion and protected boxes between groups)
+    is gone because no plan can hold a second group; this row proves a caller cannot
+    bring it back by building the decisions by hand.
+    """
     ledger, verdict_tuple, proposals = cat_case()
     plan = placement_groups(
         ledger=ledger, verdicts=verdict_tuple, proposals=proposals, policy=approved(), limits=LIMITS
@@ -1124,31 +1127,29 @@ def test_later_objects_are_checked_against_every_earlier_accepted_one() -> None:
     group = plan.groups[0]
     other = replace(group, slot=1, target="dog bowl")
     box = (0.6, 0.55, 0.8, 0.8)
-    accepted = PlacementDecision(group, None, None, (box,))
-    overlapping = PlacementDecision(other, None, None, (box,))
-    outcome = finalize_placements(plan, (accepted, overlapping), LIMITS)
-    assert [item.code for item in outcome.decisions] == [None, PlacementCode.OCCLUSION_EXCEEDED]
-    # A later footprint may not touch an earlier group's kept boxes.
-    kept = PlacementDecision(group, None, None, (box,), protected=((0.1, 0.1, 0.3, 0.3),))
-    touching = PlacementDecision(other, None, None, ((0.2, 0.2, 0.35, 0.35),))
-    outcome = finalize_placements(plan, (kept, touching), LIMITS)
-    assert [item.code for item in outcome.decisions] == [None, PlacementCode.TOUCHES_PROTECTED]
-    # An earlier footprint may not touch a later group's kept boxes either (Opus F4).
-    earlier = PlacementDecision(group, None, None, ((0.2, 0.2, 0.35, 0.35),))
-    later = PlacementDecision(
-        other, None, None, ((0.6, 0.6, 0.7, 0.7),), protected=((0.1, 0.1, 0.3, 0.3),)
+    apart = (0.1, 0.1, 0.2, 0.2)
+    single = finalize_placements(plan, (PlacementDecision(group, None, None, (box,)),), LIMITS)
+    assert [item.code for item in single.decisions] == [None]
+    for first_box, second_box in ((box, box), (box, apart), (apart, box)):
+        outcome = finalize_placements(
+            plan,
+            (
+                PlacementDecision(group, None, None, (first_box,)),
+                PlacementDecision(other, None, None, (second_box,)),
+            ),
+            LIMITS,
+        )
+        assert [item.code for item in outcome.decisions] == [PlacementCode.TARGET_AMBIGUOUS] * 2
+        assert not outcome.accepted()
+    # A decision that already failed keeps its own code beside the refused one.
+    failed = PlacementDecision(other, PlacementCode.UNRESOLVED)
+    outcome = finalize_placements(
+        plan, (PlacementDecision(group, None, None, (box,)), failed), LIMITS
     )
-    outcome = finalize_placements(plan, (earlier, later), LIMITS)
-    assert [item.code for item in outcome.decisions] == [None, PlacementCode.TOUCHES_PROTECTED]
-    apart = replace(later, protected=((0.8, 0.0, 0.9, 0.1),))
-    outcome = finalize_placements(plan, (earlier, apart), LIMITS)
-    assert [item.code for item in outcome.decisions] == [None, None]
-    # Two groups that each cover 20% of the same box cover 40% together.
-    shared = (0.4, 0.4, 0.5, 0.5)
-    first = PlacementDecision(group, None, None, ((0.48, 0.4, 0.58, 0.5),), occludables=(shared,))
-    second = PlacementDecision(other, None, None, ((0.4, 0.48, 0.5, 0.58),), occludables=(shared,))
-    outcome = finalize_placements(plan, (first, second), LIMITS)
-    assert [item.code for item in outcome.decisions] == [None, PlacementCode.OCCLUSION_EXCEEDED]
+    assert [item.code for item in outcome.decisions] == [
+        PlacementCode.TARGET_AMBIGUOUS,
+        PlacementCode.UNRESOLVED,
+    ]
 
 
 def test_grouping_records_why_no_placement_call_is_made() -> None:
@@ -1192,12 +1193,13 @@ def test_grouping_records_why_no_placement_call_is_made() -> None:
         0: PlacementCode.LIMIT_EXCEEDED,
         2: PlacementCode.LIMIT_EXCEEDED,
     }
-    # The model named an object the requirement does not: no call, and the others wait.
+    # The model named an object the requirement does not: no call.
     assert codes(proposals={2: add("dog")}) == {2: PlacementCode.TARGET_UNBOUND}
+    # I1: two objects never place, whether or not either noun is bound to its text.
     assert codes(
         verdicts=verdicts(MISSING, SAT, MISSING, ABSENT),
         proposals={0: add("bench"), 2: add("tiger")},
-    ) == {0: PlacementCode.NOT_ATTEMPTED, 2: PlacementCode.TARGET_UNBOUND}
+    ) == {0: PlacementCode.TARGET_AMBIGUOUS, 2: PlacementCode.TARGET_AMBIGUOUS}
 
 
 def test_already_ok_for_a_violated_negation_spends_no_placement_call() -> None:
@@ -1319,7 +1321,8 @@ def test_a_count_of_another_noun_phrase_never_sets_the_total() -> None:
         limits=LIMITS,
     )
     assert [group.required_total for group in plan.groups] == [2]
-    # A count that shares no word with the target is about something else.
+    # I3: a count that shares no word with the target counts something spelling cannot
+    # relate to it ("dogs" may be the animals the cat is one of), so the plan reviews.
     ledger = make_ledger("a cat, two dogs", [("entity", "a cat"), ("count", "two dogs")])
     plan = placement_groups(
         ledger=ledger,
@@ -1328,7 +1331,8 @@ def test_a_count_of_another_noun_phrase_never_sets_the_total() -> None:
         policy=approved(),
         limits=LIMITS,
     )
-    assert [group.required_total for group in plan.groups] == [1]
+    assert not plan.groups
+    assert dict(plan.failures) == {0: PlacementCode.COUNT_UNESTABLISHED}
 
 
 @pytest.mark.parametrize(
@@ -1341,10 +1345,12 @@ def test_a_count_of_another_noun_phrase_never_sets_the_total() -> None:
         ("two red cups", "red cup", 2),
         ("two cups", "cup", 2),
         ("TWO cups", "cup", 2),
-        ("two\u00a0cups", "cup", 2),
-        ("\uff34\uff37\uff2f \uff23\uff35\uff30\uff33", "cup", 2),
+        # I2: a no-break space or a full-width spelling is outside the closed alphabet.
+        ("two\u00a0cups", "cup", None),
+        ("\uff34\uff37\uff2f \uff23\uff35\uff30\uff33", "cup", None),
         ("two cup handles", "cup", None),
-        ("two dogs", "cup", 1),
+        # I3: a quantity of an unrelated noun is unbound, so the plan reviews.
+        ("two dogs", "cup", None),
     ],
 )
 def test_outside_quantity_requires_exact_target_noun_phrase(
@@ -1422,16 +1428,18 @@ def test_unknown_quantity_prefix_cannot_authorize_an_edit(count: str, target: st
 @pytest.mark.parametrize(
     "text,kind,expected",
     [
-        ("a cup and a saucer", "entity", 1),
-        ("tw\u200do cups", "entity", 1),
+        # H1: "and" is outside the closed sentence grammar, so a second noun phrase reviews.
+        ("a cup and a saucer", "entity", None),
+        ("tw\u200do cups", "entity", None),
         ("two\u200b cups", "entity", None),
-        ("\uff34\uff37\uff2f cups", "entity", 2),
-        ("\uff34\uff37\uff2f \uff23\uff35\uff30\uff33", "entity", 2),
-        ("tw\u043e cups", "entity", 1),
+        # I2: full-width letters are outside the closed alphabet, so they review.
+        ("\uff34\uff37\uff2f cups", "entity", None),
+        ("\uff34\uff37\uff2f \uff23\uff35\uff30\uff33", "entity", None),
+        ("tw\u043e cups", "entity", None),
         ("tw\u200do cups", "count", None),
         ("two\u200b cups", "count", None),
-        ("\uff34\uff37\uff2f cups", "count", 2),
-        ("\uff34\uff37\uff2f \uff23\uff35\uff30\uff33", "count", 2),
+        ("\uff34\uff37\uff2f cups", "count", None),
+        ("\uff34\uff37\uff2f \uff23\uff35\uff30\uff33", "count", None),
         ("tw\u043e cups", "count", None),
     ],
 )
@@ -1462,6 +1470,7 @@ def test_review_quantity_detection_residuals_are_explicit(
             {0},
             None,
         ),
+        # I3: a hyphenated "two-story" is not the closed measure phrase, so it reviews.
         (
             [
                 ("entity", "a two-story house"),
@@ -1470,6 +1479,16 @@ def test_review_quantity_detection_residuals_are_explicit(
             ],
             "balcony",
             {1, 2},
+            None,
+        ),
+        # The real C02 count ("two stories tall") measures a size and counts no object.
+        (
+            [
+                ("count", "The lakeside house remains two stories tall."),
+                ("entity", "The house has a coherent balcony."),
+            ],
+            "balcony",
+            {1},
             1,
         ),
         (
@@ -1516,10 +1535,12 @@ def test_review_c02_c05_synthetic_edits_and_irregular_plural(case: str, target: 
     singular target places the same three children instead of refusing as unbound.
     """
     if case == "C02":
+        # C2R Attempt 5: a bare "a balcony" beside "a balcony on the house" is two frames
+        # and refuses (``test_c2r5_*``); two spellings of one relation still merge.
         items = [
-            ("entity", "a two-story lakeside house"),
-            ("entity", "a balcony"),
+            ("entity", "a lakeside house"),
             ("relation", "a balcony on the house"),
+            ("relation", "the balcony is on top of the house"),
         ]
         keep_box = [100, 100, 900, 900]
         new_boxes = [[500, 600, 700, 700]]
@@ -1778,8 +1799,10 @@ def _assert_a7_reconciliation(
     [
         pytest.param("\u2161", 1, PlacementCode.COUNT_UNESTABLISHED, id="roman-upper"),
         pytest.param("\u2171", 1, PlacementCode.COUNT_UNESTABLISHED, id="roman-lower"),
-        pytest.param("\u2461", 2, None, id="circled-digit"),
-        pytest.param("\u00b2", 2, None, id="superscript-digit"),
+        # I2: a compatibility numeral is a non-ASCII N code point; it reviews at plan level
+        # even though trusted_count alone still reads it (see the count tests).
+        pytest.param("\u2461", 2, PlacementCode.COUNT_UNESTABLISHED, id="circled-digit"),
+        pytest.param("\u00b2", 2, PlacementCode.COUNT_UNESTABLISHED, id="superscript-digit"),
     ],
 )
 def test_a7_numeric_classes_reconcile(
@@ -1850,20 +1873,26 @@ def test_a7_entity_certification_never_uses_a_truncated_prefix(entity: str) -> N
 
 
 @pytest.mark.parametrize(
-    "text,target,negative",
+    "text,target,negative,expected",
     [
-        ("2 cups", "cup", "no cups"),
-        ("\uff12 cups", "cup", "no cups"),
-        ("\uff12 cups", "cup", "no \uff43\uff55\uff50\uff53"),
-        ("2 cups", "cup", "no c\uff55p\uff53"),
-        ("\uff12 \uff23\uff35\uff30\uff33", "\uff23\uff35\uff30", "NO CUPS"),
-        ("2 cups", "\uff43up", "no \uff43u\uff50s"),
+        ("2 cups", "cup", "no cups", PlacementCode.CONFLICTS_WITH_NEGATION),
+        ("2 cups", "cup", "no c\uff55p\uff53", PlacementCode.CONFLICTS_WITH_NEGATION),
+        ("2 cups", "\uff43up", "no \uff43u\uff50s", PlacementCode.CONFLICTS_WITH_NEGATION),
+        # I2 refuses a non-ASCII group text before the negation is compared.
+        ("\uff12 cups", "cup", "no cups", PlacementCode.COUNT_UNESTABLISHED),
+        ("\uff12 cups", "cup", "no \uff43\uff55\uff50\uff53", PlacementCode.COUNT_UNESTABLISHED),
+        (
+            "\uff12 \uff23\uff35\uff30\uff33",
+            "\uff23\uff35\uff30",
+            "NO CUPS",
+            PlacementCode.COUNT_UNESTABLISHED,
+        ),
     ],
 )
-def test_a7_negative_normalization_reconciles(text: str, target: str, negative: str) -> None:
-    _assert_a7_reconciliation(
-        text, target=target, negative=negative, expected=PlacementCode.CONFLICTS_WITH_NEGATION
-    )
+def test_a7_negative_normalization_reconciles(
+    text: str, target: str, negative: str, expected: PlacementCode
+) -> None:
+    _assert_a7_reconciliation(text, target=target, negative=negative, expected=expected)
 
 
 def test_closed_count_refusal_survives_the_entire_placement_pipeline() -> None:
@@ -2237,52 +2266,22 @@ def _bench_and_cat_calls() -> tuple[list[str], dict[str, Any]]:
     return [json.dumps(observed), json.dumps(proposed)], bench
 
 
-def test_repairs_share_the_request_extra_call_budget_across_objects(project_tmp: Path) -> None:
-    audit_calls, bench = _bench_and_cat_calls()
-    broken_bench = {key: value for key, value in bench.items() if key != "status"}
-    broken_cat = cat_reply()
-    del broken_cat["status"]
-    transport = ScriptedTransport(
-        [
-            *audit_calls,
-            json.dumps(broken_bench),
-            _repair_envelope(bench),
-            json.dumps(broken_cat),
-            _repair_envelope(cat_reply()),
-        ]
-    )
+def test_two_objects_spend_no_placement_call_and_review(project_tmp: Path) -> None:
+    """I1 at the service level: a bench and a cat never place, so no call is spent.
+
+    Attempt 2 shared the repair budget across two objects; a plan now holds at most one
+    group, so the shared budget is exercised by the single-object repair rows above.
+    """
+    audit_calls, _ = _bench_and_cat_calls()
+    transport = ScriptedTransport(audit_calls)
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
         _invocation(project_tmp, approved(max_extra_vlm_calls=1))
     )
 
-    # The single extra call repaired the bench; the cat had no repair left.
-    assert len(transport.calls) == 5
+    assert len(transport.calls) == 2
     assert execution.plan.recommendation is Recommendation.REVIEW
-    assert execution.review_reason_codes == (PlacementCode.RESPONSE_INVALID.value,)
-
-
-def test_a_failed_repair_also_spends_the_shared_extra_call(project_tmp: Path) -> None:
-    audit_calls, bench = _bench_and_cat_calls()
-    broken_bench = {key: value for key, value in bench.items() if key != "status"}
-    broken_cat = cat_reply()
-    del broken_cat["status"]
-    transport = ScriptedTransport(
-        [
-            *audit_calls,
-            json.dumps(broken_bench),
-            _repair_envelope(broken_bench),
-            json.dumps(broken_cat),
-            _repair_envelope(cat_reply()),
-        ]
-    )
-    execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, approved(max_extra_vlm_calls=1))
-    )
-
-    # The bench's failed repair used the only extra call, so the cat gets none.
-    assert len(transport.calls) == 5
-    assert execution.review_reason_codes == (PlacementCode.RESPONSE_INVALID.value,)
-    assert len(execution.raw_response_artifacts) == 5
+    assert execution.review_reason_codes == (PlacementCode.TARGET_AMBIGUOUS.value,)
+    assert len(execution.raw_response_artifacts) == 2
 
 
 def test_placement_transport_failure_still_fails_the_audit(project_tmp: Path) -> None:
@@ -2411,14 +2410,14 @@ async def test_gate_keeps_only_valid_placement_codes_in_the_review_outcome(
 def _hosted_plan(
     placement_box: tuple[float, float, float, float],
 ) -> tuple[ReviewedPlanReplay, CorrectionPolicy]:
-    ledger = cup_ledger()
-    assert [item.text for item in ledger.requirements] == [
-        "a wooden table",
-        "a cup",
-        "a cup on the table",
-    ]
-    verdict_tuple = verdicts(SAT, MISSING, MISSING)
-    proposals = {1: add("cup"), 2: add("cup")}
+    # C2R Attempt 5: a bare "a cup" beside "a cup on the table" is two
+    # frames and refuses, so the hosted plan rests on the relation requirement alone.
+    ledger = make_ledger(
+        CUP_PROMPT, [("entity", "a wooden table"), ("relation", "a cup on the table")]
+    )
+    assert [item.text for item in ledger.requirements] == ["a wooden table", "a cup on the table"]
+    verdict_tuple = verdicts(SAT, MISSING)
+    proposals = {1: add("cup")}
     policy = approved()
     plan = placement_groups(
         ledger=ledger, verdicts=verdict_tuple, proposals=proposals, policy=policy, limits=LIMITS
@@ -2700,35 +2699,66 @@ def test_placement_worst_case_must_fit_the_planning_stage_deadline() -> None:
     service = payload["correction"]["service"]
     placement = payload["placement_planning"]
     assert service["planning_timeout_seconds"] == 240.0
-    # 2 objects x (1 call + 1 repair) x 60 s = 240 s: exactly the stage budget.
+    # 1 object x (1 call + 1 repair) x 60 s = 120 s of the 240 s stage budget.
     assert (placement["max_placements_per_audit"], placement["request_timeout_seconds"]) == (
-        2,
+        1,
         60.0,
     )
     assert RuntimeSettings.model_validate(payload).placement_planning is not None
-    for change in (
-        {"request_timeout_seconds": 61.0},
-        {"max_placements_per_audit": 3},
-    ):
-        broken = copy.deepcopy(payload)
-        broken["placement_planning"].update(change)
-        with pytest.raises(ValueError, match="planning stage deadline"):
-            RuntimeSettings.model_validate(broken)
-    # Without a repair the same 120 s call fits: the bound counts repairs.
-    no_repair = copy.deepcopy(payload)
-    no_repair["placement_planning"].update(max_schema_repairs=0, request_timeout_seconds=120.0)
-    assert RuntimeSettings.model_validate(no_repair).placement_planning is not None
-    tighter = copy.deepcopy(payload)
+    # The widest call the vision timeout allows (120 s) fills the stage exactly: 1 x 2 x 120.
+    widest = copy.deepcopy(payload)
+    widest["placement_planning"]["request_timeout_seconds"] = 120.0
+    assert RuntimeSettings.model_validate(widest).placement_planning is not None
+    tighter = copy.deepcopy(widest)
     tighter["correction"]["service"]["planning_timeout_seconds"] = 239.0
     with pytest.raises(ValueError, match="planning stage deadline"):
         RuntimeSettings.model_validate(tighter)
+    # Without a repair the same call needs only 120 s: the bound counts repairs, and the
+    # stage still honours the planner deadline (180 s) that is its own lower bound.
+    no_repair = copy.deepcopy(tighter)
+    no_repair["placement_planning"]["max_schema_repairs"] = 0
+    assert RuntimeSettings.model_validate(no_repair).placement_planning is not None
+
+
+@pytest.mark.parametrize("value", [2, 3, MAX_PLACEMENT_GROUPS])
+@pytest.mark.parametrize("profile", [EXAMPLE_PROFILE, CORRECTION_PROFILE])
+def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value: int) -> None:
+    """H2: autonomous placement is single-object, so a larger value fails at load, loudly.
+
+    The field used to accept 1-8 while planning behaved as 1 for every value; the schema
+    now says what planning does, and the message names the field.
+    """
+    payload = _example_payload(profile)
+    assert payload["placement_planning"]["max_placements_per_audit"] == 1
+    payload["placement_planning"]["max_placements_per_audit"] = value
+    with pytest.raises(ValueError, match=r"max_placements_per_audit[\s\S]*less than or equal to 1"):
+        RuntimeSettings.model_validate(payload)
+    payload["placement_planning"]["max_placements_per_audit"] = 0
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        RuntimeSettings.model_validate(payload)
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.placement_planning is not None
+    limits = placement_limits_from_settings(settings.placement_planning)
+    assert limits is not None and limits.max_placements_per_audit == 1
+
+
+def test_c2r4_h2_every_tracked_profile_declares_one_placement_object() -> None:
+    checked = 0
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        if path.name.endswith(".local.yaml"):
+            continue
+        block = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("placement_planning")
+        if isinstance(block, dict):
+            assert block["max_placements_per_audit"] == 1, path.name
+            checked += 1
+    assert checked >= 3
 
 
 @pytest.mark.parametrize(
     "field,value",
     [
         ("enabled", False),
-        ("max_placements_per_audit", 3),
         ("max_added_instances", 5),
         ("min_box_area_fraction", 0.01),
         ("max_box_area_fraction", 0.4),
@@ -2761,6 +2791,7 @@ def test_each_placement_setting_is_overridable_and_reaches_the_limits(
     [
         ({"min_box_area_fraction": 0.3}, "minimum box area"),
         ({"max_schema_repairs": 2}, "less than or equal"),
+        ({"max_placements_per_audit": 2}, "less than or equal to 1"),
         ({"max_placements_per_audit": 9}, "less than or equal"),
         ({"request_timeout_seconds": 121.0}, "vision request timeout"),
         ({"max_occlusion_fraction": "0.3"}, "valid number"),
@@ -2882,7 +2913,12 @@ def test_configuration_bounds_match_the_protocol_limits() -> None:
     def upper(name: str) -> int:
         return cast(int, next(item.le for item in fields[name].metadata if hasattr(item, "le")))
 
-    assert upper("max_placements_per_audit") == MAX_PLACEMENT_GROUPS
+    # H2: the one-object capacity is the safety invariant, not the wire ceiling.
+    # The constant is read from the module so the base-commit differential probe, which
+    # imports this file against the old module, still loads it.
+    autonomous = observation_module.MAX_AUTONOMOUS_PLACEMENT_GROUPS
+    assert upper("max_placements_per_audit") == autonomous == 1
+    assert autonomous <= MAX_PLACEMENT_GROUPS
     assert upper("max_added_instances") == MAX_ADDED_INSTANCES
 
 
@@ -3074,7 +3110,8 @@ def test_a8_two_targets_that_consume_one_count_are_refused() -> None:
     assert dict(plan.failures) == dict.fromkeys((0, 1), PlacementCode.TARGET_AMBIGUOUS)
 
 
-def test_a8_distinct_objects_keep_their_own_groups() -> None:
+def test_a8_distinct_objects_are_refused_as_a_pair_not_placed_separately() -> None:
+    """I1 replaces the Attempt 2 per-object groups: two objects review, never place."""
     ledger = make_ledger("two cups, a plate", [("count", "two cups"), ("entity", "a plate")])
     plan = placement_groups(
         ledger=ledger,
@@ -3083,11 +3120,8 @@ def test_a8_distinct_objects_keep_their_own_groups() -> None:
         policy=approved(),
         limits=LIMITS,
     )
-    assert not plan.failures
-    assert [(group.target, group.indices, group.required_total) for group in plan.groups] == [
-        ("cup", (0,), 2),
-        ("the plates", (1,), 1),
-    ]
+    assert not plan.groups
+    assert dict(plan.failures) == dict.fromkeys((0, 1), PlacementCode.TARGET_AMBIGUOUS)
 
 
 @pytest.mark.parametrize(
@@ -3233,8 +3267,11 @@ def test_a9_merged_proposal_cannot_ride_on_its_sibling_requirement(
 
 
 def test_a9_merged_proposals_bind_when_each_requirement_names_the_target() -> None:
-    """Control for A8-F1: the merge keeps working when both requirements name the cup."""
-    items = [("entity", "a cup"), ("attribute", "the cup is red")]
+    """Control for A8-F1: the merge keeps working when both requirements name the cup.
+
+    Since C2R Attempt 5 both texts must also be one parse (same frame and predicate).
+    """
+    items = [("entity", "a cup is red"), ("attribute", "the cup is red")]
     proposals = {0: add("cup"), 1: add("the cup")}
     prompt, ledger, answers, plan = _plan(items, proposals)
     (group,) = plan.groups
@@ -3297,18 +3334,32 @@ def test_a9_identity_bearing_determiners_are_refused_not_merged(
 
 
 @pytest.mark.parametrize("second", ["his cup", "His Cup", "\uff48\uff49\uff53 cup", "his cups"])
-def test_a9_one_identity_bearing_determiner_merges_or_refuses_like_a_bare_target(
-    second: str,
-) -> None:
-    """The same possessive identity merges (case, width); its number variant refuses."""
+def test_a9_an_owner_in_the_target_alone_never_authorizes(second: str) -> None:
+    """I4: the model's target text is never the only witness of an owner.
+
+    The ledger's COUNT and ATTRIBUTE texts here name bare cups, so a target that says
+    "his cup" is refused (a different spelling of it is a different identity, refused
+    by I1 when the proposals disagree).
+    """
     ledger, answers, proposals, plan = _pair_case("his cup", second)
-    if second == "his cups":
-        assert dict(plan.failures) == dict.fromkeys((0, 1), PlacementCode.TARGET_AMBIGUOUS)
-        _refused_end_to_end(ledger, answers, proposals, plan, PAIR_PROMPT)
-        return
+    expected = (
+        PlacementCode.TARGET_AMBIGUOUS
+        if second == "his cups"
+        else PlacementCode.COUNT_UNESTABLISHED
+    )
+    assert dict(plan.failures) == dict.fromkeys((0, 1), expected)
+    _refused_end_to_end(ledger, answers, proposals, plan, PAIR_PROMPT)
+
+
+@pytest.mark.parametrize("second", ["his cup", "His Cup", "\uff48\uff49\uff53 cup"])
+def test_a9_the_same_owner_in_every_requirement_merges_and_authorizes(second: str) -> None:
+    """Control for I4: the owner is written in determiner position in every text."""
+    items = [("count", "His two cups"), ("attribute", "his cups are ceramic")]
+    proposals = {0: add("his cup"), 1: add(second)}
+    prompt, ledger, answers, plan = _plan(items, proposals)
     (group,) = plan.groups
     assert group.indices == (0, 1) and group.target == "his cup"
-    _authorized_end_to_end(ledger, answers, proposals, plan, PAIR_PROMPT, PAIR_BOXES[0])
+    _authorized_end_to_end(ledger, answers, proposals, plan, prompt, PAIR_BOXES[0])
 
 
 IRREGULAR_PAIRS = [
@@ -3387,3 +3438,2164 @@ def test_a9_c05_singular_attribute_cannot_add_a_fourth_child(extra: str | None) 
     (group,) = plan.groups
     assert group.indices == (0, 1) and group.keep_indices == ()
     _authorized_end_to_end(ledger, answers, proposals, plan, prompt, boxes, limits)
+
+
+def _assert_c2r_binding(
+    items: list[tuple[str, str]],
+    target: str,
+    *,
+    expected: PlacementCode | None = PlacementCode.COUNT_UNESTABLISHED,
+) -> None:
+    """Plan and revalidate a hostile reply, including counts outside the add group."""
+    prompt = items[0][1]
+    for _, text in items[1:]:
+        if text not in prompt:
+            prompt = f"{prompt}, {text}"
+    ledger = make_ledger(prompt, items, max_excerpt_units=24)
+    answers = verdicts(MISSING, *(ABSENT if kind == "negative" else SAT for kind, _ in items[1:]))
+    proposals = {0: add(target)}
+    plan = placement_groups(
+        ledger=ledger, verdicts=answers, proposals=proposals, policy=approved(), limits=LIMITS
+    )
+    forbidden = tuple(i for i, (kind, _) in enumerate(items) if kind == "negative")
+    keeps = tuple(i for i in range(1, len(items)) if i not in forbidden)
+    group = (
+        plan.groups[0]
+        if plan.groups
+        else PlacementGroup(
+            slot=0,
+            target=target,
+            indices=(0,),
+            keep_indices=keeps,
+            forbidden_indices=forbidden,
+            required_total=2,
+        )
+    )
+    raw = _pair_reply(ledger, group, PAIR_BOXES[0])
+    if forbidden:
+        raw["forbidden_conflict"] = "none"
+    if keeps:
+        raw["keep"] = {
+            f"k{position}": {"item": items[index][1], "boxes": [[0, 800, 1000, 1000]]}
+            for position, index in enumerate(keeps)
+        }
+    reply = parse_placement_reply(ledger, group, LIMITS, raw)
+    decision = validate_placement(ledger, group, reply, LIMITS)
+    assert decision.code is expected
+    outcome = finalize_placements(plan, (decision,), LIMITS)
+    audit = validate_plan(
+        assemble_audit_plan(
+            ledger=ledger, verdicts=answers, proposals=proposals, placements=outcome
+        ),
+        prompt,
+    )
+    assert reconcile_audit_plan(ledger, audit).edit_authorized is (expected is None)
+    if expected is None:
+        assert not plan.failures and group.required_total == 2
+    else:
+        assert dict(plan.failures) == {0: expected} and not audit.edits
+
+
+@pytest.mark.parametrize(
+    "count,target,counted,expected",
+    [
+        ("his two cups", "her cup", None, PlacementCode.COUNT_UNESTABLISHED),
+        ("her two cups", "her cup", 2, None),
+        # trusted_count reads a bare count for an owned target; I4 refuses the plan
+        # because the count does not carry the owner the target claims.
+        ("two cups", "her cup", 2, PlacementCode.COUNT_UNESTABLISHED),
+        ("these two cups", "that cup", None, PlacementCode.COUNT_UNESTABLISHED),
+        ("his two cups", "cup", None, PlacementCode.COUNT_UNESTABLISHED),
+    ],
+)
+def test_c2r_count_identity_determiner_reconcile(
+    count: str,
+    target: str,
+    counted: int | None,
+    expected: PlacementCode | None,
+) -> None:
+    assert trusted_count(count, target) == counted
+    _assert_c2r_binding(
+        [("attribute", f"{target} is red"), ("count", count)], target, expected=expected
+    )
+
+
+@pytest.mark.parametrize(
+    "negative,expected",
+    [
+        ("without any c\u0443ps", PlacementCode.COUNT_UNESTABLISHED),
+        ("without any c\u03c5ps", PlacementCode.COUNT_UNESTABLISHED),
+        ("without any \uff43\uff55\uff50\uff53", PlacementCode.CONFLICTS_WITH_NEGATION),
+        ("without any plates", None),
+    ],
+)
+def test_c2r_negative_non_latin_letters_reconcile(
+    negative: str,
+    expected: PlacementCode | None,
+) -> None:
+    _assert_c2r_binding([("count", "two cups"), ("negative", negative)], "cup", expected=expected)
+
+
+def test_c2r_non_ascii_group_text_is_uncertain_not_a_negation_conflict() -> None:
+    """I2: a non-ASCII letter in a group text reviews; it is not read as a negation."""
+    _assert_c2r_binding(
+        [("attribute", "cup is caf\u00e9 red"), ("count", "two cups")],
+        "cup",
+        expected=PlacementCode.COUNT_UNESTABLISHED,
+    )
+
+
+@pytest.mark.parametrize("numeric", ["\u00b2", "\u2082", "\u2461", "\u2169"])
+@pytest.mark.parametrize("slot", ["count", "entity", "target"])
+def test_c2r_raw_numeric_slots_reconcile(numeric: str, slot: str) -> None:
+    if slot == "count":
+        text = f"2{numeric} cups" if numeric != "\u2169" else f"two cups {numeric}"
+        target = "cup x" if numeric == "\u2169" else "cup"
+        assert trusted_count(text, target) is None
+        _assert_c2r_binding([("count", text)], target)
+    elif slot == "entity":
+        _assert_c2r_binding(
+            [("count", f"two cups on the table {numeric}"), ("entity", f"the table {numeric}")],
+            "cup",
+        )
+    else:
+        _assert_c2r_binding([("count", "two cups x")], f"cup {numeric}")
+
+
+def _assert_c2r_hostile_pair(items: list[tuple[str, str]], targets: tuple[str, str]) -> None:
+    proposals = {i: add(target) for i, target in enumerate(targets)}
+    prompt, ledger, answers, plan = _plan(items, proposals)
+    assert dict(plan.failures) == dict.fromkeys((0, 1), PlacementCode.TARGET_AMBIGUOUS)
+    decisions = []
+    for slot, (target, boxes) in enumerate(zip(targets, PAIR_BOXES, strict=True)):
+        group = PlacementGroup(
+            slot=slot,
+            target=target,
+            indices=(slot,),
+            keep_indices=(1 - slot,),
+            forbidden_indices=(),
+            required_total=2 if items[0][0] == "count" else 1,
+        )
+        raw = _pair_reply(ledger, group, boxes[: group.required_total])
+        reply = parse_placement_reply(ledger, group, LIMITS, raw)
+        decision = validate_placement(ledger, group, reply, LIMITS)
+        if items[0][0] != "count":
+            assert decision.code is None
+        decisions.append(decision)
+    outcome = finalize_placements(plan, tuple(decisions), LIMITS)
+    assert not outcome.accepted()
+    audit = validate_plan(
+        assemble_audit_plan(
+            ledger=ledger, verdicts=answers, proposals=proposals, placements=outcome
+        ),
+        prompt,
+    )
+    assert not audit.edits and not reconcile_audit_plan(ledger, audit).edit_authorized
+
+
+@pytest.mark.parametrize("prefix", ["grand", "school", "god"])
+def test_c2r_compound_irregular_pair_reconcile(prefix: str) -> None:
+    _assert_c2r_hostile_pair(
+        [("count", f"two {prefix}children"), ("attribute", f"the {prefix}child is smiling")],
+        (f"{prefix}children", f"{prefix}child"),
+    )
+
+
+def test_c2r_compound_forms_only_refuse_and_have_a_prefix_bound() -> None:
+    from image_correction.observation_audit import _word_forms
+
+    assert "grandchild" in _word_forms("grandchildren", compound_irregular=True)
+    assert "grandchild" not in _word_forms("grandchildren")
+    assert "polouse" not in _word_forms("police", compound_irregular=True)
+    assert trusted_count("two grandchildren", "grandchild") is None
+    _assert_c2r_binding(
+        [("attribute", "grandchild is red"), ("count", "two grandchildren")], "grandchild"
+    )
+    _assert_c2r_binding(
+        [("count", "two cups"), ("negative", "without police")], "cup", expected=None
+    )
+
+
+def test_c2r_raw_entity_numeric_evidence_is_not_erased_by_count_tail() -> None:
+    _assert_c2r_binding(
+        [("count", "two cups on the table x"), ("entity", "the table \u2169")], "cup"
+    )
+
+
+def test_c2r_hostile_possessive_pair_with_valid_decisions_reconcile() -> None:
+    _assert_c2r_hostile_pair(
+        [("entity", "his cup"), ("attribute", "her cup is red")], ("his cup", "her cup")
+    )
+
+
+def test_c2r_men_man_boundary_reconcile() -> None:
+    assert trusted_count("two men", "man") == 2
+    _assert_c2r_hostile_pair(
+        [("count", "two men"), ("attribute", "the man is smiling")], ("men", "man")
+    )
+
+
+def _c2r_style(text: str, variant: int) -> str:
+    if variant == 1:
+        return text.upper()
+    if variant == 2:
+        return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+    if variant == 3:
+        return "".join(c.upper() if i % 2 else c for i, c in enumerate(text))
+    return text
+
+
+def _c2r_boxes(slot: int, total: int) -> list[list[int]]:
+    """Disjoint synthetic boxes for one group, up to the largest total the tests use."""
+    row = PAIR_BOXES[slot % 2]
+    boxes = [*row, [700, row[0][1], 800, row[0][3]]]
+    assert total <= len(boxes)
+    return boxes[:total]
+
+
+def _c2r_run(
+    items: list[tuple[str, str]],
+    targets: dict[int, str],
+    limits: PlacementLimits = LIMITS,
+) -> tuple[PlacementPlan, PlacementOutcome, bool]:
+    """Exercise all six stages, including hostile replies after planning refuses.
+
+    A caller-built group stands in for every proposal that planning did not group, so a
+    refused plan is also run through reply parsing, validation, finalizing, assembly and
+    reconciliation. Returns the plan, the finalized outcome and whether the edit is
+    authorized.
+    """
+    prompt = ", ".join(text for _, text in items)
+    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    answers = verdicts(
+        *(
+            MISSING if i in targets else ABSENT if kind == "negative" else SAT
+            for i, (kind, _) in enumerate(items)
+        )
+    )
+    proposals = {i: add(target) for i, target in targets.items()}
+    plan = placement_groups(
+        ledger=ledger, verdicts=answers, proposals=proposals, policy=approved(), limits=limits
+    )
+    groups = list(plan.groups)
+    covered = {i for group in groups for i in group.indices}
+    for index, target in targets.items():
+        if index not in covered:
+            groups.append(
+                PlacementGroup(
+                    slot=len(groups),
+                    target=target,
+                    indices=(index,),
+                    keep_indices=tuple(
+                        i for i, (kind, _) in enumerate(items) if i != index and kind != "negative"
+                    ),
+                    forbidden_indices=tuple(
+                        i for i, (kind, _) in enumerate(items) if kind == "negative"
+                    ),
+                    required_total=2 if items[index][0] == "count" else 1,
+                )
+            )
+    decisions = []
+    for group in groups:
+        raw = _pair_reply(ledger, group, _c2r_boxes(group.slot, group.required_total))
+        if group.forbidden_indices:
+            raw["forbidden_conflict"] = "none"
+        if group.keep_indices:
+            raw["keep"] = {
+                f"k{n}": {"item": items[i][1], "boxes": [[0, 800, 1000, 1000]]}
+                for n, i in enumerate(group.keep_indices)
+            }
+        reply = parse_placement_reply(ledger, group, limits, raw)
+        decisions.append(validate_placement(ledger, group, reply, limits))
+    outcome = finalize_placements(plan, tuple(decisions), limits)
+    audit = validate_plan(
+        assemble_audit_plan(
+            ledger=ledger, verdicts=answers, proposals=proposals, placements=outcome
+        ),
+        prompt,
+    )
+    return plan, outcome, reconcile_audit_plan(ledger, audit).edit_authorized
+
+
+def _c2r_authorization(items: list[tuple[str, str]], targets: dict[int, str]) -> tuple[bool, int]:
+    plan, _, authorized = _c2r_run(items, targets)
+    return authorized, sum(group.required_total for group in plan.groups)
+
+
+def _authorizes(items: list[tuple[str, str]], targets: dict[int, str]) -> bool:
+    """Whether the six-stage run authorizes an edit; a ledger-boundary rejection does not."""
+    try:
+        return _c2r_run(items, targets)[2]
+    except (ValueError, StopIteration):
+        # The requirement ledger itself refused the text (or no planner segment holds it),
+        # so nothing downstream can authorize.
+        return False
+
+
+_C2R_IDENTITY_DETERMINERS = sorted(observation_module._NOMINAL_DETERMINERS - {"a", "an", "the"})
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    requirement=st.sampled_from(_C2R_IDENTITY_DETERMINERS),
+    count=st.sampled_from(_C2R_IDENTITY_DETERMINERS),
+    target=st.sampled_from(_C2R_IDENTITY_DETERMINERS),
+    styles=st.tuples(st.integers(0, 3), st.integers(0, 3), st.integers(0, 3)),
+    kind=st.sampled_from(["attribute", "entity"]),
+)
+def test_c2r_g1_identity_triples_property(
+    requirement: str, count: str, target: str, styles: tuple[int, int, int], kind: str
+) -> None:
+    req = _c2r_style(f"{requirement} cup" + (" is red" if kind == "attribute" else ""), styles[0])
+    authorized, total = _c2r_authorization(
+        [(kind, req), ("count", _c2r_style(f"{count} two cups", styles[1]))],
+        {0: _c2r_style(f"{target} cup", styles[2])},
+    )
+    if requirement != count or count != target:
+        assert not authorized and total == 0
+    if count != target:
+        assert (
+            trusted_count(
+                _c2r_style(f"{count} two cups", styles[1]),
+                _c2r_style(f"{target} cup", styles[2]),
+            )
+            is None
+        )
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    owners=st.tuples(
+        st.sampled_from(_C2R_IDENTITY_DETERMINERS), st.sampled_from(_C2R_IDENTITY_DETERMINERS)
+    ),
+    target=st.sampled_from(_C2R_IDENTITY_DETERMINERS),
+    variant=st.sampled_from((0, 1, 3)),
+)
+def test_c2r_g1_every_grouped_requirement_property(
+    owners: tuple[str, str], target: str, variant: int
+) -> None:
+    # One frame, no count lead and ASCII case variants: only I4 can distinguish owners.
+    items = [
+        ("attribute", _c2r_style(owners[0] + " cup is red", variant)),
+        ("attribute", _c2r_style(owners[1] + " cup was red", variant)),
+    ]
+    named = _c2r_style(target + " cup", variant)
+    authorized, total = _c2r_authorization(items, {0: named, 1: named})
+    if any(owner != target for owner in owners):
+        assert not authorized and total == 0
+    else:
+        assert authorized and total == 1
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    owner=st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=8),
+    apostrophe=st.sampled_from(["'", "\u2019", "\u02bc", "\u2018", "`", "\u2032", "\uff07"]),
+    variant=st.integers(0, 3),
+)
+def test_c2r_g1_genitive_property(owner: str, apostrophe: str, variant: int) -> None:
+    assert not _c2r_authorization(
+        [
+            ("attribute", _c2r_style(owner + apostrophe + "s cup is red", variant)),
+            ("count", "two cups"),
+        ],
+        {0: "cup"},
+    )[0]
+
+
+@pytest.mark.parametrize("variant", range(4))
+@pytest.mark.parametrize(
+    "requirement,count,target",
+    [
+        ("her", "his", "his"),
+        ("his", "her", "her"),
+        ("this", "those", "those"),
+        ("my", "their", "their"),
+        ("her", "her", "her"),
+    ],
+)
+def test_c2r_g1_trusted_owner_siblings(
+    variant: int, requirement: str, count: str, target: str
+) -> None:
+    authorized, total = _c2r_authorization(
+        [
+            ("attribute", _c2r_style(f"{requirement} cup is red", variant)),
+            ("count", _c2r_style(f"{count} two cups", variant)),
+        ],
+        {0: _c2r_style(f"{target} cup", variant)},
+    )
+    # Variant 2 spells every word in full-width letters, which I2 sends to review.
+    assert authorized is (requirement == count == target and variant != 2)
+    assert total == (2 if authorized else 0)
+
+
+@pytest.mark.parametrize("variant", range(4))
+def test_c2r_g1_casefold_count_authority(variant: int) -> None:
+    assert trusted_count(_c2r_style("his two cups", variant), "her cup") is None
+    assert trusted_count(_c2r_style("her two cups", variant), "her cup") == 2
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [
+        "\u200b",
+        "\u200d",
+        "\u200c",
+        "\u00ad",
+        "\u2060",
+        "\u200e",
+        "\ufe0f",
+        "\U000e0075",
+        "\u0338",
+        "\u0303",
+        "\u0080",
+        "\u3164",
+    ],
+)
+@pytest.mark.parametrize("first", [False, True])
+def test_c2r_g2_every_negative_is_checked(mark: str, first: bool) -> None:
+    negatives = [("negative", "without any c" + mark + "ups"), ("negative", "without plates")]
+    if not first:
+        negatives.reverse()
+    assert not _c2r_authorization([("count", "two cups"), *negatives], {0: "cup"})[0]
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        ("dice", "die"),
+        ("cacti", "cactus"),
+        ("exwives", "exwife"),
+        ("dogs", "animal"),
+        ("kine", "cow"),
+        ("aices", "aex"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_c2r_g3_unresolved_identity_siblings(pair: tuple[str, str], reverse: bool) -> None:
+    """I1: two objects never place, so no spelling relation has to be proven."""
+    plural, singular = pair
+    items = [("count", "two " + plural), ("attribute", singular + " is red")]
+    targets = {0: plural, 1: singular}
+    if reverse:
+        items.reverse()
+        targets = {0: singular, 1: plural}
+    assert not _c2r_authorization(items, targets)[0]
+    # The same singular proposal beside a count of an unrelated spelling is I3: the plural
+    # COUNT is an unbound quantity and the plan reviews (Opus A2 mutant MB).
+    single = {0 if reverse else 1: singular}
+    assert not _c2r_authorization(items, single)[0]
+
+
+@pytest.mark.parametrize("owner", ["John's", "Mary\u2019s", "John\u02bcs"])
+def test_c2r_g1_genitive_owner_cannot_be_discarded(owner: str) -> None:
+    assert not _c2r_authorization(
+        [("attribute", owner + " cup is red"), ("count", "two cups")], {0: "cup"}
+    )[0]
+
+
+@pytest.mark.parametrize("character", ["\u2019", "\u2605", "\u00a0"])
+def test_c2r_g2_punctuation_symbols_spaces_review(character: str) -> None:
+    """I2 narrows Attempt 2: a NEGATIVE may use only the closed alphabet.
+
+    A non-ASCII symbol or space in a NEGATIVE is uncertain, so the plan reviews; the one
+    non-ASCII form the grammar needs is the curly apostrophe of a contraction.
+    """
+    assert not _c2r_authorization(
+        [("count", "two cups"), ("negative", "without " + character + " plates")], {0: "cup"}
+    )[0]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_c2r_g2_contraction_in_a_negative_stays_supported(apostrophe: str) -> None:
+    negative = f"plates don{apostrophe}t belong here"
+    assert _c2r_authorization([("count", "two cups"), ("negative", negative)], {0: "cup"})[0]
+
+
+# Attempt 3 (redesign, decision 130). Each review reproduction is an end-to-end row, run
+# through placement_groups, the reply parse, validate_placement, finalize_placements,
+# assemble_audit_plan and reconcile_audit_plan by ``_c2r_run``. Every row must refuse.
+_SOL_HEADS = ("cup", "cat", "plate", "table", "book", "tree", "house", "child")
+_REVIEW_REPRODUCTIONS: list[tuple[str, list[tuple[str, str]], dict[int, str]]] = [
+    # Opus round 1, F1: the owner is witnessed only by the model's target.
+    ("opus-a1-f1-r1", [("attribute", "her cup is red"), ("count", "his two cups")], {0: "his cup"}),
+    (
+        "opus-a1-f1-reversed",
+        [("attribute", "his cup is red"), ("count", "her two cups")],
+        {0: "her cup"},
+    ),
+    ("opus-a1-f1-entity", [("entity", "his cup"), ("count", "her two cups")], {0: "her cup"}),
+    (
+        "opus-a1-f1-demonstrative",
+        [("attribute", "this cup is red"), ("count", "those two cups")],
+        {0: "those cups"},
+    ),
+    (
+        "opus-a1-f1-my-their",
+        [("attribute", "my cup is red"), ("count", "their two cups")],
+        {0: "their cup"},
+    ),
+    (
+        "opus-a1-f1-shrunk",
+        [("attribute", "its cup is red"), ("count", "these two cups")],
+        {0: "these cup"},
+    ),
+    # Opus round 2, F1: an owner written after the noun, or no owner at all.
+    (
+        "opus-a2-f1-of-hers",
+        [("attribute", "the cup of hers is red"), ("count", "his two cups")],
+        {0: "his cup"},
+    ),
+    (
+        "opus-a2-f1-that-is-hers",
+        [("attribute", "the cup that is hers is red"), ("count", "his two cups")],
+        {0: "his cup"},
+    ),
+    (
+        "opus-a2-f1-of-johns",
+        [("attribute", "the cup of John's is red"), ("count", "his two cups")],
+        {0: "his cup"},
+    ),
+    (
+        "opus-a2-f1-belongs-to",
+        [("attribute", "the red cup belongs to her"), ("count", "his two cups")],
+        {0: "his cup"},
+    ),
+    (
+        "opus-a2-f1-article",
+        [("attribute", "a cup is red"), ("count", "his two cups")],
+        {0: "his cup"},
+    ),
+    ("opus-a2-f1-bare", [("attribute", "cup is red"), ("count", "his two cups")], {0: "his cup"}),
+    # Found by this attempt's 3000-example exploration of the I4 property: an owner stated
+    # by the requirement alone, beside a bare count and a bare target.
+    (
+        "a3-explore-owned-requirement-bare-target",
+        [("attribute", "his cup is red"), ("count", "two cups")],
+        {0: "cup"},
+    ),
+    # Opus round 2, mutant MA: only the first matching occurrence was checked.
+    (
+        "opus-a2-ma-second-occurrence",
+        [("attribute", "her cup and his cup are red"), ("count", "her two cups")],
+        {0: "her cup"},
+    ),
+    # Opus round 2, mutant MB: an unbound count of the singular's plural spelling.
+    ("opus-a2-mb-unbound-count", [("count", "two dice"), ("attribute", "die is red")], {1: "die"}),
+    # Opus round 2, F2: ASCII controls and DEL split a word like U+0080.
+    *(
+        (
+            f"opus-a2-f2-negative-{ord(control):#04x}",
+            [("count", "two cups"), ("negative", f"without any c{control}ups")],
+            {0: "cup"},
+        )
+        for control in ("\x00", "\x08", "\x1b", "\x1f", "\x7f")
+    ),
+    *(
+        (
+            f"opus-a2-f2-count-{ord(control):#04x}",
+            [("attribute", "the cup is red"), ("count", f"two c{control}ups")],
+            {0: "cup"},
+        )
+        for control in ("\x00", "\x7f")
+    ),
+    # Sol round 2, F1: a punctuation mark inside the plural of the target.
+    *(
+        (
+            f"sol-a2-f1-{head}-{mark!r}",
+            [("attribute", f"{head} is red"), ("count", f"two {head[0]}{mark}{head[2:]}s")],
+            {0: head},
+        )
+        for head in _SOL_HEADS
+        for mark in ("?", "-", ".", "'")
+    ),
+    # Sol round 1, F2 and the residuals of both Opus rounds: two objects never place.
+    *(
+        (
+            f"two-objects-{plural}-{singular}",
+            [("count", f"two {plural}"), ("attribute", f"{singular} is red")],
+            {0: plural, 1: singular},
+        )
+        for plural, singular in (
+            ("dice", "die"),
+            ("cacti", "cactus"),
+            ("exwives", "exwife"),
+            ("dogs", "animal"),
+            ("kine", "cow"),
+            ("aices", "aex"),
+            ("children", "child"),
+            ("grandchildren", "grandchild"),
+        )
+    ),
+    # Opus round 2, mutant MC: individually valid red cup and cup are still two groups.
+    (
+        "opus-a2-mc-red-cup-and-cup",
+        [("entity", "a red cup"), ("entity", "a cup")],
+        {0: "red cup", 1: "cup"},
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "items,targets",
+    [pytest.param(items, targets, id=name) for name, items, targets in _REVIEW_REPRODUCTIONS],
+)
+def test_c2r3_every_review_reproduction_refuses_end_to_end(
+    items: list[tuple[str, str]], targets: dict[int, str]
+) -> None:
+    plan, outcome, authorized = _c2r_run(items, targets)
+    assert not authorized
+    assert not plan.groups and plan.failures
+    assert not outcome.accepted()
+
+
+def test_c2r3_the_sol_sibling_sweep_has_32_distinct_cases() -> None:
+    sweep = [row for row in _REVIEW_REPRODUCTIONS if row[0].startswith("sol-a2-f1-")]
+    assert len(sweep) == 32 and len({row[0] for row in sweep}) == 32
+    texts = {row[1][1][1] for row in sweep}
+    assert "two c?ps" in texts and "two c-ts" in texts and len(texts) == 32
+
+
+def test_c2r3_ascii_controls_reach_the_pipeline_and_refuse_with_the_closed_alphabet() -> None:
+    """The control-character rows are not ledger rejections: the plan itself refuses."""
+    for control in ("\x00", "\x7f"):
+        text = f"without any c{control}ups"
+        ledger = make_ledger(f"two cups, {text}", [("count", "two cups"), ("negative", text)])
+        plan = placement_groups(
+            ledger=ledger,
+            verdicts=verdicts(MISSING, ABSENT),
+            proposals={0: add("cup")},
+            policy=approved(),
+            limits=LIMITS,
+        )
+        assert not plan.groups and dict(plan.failures) == {0: PlacementCode.COUNT_UNESTABLISHED}
+
+
+def test_c2r3_controls_that_keep_authorizing() -> None:
+    """Over-refusal guards: the shapes the redesign must not refuse."""
+    # C02, real texts: a measure phrase counts no object and the balcony is the target.
+    assert _c2r_run(
+        [
+            ("count", "The lakeside house remains two stories tall."),
+            ("entity", "The house has a coherent balcony."),
+        ],
+        {1: "balcony"},
+    )[2]
+    # A single object with no count and a present host.
+    assert _c2r_run([("entity", "a bench"), ("entity", "a cat")], {1: "cat"})[2]
+    # The same owner in determiner position everywhere.
+    assert _c2r_run([("attribute", "her cup is red"), ("count", "her two cups")], {0: "her cup"})[2]
+    # Case and an article are normalization: two spellings of one object merge (one parse).
+    plan = _c2r_run(
+        [("entity", "a cup is red"), ("attribute", "the cup is red")], {0: "cup", 1: "The Cup"}
+    )[0]
+    assert [group.indices for group in plan.groups] == [(0, 1)]
+    # A plural is another spelling: I1 sends "cup" and "cups" to review.
+    plan = _c2r_run(
+        [("entity", "a cup"), ("attribute", "the cups are red")], {0: "cup", 1: "the cups"}
+    )[0]
+    assert not plan.groups
+
+
+def test_c2r3_c05_children_spellings_merge_into_one_group() -> None:
+    items = [
+        ("count", "Exactly three children are present."),
+        ("event", "The three children are playing together."),
+        ("attribute", "Children are smiling."),
+    ]
+    proposals = {0: add("children"), 1: add("the children"), 2: add("Children")}
+    limits = replace(LIMITS, max_added_instances=3)
+    prompt, ledger, answers, plan = _plan(items, proposals, limits)
+    (group,) = plan.groups
+    assert group.indices == (0, 1, 2) and group.required_total == 3
+    boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
+    _authorized_end_to_end(ledger, answers, proposals, plan, prompt, boxes, limits)
+
+
+def test_c2r3_validate_placement_pins_the_group_to_the_trusted_text() -> None:
+    """A caller-forged total, relation or anchor is refused by the rebinding."""
+    ledger = make_ledger(
+        "two cups, a table", [("count", "two cups"), ("entity", "a table")], max_excerpt_units=8
+    )
+    forged = PlacementGroup(
+        slot=0,
+        target="cup",
+        indices=(0,),
+        keep_indices=(1,),
+        forbidden_indices=(),
+        required_total=1,
+        visible_keep_indices=(),
+    )
+    raw = _pair_reply(ledger, forged, PAIR_BOXES[0][:1])
+    reply = parse_placement_reply(ledger, forged, LIMITS, raw)
+    assert (
+        validate_placement(ledger, forged, reply, LIMITS).code is PlacementCode.COUNT_UNESTABLISHED
+    )
+    honest = replace(forged, required_total=2)
+    reply = parse_placement_reply(
+        ledger, honest, LIMITS, _pair_reply(ledger, honest, PAIR_BOXES[0])
+    )
+    assert validate_placement(ledger, honest, reply, LIMITS).code is None
+    anchored = replace(honest, relation="on", anchor_name="table")
+    raw = _pair_reply(ledger, anchored, PAIR_BOXES[0])
+    raw["keep"]["k0"]["boxes"] = [TABLE]
+    raw["anchor"] = table_anchor()
+    reply = parse_placement_reply(ledger, anchored, LIMITS, raw)
+    decision = validate_placement(ledger, anchored, reply, LIMITS)
+    assert decision.code is PlacementCode.RELATION_UNESTABLISHED
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a cup holder", "the red cup handle is chipped", "a cup of tea", "a cup saucer"],
+)
+def test_c2r3_i5_rows_a_group_text_whose_subject_is_not_the_whole_target_refuses(
+    text: str,
+) -> None:
+    plan, _, authorized = _c2r_run([("entity", text), ("entity", "a table")], {0: "cup"})
+    assert not authorized and dict(plan.failures) == {0: PlacementCode.COUNT_UNESTABLISHED}
+
+
+def test_c2r3_a_count_outside_the_group_that_names_a_fragment_refuses() -> None:
+    """I5 on the bound count: "two cup handles" is not a count of cups (head rule)."""
+    assert not _c2r_run(
+        [("attribute", "the cup is red"), ("count", "two cup handles")], {0: "cup"}
+    )[2]
+
+
+# Attempt 3 property domains are drawn independently of the code under test: plain word
+# lists below, an ASCII oracle for I2 and a hand-written owner oracle for I4.
+_NOUN_POOL = (
+    "cup", "plate", "bench", "lamp", "chair", "bowl", "tree", "dog", "cat", "child",
+    "children", "die", "dice", "cactus", "cacti", "animal", "cow", "kine", "tooth", "teeth",
+    "box", "boxes", "wolf", "wolves", "man", "men", "table", "car", "key", "book",
+)  # fmt: skip
+_COLOURS = ("red", "blue", "green", "white", "black")
+_SPELLINGS = (
+    lambda noun: noun,
+    lambda noun: f"the {noun}",
+    lambda noun: noun.upper(),
+    lambda noun: noun.capitalize(),
+    lambda noun: f"a {noun}",
+)
+
+
+def _noun_key(spelling: str) -> str:
+    words = spelling.casefold().split()
+    return " ".join(words[1:] if words[0] in {"a", "an", "the"} else words)
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    nouns=st.lists(st.sampled_from(_NOUN_POOL), min_size=2, max_size=4),
+    spellings=st.lists(st.integers(0, len(_SPELLINGS) - 1), min_size=4, max_size=4),
+)
+def test_c2r3_i1_random_multi_group_plans_never_authorize(
+    nouns: list[str], spellings: list[int]
+) -> None:
+    """I1: two or more proposals that name different nouns never place, whatever the nouns.
+
+    The distinct count is computed by the test from casefolded, article-free spellings.
+    Equal spellings must still merge into one group (C05) and may then authorize.
+    """
+    items: list[tuple[str, str]] = []
+    targets: dict[int, str] = {}
+    # Distinct texts of one parse (C2R Attempt 5 compares whole parses), so equal nouns
+    # can merge and only the target identities decide the I1 outcome.
+    shapes = ("a {noun} is red", "the {noun} was red", "a {noun} was red", "the {noun} is red")
+    for position, noun in enumerate(nouns):
+        spelling = _SPELLINGS[spellings[position]](noun)
+        items.append(
+            ("entity" if position % 2 == 0 else "attribute", shapes[position].format(noun=noun))
+        )
+        targets[position] = spelling
+    limits = replace(LIMITS, max_placements_per_audit=MAX_PLACEMENT_GROUPS)
+    plan, outcome, authorized = _c2r_run(items, targets, limits)
+    distinct = {_noun_key(target) for target in targets.values()}
+    assert len(plan.groups) <= 1 and len(outcome.accepted()) <= 1
+    if len(distinct) >= 2:
+        assert not authorized and not plan.groups and not outcome.accepted()
+        assert set(plan.failures.values()) == {PlacementCode.TARGET_AMBIGUOUS}
+    else:
+        (group,) = plan.groups
+        assert group.indices == tuple(range(len(nouns)))
+
+
+_I2_BASES: tuple[tuple[str, Any], ...] = (
+    (
+        "without any plates nearby",
+        lambda text: ([("count", "two cups"), ("negative", text)], {0: "cup"}),
+    ),
+    (
+        "the cup is red",
+        lambda text: ([("attribute", text), ("count", "two cups")], {0: "cup"}),
+    ),
+    (
+        "two cups are present",
+        lambda text: ([("attribute", "the cup is red"), ("count", text)], {0: "cup"}),
+    ),
+    (
+        "The lakeside house remains two stories tall",
+        lambda text: (
+            [("count", text), ("entity", "The house has a coherent balcony.")],
+            {1: "balcony"},
+        ),
+    ),
+)
+
+
+@pytest.mark.parametrize("base,build", _I2_BASES)
+def test_c2r3_i2_clean_texts_are_the_positive_control(base: str, build: Any) -> None:
+    items, targets = build(base)
+    assert _c2r_run(items, targets)[2]
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    character=st.characters(min_codepoint=0, max_codepoint=0x10FFFF),
+    position=st.integers(0, 80),
+    template=st.integers(0, len(_I2_BASES) - 1),
+)
+def test_c2r3_i2_any_character_outside_the_closed_alphabet_never_authorizes(
+    character: str, position: int, template: int
+) -> None:
+    """I2 over the whole code-point range, ASCII included.
+
+    The oracle is the plain ASCII rule: a letter, a digit or a space may sit inside a text,
+    and nothing else may (a final period and a contraction apostrophe are the two shapes
+    the grammar documents, so they carry no claim here).
+    """
+    base, build = _I2_BASES[template]
+    index = position % (len(base) + 1)
+    text = base[:index] + character + base[index:]
+    documented = (character == "." and index == len(base)) or (
+        character in {"'", chr(0x2019)} and template == 0
+    )
+    if (character.isascii() and (character.isalnum() or character == " ")) or documented:
+        return
+    items, targets = build(text)
+    assert not _authorizes(items, targets)
+
+
+_QUANTITIES = (
+    "two", "three", "five", "2", "12", "a pair of", "several", "many", "both", "half",
+    "a dozen", "a couple of", "double", "twice", "triple", "ten", "100", "no more than 3",
+)  # fmt: skip
+_OUTSIDER_KINDS = ("entity", "attribute", "count", "relation", "event", "global", "identity")
+_TARGETS = ("cup", "plate", "bench", "lamp", "chair", "bowl")
+_OUTSIDERS = ("dog", "tree", "horse", "bird", "fish", "sofa")
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    target=st.sampled_from(_TARGETS),
+    outsider=st.sampled_from(_OUTSIDERS),
+    quantity=st.sampled_from(_QUANTITIES),
+    kind=st.sampled_from(_OUTSIDER_KINDS),
+    before=st.booleans(),
+    form=st.integers(0, 1),
+)
+def test_c2r3_i3_an_unbound_quantity_never_authorizes(
+    target: str, outsider: str, quantity: str, kind: str, before: bool, form: int
+) -> None:
+    """I3: a quantity of a noun that is not the target reviews, whatever it is spelled."""
+    text = f"{quantity} {outsider}s" if form == 0 else f"the {outsider}s number {quantity}"
+    group = ("entity", f"a {target}")
+    items = [(kind, text), group] if before else [group, (kind, text)]
+    assert not _authorizes(items, {1 if before else 0: target})
+    # The same plan without the quantity authorizes: the refusal is the quantity's.
+    assert _authorizes([group, ("entity", f"a {outsider}")], {0: target})
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    target=st.sampled_from(_TARGETS),
+    outsider=st.sampled_from(_OUTSIDERS),
+    quantity=st.sampled_from(("2", "two", "3", "three")),
+    suffix=st.sampled_from(("", " x", " x2", " 5")),
+)
+def test_c2r3_i3_a_numeral_anywhere_in_an_outside_text_never_authorizes(
+    target: str, outsider: str, quantity: str, suffix: str
+) -> None:
+    text = f"a {outsider} with {quantity} spots{suffix}"
+    items = [("entity", f"a {target}"), ("attribute", text)]
+    assert not _authorizes(items, {0: target})
+
+
+_OWNERS = ("his", "her", "their", "my", "your", "our", "its", "this", "that", "these", "those")
+_POST_OWNERS = (None, "of hers", "of John's", "that is hers", "belongs to her", "of mine")
+_COUNT_LEAD_OWNERS = frozenset({"his", "her", "their", "its", "these", "those"})
+
+
+def _with_owner(owner: str | None, text: str) -> str:
+    return f"{owner} {text}" if owner else text
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    target_owner=st.sampled_from((None, *_OWNERS)),
+    count_owner=st.sampled_from((None, *_OWNERS)),
+    attribute_owner=st.sampled_from((None, "a", "the", *_OWNERS)),
+    post=st.sampled_from(_POST_OWNERS),
+    kind=st.sampled_from(("attribute", "entity")),
+)
+def test_c2r3_i4_owner_placement_property(
+    target_owner: str | None,
+    count_owner: str | None,
+    attribute_owner: str | None,
+    post: str | None,
+    kind: str,
+) -> None:
+    """I4 with random owner placement and a hand-written oracle.
+
+    The oracle: an owner may appear only as a determiner, and when the target, the count
+    or the requirement states one, all three state the same one. An article states none.
+    """
+    suffix = f" {post}" if post else (" is red" if kind == "attribute" else "")
+    text = _with_owner(attribute_owner, f"cup{suffix}")
+    items = [(kind, text), ("count", _with_owner(count_owner, "two cups"))]
+    targets = {0: _with_owner(target_owner, "cup")}
+    stated = [
+        None if owner in {None, "a", "the"} else owner
+        for owner in (target_owner, count_owner, attribute_owner)
+    ]
+    consistent = len(set(stated)) == 1
+    authorized = _authorizes(items, targets)
+    if post is not None or not consistent:
+        assert not authorized
+    elif stated[0] is None or stated[0] in _COUNT_LEAD_OWNERS:
+        # The other owners ("my", "your", "our", "this", "that") are outside the closed
+        # count-lead grammar, so a consistent plan with one of them reviews (no claim).
+        assert authorized
+
+
+_EXTRA_NOUNS = ("handle", "lid", "stand", "holder", "rack", "saucer")
+_MODIFIERS = ("red", "tall", "small", "ceramic", "white")
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    target=st.sampled_from(_TARGETS),
+    extra=st.sampled_from(_EXTRA_NOUNS),
+    modifier=st.sampled_from(_MODIFIERS),
+    kind=st.sampled_from(("entity", "attribute")),
+)
+def test_c2r3_i5_a_fragment_of_the_source_noun_never_authorizes(
+    target: str, extra: str, modifier: str, kind: str
+) -> None:
+    """I5: "the cup holder" is a holder, not a cup; a pre-modifier keeps the cup."""
+    tail = " is chipped" if kind == "attribute" else ""
+    fragment = [(kind, f"the {target} {extra}{tail}"), ("entity", "a table")]
+    assert not _authorizes(fragment, {0: target})
+    modified = [(kind, f"the {modifier} {target}{tail}"), ("entity", "a table")]
+    assert _authorizes(modified, {0: target})
+
+
+# Attempt 4 (H1-H5, decision 130). Every group-bound requirement parses as a whole under
+# the closed sentence grammar, and the rows below are the review reproductions. The
+# properties draw their domains independently of the grammar: plain word lists, random
+# lowercase words and the whole code-point range.
+def _authorized_total(
+    items: list[tuple[str, str]], targets: dict[int, str], limits: PlacementLimits = LIMITS
+) -> int | None:
+    """The total of the one authorized group, or None when the six-stage run refuses."""
+    try:
+        plan, _, authorized = _c2r_run(items, targets, limits)
+    except (ValueError, StopIteration):
+        return None
+    return sum(group.required_total for group in plan.groups) if authorized else None
+
+
+_SOURCE_NOUNS = ("cup", "cat", "dog", "tree", "child", "person")
+_H_ROWS: list[tuple[str, list[tuple[str, str]], dict[int, str]]] = [
+    # H1, Opus A3 F1 and Sol A3 F1: a run ending with the target was taken as its subject.
+    *(
+        (f"h1-{kind}-{text}", [(kind, text)], {0: target})
+        for kind, text, target in (
+            ("entity", "a stack of cups", "cup"),
+            ("entity", "a row of chairs", "chair"),
+            ("entity", "a group of children", "children"),
+            ("entity", "lots of cups", "cup"),
+            ("attribute", "a pile of red books", "red book"),
+            ("entity", "a drawing of a cup", "cup"),
+            ("entity", "a photo with a cup", "cup"),
+            ("entity", "a painting of the cup", "cup"),
+            ("attribute", "the handle of the cup is blue", "cup"),
+            ("entity", "a cup of tea", "cup"),
+            ("entity", "a saucer with a cup", "cup"),
+            ("entity", "a cup and a cup", "cup"),
+            ("entity", "a red cup and a blue cup", "cup"),
+            ("entity", "a cup or a cup", "cup"),
+            # The words of a multi-word target must keep their order as the phrase head.
+            ("entity", "a cup red", "red cup"),
+            ("entity", "a glass wine", "wine glass"),
+            ("entity", "a cup handle", "cup"),
+        )
+    ),
+    # H1, Sol A3 F2: quantity nouns that no finite word list names.
+    *(
+        (f"h1-{article}-{noun}-of-cups-{kind}", [(kind, f"{article} {noun} of cups")], {0: "cup"})
+        for noun in (
+            "trio",
+            "quartet",
+            "quintet",
+            "sextet",
+            "septet",
+            "octet",
+            "bunch",
+            "group",
+            "collection",
+        )
+        for article in ("a", "the")
+        for kind in ("entity", "attribute")
+    ),
+    # H1, Sol A3 F1: ownership and polarity written outside a determiner.
+    *(
+        (f"h1-{noun}-{index}", [("entity", text.format(noun=noun))], {0: noun})
+        for noun in _SOURCE_NOUNS
+        for index, text in enumerate(
+            (
+                "the {noun} is owned by Alice",
+                "the {noun} was owned by Mary",
+                "the {noun} has been owned by John",
+                "the {noun} is belonging to Alice",
+                "no {noun}",
+                "not a {noun}",
+                "without a {noun}",
+                "there is no {noun}",
+                "a {noun} is not present",
+            )
+        )
+    ),
+    # H1, Opus A3 F1: two source noun phrases merged by the model's one target.
+    ("h1-red-and-blue", [("entity", "a red cup"), ("entity", "a blue cup")], {0: "cup", 1: "cup"}),
+    (
+        "h1-left-and-right",
+        [("attribute", "the left cup is red"), ("attribute", "the right cup is blue")],
+        {0: "cup", 1: "cup"},
+    ),
+    ("h1-bare-and-red", [("entity", "a cup"), ("entity", "a red cup")], {0: "cup", 1: "cup"}),
+    (
+        "h1-red-and-blue-attribute",
+        [("attribute", "the red cup is chipped"), ("entity", "a blue cup")],
+        {0: "cup", 1: "cup"},
+    ),
+    (
+        "h1-count-and-modified",
+        [("count", "two cups"), ("entity", "a red cup")],
+        {0: "cup", 1: "cup"},
+    ),
+    # H1: a text that names the target twice, or whose predicate is not one closed frame.
+    ("h1-twice-adjective", [("attribute", "the cup is cup")], {0: "cup"}),
+    ("h1-twice-run", [("entity", "cup cup")], {0: "cup"}),
+    ("h1-twice-has", [("entity", "the cup has a cup")], {0: "cup"}),
+    ("h1-twice-copula", [("entity", "a cup is a cup")], {0: "cup"}),
+    ("h1-two-adjectives", [("attribute", "the cup is red and tall")], {0: "cup"}),
+    ("h1-degree-adverb", [("attribute", "the cup is very red")], {0: "cup"}),
+    ("h1-negated-adjective", [("attribute", "the cup is not red")], {0: "cup"}),
+    ("h1-verb-with-location", [("entity", "the cup sits on the table")], {0: "cup"}),
+    ("h1-event-with-location", [("event", "a cat sleeping on the bench")], {0: "cat"}),
+    ("h1-has-a-part", [("entity", "the cup has a handle")], {0: "cup"}),
+    ("h1-has-nothing", [("entity", "the house has no balcony")], {0: "balcony"}),
+    ("h1-has-two-objects", [("entity", "the house has a balcony and a porch")], {0: "balcony"}),
+    ("h1-has-owned", [("entity", "the house has his balcony")], {0: "balcony"}),
+    ("h1-location-on-an-entity", [("entity", "a cup on the table")], {0: "cup"}),
+    # H3: the measure exemption took an open noun and any prefix.
+    (
+        "h3-queue",
+        [("count", "a queue two dogs long"), ("entity", "a brown animal")],
+        {1: "animal"},
+    ),
+    ("h3-stack", [("count", "a stack two cups high"), ("entity", "a mug")], {1: "mug"}),
+    ("h3-dice-wide", [("entity", "a die"), ("count", "There are two dice wide")], {0: "die"}),
+    (
+        "h3-number-of",
+        [("entity", "a die"), ("count", "The number of dice is two feet wide")],
+        {0: "die"},
+    ),
+    (
+        "h3-dice-number",
+        [("entity", "a die"), ("count", "The dice number two feet wide")],
+        {0: "die"},
+    ),
+    (
+        "h3-meter-sticks",
+        [("entity", "a die"), ("count", "There are exactly two meter sticks long")],
+        {0: "die"},
+    ),
+    *(
+        (
+            f"h3-{lead}-{other}-{adjective}",
+            [
+                ("entity", f"a {target}"),
+                ("count", f"The {lead} of {other} is two feet {adjective}"),
+            ],
+            {0: target},
+        )
+        for target, other in (("die", "dice"), ("child", "children"), ("cup", "people"))
+        for lead in ("number", "count", "total")
+        for adjective in ("tall", "wide", "old")
+    ),
+    (
+        "h3-two-measures",
+        [
+            ("count", "The house is two stories tall and three stories wide"),
+            ("entity", "a balcony"),
+        ],
+        {1: "balcony"},
+    ),
+    # H4: an obfuscated quantity or noun in an outside text, before any classification.
+    *(
+        (f"h4-{name}", [("entity", text), ("entity", "a brown animal")], {1: "animal"})
+        for name, text in (
+            ("cyrillic-o", "tw\u043e dogs"),
+            ("zero-width-space", "tw\u200bo dogs"),
+            ("soft-hyphen", "sev\u00aderal dogs are brown"),
+            ("zero-width-joiner", "a bro\u200dwn dog"),
+            ("fullwidth", "\uff54\uff57\uff4f dogs"),
+            ("comma", "a dog, a cat"),
+            ("hyphen", "a gray-brown dog"),
+            ("apostrophe", "the dog's bowl"),
+        )
+    ),
+    # H5: an owner written after the noun, with the only guard being the closed grammar.
+    *(
+        (f"h5-{name}", [("count", "two cups"), ("attribute", text)], {0: "cup", 1: "cup"})
+        for name, text in (
+            ("is-hers", "the cup is hers"),
+            ("and-mine", "a red cup and mine"),
+            ("with-her-name", "a cup with her name"),
+            ("owned-by", "the cup is owned by Alice"),
+            ("is-mine", "the cup is mine"),
+            ("is-own", "the cup is own"),
+            ("belongs-to", "the cup belongs to him"),
+        )
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "items,targets", [pytest.param(items, targets, id=name) for name, items, targets in _H_ROWS]
+)
+def test_c2r4_every_review_reproduction_refuses_end_to_end(
+    items: list[tuple[str, str]], targets: dict[int, str]
+) -> None:
+    plan, outcome, authorized = _c2r_run(items, targets)
+    assert not authorized
+    assert not plan.groups and plan.failures
+    assert not outcome.accepted()
+
+
+def test_c2r4_the_tracked_table_covers_every_review_class() -> None:
+    names = [name for name, _, _ in _H_ROWS]
+    assert len(names) == len(set(names))
+    for prefix in ("h1-", "h3-", "h4-", "h5-"):
+        assert sum(name.startswith(prefix) for name in names) >= 7
+    # Every reproduction row of the review tables is present by its text.
+    texts = {text for _, items, _ in _H_ROWS for _, text in items}
+    for expected in (
+        "a stack of cups",
+        "a drawing of a cup",
+        "the handle of the cup is blue",
+        "the cup is owned by Alice",
+        "a cup and a cup",
+        "a queue two dogs long",
+        "tw\u043e dogs",
+        "the cup is hers",
+        "a red cup and mine",
+        "a cup with her name",
+    ):
+        assert expected in texts
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [("entity", "a red cup"), ("entity", "a blue cup")],
+        [("attribute", "the left cup is red"), ("attribute", "the right cup is blue")],
+        [("count", "two cups"), ("entity", "a red cup")],
+    ],
+)
+def test_c2r4_two_source_noun_phrases_refuse_as_an_ambiguous_target(
+    items: list[tuple[str, str]],
+) -> None:
+    plan, _, authorized = _c2r_run(items, {0: "cup", 1: "cup"})
+    assert not authorized
+    assert dict(plan.failures) == dict.fromkeys((0, 1), PlacementCode.TARGET_AMBIGUOUS)
+
+
+_H_BASES: list[
+    tuple[list[tuple[str, str]], dict[int, str], int, PlacementLimits, tuple[int, ...]]
+] = [
+    ([("entity", "a cup")], {0: "cup"}, 1, LIMITS, (0,)),
+    (
+        [("attribute", "the cup is red"), ("count", "two cups")],
+        {0: "cup", 1: "cup"},
+        2,
+        LIMITS,
+        (0, 1),
+    ),
+    (
+        [
+            ("count", "The lakeside house remains two stories tall."),
+            ("entity", "The house has a coherent balcony."),
+        ],
+        {1: "balcony"},
+        1,
+        LIMITS,
+        (0, 1),
+    ),
+    (
+        [
+            ("count", "Exactly three children are present."),
+            ("event", "The three children are playing together."),
+            ("attribute", "Children are smiling."),
+        ],
+        {0: "children", 1: "the children", 2: "Children"},
+        3,
+        replace(LIMITS, max_added_instances=3),
+        (0, 1, 2),
+    ),
+]
+_H_POSITIVES: list[tuple[list[tuple[str, str]], dict[int, str], int]] = [
+    ([("entity", "There is a cup.")], {0: "cup"}, 1),
+    ([("entity", "The shelf has a ceramic cup")], {0: "cup"}, 1),
+    ([("attribute", "a red cup is chipped")], {0: "cup"}, 1),
+    (
+        [("attribute", "his cup is chipped"), ("count", "his two cups")],
+        {0: "his cup", 1: "his cup"},
+        2,
+    ),
+    ([("event", "a cat is sleeping")], {0: "cat"}, 1),
+    ([("entity", "a red cup")], {0: "cup"}, 1),
+    # Since C2R Attempt 5 a bare "a cup" beside "The Cup is red." is two frames and refuses
+    # (``_F1_ROWS``); the same parse in two spellings and two kinds still merges.
+    ([("entity", "a cup is red"), ("attribute", "The Cup is red.")], {0: "cup", 1: "the cup"}, 1),
+    *(
+        (
+            [("count", text), ("entity", "The house has a coherent balcony.")],
+            {1: "balcony"},
+            1,
+        )
+        for text in (
+            "The lakeside house remains two stories tall.",
+            "The tower stays three floors high",
+            "The statue is two meters tall",
+            "The wall is 12 feet long",
+            "The tree is 3 years old",
+            "The building remains two storeys high.",
+        )
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "items,targets,total,limits,bound",
+    [pytest.param(*row, id=f"base-{index}") for index, row in enumerate(_H_BASES)],
+)
+def test_c2r4_the_insertion_bases_authorize_their_trusted_total(
+    items: list[tuple[str, str]],
+    targets: dict[int, str],
+    total: int,
+    limits: PlacementLimits,
+    bound: tuple[int, ...],
+) -> None:
+    assert _authorized_total(items, targets, limits) == total
+
+
+@pytest.mark.parametrize(
+    "items,targets,total",
+    [pytest.param(*row, id=f"positive-{index}") for index, row in enumerate(_H_POSITIVES)],
+)
+def test_c2r4_controls_that_keep_authorizing(
+    items: list[tuple[str, str]], targets: dict[int, str], total: int
+) -> None:
+    """Over-refusal guards: single-object shapes the closed grammar must still accept."""
+    assert _authorized_total(items, targets) == total
+
+
+_OWNER_WORD_LIST = [
+    "his",
+    "her",
+    "their",
+    "its",
+    "my",
+    "your",
+    "our",
+    "this",
+    "that",
+    "these",
+    "those",
+    "hers",
+    "theirs",
+    "mine",
+    "yours",
+    "ours",
+    "thy",
+    "thine",
+    "whose",
+    "own",
+]
+
+
+def test_c2r4_every_owner_word_is_outside_the_open_class() -> None:
+    """The grammar's only owner position is a determiner, because no owner word is open-class."""
+    for word in _OWNER_WORD_LIST:
+        assert word in observation_module._NOMINAL_FUNCTION_WORDS, word
+        assert not observation_module._open_class([word], 0), word
+
+
+@pytest.mark.parametrize(
+    "text,kind,nominal,expected",
+    [
+        ("a cup", "entity", ("cup",), (None, ("cup",))),
+        ("The Cup.", "entity", ("cup",), (None, ("cup",))),
+        ("cup is red", "attribute", ("cup",), (None, ("cup",))),
+        ("his red cup is chipped", "attribute", ("cup",), ("his", ("red", "cup"))),
+        ("these cups are red", "attribute", ("cups",), ("these", ("cups",))),
+        ("there is a cup", "entity", ("cup",), (None, ("cup",))),
+        ("there are cups", "entity", ("cups",), (None, ("cups",))),
+        (
+            "the house has a coherent balcony",
+            "entity",
+            ("balcony",),
+            (None, ("coherent", "balcony")),
+        ),
+        ("the house have her balcony", "entity", ("balcony",), ("her", ("balcony",))),
+        ("a cup on the table", "relation", ("cup",), (None, ("cup",))),
+        ("the cup is next to the table", "relation", ("cup",), (None, ("cup",))),
+        ("a cup on the table", "entity", ("cup",), None),
+        ("a cup on the", "relation", ("cup",), None),
+        ("a cup on the table near the lamp", "relation", ("cup",), None),
+        ("a cup holder", "entity", ("cup",), None),
+        ("a stack of cups", "entity", ("cup",), None),
+        ("the cup is hers", "attribute", ("cup",), None),
+        ("hers is a cup", "attribute", ("cup",), None),
+        ("a cup is", "attribute", ("cup",), None),
+        ("a cup is red tall", "attribute", ("cup",), None),
+        ("there is no cup", "entity", ("cup",), None),
+        ("there is there is a cup", "entity", ("cup",), None),
+        ("the cup has a cup", "entity", ("cup",), None),
+        ("a very big cup", "entity", ("cup",), None),
+        ("a one cup", "entity", ("cup",), None),
+        ("a b c d e cup", "entity", ("cup",), (None, ("b", "c", "d", "e", "cup"))),
+        ("a b c d e f cup", "entity", ("cup",), None),
+    ],
+)
+def test_c2r4_certify_subject_parses_the_whole_sentence_or_nothing(
+    text: str,
+    kind: str,
+    nominal: tuple[str, ...],
+    expected: tuple[str | None, tuple[str, ...]] | None,
+) -> None:
+    subject = observation_module._certify_subject(RequirementKind(kind), text, nominal)
+    assert (None if subject is None else (subject.owner, subject.phrase)) == expected
+
+
+_PLAIN_WORDS = (
+    "stack", "handle", "drawing", "trio", "big", "tiny", "old", "wooden", "lots", "bunch",
+    "group", "cat", "dog", "table", "ceramic", "empty", "painted", "broken", "sleeping",
+)  # fmt: skip
+_word = st.one_of(
+    st.sampled_from(_PLAIN_WORDS),
+    st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=8),
+)
+
+
+def _insert(text: str, position: int, addition: str) -> str:
+    """Insert ``addition`` before the token at ``position`` (counted from the text start)."""
+    period = text.endswith(".")
+    tokens = text.removesuffix(".").split(" ")
+    at = position % (len(tokens) + 1)
+    tokens[at:at] = addition.split(" ")
+    return " ".join(tokens) + ("." if period else "")
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    base=st.integers(0, len(_H_BASES) - 1),
+    item=st.integers(0, 3),
+    position=st.integers(0, 12),
+    word=_word,
+)
+def test_c2r4_h1_an_inserted_open_class_word_never_authorizes_another_total(
+    base: int, item: int, position: int, word: str
+) -> None:
+    """H1 property: a word added anywhere in an authorized plan never changes its total."""
+    items, targets, total, limits, _ = _H_BASES[base]
+    index = item % len(items)
+    changed = list(items)
+    changed[index] = (items[index][0], _insert(items[index][1], position, word))
+    assert _authorized_total(changed, targets, limits) in (None, total)
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    base=st.integers(0, len(_H_BASES) - 1),
+    item=st.integers(0, 3),
+    position=st.integers(0, 12),
+    head=_word,
+)
+def test_c2r4_h1_an_x_of_frame_in_a_bound_requirement_never_authorizes(
+    base: int, item: int, position: int, head: str
+) -> None:
+    """H1 property: "<X> of" anywhere in a requirement the edit rests on refuses the plan."""
+    items, targets, _, limits, bound = _H_BASES[base]
+    index = bound[item % len(bound)]
+    changed = list(items)
+    changed[index] = (items[index][0], _insert(items[index][1], position, f"{head} of"))
+    assert _authorized_total(changed, targets, limits) is None
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    first=st.sampled_from((None, *_COLOURS)),
+    second=st.sampled_from((None, *_COLOURS)),
+    spellings=st.tuples(st.integers(0, len(_SPELLINGS) - 1), st.integers(0, len(_SPELLINGS) - 1)),
+    noun=st.sampled_from(_TARGETS),
+)
+def test_c2r4_h1_grouped_requirements_merge_only_when_their_noun_phrases_are_equal(
+    first: str | None, second: str | None, spellings: tuple[int, int], noun: str
+) -> None:
+    def phrase(colour: str | None) -> str:
+        return f"{colour} {noun}" if colour else noun
+
+    # Both texts use the predicate frame with one adjective, so only the noun phrases differ
+    # (the other slots are the C2R Attempt 5 merge property's).
+    items = [
+        ("entity", f"a {phrase(first)} is chipped"),
+        ("attribute", f"the {phrase(second)} is chipped"),
+    ]
+    targets = {0: _SPELLINGS[spellings[0]](noun), 1: _SPELLINGS[spellings[1]](noun)}
+    total = _authorized_total(items, targets)
+    assert total == (1 if first == second else None)
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    noun=st.one_of(
+        st.sampled_from([*_OUTSIDERS, "people", "cups", "meter sticks", "trees"]),
+        st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=8),
+    ),
+    copula=st.sampled_from(("is", "remains", "stays", "are")),
+    adjective=st.sampled_from(("tall", "high", "wide", "long", "old", "deep")),
+    cardinal=st.sampled_from(("two", "three", "2", "12")),
+    lead=st.sampled_from(("The house", "A queue", "There", "The number of dice")),
+)
+def test_c2r4_h3_an_open_noun_never_takes_the_measure_exemption(
+    noun: str, copula: str, adjective: str, cardinal: str, lead: str
+) -> None:
+    units = {
+        "story", "stories", "storey", "storeys", "floor", "floors", "level", "levels", "meter",
+        "meters", "metre", "metres", "foot", "feet", "inch", "inches", "centimeter",
+        "centimeters", "centimetre", "centimetres", "year", "years",
+    }  # fmt: skip
+    text = f"{lead} {copula} {cardinal} {noun} {adjective}"
+    items = [("count", text), ("entity", "The house has a coherent balcony.")]
+    total = _authorized_total(items, {1: "balcony"})
+    if noun in units and lead == "The house":
+        assert total == 1
+    elif noun not in units:
+        assert total is None
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    character=st.characters(min_codepoint=0, max_codepoint=0x10FFFF),
+    position=st.integers(0, 40),
+    text=st.sampled_from(("a brown animal", "the tree is green", "a bench near water")),
+)
+def test_c2r4_h4_any_character_outside_the_closed_alphabet_in_an_outside_text_refuses(
+    character: str, position: int, text: str
+) -> None:
+    """H4: I2 covers every ledger text, so a text the plan never names cannot hide a word."""
+    index = position % (len(text) + 1)
+    changed = text[:index] + character + text[index:]
+    # An ASCII letter, digit or space, and a final period, are inside the closed alphabet.
+    if (character.isascii() and (character.isalnum() or character == " ")) or (
+        character == "." and index == len(text)
+    ):
+        return
+    assert _authorized_total([("entity", "a table"), ("entity", changed)], {0: "table"}) is None
+    # The clean text is the positive control: the refusal is the inserted character's.
+    assert _authorized_total([("entity", "a table"), ("entity", text)], {0: "table"}) == 1
+
+
+# C2R Attempt 5, F1 (Opus A4 review): grouping compared only the subject noun phrase, so two
+# requirements that describe two objects merged under the model's one target. Every row
+# names both requirements as one target; each must refuse as an ambiguous target.
+_F1_ROWS: list[tuple[str, list[tuple[str, str]], dict[int, str]]] = [
+    # The six review pairs (the first in both kinds).
+    ("f1-a-cup-red-blue", [("attribute", "a cup is red"), ("attribute", "a cup is blue")], {}),
+    ("f1-a-cup-red-blue-entity", [("entity", "a cup is red"), ("entity", "a cup is blue")], {}),
+    (
+        "f1-the-cup-red-blue",
+        [("attribute", "the cup is red"), ("attribute", "the cup is blue")],
+        {},
+    ),
+    (
+        "f1-dog-brown-white",
+        [("attribute", "a dog is brown"), ("attribute", "a dog is white")],
+        {0: "dog", 1: "dog"},
+    ),
+    (
+        "f1-table-shelf-has",
+        [("entity", "the table has a cup"), ("entity", "the shelf has a cup")],
+        {},
+    ),
+    ("f1-alice-bob-has", [("entity", "Alice has a cup"), ("entity", "Bob has a cup")], {}),
+    (
+        "f1-has-and-predicate",
+        [("entity", "the table has a cup"), ("attribute", "a cup is red")],
+        {},
+    ),
+    # Predicate siblings: event, tense, number and owner.
+    (
+        "f1-event-predicates",
+        [("event", "a dog is sleeping"), ("event", "a dog is running")],
+        {0: "dog", 1: "dog"},
+    ),
+    ("f1-tense", [("attribute", "the cup was red"), ("attribute", "the cup is blue")], {}),
+    ("f1-number", [("attribute", "the cups are red"), ("attribute", "the cup is blue")], {}),
+    (
+        "f1-owner-predicates",
+        [("attribute", "his cup is red"), ("attribute", "his cup is blue")],
+        {0: "his cup", 1: "his cup"},
+    ),
+    # Holder siblings: owner, modifier and number of the "has" holder.
+    ("f1-holder-owner", [("entity", "his table has a cup"), ("entity", "her table has a cup")], {}),
+    (
+        "f1-holder-modifier",
+        [("entity", "the wooden table has a cup"), ("entity", "the table has a cup")],
+        {},
+    ),
+    (
+        "f1-holder-number",
+        [("entity", "the tables have a cup"), ("entity", "the table has a cup")],
+        {},
+    ),
+    (
+        "f1-holder-owner-owned-cup",
+        [("entity", "her table has his cup"), ("entity", "his table has his cup")],
+        {0: "his cup", 1: "his cup"},
+    ),
+    # Mixed frames: the slots cannot be compared one by one.
+    ("f1-bare-and-predicate", [("entity", "a cup"), ("attribute", "a cup is red")], {}),
+    ("f1-bare-and-has", [("entity", "a cup"), ("entity", "the table has a cup")], {}),
+    (
+        "f1-bare-and-relation",
+        [("entity", "a cup"), ("relation", "a cup on the table"), ("entity", "a table")],
+        {},
+    ),
+    (
+        "f1-existence-and-predicate",
+        [("entity", "there is a cup"), ("attribute", "the cup is red")],
+        {},
+    ),
+    (
+        "f1-relation-and-predicate",
+        [("relation", "a cup on the table"), ("attribute", "a cup is red"), ("entity", "a table")],
+        {},
+    ),
+    (
+        "f1-relation-and-has",
+        [("relation", "a cup on the table"), ("entity", "the table has a cup")],
+        {},
+    ),
+    # Relation siblings: the anchor's owner and modifier, and the relation itself.
+    (
+        "f1-anchor-owner",
+        [("relation", "a cup on his table"), ("relation", "a cup on her table")],
+        {},
+    ),
+    (
+        "f1-anchor-modifier",
+        [("relation", "a cup on the wooden table"), ("relation", "a cup on the table")],
+        {},
+    ),
+    (
+        "f1-relation-phrase",
+        [("relation", "a cup on the table"), ("relation", "a cup next to the table")],
+        {},
+    ),
+    # Location tail of a count: a located count totals that place only.
+    (
+        "f1-count-two-places",
+        [
+            ("count", "two cups on the table"),
+            ("count", "two cups on the shelf"),
+            ("entity", "a table"),
+            ("entity", "a shelf"),
+        ],
+        {},
+    ),
+    (
+        "f1-located-count-and-predicate",
+        [("count", "two cups on the table"), ("attribute", "a cup is red"), ("entity", "a table")],
+        {},
+    ),
+    (
+        "f1-outside-located-count-and-predicate",
+        [("count", "two cups on the table"), ("attribute", "a cup is red"), ("entity", "a table")],
+        {1: "cup"},
+    ),
+    (
+        "f1-located-count-and-other-place",
+        [
+            ("count", "two cups on the table"),
+            ("relation", "cups on the shelf"),
+            ("entity", "a table"),
+            ("entity", "a shelf"),
+        ],
+        {},
+    ),
+    (
+        "f1-placeless-and-located-count",
+        [("count", "two cups"), ("count", "two cups on the table"), ("entity", "a table")],
+        {},
+    ),
+    (
+        "f1-count-and-two-predicates",
+        [("count", "two cups"), ("attribute", "a cup is red"), ("attribute", "a cup is blue")],
+        {0: "cup", 1: "cup", 2: "cup"},
+    ),
+]
+
+
+def _f1_targets(items: list[tuple[str, str]], targets: dict[int, str]) -> dict[int, str]:
+    """The explicit targets, or ``cup`` for every requirement that is not context."""
+    if targets:
+        return targets
+    return {i: "cup" for i, (_, text) in enumerate(items) if "cup" in text}
+
+
+@pytest.mark.parametrize(
+    "items,targets", [pytest.param(items, targets, id=name) for name, items, targets in _F1_ROWS]
+)
+def test_c2r5_f1_two_described_objects_refuse_end_to_end(
+    items: list[tuple[str, str]], targets: dict[int, str]
+) -> None:
+    targets = _f1_targets(items, targets)
+    plan, outcome, authorized = _c2r_run(items, targets)
+    assert not authorized
+    assert not plan.groups and not outcome.accepted()
+    assert dict(plan.failures) == dict.fromkeys(targets, PlacementCode.TARGET_AMBIGUOUS)
+
+
+@pytest.mark.parametrize(
+    "items,targets", [pytest.param(items, targets, id=name) for name, items, targets in _F1_ROWS]
+)
+def test_c2r5_a_caller_built_merged_group_is_refused_by_validation(
+    items: list[tuple[str, str]], targets: dict[int, str]
+) -> None:
+    """The rebinding in ``validate_placement`` applies the same whole-parse comparison."""
+    targets = _f1_targets(items, targets)
+    prompt = ", ".join(text for _, text in items)
+    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    indices = tuple(targets)
+    forged = PlacementGroup(
+        slot=0,
+        target=targets[indices[0]],
+        indices=indices,
+        keep_indices=tuple(i for i in range(len(items)) if i not in targets),
+        forbidden_indices=(),
+        required_total=1,
+    )
+    reply = parse_placement_reply(
+        ledger, forged, LIMITS, _pair_reply(ledger, forged, PAIR_BOXES[0][:1])
+    )
+    decision = validate_placement(ledger, forged, reply, LIMITS)
+    assert decision.code is PlacementCode.TARGET_AMBIGUOUS
+
+
+def test_c2r5_the_f1_table_covers_the_review_pairs_and_every_sibling_class() -> None:
+    names = [name for name, _, _ in _F1_ROWS]
+    assert len(names) == len(set(names))
+    pairs = {tuple(text for _, text in items[:2]) for _, items, _ in _F1_ROWS}
+    for pair in (
+        ("a cup is red", "a cup is blue"),
+        ("the cup is red", "the cup is blue"),
+        ("a dog is brown", "a dog is white"),
+        ("the table has a cup", "the shelf has a cup"),
+        ("Alice has a cup", "Bob has a cup"),
+        ("the table has a cup", "a cup is red"),
+    ):
+        assert pair in pairs
+    for sibling in ("owner", "holder", "bare-and", "relation-and", "anchor", "count"):
+        assert any(sibling in name for name in names), sibling
+
+
+# One parse in two spellings (article, copula tense, "on top of"), or a placeless count with
+# the sentences that describe its members, keeps one group: these guard over-refusal.
+_F1_MERGES: list[tuple[list[tuple[str, str]], dict[int, str], int, str | None]] = [
+    (
+        [("attribute", "a cup is red"), ("attribute", "the cup was red")],
+        {0: "cup", 1: "cup"},
+        1,
+        None,
+    ),
+    (
+        [("entity", "the table has a cup"), ("entity", "a table has the cup")],
+        {0: "cup", 1: "the cup"},
+        1,
+        None,
+    ),
+    (
+        [("entity", "There is a red cup."), ("attribute", "the red cup")],
+        {0: "cup", 1: "cup"},
+        1,
+        None,
+    ),
+    ([("count", "two cups"), ("entity", "the table has a cup")], {0: "cup", 1: "cup"}, 2, None),
+    ([("count", "two cups"), ("attribute", "a cup is red")], {0: "cup", 1: "cup"}, 2, None),
+    (
+        [
+            ("count", "two cups on the table"),
+            ("relation", "cups on the table"),
+            ("entity", "a table"),
+        ],
+        {0: "cup", 1: "cup"},
+        2,
+        "on",
+    ),
+    (
+        [
+            ("relation", "a cup on the table"),
+            ("relation", "the cup is on top of the table"),
+            ("entity", "a table"),
+        ],
+        {0: "cup", 1: "cup"},
+        1,
+        "on",
+    ),
+    (
+        [
+            ("count", "two cups on the table"),
+            ("count", "the two cups on the table"),
+            ("entity", "a table"),
+        ],
+        {0: "cup", 1: "cup"},
+        2,
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "items,targets,total,relation",
+    [pytest.param(*row, id=f"merge-{index}") for index, row in enumerate(_F1_MERGES)],
+)
+def test_c2r5_one_parse_in_two_spellings_keeps_one_group(
+    items: list[tuple[str, str]], targets: dict[int, str], total: int, relation: str | None
+) -> None:
+    prompt = ", ".join(text for _, text in items)
+    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    answers = verdicts(*(MISSING if i in targets else SAT for i in range(len(items))))
+    plan = placement_groups(
+        ledger=ledger,
+        verdicts=answers,
+        proposals={i: add(target) for i, target in targets.items()},
+        policy=approved(),
+        limits=LIMITS,
+    )
+    assert not plan.failures
+    (group,) = plan.groups
+    assert group.indices == tuple(targets) and group.required_total == total
+    assert group.relation == relation
+    if relation is None:
+        # Without a relation the reply needs no anchor, so the whole chain authorizes.
+        assert _authorized_total(items, targets) == total
+
+
+@pytest.mark.parametrize(
+    "text,kind,nominal,slots",
+    [
+        ("a cup", "entity", ("cup",), ("noun", None, None)),
+        ("There is the cup.", "entity", ("cup",), ("noun", None, None)),
+        ("the cup was red", "attribute", ("cup",), ("predicate", "red", None)),
+        ("a dog is sleeping", "event", ("dog",), ("predicate", "sleeping", None)),
+        ("the table has a cup", "entity", ("cup",), ("has", None, ("has", ("table",)))),
+        ("his table have a cup", "entity", ("cup",), ("has", None, ("has", ("his", "table")))),
+        ("Alice has a cup", "entity", ("cup",), ("has", None, ("has", ("alice",)))),
+        ("a cup on the table", "relation", ("cup",), ("relation", None, ("on", ("table",)))),
+        (
+            "the cup is on top of his table",
+            "relation",
+            ("cup",),
+            ("relation", None, ("on", ("his", "table"))),
+        ),
+        ("a cup next to a lamp", "relation", ("cup",), ("relation", None, ("next to", ("lamp",)))),
+        ("a cup behind the lamp", "relation", ("cup",), ("relation", None, ("behind", ("lamp",)))),
+    ],
+)
+def test_c2r5_certify_subject_keeps_every_identity_slot(
+    text: str, kind: str, nominal: tuple[str, ...], slots: tuple[str, str | None, Any]
+) -> None:
+    subject = observation_module._certify_subject(RequirementKind(kind), text, nominal)
+    assert subject is not None and subject.slots() == slots
+
+
+def test_c2r5_a_count_reports_its_location_entity() -> None:
+    names = ("a wooden table",)
+    assert observation_module._count_phrase("two cups on the wooden table", names) == (
+        2,
+        ("cups",),
+        ("wooden", "table"),
+    )
+    assert observation_module._count_phrase("Exactly three children are present.") == (
+        3,
+        ("children",),
+        (),
+    )
+
+
+# Merge property: the sentence shapes, slots and fillers are drawn by the test, and the oracle
+# is the generator's own record of which object each text describes, not the parser.
+_F1_NOUNS = ("cup", "plate", "bench", "lamp", "bowl", "vase")
+_F1_PLURALS = {"bench": "benches"}
+_F1_OWNERS = (None, "his", "her")
+# Pools are disjoint: a predicate that repeats a word of the target's noun phrase is a second
+# mention of the target, which the grammar refuses for another reason.
+_F1_MODIFIERS = (None, "small", "wooden")
+_F1_COUNT_LEADS = ("", "exactly", "there are", "has", "have", "with", "is", "are")
+_F1_HOLDER_LEADS = frozenset({"has", "have", "with", "is", "are"})
+_F1_PREDICATES = ("red", "blue", "chipped", "empty")
+_F1_HOLDERS = ("table", "shelf", "alice", "bob")
+_F1_PLACES = ("table", "shelf")
+_F1_RELATIONS = (("on", "on"), ("on top of", "on"), ("next to", "next to"), ("in", "in"))
+_f1_filler = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=8)
+_F1_SLOT_NAMES = frozenset(
+    {
+        "frame", "owner", "article", "modifier", "kind", "copula", "predicate", "holder_owner",
+        "holder", "relation", "anchor_owner", "anchor", "cardinal", "location", "count_lead",
+    }
+)  # fmt: skip
+
+
+@st.composite
+def _f1_description(draw: Any) -> dict[str, Any]:
+    frame = draw(st.sampled_from(("bare", "existence", "predicate", "has", "relation", "count")))
+    return {
+        "frame": frame,
+        "owner": draw(st.sampled_from(_F1_OWNERS)),
+        "article": draw(st.sampled_from(("a", "the"))),
+        "modifier": draw(st.sampled_from(_F1_MODIFIERS)),
+        "kind": draw(st.sampled_from(("entity", "attribute", "event"))),
+        "copula": draw(st.sampled_from(("is", "was"))),
+        "predicate": draw(st.one_of(st.sampled_from(_F1_PREDICATES), _f1_filler)),
+        "holder_owner": draw(st.sampled_from(_F1_OWNERS)),
+        "holder": draw(st.one_of(st.sampled_from(_F1_HOLDERS), _f1_filler)),
+        "relation": draw(st.sampled_from(_F1_RELATIONS)),
+        "anchor_owner": draw(st.sampled_from(_F1_OWNERS)),
+        "anchor": draw(st.sampled_from(_F1_PLACES)),
+        "cardinal": draw(st.sampled_from(("two", "three"))),
+        "location": draw(st.sampled_from((None, *_F1_PLACES))),
+        "count_lead": draw(st.sampled_from(_F1_COUNT_LEADS)),
+    }
+
+
+def _f1_render(d: dict[str, Any], noun: str) -> tuple[str, str]:
+    """The (kind, text) of one generated description."""
+    modifier = f"{d['modifier']} " if d["modifier"] else ""
+    phrase = f"{d['owner'] or d['article']} {modifier}{noun}"
+    if d["frame"] == "bare":
+        return d["kind"], phrase
+    if d["frame"] == "existence":
+        return d["kind"], f"there is {phrase}"
+    if d["frame"] == "predicate":
+        return d["kind"], f"{phrase} {d['copula']} {d['predicate']}"
+    if d["frame"] == "has":
+        holder = d["holder"] if d["holder_owner"] is None else f"{d['holder_owner']} {d['holder']}"
+        return d["kind"], f"{holder} has {phrase}"
+    if d["frame"] == "relation":
+        anchor = f"{d['anchor_owner'] or 'the'} {d['anchor']}"
+        return "relation", f"{phrase} {d['relation'][0]} {anchor}"
+    lead = " ".join(x for x in (d["count_lead"], d["owner"]) if x)
+    lead = f"{lead} " if lead else ""
+    plural = _F1_PLURALS.get(noun, f"{noun}s")
+    location = f" on the {d['location']}" if d["location"] else ""
+    return "count", f"{lead}{d['cardinal']} {modifier}{plural}{location}"
+
+
+def _f1_same_object(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Whether the generator described one object: every identity slot is equal.
+
+    An article, a copula's tense and "there is" carry no identity. A count totals its noun
+    phrase (at its location, when it states one): a sentence beside a placeless count
+    describes one of the counted objects, and beside a located count it must state that
+    place as an "on" relation.
+    """
+
+    def slots(d: dict[str, Any]) -> tuple[Any, ...]:
+        frame = "bare" if d["frame"] == "existence" else d["frame"]
+        if frame == "predicate":
+            return frame, d["predicate"]
+        if frame == "has":
+            return frame, d["holder_owner"], d["holder"]
+        if frame == "relation":
+            return frame, d["relation"][1], d["anchor_owner"], d["anchor"]
+        return (frame,)
+
+    def place(d: dict[str, Any]) -> tuple[str, str | None, str] | None:
+        return (
+            (d["relation"][1], d["anchor_owner"], d["anchor"]) if d["frame"] == "relation" else None
+        )
+
+    if (first["owner"], first["modifier"]) != (second["owner"], second["modifier"]):
+        return False
+    counts = [d for d in (first, second) if d["frame"] == "count"]
+    if any(d["count_lead"] in _F1_HOLDER_LEADS or (d["count_lead"] and d["owner"]) for d in counts):
+        return False
+    if len(counts) == 2:
+        return first["location"] == second["location"] and first["cardinal"] == second["cardinal"]
+    if len(counts) == 1:
+        (count,) = counts
+        (other,) = [d for d in (first, second) if d["frame"] != "count"]
+        return count["location"] is None or place(other) == ("on", None, count["location"])
+    return slots(first) == slots(second)
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    first=_f1_description(),
+    drawn=_f1_description(),
+    shared=st.sets(st.sampled_from(sorted(_F1_SLOT_NAMES))),
+    core=st.booleans(),
+    noun=st.sampled_from(_F1_NOUNS),
+    spelling=st.integers(0, 2),
+)
+def test_c2r5_two_requirements_merge_only_when_they_describe_one_object(
+    first: dict[str, Any],
+    drawn: dict[str, Any],
+    shared: set[str],
+    core: bool,
+    noun: str,
+    spelling: int,
+) -> None:
+    """F1 property: a group forms, or the edit authorizes, only for one described object.
+
+    The second description copies a random subset of the first's slots (in half of the
+    examples always the frame, owner and modifier), so near misses that differ in a single
+    slot are common.
+    """
+    if core:
+        shared = shared | {"frame", "owner", "modifier"}
+    second = {name: first[name] if name in shared else value for name, value in drawn.items()}
+    items = [_f1_render(first, noun), _f1_render(second, noun)]
+    assume(items[0][1].casefold() != items[1][1].casefold())
+    context = [("entity", f"a {place}") for place in _F1_PLACES]
+    # The model names the first text's whole noun phrase (a count binds only that phrase).
+    base = f"{first['modifier']} {noun}" if first["modifier"] else noun
+    owner = first["owner"]
+    target = f"{owner} {base}" if owner else (base, f"the {base}", base.upper())[spelling]
+    targets = {0: target, 1: target}
+    same = _f1_same_object(first, second)
+    prompt = ", ".join(text for _, text in [*items, *context])
+    try:
+        ledger = make_ledger(prompt, [*items, *context], max_excerpt_units=100)
+    except ValueError:
+        return  # the ledger itself refused the text; nothing can authorize
+    answers = verdicts(MISSING, MISSING, SAT, SAT)
+    plan = placement_groups(
+        ledger=ledger,
+        verdicts=answers,
+        proposals={0: add(target), 1: add(target)},
+        policy=approved(),
+        limits=replace(LIMITS, max_added_instances=3),
+    )
+    near = (first["frame"], first["owner"], first["modifier"]) == (
+        second["frame"],
+        second["owner"],
+        second["modifier"],
+    )
+    event(f"same={same} near_miss={near and not same} group={bool(plan.groups)}")
+    if plan.groups:
+        assert same, (items, plan.groups)
+    # Over-refusal guard: one described object spelled with pool words keeps its group.
+    pooled = all(
+        d["predicate"] in _F1_PREDICATES and d["holder"] in _F1_HOLDERS for d in (first, second)
+    )
+    assert plan.groups or not (same and pooled), (items, dict(plan.failures))
+    if _authorizes([*items, *context], targets):
+        assert same, items
+
+
+# Attempt 6: the two nominal-identity classes from the A5 independent reviews.
+_A6_LEADS = ("has", "have", "with", "is", "are")
+_A6_SENTENCES = (
+    ("entity", "the table has a cup"),
+    ("entity", "Alice has a cup"),
+    ("attribute", "a cup is red"),
+    ("entity", "a cup"),
+    ("entity", "there is a cup"),
+)
+_A6_HOLDER_ROWS = [
+    ([("count", f"{lead} two cups"), sentence], {0: "cup", 1: "cup"} if grouped else {1: "cup"})
+    for lead in _A6_LEADS
+    for sentence in _A6_SENTENCES
+    for grouped in (False, True)
+] + [
+    ([("count", f"{left} two cups"), ("count", f"{right} two cups")], {0: "cup", 1: "cup"})
+    for left, right in (("has", "have"), ("with", "has"), ("is", "are"), ("are", "has"))
+]
+_A6_MODIFIER_PAIRS = (
+    ("news", "new", "stand"),
+    ("glasses", "glass", "case"),
+    ("woods", "wood", "lamp"),
+    ("arms", "arm", "rack"),
+    ("goods", "good", "cart"),
+    ("clothes", "cloth", "bag"),
+)
+_A6_FRAMES = ("bare", "existence", "predicate", "has", "relation", "count")
+
+
+def _a6_modifier_items(
+    left: str, right: str, head: str, frame: str
+) -> tuple[list[tuple[str, str]], str]:
+    """Independent surface fixtures; no product grammar is used as the oracle."""
+    if frame == "count":
+        return [("count", f"two {left} {head}s"), ("entity", f"a {right} {head}")], f"{left} {head}"
+    kind, template = {
+        "bare": ("entity", "a {}"),
+        "existence": ("entity", "there is a {}"),
+        "predicate": ("attribute", "a {} is red"),
+        "has": ("entity", "the table has a {}"),
+        "relation": ("relation", "a {} on the table"),
+    }[frame]
+    items = [(kind, template.format(f"{word} {head}")) for word in (left, right)]
+    if frame == "relation":
+        items.append(("entity", "a table"))
+    return items, head
+
+
+def _a6_refuses_merged_reply(
+    items: list[tuple[str, str]], targets: dict[int, str], total: int
+) -> None:
+    """Run all six stages and reject a caller-built merged reply even after planning refusal."""
+    prompt = ", ".join(text for _, text in items)
+    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    answers = verdicts(*(MISSING if i in targets else SAT for i in range(len(items))))
+    proposals = {i: add(target) for i, target in targets.items()}
+    plan = placement_groups(
+        ledger=ledger, verdicts=answers, proposals=proposals, policy=approved(), limits=LIMITS
+    )
+    assert not plan.groups and set(plan.failures) == set(targets)
+    group = PlacementGroup(
+        slot=0,
+        target=next(iter(targets.values())),
+        indices=tuple(targets),
+        keep_indices=tuple(i for i in range(len(items)) if i not in targets),
+        forbidden_indices=(),
+        required_total=total,
+    )
+    raw = _pair_reply(ledger, group, _c2r_boxes(0, total))
+    if group.keep_indices:
+        raw["keep"] = {
+            f"k{n}": {"item": items[i][1], "boxes": [[0, 800, 1000, 1000]]}
+            for n, i in enumerate(group.keep_indices)
+        }
+    reply = parse_placement_reply(ledger, group, LIMITS, raw)
+    decision = validate_placement(ledger, group, reply, LIMITS)
+    assert decision.code is not None
+    outcome = finalize_placements(plan, (decision,), LIMITS)
+    checked = validate_plan(
+        assemble_audit_plan(
+            ledger=ledger, verdicts=answers, proposals=proposals, placements=outcome
+        ),
+        prompt,
+    )
+    assert not outcome.accepted() and not checked.edits
+    assert not reconcile_audit_plan(ledger, checked).edit_authorized
+
+
+@pytest.mark.parametrize("items,targets", _A6_HOLDER_ROWS)
+def test_c2r6_holder_lead_sweep_refuses_end_to_end(
+    items: list[tuple[str, str]], targets: dict[int, str]
+) -> None:
+    assert len(_A6_HOLDER_ROWS) == 54
+    _a6_refuses_merged_reply(items, targets, 2)
+
+
+@pytest.mark.parametrize("lead", _A6_LEADS)
+@pytest.mark.parametrize("targets", [{0: "cup"}, {1: "cup"}, {0: "cup", 1: "cup"}])
+def test_c2r6_holder_lead_full_context_refuses(lead: str, targets: dict[int, str]) -> None:
+    # Explicit shelf context plus another holder, count in/out of the proposed group.
+    _a6_refuses_merged_reply(
+        [("count", f"{lead} two cups"), ("entity", "the table has a cup"), ("entity", "the shelf")],
+        targets,
+        2,
+    )
+    # A whole count sentence must not bypass the fragment lead refusal either.
+    _a6_refuses_merged_reply(
+        [("count", f"the shelf {lead} two cups"), ("entity", "the table has a cup")],
+        targets,
+        2,
+    )
+
+
+@pytest.mark.parametrize("left,right,head", _A6_MODIFIER_PAIRS)
+@pytest.mark.parametrize("frame", _A6_FRAMES)
+def test_c2r6_modifier_siblings_refuse_end_to_end(
+    left: str, right: str, head: str, frame: str
+) -> None:
+    items, target = _a6_modifier_items(left, right, head, frame)
+    _a6_refuses_merged_reply(items, {0: target, 1: target}, 2 if frame == "count" else 1)
+
+
+@pytest.mark.parametrize("left,right,head", _A6_MODIFIER_PAIRS)
+def test_c2r6_modifier_target_and_count_binding(left: str, right: str, head: str) -> None:
+    target = f"{left} {head}"
+    _a6_refuses_merged_reply([("entity", f"a {right} {head}")], {0: target}, 1)
+    _a6_refuses_merged_reply([("count", f"two {right} {head}s")], {0: target}, 2)
+    assert trusted_count(f"two {right} {head}s", target) is None
+    assert not observation_module._phrase_ends_with((right, head), target)
+    assert not observation_module._is_head((right, head), (left, head))
+
+
+@pytest.mark.parametrize("head,plural", [("stand", "stands"), ("child", "children")])
+@pytest.mark.parametrize("modifier", ["news", "glasses", "wooden"])
+def test_c2r6_only_head_number_and_article_case_normalize(
+    head: str, plural: str, modifier: str
+) -> None:
+    assert trusted_count(f"Exactly two {modifier} {plural}", f"THE {modifier.upper()} {head}") == 2
+    assert (
+        _authorized_total(
+            [("entity", f"a {modifier} {head}"), ("entity", f"The {modifier.upper()} {plural}")],
+            {0: head, 1: head},
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize("lead", ["", "exactly ", "there are "])
+def test_c2r6_plain_count_with_one_holder_sentence_still_totals_two(lead: str) -> None:
+    # N4: PM decision pending user review, explicitly retained by the A6 brief.
+    assert (
+        _authorized_total(
+            [("count", f"{lead}two cups"), ("entity", "Alice has a cup")], {0: "cup", 1: "cup"}
+        )
+        == 2
+    )
+
+
+@settings(max_examples=300, database=None, deadline=None, derandomize=True)
+@given(
+    modifiers=st.tuples(
+        st.sampled_from(tuple(word for pair in _A6_MODIFIER_PAIRS for word in pair[:2])),
+        st.sampled_from(tuple(word for pair in _A6_MODIFIER_PAIRS for word in pair[:2])),
+    ),
+    head=st.sampled_from(("stand", "case", "lamp", "rack", "cart", "bag", "cup")),
+    frame=st.sampled_from(_A6_FRAMES),
+    style=st.integers(0, 2),
+    reverse=st.booleans(),
+)
+def test_c2r6_modifiers_are_independent_of_head_property(
+    modifiers: tuple[str, str], head: str, frame: str, style: int, reverse: bool
+) -> None:
+    left, right = modifiers
+    assume(left != right)
+    items, target = _a6_modifier_items(left, right, head, frame)
+    if reverse:
+        items[:2] = reversed(items[:2])
+    items = [(kind, _c2r_style(text, style)) for kind, text in items]
+    _a6_refuses_merged_reply(items, {0: target, 1: target}, 2 if frame == "count" else 1)

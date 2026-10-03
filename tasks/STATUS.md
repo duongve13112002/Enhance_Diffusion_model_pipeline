@@ -3193,3 +3193,17 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - (b) If Gemini hits its 5-hour limit when a review is due, do not wait: Sol 6.1 reviews instead, or Astra for high-risk work. Record the substitution. If Gemini reports its weekly quota exhausted, stop using it.
   - (c) N4 is approved: a count with no place and a plain lead may merge with one sentence (`two cups` + `Alice has a cup` gives total 2).
   The user is away again; under the earlier decisions, the GPU batch and the push stay allowed while away.
+- 2026-10-03 PM: **C2R accepted and integrated.**
+  - Astra Attempt 6 passed round 2 (Sol 6.1 READY, Gemini READY).
+  - Sol 6.1 wrote the acceptance docs; the manifest has 234 entries, `bad 0`.
+  - The single final Opus 5.5 integration review (decision 135) returned READY with no P0-P2 findings: 1,577 focused tests passed, and in its F1 property none of 1,214 holder or place leads authorized.
+  - The PM fixed both of its wording notes. The audit-row class is now `safety-bound`. The worktree STATUS and PROJECT_CONTEXT edits were dropped in favour of this entry.
+  - Branch commit `0d6654d` is merged into main; the `implementation-notes.md` conflict was resolved by keeping both sections.
+  - Decision 136(a) is not needed: autonomous placement stays enabled where it was configured.
+  - Residuals are recorded in `tasks/R2_C2R_RESIDUALS_TASK.md#acceptance`:
+    - **N1-residual** (`a missing cup` authorizes, unchanged from base): PM decision pending user review.
+    - **Split-place excerpt.**
+    - **Sol F4:** `review_required` never executes placement. User decision needed after R2.
+    - **Bare-noun capability cost.**
+  - Review reports are archived in `.tmp/pm-archive/c2r/`.
+  - Next: lint and mypy, then the delta tests on main; WP8 reviews when its Opus implementation finishes; code freeze; the final GPU batch.

@@ -1,5 +1,9 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-03 R2 C2R accepted
+
+PM accepted Attempt 6 after Sol 6.1 and Gemini returned READY; central documentation is updated once under decision 113, with residuals and integration handoff in [C2R Acceptance](R2_C2R_RESIDUALS_TASK.md#acceptance).
+
 ## 2026-10-03 R2 P6 B3 launcher: completed implementer plan
 
 PM resolved the preflight blocker without changing the producer contract: check empty holders at idle and observe exact profile-selected IDs during a bounded active request window. The six-service launcher, required settings, CPU tests, targeted mutants and documentation are complete for independent CPU/source review. The [resumed task](R2_P6_B3_LAUNCHER_TASK.md#attempt-1-resumed) holds the detailed implementation plan, configuration audit, hash lineage and checks. At host-restart continuation, fix only two Protocol blank lines, validate the formatting delta, clean scratch and refreeze every changed/new candidate file. Independent reviews, integration and the approved final GPU batch remain PM-owned; no commit/push in this lane.
