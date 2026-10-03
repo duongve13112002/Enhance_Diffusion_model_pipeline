@@ -3310,3 +3310,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - a typed proposal artifact;
     - a negative-requirement recheck, with the hypernym case recorded honestly as a residual.
   - **Review:** a fresh Sol 6.1 plus Gemini, then the single Opus final review.
+- 2026-10-03 **User decision 138:**
+  - (a) Astra keeps the Opus-rung work, retroactively approving WP8 attempts 2-3 and F4 attempt 1.
+  - (b) F4 hypernym negation (for example `no animals` against `kitten`) is an honest residual. Lexical overlap refuses, and the reviewer sees the negative requirements beside the proposal.
+  - (c) F4 may use **3 extra Astra attempts** beyond the normal budget and the two-round limit.
+  - (d) QA must report every finding in one pass, and trivial bugs never FAIL an attempt. Only a concrete wrong outcome blocks: wrong authorization, data loss, a false success or completeness claim, or a crash on a supported path. The PM rejects nit-only FAILs without spending an attempt.
+  - **PM decision pending user review:** if F4 still fails after the extra attempts, the final GPU batch runs without F4. `review_required` stays, and F4 is marked BLOCKED.
