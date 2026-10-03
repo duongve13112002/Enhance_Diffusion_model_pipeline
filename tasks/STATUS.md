@@ -3332,3 +3332,10 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - 2026-10-04 PM: **F4 trial merge on the root `.venv`:** 15 changed test files gave 4,147 passed, **1 failed** and 1 skipped.
   - **The failure:** `test_missing_object_placement.py::test_round_trip_covers_a_disabled_profile_and_dev` expects `linux-h200` to keep `placement_planning: null`, but F4 enabled it there. Together with the mypy error at `wp8_evaluation.py:2381`, these are two CI-breaking defects for the F4 fix list.
   - **Also:** the PM's first, broken trial had passed no test files, so pytest started the whole suite. The PM stopped those processes, which it had started itself. The trial scratch was deleted: 203 MB.
+- 2026-10-04 PM: **F4 attempt 1 accepted on review.** Sol 6.1 is READY and Gemini is READY under decision 138, with no blocking findings. The P3 notes cover permanent placement-graph retention, the Gemini correlation-ID rewrite (an unneeded refusal) and the scratch.
+  - **PM fix `6283edd`** closes the two CI-breaking defects that only the trial merge found:
+    - `wp8_evaluation.parse_fork_packet` refuses an F4 `PlacementAcceptancePacket`, with a new test;
+    - the round-trip test uses `r1-white-mug-e2e.example.yaml` as its disabled profile, because the plan enables placement planning on `linux-h200`.
+  - **On the trial merge:** ruff, format and flake8 clean; mypy clean on 167 files; `test_missing_object_placement.py` plus `test_wp8_evaluation.py` gave 3,658 passed.
+  - **Next:** Sol writes the docs at acceptance (PID 35816), then the single Opus final review covers the whole candidate, the PM fix included. Then the merge.
+  - **Locked scratch for the user's takeown:** `.tmp/worktrees/f4-20261003/.tmp/review/f4-SOL61` (24 MB) and `.tmp/worktrees/f4-20261003/.tmp/f4/scratch/authority` (about 1 GB).
