@@ -3265,3 +3265,12 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **N1-residual is closed.** Modifier-bearing missing objects outside `coherent`, `intact` and `lakeside` now go to review; F4 will execute approved ones.
 - 2026-10-03 PM: **F4 pre-mortem started early.** The Gemini job `f4pm-1` runs through agy-runner, review-only, on the accepted plan and the current W2 shape, while Astra runs WP8 attempt 2.
   - **PM decision pending user review:** the attack catalogue is class-level, so it does not need the merged W2 code. F4 code still waits for the WP8 merge (decision 137c). The implementer re-checks the catalogue against merged W2.
+- 2026-10-03 PM: **The F4 Gemini pre-mortem is done** (`f4pm-1`, SUCCESS, no denied actions).
+  - The catalogue is saved in the F4 worktree at `.tmp/f4/F4_PREMORTEM_GEMINI38.md`. Its classes are Unicode, negation and quantity, binding, concurrency, protocol and failure paths.
+  - **Top gaps the F4 implementer must close:**
+    1. Placement authority must never be a field of the serializable `AuditPlanValidationContext`. Use an in-process registry sentinel instead.
+    2. For accepted proposals, the fork must take its plan only from the durable proposal artifact, never from a caller-supplied `reviewed_plan`.
+    3. `approved_placement_region_ids` must be derived from the frozen proposal, not decoded from the operator decision file.
+    4. The proposal needs a typed artifact kind, so that stopped-planning failure evidence can never be accepted as a proposal.
+    5. Negative requirements are checked against the proposed target before dispatch. The hypernym case, such as `no animals` against a kitten, goes to review.
+  - The workspace and result files are deleted.
