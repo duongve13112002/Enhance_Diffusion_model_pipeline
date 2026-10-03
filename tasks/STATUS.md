@@ -3188,3 +3188,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - N1-N3 (masked owner guard, dead helper, wording).
   **N4 (PM decision pending user review):** a placeless plain-lead count may still merge with one sentence.
   Gemini scenario B is refuted. Attempt 6 runs on Astra (tier 4, 1 of 3, decision 135); the brief is `.tmp/c2r/prompt-a6.md` in the c2r worktree.
+- 2026-10-03 PM: **User decision 136 (before going away).**
+  - (a) If Astra uses all 3 C2R attempts and a wrong-authorization class remains (Fable stays excluded), integrate the best candidate with autonomous missing-object placement disabled in every profile, dev included. All placement then goes to review. Record the residual, and continue WP8, the GPU batch and the push. C02 and C05 then report review instead of an automatic edit.
+  - (b) If Gemini hits its 5-hour limit when a review is due, do not wait: Sol 6.1 reviews instead, or Astra for high-risk work. Record the substitution. If Gemini reports its weekly quota exhausted, stop using it.
+  - (c) N4 is approved: a count with no place and a plain lead may merge with one sentence (`two cups` + `Alice has a cup` gives total 2).
+  The user is away again; under the earlier decisions, the GPU batch and the push stay allowed while away.
