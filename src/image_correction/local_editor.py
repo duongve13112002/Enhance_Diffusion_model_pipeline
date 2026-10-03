@@ -33,6 +33,7 @@ from .editor_contracts import (
     ReferenceSupport,
     RequirementDisposition,
 )
+from .editor_progress import pipeline_step_total, report_denoise_step
 from .image_headers import require_single_frame_image
 from .paths import resolve_project_path, resolve_project_root
 from .runtime_pins import verify_pinned_diffusers
@@ -391,6 +392,8 @@ class SdxlDiffusersBackend:
                 num_images_per_prompt=1,
                 output_type="pil",
                 return_dict=True,
+                callback_on_step_end=_report_sdxl_step,
+                callback_on_step_end_tensor_inputs=["latents"],
             )
         except Exception as error:
             code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
@@ -630,3 +633,12 @@ def _require_prompt_within_encoder_limits(pipeline: Any, prompt: str) -> None:
 def _is_out_of_memory(error: BaseException, torch: ModuleType) -> bool:
     out_of_memory = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", ())
     return isinstance(error, out_of_memory) or "out of memory" in str(error).casefold()
+
+
+def _report_sdxl_step(
+    pipeline: Any, step: int, _timestep: Any, callback_kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    """Diffusers step-end callback: report progress and return the tensors unchanged."""
+
+    report_denoise_step(step + 1, pipeline_step_total(pipeline))
+    return callback_kwargs

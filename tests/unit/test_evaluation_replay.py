@@ -214,6 +214,35 @@ def test_import_rejects_plan_hash_tampering_and_wrong_trusted_prompt() -> None:
         import_reviewed_plan_replay(value, context=context(), expected=wrong)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [PlannerEvidenceSource.REVIEWER_CORRECTED, PlannerEvidenceSource.AGENT_SIMULATION],
+)
+def test_reviewed_fork_sources_name_their_actual_model_never_historical_luna(
+    source: PlannerEvidenceSource,
+) -> None:
+    value = artifact()
+    value["provenance"].update(  # type: ignore[attr-defined]
+        evidence_source=source,
+        planner_provider_id="anthropic",
+        planner_model_id="claude-opus-5-5",
+    )
+    expected = expectations().model_copy(
+        update={
+            "evidence_source": source,
+            "planner_provider_id": "anthropic",
+            "planner_model_id": "claude-opus-5-5",
+        }
+    )
+    replay = import_reviewed_plan_replay(value, context=context(), expected=expected)
+    assert replay.provenance.evidence_source is source
+    assert replay.provenance.planner_model_id == "claude-opus-5-5"
+
+    value["provenance"]["planner_model_id"] = "gpt-5.6-luna"  # type: ignore[index]
+    with pytest.raises(ValidationError, match="historical Luna identity"):
+        import_reviewed_plan_replay(value, context=context(), expected=expected)
+
+
 def test_import_revalidates_plan_semantics_instead_of_trusting_success_shape() -> None:
     invalid = artifact()
     invalid["plan"]["requirements"][0]["source"]["span"] = "invented span"  # type: ignore[index]

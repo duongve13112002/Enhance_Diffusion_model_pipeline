@@ -1,0 +1,274 @@
+"""Typed lineage for a reviewed plan forked from a parent durable planning job.
+
+A reviewed fork lets one reviewed semantic plan reach another editor route, another
+configuration or a reference variant through a *new* durable child job. The lineage
+names the exact parent evidence (its Qwen receipt or its recorded failure), the child
+request and route, the reviewer, and the actual author of the plan content. It never
+copies a parent Qwen receipt onto a changed plan and never grants authority by itself:
+the operator re-verifies every binding against durable artifacts before registration.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+
+from image_correction.audit_plan import AuditPlan
+from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.evaluation_replay import HISTORICAL_LUNA_MODEL_ID, PlannerEvidenceSource
+
+LINEAGE_SCHEMA_VERSION: Literal["reviewed-plan-lineage-v1"] = "reviewed-plan-lineage-v1"
+# Media type of the child job's PLANNING_EVIDENCE artifact; a child's planning evidence
+# is its lineage, because no planner or auditor ran for the child.
+LINEAGE_MEDIA_TYPE = "application/vnd.image-correction.reviewed-plan-lineage+json;version=1"
+# Protocol-bound domain separators for the two lineage digests.
+_SEMANTIC_PREFIX = b"reviewed-plan-semantic-v1\0"
+MAX_LINEAGE_BYTES = 1_048_576
+MAX_LINEAGE_ITEMS = 64
+
+
+class ReviewedPlanSource(StrEnum):
+    """Who authored the plan content the child executes."""
+
+    # The unchanged Qwen plan of a receipt-bound parent (route or configuration fork).
+    QWEN_LIVE_PARENT = "qwen_live_parent"
+    # A reviewer changed the parent plan (for example added rights-reviewed references).
+    REVIEWER_CORRECTED = "reviewer_corrected"
+    # Qwen failed its bounded attempts; a stronger agent simulated the plan for review.
+    STRONGER_MODEL_SIMULATION = "stronger_model_simulation"
+
+    @property
+    def evidence_source(self) -> PlannerEvidenceSource:
+        return {
+            ReviewedPlanSource.QWEN_LIVE_PARENT: PlannerEvidenceSource.QWEN_LIVE,
+            ReviewedPlanSource.REVIEWER_CORRECTED: PlannerEvidenceSource.REVIEWER_CORRECTED,
+            ReviewedPlanSource.STRONGER_MODEL_SIMULATION: PlannerEvidenceSource.AGENT_SIMULATION,
+        }[self]
+
+
+class _LineageModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+
+
+class LineageParent(_LineageModel):
+    """Exact durable evidence of the parent planning job, never edited by the fork."""
+
+    job_id: RegistryId
+    actor_id: RegistryId
+    request_sha256: Sha256Digest
+    state: Literal["awaiting_plan_review", "needs_review"]
+    evidence_kind: Literal["plan_review_bundle", "planning_evidence"]
+    evidence_sha256: Sha256Digest
+    output_dir: str = Field(min_length=1, max_length=4_096)
+    ledger_id: RegistryId
+    ledger_sha256: Sha256Digest
+    plan_sha256: Sha256Digest | None
+    semantic_content_sha256: Sha256Digest | None
+    # The configured Qwen model that planned the parent: the receipt's model for a
+    # reviewed parent, the operator-verified planner model for a failed one.
+    qwen_model_id: RegistryId
+    qwen_receipt: QwenAuditExecutionReceipt | None
+    failure_codes: Annotated[tuple[RegistryId, ...], Field(max_length=32)]
+
+    @model_validator(mode="after")
+    def validate_parent_shape(self) -> Self:
+        awaiting = self.state == "awaiting_plan_review"
+        if awaiting != (self.evidence_kind == "plan_review_bundle"):
+            raise ValueError("parent evidence kind does not match its state")
+        if awaiting == bool(self.failure_codes):
+            raise ValueError("only a parent that needs review records failure codes")
+        if awaiting != (self.qwen_receipt is not None):
+            raise ValueError("only a reviewed parent carries its live Qwen receipt")
+        if self.qwen_receipt is not None and self.qwen_receipt.model_id != self.qwen_model_id:
+            raise ValueError("parent Qwen model differs from its receipt")
+        if awaiting and (self.plan_sha256 is None or self.semantic_content_sha256 is None):
+            raise ValueError("a reviewed parent bundle always has an audit plan")
+        # A parent that needs review stores only its plan digest, never the plan itself,
+        # so its semantic digest is unknown; a semantic digest always needs its plan.
+        if self.semantic_content_sha256 is not None and self.plan_sha256 is None:
+            raise ValueError("a parent semantic digest requires its plan digest")
+        if not awaiting and self.semantic_content_sha256 is not None:
+            raise ValueError("a parent that needs review has no stored plan content")
+        if len(set(self.failure_codes)) != len(self.failure_codes):
+            raise ValueError("parent failure codes must be unique")
+        receipt = self.qwen_receipt
+        if receipt is not None and (
+            receipt.request_id != self.job_id or receipt.plan_sha256 != self.plan_sha256
+        ):
+            raise ValueError("parent Qwen receipt belongs to another job or plan")
+        return self
+
+
+class LineageReference(_LineageModel):
+    """One rights-reviewed reference admitted to the child's editor projection."""
+
+    reference_asset_id: RegistryId
+    reference_version_id: RegistryId
+    reference_sha256: Sha256Digest
+    binding_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=64)]
+    requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=64)]
+
+    @model_validator(mode="after")
+    def require_sorted_unique(self) -> Self:
+        for values in (self.binding_ids, self.requirement_ids):
+            if tuple(sorted(set(values))) != values:
+                raise ValueError("lineage reference identifiers must be sorted and unique")
+        return self
+
+
+class LineageChild(_LineageModel):
+    """The new route- or variant-specific job that receives the reviewed plan."""
+
+    job_id: RegistryId
+    actor_id: RegistryId
+    request_sha256: Sha256Digest
+    policy_sha256: Sha256Digest
+    config_sha256: Sha256Digest
+    service_id: RegistryId
+    capability_id: RegistryId
+    reference_bundle_sha256: Sha256Digest | None
+    expires_at: AwareDatetime | None
+
+
+class ReviewedPlanLineage(_LineageModel):
+    """Immutable reviewed-fork record stored as the child's planning evidence."""
+
+    schema_version: Literal["reviewed-plan-lineage-v1"]
+    lineage_id: RegistryId
+    parent: LineageParent
+    child: LineageChild
+    plan_source: ReviewedPlanSource
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+    reviewer_id: RegistryId
+    reviewed_at: AwareDatetime
+    plan_sha256: Sha256Digest
+    semantic_content_sha256: Sha256Digest
+    references: Annotated[tuple[LineageReference, ...], Field(max_length=MAX_LINEAGE_ITEMS)]
+
+    @model_validator(mode="after")
+    def validate_lineage_semantics(self) -> Self:
+        parent = self.parent
+        if parent.job_id == self.child.job_id or parent.request_sha256 == self.child.request_sha256:
+            raise ValueError("a reviewed fork requires a distinct child job and request")
+        if parent.actor_id != self.child.actor_id:
+            raise ValueError("a reviewed fork cannot change the job actor")
+        asset_ids = [item.reference_asset_id for item in self.references]
+        if asset_ids != sorted(set(asset_ids)):
+            raise ValueError("lineage references must be sorted and unique by asset")
+        if (not self.references) != (self.child.reference_bundle_sha256 is None):
+            raise ValueError("lineage references require exactly the child reference bundle")
+        receipt = parent.qwen_receipt
+        if self.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT:
+            if (
+                receipt is None
+                or parent.state != "awaiting_plan_review"
+                or self.plan_sha256 != parent.plan_sha256
+                or self.references
+                or self.planner_model_id != receipt.model_id
+            ):
+                raise ValueError("an unchanged Qwen fork requires the exact receipt-bound plan")
+        elif self.plan_source is ReviewedPlanSource.REVIEWER_CORRECTED:
+            # Only a reviewed parent stores the plan content a correction starts from.
+            if parent.state != "awaiting_plan_review" or self.plan_sha256 == parent.plan_sha256:
+                raise ValueError("a corrected fork must change a reviewed parent plan")
+        else:
+            if parent.state != "needs_review":
+                raise ValueError("simulation is permitted only after the parent Qwen failed")
+            if self.planner_model_id == parent.qwen_model_id:
+                raise ValueError("a simulation must name a model other than the parent Qwen")
+        if (
+            self.plan_source is not ReviewedPlanSource.QWEN_LIVE_PARENT
+            and self.planner_model_id == HISTORICAL_LUNA_MODEL_ID
+        ):
+            raise ValueError("historical Luna identity cannot be relabelled as a reviewed fork")
+        return self
+
+
+def semantic_content_sha256(plan: AuditPlan) -> str:
+    """Hash the reviewed semantic content without per-variant reference assignments.
+
+    N and W variants of one case share requirements, entities, regions and edits; only
+    the edits' reference identifiers differ. Equal digests prove that shared content.
+    """
+
+    if not isinstance(plan, AuditPlan):
+        raise TypeError("plan must be an AuditPlan")
+    payload = plan.model_dump(mode="json")
+    for edit in payload["edits"]:
+        edit["reference_ids"] = []
+    return hashlib.sha256(_SEMANTIC_PREFIX + _canonical(payload)).hexdigest()
+
+
+def encode_lineage(lineage: ReviewedPlanLineage) -> bytes:
+    """Encode canonical bytes and prove the strict codec reads them back unchanged."""
+
+    if not isinstance(lineage, ReviewedPlanLineage):
+        raise TypeError("lineage is invalid")
+    encoded = _canonical(lineage.model_dump(mode="json"))
+    if len(encoded) > MAX_LINEAGE_BYTES or decode_lineage(encoded) != lineage:
+        raise ValueError("lineage does not round-trip within its byte bound")
+    return encoded
+
+
+def decode_lineage(payload: bytes) -> ReviewedPlanLineage:
+    """Decode untrusted durable bytes; duplicate keys and non-finite values refuse."""
+
+    if type(payload) is not bytes or not payload or len(payload) > MAX_LINEAGE_BYTES:
+        raise ValueError("lineage payload is empty or exceeds its byte bound")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("lineage payload has duplicate keys")
+            result[key] = value
+        return result
+
+    def reject_constant(_: str) -> None:
+        raise ValueError("lineage payload has non-finite data")
+
+    raw = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    return ReviewedPlanLineage.model_validate_json(_canonical(raw), strict=True)
+
+
+def lineage_sha256(lineage: ReviewedPlanLineage) -> str:
+    return hashlib.sha256(encode_lineage(lineage)).hexdigest()
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def require_aware(value: datetime, label: str) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{label} must include a timezone")
+    return value
+
+
+__all__ = [
+    "LINEAGE_MEDIA_TYPE",
+    "LINEAGE_SCHEMA_VERSION",
+    "LineageChild",
+    "LineageParent",
+    "LineageReference",
+    "ReviewedPlanLineage",
+    "ReviewedPlanSource",
+    "decode_lineage",
+    "encode_lineage",
+    "lineage_sha256",
+    "require_aware",
+    "semantic_content_sha256",
+]

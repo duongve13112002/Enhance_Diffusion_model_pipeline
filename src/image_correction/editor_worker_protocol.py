@@ -19,6 +19,12 @@ MAX_GENERATION = 2**63 - 1
 RESULT_FRAME_ENVELOPE_BYTES = 4 * 1024
 RESULT_METADATA_BYTES_PER_ITEM = 32 * 1024
 REQUEST_METADATA_BYTES_PER_ITEM = 256 * 1024
+# Bounded parser limits of the step-progress stream between ``ready`` and the result
+# (protocol-bound): at most this many progress frames per generation. One frame is one
+# step, so the cumulative count, a call's step index and its total share the bound.
+MAX_PROGRESS_FRAMES = 65_536
+MAX_PROGRESS_STEPS = MAX_PROGRESS_FRAMES
+PROGRESS_FIELDS = frozenset({"steps_completed", "call_step", "total_steps"})
 
 
 class EditorWorkerProtocolError(RuntimeError):
@@ -163,6 +169,46 @@ def result_payload(results: Sequence[EditorResult], generation: int) -> dict[str
         "result",
         results=[_result_to_wire(result) for result in results],
     )
+
+
+def progress_payload(
+    generation: int, *, steps_completed: int, call_step: int, total_steps: int | None
+) -> dict[str, Any]:
+    """One denoising-step frame: cumulative steps, the step within its call and its total."""
+
+    payload = envelope(
+        generation,
+        "progress",
+        steps_completed=steps_completed,
+        call_step=call_step,
+        total_steps=total_steps,
+    )
+    parse_progress(payload, generation, previous_steps=steps_completed - 1)
+    return payload
+
+
+def parse_progress(
+    payload: dict[str, Any], generation: int, *, previous_steps: int
+) -> tuple[int, int, int | None]:
+    """Validate one progress frame; cumulative steps advance by exactly one."""
+
+    check_envelope(payload, generation, "progress", set(PROGRESS_FIELDS))
+    steps = payload["steps_completed"]
+    call_step = payload["call_step"]
+    total = payload["total_steps"]
+    if (
+        type(steps) is not int
+        or type(call_step) is not int
+        or steps != previous_steps + 1
+        or not 1 <= steps <= MAX_PROGRESS_STEPS
+        or not 1 <= call_step <= MAX_PROGRESS_STEPS
+        or (
+            total is not None
+            and (type(total) is not int or not call_step <= total <= MAX_PROGRESS_STEPS)
+        )
+    ):
+        raise EditorWorkerProtocolError("editor worker progress frame is invalid")
+    return steps, call_step, total
 
 
 def parse_results(

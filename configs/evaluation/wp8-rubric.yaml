@@ -1,0 +1,39 @@
+# R2 P7 WP8 frozen visual rubric (plan section 8; PM proposal pending user review).
+# Read by src/image_correction/wp8_contracts.py (WP8Rubric). Its exact file SHA-256 is
+# bound by configs/evaluation/wp8.example.yaml (scoring.rubric_sha256) and by every
+# score record; a change is a new rubric and needs new score receipts.
+schema_version: r2-wp8-rubric-v1
+rubric_id: wp8-visual-rubric-v1
+semantic:
+  anchors:
+    - "0: contradicts the target or makes no required edit"
+    - "1: most mandatory items fail"
+    - "2: some succeed; at least one mandatory item fails or is uncertain"
+    - "3: every mandatory item visibly met, minor optional defect"
+    - "4: all target items clearly correct, including exact count, identity, relation, event and negation"
+preservation:
+  anchors:
+    - "0: major protected or scene loss"
+    - "1: major unauthorized changes"
+    - "2: visible unwanted change or uncertain preservation"
+    - "3: required content and identity preserved; minor non-prohibited artifact"
+    - "4: all protected and kept content preserved; the exact pixel criterion passes where it applies"
+naturalness:
+  anchors:
+    - "0: broken or implausible image"
+    - "1: severe seam, anatomy, contact or light defect"
+    - "2: noticeable distracting defect"
+    - "3: coherent plausible result; minor seam or artifact"
+    - "4: clean integration at full view and task-relevant crop, appropriate to the source style"
+defect_severity:
+  anchors:
+    - "0: none"
+    - "1: minor edge defect"
+    - "2: clear outline or shape defect"
+    - "3: major distortion"
+    - "4: dominant distortion"
+semantic_threshold: 3
+preservation_threshold: 3
+naturalness_threshold: 3
+requirement_verdicts: [met, failed, unverifiable]
+preservation_verdicts: [preserved, violated, unverifiable]

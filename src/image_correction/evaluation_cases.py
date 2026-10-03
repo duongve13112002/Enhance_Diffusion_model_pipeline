@@ -132,13 +132,14 @@ class ReferenceExpectation(EvaluationModel):
 
     @model_validator(mode="after")
     def applicability_matches_transport(self) -> Self:
+        # ``send_to_editor`` records the case's transport intent (decision 71), not a
+        # dispatch permission: a rejected reference may carry the intent so the
+        # applicability gate is exercised, and the case must then stop for review.
         if len(self.requirement_ids) != len(set(self.requirement_ids)):
             raise ValueError("reference requirement bindings must be unique")
         rejected = self.expected_applicability is ExpectedApplicability.REJECTED
         if rejected != (self.rejection_reason is not None):
             raise ValueError("only rejected references require a rejection reason")
-        if rejected and self.send_to_editor:
-            raise ValueError("rejected references cannot be sent to an editor")
         if self.role is ReferenceRole.VERIFICATION_ONLY and self.send_to_editor:
             raise ValueError("verification-only references cannot be sent to an editor")
         return self
@@ -236,10 +237,13 @@ class EvaluationCase(EvaluationModel):
             raise ValueError("local editor eligibility contradicts the expected route")
         if self.providers.gemini != (self.expected_route is ExpectedRoute.GEMINI):
             raise ValueError("Gemini eligibility contradicts the expected route")
-        if self.expected_route is ExpectedRoute.LOCAL_EDITOR and any(
-            item.send_to_editor for item in self.references
-        ):
-            raise ValueError("the Sprint 4 SDXL route cannot receive reference image bytes")
+        # Case intent is route-neutral: whether a route accepts reference bytes is its
+        # runtime capability check, which refuses with zero dispatch (decision 71).
+        if any(
+            item.send_to_editor and item.expected_applicability is ExpectedApplicability.REJECTED
+            for item in self.references
+        ) and (self.expected_route is not ExpectedRoute.REVIEW):
+            raise ValueError("a rejected reference intended for an editor must expect review")
         if self.policy.allow_cloud != self.providers.gemini:
             raise ValueError("cloud policy contradicts Gemini eligibility")
         if self.expected_route in {ExpectedRoute.NO_OP, ExpectedRoute.REVIEW} and (
