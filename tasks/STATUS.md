@@ -1,4 +1,4 @@
-# Implementation Status
+﻿# Implementation Status
 
 ## 2026-10-02 R2 pre-P4b residuals Attempt 2
 
@@ -3316,3 +3316,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - (c) F4 may use **3 extra Astra attempts** beyond the normal budget and the two-round limit.
   - (d) QA must report every finding in one pass, and trivial bugs never FAIL an attempt. Only a concrete wrong outcome blocks: wrong authorization, data loss, a false success or completeness claim, or a crash on a supported path. The PM rejects nit-only FAILs without spending an attempt.
   - **PM decision pending user review:** if F4 still fails after the extra attempts, the final GPU batch runs without F4. `review_required` stays, and F4 is marked BLOCKED.
+- 2026-10-04 PM: **F4 attempt 1 (Astra) is delivered.**
+  - New modules: `reviewed_placement.py` and `placement_authority.py`, which is the in-process registry authority. W2, jobs, operator, lineage and authorizations are wired, along with the D/E/P/H profiles. `linux-h200` now enables bounded `placement_planning` under `review_required`.
+  - Astra's checks: 281 focused F4/W2 tests passed, 10/10 mutants killed, lint and mypy clean on 30 runtime and new-test files, manifest of 131 entries with `bad 0`. The task file holds the 27-row configuration audit, the G1-G5 closure and 42 attack mappings.
+  - Committed on the branch as `f7ff2af`.
+  - **Evidence:** all 7 top evidence scopes change, because the new modules join the import closure. They requalify in the final GPU batch, which was already planned.
+  - **Scratch:** the PM deleted 2.3 GB. About 1 GB remains locked, with access denied by ACLs from the Codex sandbox. It goes to the user's elevated takeown: `.tmp/worktrees/f4-20261003/.tmp/f4/scratch/authority/{finalauthority,lineage-equality-control,lineage-equality-mutant,lineage-tests}`.
+  - **Running:** a fresh Sol 6.1 review (PID 41544) and Gemini (`f4r1-1`), both under decision 138 rules; a PM trial merge with mypy and the changed tests on the root `.venv`.
+- 2026-10-04 PM: **PM error, corrected locally.**
+  - **What happened:** the PM committed the STATUS entry above while a trial merge of `f4-20261003` was still staged in main. That produced merge commit `612751b`, with unreviewed F4 in main.
+  - **Correction:** it was local only (`origin/main` is still `05aa1d8`). The PM reset main to `d9b2f1c` and re-recorded the entry.
+  - **Consequence:** the trial-merge test run found no `MERGE_HEAD`, so no changed tests ran. It is `not_run` and will be rerun.
+  - **One result did come out:** mypy on the merged tree reports 1 error. `wp8_evaluation.py:2381` returns `ReviewedForkPacketFile | PlacementAcceptancePacket` where `ReviewedForkPacketFile` is expected. F4 widened the operator packet loader, and Astra's mypy covered only its 30 files, not every caller in `src`.
+  - **Gemini F4 review: READY**, no blocking findings; its P3 notes concern retention pruning and the scratch.
