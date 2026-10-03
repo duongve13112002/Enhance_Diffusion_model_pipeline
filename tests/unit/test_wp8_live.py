@@ -1,0 +1,1692 @@
+"""WP8 live phase tests: plan, fork, execute, candidate review, grounding, baseline import.
+
+CPU only. The correction jobs API, the editor's step telemetry and the read-only durable
+store are one labelled in-memory test double (``Sim``); the operator CLI, the service
+launcher, the port and resource probes and the clock are labelled doubles too. Every run
+record goes through a real frozen run in a project-local copy of ``configs/`` and
+``prompts/``. No process, listener, GPU, model or provider runs here.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import inspect
+import io
+import json
+import re
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from PIL import Image
+from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
+    CAPABILITY,
+    FLUX,
+    NOW,
+    QWEN_MODEL,
+    QWEN_PROVIDER,
+    ROUTE_PROFILES,
+    SDXL,
+    decision_payload,
+    main_unit,
+    packet_payload,
+    plan_unit,
+    prepare,
+    receipts,
+    slug,
+    wp8_root,
+    write_settings,
+)
+from test_wp8_live_runtime import (
+    PROPERTY,
+    Child,
+    FakeClock,
+    Launcher,
+    Ports,
+    SampleProbe,
+    idle,
+    sample,
+    snap,
+    tw,
+)
+
+import image_correction
+from image_correction import candidate_coordinator, wp8_grounding
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.config import load_runtime_settings
+from image_correction.correction_gate import CorrectionReviewBundle
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionArtifactRecord,
+    CorrectionJobState,
+    DurableCorrectionJob,
+)
+from image_correction.correction_jobs_api import correction_api_limits_from_runtime
+from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_reconciliation import reconcile_audit_plan
+from image_correction.support_assembly import policy_sha256
+from image_correction.wp8_contracts import (
+    C2_BLOCKED_REASON,
+    CANDIDATE_STABLE_STATES,
+    STEP_BASELINE_MISSING,
+    TERMINAL_STATES,
+    EditorFamily,
+    Outcome,
+    Stratum,
+    WP8ContractError,
+    outcome_for_state,
+)
+from image_correction.wp8_evaluation import (
+    UNMAPPED_JOB_STATE,
+    FrozenRun,
+    ProfileRecord,
+    SupplementCase,
+    WP8EvaluationError,
+    debit_for_row,
+    is_zero_call,
+    load_fork_record,
+    load_review_request,
+    load_unit_plan,
+    persist_debit,
+    reviewer_file_path,
+    unit_id_for,
+)
+from image_correction.wp8_live import (
+    CANDIDATE_REJECTED_BY_REVIEW,
+    CANDIDATE_ROUTES_EXHAUSTED,
+    PHASE_STOP,
+    WATCHDOG_TRIGGERED,
+    FixtureSources,
+    LiveContext,
+    LiveInputs,
+    RouteFacts,
+    _candidate_outcome,
+    _Dispatch,
+    _review_outcome,
+    advance_rows,
+    grounding_file_path,
+    import_step_baseline,
+    load_ground_record,
+    load_live_inputs,
+    placement_case_ids,
+    run_candidate_review_phase,
+    run_execute_phase,
+    run_fork_phase,
+    run_ground_phase,
+    run_live_phase,
+    run_plan_phase,
+    unit_request,
+)
+from image_correction.wp8_live_io import (
+    CALIBRATION_INTERRUPTED,
+    DISPATCH_INTERRUPTED,
+    DURABLE_CANDIDATE_RESUME_PENDING,
+    FOREIGN_DURABLE_JOB,
+    JOB_CHANGED_AFTER_REVIEW,
+    JOB_STATUS_UNAVAILABLE,
+    OPERATOR_COMMAND_UNRESOLVED,
+    OWNED_CLEANUP_UNVERIFIED,
+    OWNED_SERVICE_EXITED,
+    PLAN_BUNDLE_INVALID,
+    PLAN_REVIEW_DISPATCH_AMBIGUOUS,
+    PLAN_REVIEW_DISPATCH_REFUSED,
+    PLAN_REVIEW_FORK_REFUSED,
+    PLAN_REVIEW_REGISTRATION_REFUSED,
+    PLANNING_UNRESOLVED,
+    RESOURCE_ADMISSION,
+    REVIEWER_PACKET_INVALID,
+    RUNTIME_BUDGET_EXHAUSTED,
+    STEP_TELEMETRY_UNAVAILABLE,
+    TELEMETRY_SCHEMA,
+    WATCHDOG_ESCALATED,
+    HttpResponse,
+    InfrastructureStopError,
+    LoopbackTransportError,
+    TelemetrySnapshot,
+)
+from image_correction.wp8_live_runtime import (
+    BASELINE_IMPORT_SCHEMA,
+    OperatorResult,
+    baseline_identity,
+    begin_job,
+    budget_state,
+    claim_baseline,
+    load_baseline,
+)
+
+WORKTREE = Path(__file__).resolve().parents[2]
+SDXL_PROFILE = f"{SDXL}-plan"
+C03 = slug("C03", SDXL)
+C03_PROBE = slug("C03", SDXL, stratum="cancel_probe")
+REVIEWER_TIME = "2026-10-03T12:20:00+00:00"
+_REASON_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
+
+
+def test_suite_imports_this_worktree_source() -> None:
+    assert Path(image_correction.__file__).resolve().is_relative_to(WORKTREE / "src")
+
+
+def _png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (40, 90, 160)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+PNG = _png()
+
+
+@dataclasses.dataclass
+class SimJob:
+    """One durable job of the in-memory correction service double."""
+
+    job_id: str
+    state: str
+    reason: str | None = None
+    index: int = 0
+    cancel: bool = False
+    version: int = 1
+    # Transitions applied one per status read (the service's own background progress).
+    script: list[tuple[str, str | None]] = dataclasses.field(default_factory=list)
+
+    @property
+    def etag(self) -> str:
+        return hashlib.sha256(f"{self.job_id}:{self.version}".encode()).hexdigest()
+
+    def move(self, state: str, reason: str | None, *, index: int | None = None) -> None:
+        self.state = state
+        self.reason = reason
+        if index is not None:
+            self.index = index
+        self.version += 1
+
+
+Artifact = tuple[CorrectionArtifactKind, str, bytes]
+
+
+class Sim:
+    """Labelled test double: correction-serve jobs API, editor telemetry and store view.
+
+    It answers the loopback ``HttpClient`` protocol for readiness, the jobs API and the
+    step-telemetry route, and the ``StoreReader`` protocol from the same job table.
+    """
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, SimJob] = {}
+        self.records: dict[str, list[CorrectionArtifactRecord]] = {}
+        self.blobs: dict[str, bytes] = {}
+        self.calls: list[str] = []
+        self.plans: dict[str, tuple[list[tuple[str, str | None]], list[Artifact]]] = {}
+        self.dispatch: list[tuple[str, str | None]] = [
+            ("candidate_running", None),
+            ("awaiting_candidate_review", None),
+        ]
+        self.candidate_artifacts: list[Artifact] = [
+            (CorrectionArtifactKind.RAW_CANDIDATE, "image/png", PNG),
+            (CorrectionArtifactKind.FINAL_REPORT, "application/json", b'{"report":"test-owned"}'),
+        ]
+        self.telemetry: list[TelemetrySnapshot | int] = [snap(idle(0))]
+        self.submit_status: int | None = None
+        self.plan_review_response: int | Exception | None = None
+        self.ignore_cancel = False
+        self.accept_result: tuple[str, str | None] = (
+            "needs_review",
+            "evaluation_candidate_not_production_eligible",
+        )
+        self.reject_script: list[tuple[str, str | None]] = [
+            ("needs_review", CANDIDATE_ROUTES_EXHAUSTED)
+        ]
+        self.foreign: list[str] = []
+
+    # Store view (StoreReader).
+    def _durable(self, job: SimJob) -> DurableCorrectionJob:
+        return DurableCorrectionJob(
+            job_id=job.job_id,
+            actor_id="test-actor",
+            request_sha256="0" * 64,
+            state=CorrectionJobState(job.state),
+            reason_code=job.reason,
+            candidate_index=job.index,
+            cancel_requested=job.cancel,
+            version=job.version,
+            etag=job.etag,
+            created_at=NOW,
+            updated_at=NOW,
+            deadline_at=NOW + timedelta(hours=1),
+        )
+
+    def get_job(self, job_id: str) -> DurableCorrectionJob | None:
+        job = self.jobs.get(job_id)
+        return None if job is None else self._durable(job)
+
+    def runnable_jobs(self) -> tuple[DurableCorrectionJob, ...]:
+        runnable = [
+            self._durable(job)
+            for job in self.jobs.values()
+            if job.state in {"queued", "candidate_queued"}
+        ]
+        runnable += [self._durable(SimJob(job_id, "queued")) for job_id in self.foreign]
+        return tuple(runnable)
+
+    def artifacts(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]:
+        return tuple(self.records.get(job_id, ()))
+
+    def read_artifact(self, artifact_id: str) -> bytes:
+        return self.blobs[artifact_id]
+
+    def add_artifact(
+        self, job_id: str, kind: CorrectionArtifactKind, media_type: str, data: bytes
+    ) -> None:
+        digest = hashlib.sha256(data).hexdigest()
+        artifact_id = f"{job_id}-{kind.value}-{digest[:8]}"
+        self.blobs[artifact_id] = data
+        self.records.setdefault(job_id, []).append(
+            CorrectionArtifactRecord(
+                artifact_id=artifact_id,
+                job_id=job_id,
+                kind=kind,
+                media_type=media_type,
+                sha256=digest,
+                size_bytes=len(data),
+                relative_path=f"jobs/{job_id}/{kind.value}",
+                created_at=NOW,
+            )
+        )
+
+    # Loopback HTTP (HttpClient).
+    @staticmethod
+    def _json(status: int, value: object) -> HttpResponse:
+        return HttpResponse(status, json.dumps(value).encode(), "application/json")
+
+    def _receipt(self, job: SimJob, status: int) -> HttpResponse:
+        return self._json(
+            status,
+            {
+                "job_id": job.job_id,
+                "state": job.state,
+                "reason_code": job.reason,
+                "candidate_index": job.index,
+                "cancel_requested": job.cancel,
+                "etag": job.etag,
+                "version": job.version,
+            },
+        )
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Any,
+        body: bytes | None,
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> HttpResponse:
+        parts = url.split("/", 3)
+        route = "/" + parts[3] if len(parts) > 3 else "/"
+        self.calls.append(f"{method} {route}")
+        if route in {"/health", "/health/live"}:
+            return self._json(200, {"status": "ok"})
+        if route == "/v1/step-telemetry":
+            item = self.telemetry.pop(0) if len(self.telemetry) > 1 else self.telemetry[0]
+            if isinstance(item, int):
+                return self._json(item, {"error": "test_unavailable"})
+            return self._json(
+                200,
+                {
+                    "schema_version": TELEMETRY_SCHEMA,
+                    "workers": [dataclasses.asdict(worker) for worker in item.workers],
+                },
+            )
+        if route == "/v1/correction/jobs" and method == "POST":
+            return self._submit(body or b"")
+        match = re.fullmatch(r"/v1/correction/jobs/([^/]+)(/[a-z-]+)?", route)
+        assert match is not None, route
+        job_id, action = match.group(1), match.group(2)
+        job = self.jobs.get(job_id)
+        if job is None:
+            return self._json(404, {"error": "correction_job_not_found"})
+        if action is None:
+            if job.script:
+                job.move(*job.script.pop(0))
+            return self._receipt(job, 200)
+        payload = json.loads(body or b"{}")
+        if action == "/plan-review":
+            return self._plan_review(job, payload)
+        if action == "/cancel":
+            return self._cancel(job, payload)
+        assert action == "/candidate-review"
+        return self._candidate_review(job, payload)
+
+    def _submit(self, body: bytes) -> HttpResponse:
+        match = re.search(rb'"idempotency_key":"([A-Za-z0-9._-]+)-submit"', body)
+        assert match is not None
+        job_id = match.group(1).decode()
+        if self.submit_status is not None:
+            return self._json(self.submit_status, {"error": "test_refused"})
+        states, artifacts = self.plans.get(
+            job_id, ([("planning", None), ("completed", "planning_no_op")], [])
+        )
+        job = SimJob(job_id, "queued", script=list(states))
+        self.jobs[job_id] = job
+        for kind, media_type, data in artifacts:
+            self.add_artifact(job_id, kind, media_type, data)
+        return self._receipt(job, 202)
+
+    def _plan_review(self, job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        if self.plan_review_response is not None:
+            if isinstance(self.plan_review_response, Exception):
+                raise self.plan_review_response
+            return self._json(self.plan_review_response, {"error": "test_refused"})
+        if payload["expected_etag"] != job.etag or job.state != "awaiting_plan_review":
+            return self._json(409, {"error": "correction_job_conflict"})
+        job.move("candidate_queued", None)
+        job.script = list(self.dispatch)
+        for kind, media_type, data in self.candidate_artifacts:
+            self.add_artifact(job.job_id, kind, media_type, data)
+        return self._receipt(job, 202)
+
+    def _cancel(self, job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        if payload["expected_etag"] != job.etag:
+            return self._json(409, {"error": "correction_job_conflict"})
+        job.cancel = True
+        if self.ignore_cancel:
+            job.version += 1
+        else:
+            job.script.clear()
+            job.move("cancelled", "cancellation_acknowledged")
+        return self._receipt(job, 202)
+
+    def _candidate_review(self, job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        if payload["expected_etag"] != job.etag or job.state != "awaiting_candidate_review":
+            return self._json(409, {"error": "correction_job_conflict"})
+        if payload["decision"] == "accept":
+            job.move(*self.accept_result)
+        else:
+            job.move("candidate_queued", CANDIDATE_REJECTED_BY_REVIEW, index=job.index + 1)
+            job.script = list(self.reject_script)
+        return self._receipt(job, 200)
+
+
+class Operator:
+    """Labelled test double of the trusted operator CLI (fork imports into the Sim)."""
+
+    def __init__(self, sim: Sim, root: Path) -> None:
+        self.sim = sim
+        self.root = root
+        self.calls: list[tuple[str, str]] = []
+        self.timeouts: list[float] = []
+        self.override: dict[str, OperatorResult] = {}
+
+    def run(
+        self, kind: str, *, profile_path: str, input_path: str, timeout_seconds: float
+    ) -> OperatorResult:
+        self.calls.append((kind, input_path))
+        self.timeouts.append(timeout_seconds)
+        if kind in self.override:
+            return self.override[kind]
+        data = json.loads((self.root / input_path).read_bytes())
+        if kind == "fork":
+            child = data["child_job_id"]
+            job = SimJob(child, "awaiting_plan_review")
+            self.sim.jobs[child] = job
+            digests = {
+                name: hashlib.sha256(f"{child}-{name}".encode()).hexdigest()
+                for name in (
+                    "lineage_sha256",
+                    "plan_sha256",
+                    "review_bundle_sha256",
+                    "semantic_content_sha256",
+                )
+            }
+            payload: dict[str, object] = {
+                "status": "imported",
+                "child_job_id": child,
+                "child_etag": job.etag,
+                "child_state": job.state,
+                "created": True,
+                "model_or_editor_invoked": False,
+                **digests,
+            }
+        else:
+            payload = {
+                "status": "registered",
+                "authorization_id": data["authorization_id"],
+                "job_id": data["job_id"],
+                "created": True,
+                "model_or_editor_invoked": False,
+            }
+        return OperatorResult(0, json.dumps(payload).encode() + b"\n")
+
+
+class Sources:
+    """Labelled test double of the SOURCE loader (one tiny synthetic PNG)."""
+
+    def load(self, unit: Any) -> tuple[bytes, str]:
+        return PNG, "image/png"
+
+
+def route_facts(root: Path) -> Callable[[ProfileRecord], RouteFacts]:
+    """Test-owned live facts; the jobs limits come from the real copied SDXL profile."""
+
+    limits = correction_api_limits_from_runtime(load_runtime_settings(ROUTE_PROFILES[SDXL], root))
+
+    def facts(profile: ProfileRecord) -> RouteFacts:
+        return RouteFacts(
+            capability_id=CAPABILITY,
+            qwen_provider_id=QWEN_PROVIDER,
+            qwen_model_id=QWEN_MODEL,
+            baseline_components={"route": profile.route_id, "test_steps": 4},
+            jobs_limits=limits,
+            planning_timeout_seconds=30.0,
+            dispatch_timeout_seconds=600.0,
+            cleanup_timeout_seconds=5.0,
+        )
+
+    return facts
+
+
+@dataclasses.dataclass
+class Live:
+    root: Path
+    run: FrozenRun
+    inputs: LiveInputs
+    sim: Sim
+    operator: Operator
+    clock: FakeClock
+    log: list[str]
+    ctx: LiveContext
+
+    def with_context(self, **changes: object) -> None:
+        self.ctx = dataclasses.replace(self.ctx, **changes)  # type: ignore[arg-type]
+
+
+def live(root: Path, run_id: str = "t1", *, launcher: Launcher | None = None) -> Live:
+    run = prepare(root, run_id)
+    inputs = load_live_inputs(run, require_verified_fixtures=False)
+    sim = Sim()
+    operator = Operator(sim, root)
+    clock = FakeClock()
+    log: list[str] = []
+    ctx = LiveContext(
+        http=sim,
+        launcher=launcher or Launcher(log),
+        ports=Ports(),
+        resources=SampleProbe(sample(64)),
+        operator=operator,  # type: ignore[arg-type]
+        clock=clock.clock,
+        open_store=lambda profile: sim,
+        facts=route_facts(root),
+        sources=Sources(),
+    )
+    return Live(root, run, inputs, sim, operator, clock, log, ctx)
+
+
+def phase_names(run: FrozenRun) -> list[str]:
+    return [name.split("-", 1)[1].removesuffix(".json") for name in run.store.list("phases")]
+
+
+def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
+    """A strictly valid C03 review bundle for its shared planning unit (test-owned)."""
+
+    case = env.inputs.suite.case("C03")
+    request = unit_request(env.run, env.inputs, env.run.unit(main_unit("C03")))
+    requirements = []
+    violated = []
+    for index, item in enumerate(case.requirements, start=1):
+        requirement_id = f"plan-c03-q{index}"
+        requirements.append(
+            {
+                "id": requirement_id,
+                "kind": item.kind.value,
+                "text": item.text,
+                "source": {
+                    "kind": "user_prompt",
+                    "ref": "original_prompt",
+                    "span": item.source_span,
+                },
+                "depends_on": [],
+                "status": item.expected_status.value,
+                "evidence": f"Bounded fixture evidence for {item.requirement_id}.",
+                "observation_type": item.expected_observation.value,
+            }
+        )
+        if item.expected_status.value == "violated":
+            violated.append(requirement_id)
+    payload = {
+        "schema_version": "0.5",
+        "stage": "audit_plan",
+        "requirements": requirements,
+        "entities": [
+            {
+                "id": "plan-c03-entity",
+                "description": "The visible source subject used by this contract test.",
+                "visibility": "visible",
+                "box_xyxy_norm": [0.1, 0.1, 0.9, 0.9],
+            }
+        ],
+        "knowledge_decisions": [],
+        "regions": [
+            {
+                "id": "plan-c03-region",
+                "kind": "existing",
+                "target_entity_ids": ["plan-c03-entity"],
+                "sam_text": "visible source subject",
+                "selection": "one",
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": "Ground the bounded fixture edit without adding placement evidence.",
+            }
+        ],
+        "edits": [
+            {
+                "id": "plan-c03-edit",
+                "requirement_ids": violated,
+                "operation": "attribute",
+                "target_entity_ids": ["plan-c03-entity"],
+                "region_ids": ["plan-c03-region"],
+                "reference_ids": [],
+                "change_instruction": "Correct only the listed violated fixture requirements.",
+                "preserve_content": ["All unrelated source content"],
+            }
+        ],
+        "retrieval_requests": [],
+        "recommendation": "edit",
+        "open_questions": [],
+        "coverage_notes": "Strict test output validated against the real invocation context.",
+    }
+    context = AuditPlanValidationContext(
+        original_prompt=request.original_prompt, policy=request.policy
+    )
+    plan = AuditPlan.validate_payload(payload, context=context)
+    prompt_sha = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+    ledger = RequirementLedger.model_validate(
+        {
+            "contract_version": "2",
+            "ledger_id": "test-ledger",
+            "original_prompt_id": "original_prompt",
+            "original_prompt_sha256": prompt_sha,
+            "status": "complete",
+            "coverage_verdict": "trusted",
+            "requirements": [
+                {
+                    "id": item.id,
+                    "kind": item.kind,
+                    "text": item.text,
+                    "depends_on": item.depends_on,
+                    "source": {
+                        "prompt_id": "original_prompt",
+                        "prompt_sha256": prompt_sha,
+                        "locator": "test-fixture",
+                        "excerpt": item.source.span,
+                        "excerpt_sha256": hashlib.sha256(item.source.span.encode()).hexdigest(),
+                        "extraction_method": "structured",
+                    },
+                }
+                for item in plan.requirements
+            ],
+        }
+    )
+    bundle = CorrectionReviewBundle(
+        request_id=request_id or request.request_id,
+        original_prompt_id=ledger.original_prompt_id,
+        original_prompt_sha256=prompt_sha,
+        source_image_id=request.source_image_id,
+        source_sha256=request.source_sha256,
+        policy_sha256=policy_sha256(request.policy),
+        ledger_sha256=ledger.sha256,
+        ledger=ledger,
+        audit_plan_sha256=canonical_plan_sha256(plan),
+        audit_plan=plan,
+        reconciliation=reconcile_audit_plan(ledger, plan),
+    )
+    return bundle.model_dump_json().encode("utf-8")
+
+
+def preplan_except(env: Live, *keep: str) -> None:
+    """Typed no-op parents for every unit except ``keep`` (they then plan live)."""
+
+    for unit in env.run.units:
+        if unit.case_id not in keep or unit.thinking_arm.value != "off":
+            plan_unit(
+                env.run,
+                unit.unit_id,
+                state="completed",
+                reason="planning_no_op",
+                bundle=None,
+                audit_plan=None,
+            )
+
+
+def evidence(codes: tuple[str, ...] = ()) -> bytes:
+    return json.dumps({"reason_codes": list(codes)}).encode()
+
+
+# Plan phase.
+
+
+def test_live_inputs_and_sources_need_a_verified_freeze(wp8_root: Path) -> None:  # noqa: F811
+    run = prepare(wp8_root)
+    with pytest.raises(WP8EvaluationError, match="verified the fixture bytes"):
+        load_live_inputs(run, require_verified_fixtures=True)
+    inputs = load_live_inputs(run, require_verified_fixtures=False)
+    with pytest.raises(WP8EvaluationError, match="verified fixture bytes"):
+        FixtureSources(run, inputs)
+
+
+def test_fixture_sources_verify_supplement_digest_media_and_location(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    run = prepare(wp8_root)
+    verified = dataclasses.replace(run, freeze={**run.freeze, "fixture_bytes_verified": True})
+    base = load_live_inputs(run, require_verified_fixtures=False)
+    target = wp8_root / "runs/fixtures/vi.png"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(PNG)
+    digest = hashlib.sha256(PNG).hexdigest()
+    unit = run.unit("plan--wp9-diagnostic--vi-mug")
+
+    def sources(**changes: object) -> FixtureSources:
+        case = SupplementCase(
+            case_id="vi-mug",
+            role="diagnostic",
+            source_path="runs/fixtures/vi.png",
+            prompt="a mug",
+            source_sha256=digest,
+            media_type="image/png",
+            width=8,
+            height=8,
+        )
+        return FixtureSources(
+            verified, LiveInputs(base.suite, (dataclasses.replace(case, **changes),))
+        )
+
+    assert sources().load(unit) == (PNG, "image/png")
+    with pytest.raises(WP8EvaluationError, match="differ from the freeze"):
+        sources(source_sha256="b" * 64).load(unit)
+    with pytest.raises(WP8EvaluationError, match="media type differs"):
+        sources(media_type="image/jpeg").load(unit)
+    with pytest.raises(WP8EvaluationError, match="not frozen"):
+        sources(source_sha256=None).load(unit)
+    (wp8_root / "configs/vi.png").write_bytes(PNG)
+    with pytest.raises(WP8EvaluationError):
+        sources(source_path="configs/vi.png").load(unit)
+
+
+def test_plan_phase_records_scored_and_no_op_units_through_one_light_session(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    preplan_except(env, "C03", "C08")
+    bundle = c03_bundle(env)
+    c03_job = env.run.unit(main_unit("C03")).job_id
+    env.sim.plans[c03_job] = (
+        [("planning", None), ("planning", None), ("awaiting_plan_review", None)],
+        [
+            (CorrectionArtifactKind.PLANNING_EVIDENCE, "application/json", evidence()),
+            (CorrectionArtifactKind.PLAN_REVIEW_BUNDLE, "application/json", bundle),
+        ],
+    )
+    c08_job = env.run.unit(main_unit("C08")).job_id
+    env.sim.plans[c08_job] = (
+        [("completed", "planning_no_op")],
+        [(CorrectionArtifactKind.PLANNING_EVIDENCE, "application/json", evidence())],
+    )
+    result = run_live_phase(env.run, "plan", env.ctx, env.inputs)
+    assert result["planned_units"] == [main_unit("C03"), main_unit("C08")]
+    # Planning never starts the editor: one correction-serve per profile group.
+    assert env.log == [
+        "launch:correction-serve",
+        "verify:correction-serve",
+        "stop:correction-serve:60.0",
+    ]
+    record = load_unit_plan(env.run, main_unit("C03"))
+    assert record is not None and record.state == "awaiting_plan_review"
+    assert record.bundle_sha256 == hashlib.sha256(bundle).hexdigest()
+    assert record.expectation_status == "scored" and record.recommendation == "edit"
+    assert record.missing_expectations == () and record.mismatched_expectations == ()
+    assert record.etag == env.sim.jobs[c03_job].etag
+    no_op = load_unit_plan(env.run, main_unit("C08"))
+    assert no_op is not None and no_op.expectation_status == "no_plan"
+    assert no_op.bundle_sha256 is None and no_op.planning_evidence_sha256 is not None
+    assert phase_names(env.run).count("job-begin") == phase_names(env.run).count("job-end") == 1
+    assert env.clock.sleeps[-1] == env.run.settings.resources.cooldown_seconds
+    advance = result["advance"]
+    assert isinstance(advance, dict) and C03 in advance["plan_receipts"]
+    assert f"{C03}.fork" in advance["review_requests"]
+    # Nothing is planned twice.
+    env.log.clear()
+    assert run_plan_phase(env.run, env.ctx, env.inputs) == {"phase": "plan", "planned_units": []}
+    assert env.log == []
+
+
+def test_plan_phase_refuses_an_unrevalidatable_bundle(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    preplan_except(env, "C03")
+    job_id = env.run.unit(main_unit("C03")).job_id
+    env.sim.plans[job_id] = (
+        [("awaiting_plan_review", None)],
+        [
+            (
+                CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+                "application/json",
+                c03_bundle(env, request_id="another-request"),
+            )
+        ],
+    )
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == PLAN_BUNDLE_INVALID
+    assert load_unit_plan(env.run, main_unit("C03")) is None
+    # The bounded job was closed and the resources were checked before the stop.
+    assert phase_names(env.run).count("job-end") == 1
+
+
+def test_plan_phase_cancels_an_unresolved_plan_and_records_the_stop(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    preplan_except(env, "C03")
+    job_id = env.run.unit(main_unit("C03")).job_id
+    env.sim.plans[job_id] = ([("planning", None)], [])
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_live_phase(env.run, "plan", env.ctx, env.inputs)
+    assert stopped.value.reason_code == PLANNING_UNRESOLVED
+    assert env.sim.jobs[job_id].state == "cancelled"
+    assert f"POST /v1/correction/jobs/{job_id}/cancel" in env.sim.calls
+    assert load_unit_plan(env.run, main_unit("C03")) is None
+    stop, _ = env.run.store.read_json(f"phases/{env.run.store.list('phases')[-1]}")
+    assert stop["phase"] == PHASE_STOP and stop["reason_code"] == PLANNING_UNRESOLVED
+    assert stop["stopped_phase"] == "plan"
+
+
+def test_plan_phase_stops_before_a_foreign_or_unacknowledged_job(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    preplan_except(env, "C03")
+    env.sim.foreign.append("foreign-job")
+    with pytest.raises(InfrastructureStopError) as foreign:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert foreign.value.reason_code == FOREIGN_DURABLE_JOB
+    assert env.log == [] and "job-begin" not in phase_names(env.run)
+    env.sim.foreign.clear()
+    env.sim.submit_status = 500
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == JOB_STATUS_UNAVAILABLE
+    assert load_unit_plan(env.run, main_unit("C03")) is None
+
+
+def test_plan_phase_cleanup_failure_records_nothing_and_charges_the_bound(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    log: list[str] = []
+    stuck = Child("correction-serve", log)
+    stuck.stop_result = False
+    env = live(wp8_root, launcher=Launcher(log, **{"correction-serve": stuck}))
+    preplan_except(env, "C08")
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == OWNED_CLEANUP_UNVERIFIED
+    assert load_unit_plan(env.run, main_unit("C08")) is None
+    names = phase_names(env.run)
+    assert names.count("job-begin") == 1 and "job-end" not in names
+    begin, _ = env.run.store.read_json(f"phases/{env.run.store.list('phases')[-1]}")
+    assert budget_state(env.run, NOW).active_seconds == begin["bound_seconds"]
+
+
+# Fork phase.
+
+
+def fork_row(env: Live, row: str) -> Any:
+    """Plan (typed parent), advance, import the reviewer packet, write the decision."""
+
+    slot = env.run.slot(row)
+    unit_id = unit_id_for(slot)
+    if load_unit_plan(env.run, unit_id) is None:
+        plan_unit(env.run, unit_id)
+    advance_rows(env.run, env.ctx, env.inputs)
+    request = load_review_request(env.run, row, "fork")
+    env.run.store.create_bytes(
+        reviewer_file_path(row, "fork"), json.dumps(packet_payload(request)).encode()
+    )
+    result = run_fork_phase(env.run, env.ctx, env.inputs)
+    assert row in result["forked"]
+    decision = load_review_request(env.run, row, "decision")
+    env.run.store.create_bytes(
+        reviewer_file_path(row, "decision"), json.dumps(decision_payload(decision)).encode()
+    )
+    fork = load_fork_record(env.run, row)
+    assert fork is not None
+    return fork
+
+
+def test_fork_phase_imports_refuses_and_keeps_invalid_packets_open(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    plan_unit(env.run, main_unit("C03"))
+    advance_rows(env.run, env.ctx, env.inputs)
+    flux = slug("C03", FLUX)
+    request = load_review_request(env.run, flux, "fork")
+    wrong = {**packet_payload(request), "child_job_id": "another-child"}
+    env.run.store.create_bytes(reviewer_file_path(flux, "fork"), json.dumps(wrong).encode())
+    fork = fork_row(env, C03)
+    assert fork.child_etag == env.sim.jobs[fork.child_job_id].etag
+    assert env.operator.calls == [
+        ("fork", str(load_review_request(env.run, C03, "fork")["packet_path"]))
+    ]
+    second = run_fork_phase(env.run, env.ctx, env.inputs)
+    assert second["forked"] == [] and second["invalid"][0]["row"] == flux
+    assert second["invalid"][0]["reason_code"] == REVIEWER_PACKET_INVALID
+    assert receipts(env.run, flux)[-1].stage == "plan"
+
+    probe = env.run.slot(C03_PROBE)
+    probe_request = load_review_request(env.run, probe.key.slug, "fork")
+    env.run.store.create_bytes(
+        reviewer_file_path(probe.key.slug, "fork"),
+        json.dumps(packet_payload(probe_request)).encode(),
+    )
+    env.operator.override["fork"] = OperatorResult(
+        2, b'{"status":"failed","reason":"correction_review_fork"}\n'
+    )
+    refused = run_fork_phase(env.run, env.ctx, env.inputs)
+    assert refused["refused"] == [probe.key.slug]
+    closed = receipts(env.run, probe.key.slug)[-1]
+    assert closed.outcome is Outcome.NOT_RUN and closed.reason_code == PLAN_REVIEW_FORK_REFUSED
+    assert debit_for_row(env.run, probe.key.slug) is None
+
+
+def test_fork_phase_stops_on_an_unresolved_operator_result(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    plan_unit(env.run, main_unit("C03"))
+    advance_rows(env.run, env.ctx, env.inputs)
+    request = load_review_request(env.run, C03, "fork")
+    env.run.store.create_bytes(
+        reviewer_file_path(C03, "fork"), json.dumps(packet_payload(request)).encode()
+    )
+    env.operator.override["fork"] = OperatorResult(0, b"not json\n")
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_fork_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == OPERATOR_COMMAND_UNRESOLVED
+    assert load_fork_record(env.run, C03) is None
+    assert receipts(env.run, C03)[-1].stage == "plan"
+
+
+# Execute phase.
+
+
+def calibrating_telemetry(generation: int = 1) -> list[TelemetrySnapshot | int]:
+    return [
+        snap(idle(0, generation - 1)),
+        snap(tw(generation=generation, phase="denoising", steps=2, total=4, since=3.0)),
+        snap(
+            tw(
+                generation=generation,
+                phase="finishing",
+                steps=4,
+                total=4,
+                since=6.0,
+                first=1.0,
+                max_step=0.5,
+                tail=0.8,
+                completed=True,
+            )
+        ),
+    ]
+
+
+def sdxl_identity(env: Live) -> tuple[str, str]:
+    profile = env.run.profile(SDXL_PROFILE)
+    return baseline_identity(SDXL, env.ctx.facts(profile).baseline_components)
+
+
+def import_sdxl_baseline(env: Live) -> tuple[str, str]:
+    """Freeze the SDXL step baseline from a test-owned imported receipt."""
+
+    baseline_id, identity = sdxl_identity(env)
+    imported = {
+        "schema_version": BASELINE_IMPORT_SCHEMA,
+        "run_id": env.run.run_id,
+        "profile_id": SDXL_PROFILE,
+        "identity_sha256": identity,
+        "first_step_seconds": 1.0,
+        "max_step_seconds": 0.5,
+        "tail_seconds": 0.8,
+        "total_steps": 4,
+        "source_report_sha256": "b" * 64,
+    }
+    import_step_baseline(env.run, env.ctx, json.dumps(imported).encode(), now=NOW)
+    return baseline_id, identity
+
+
+def test_execute_debits_dispatches_watches_and_calibrates_once(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    env.sim.telemetry = calibrating_telemetry()
+    result = run_live_phase(env.run, "execute", env.ctx, env.inputs)
+    assert result["executed"] == {C03: "candidate_pending_review"}
+    assert env.operator.calls[-1][0] == "register"
+    assert env.log[:4] == [
+        "launch:editor-serve",
+        "verify:editor-serve",
+        "launch:correction-serve",
+        "verify:correction-serve",
+    ]
+    debit = debit_for_row(env.run, C03)
+    assert debit is not None and debit.job_id == fork.child_job_id
+    row = receipts(env.run, C03)[-1]
+    assert row.stage == "execute" and row.outcome is Outcome.CANDIDATE_PENDING_REVIEW
+    assert row.generation_calls == 1 and row.operator_assisted
+    assert not row.fully_autonomous_success
+    assert {item.kind for item in row.artifacts} == {"raw_candidate", "final_report"}
+    for item in row.artifacts:
+        assert env.run.store.digest(item.relative_path) == (item.sha256, item.byte_count)
+    assert row.watchdog is not None and not row.watchdog.triggered
+    assert row.watchdog.baseline_status == "calibrating"
+    assert row.release is not None and row.release.resources_returned
+    request = load_review_request(env.run, C03, "candidate")
+    assert request["expected_etag"] == env.sim.jobs[fork.child_job_id].etag
+    status = load_baseline(env.run, *sdxl_identity(env))
+    assert status.state == "frozen" and status.baseline is not None
+    assert status.baseline.total_steps == 4 and status.baseline.tail_seconds == 0.8
+    # Never re-dispatched: the row is no longer at its plan stage.
+    calls = len(env.sim.calls)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {}
+    assert len(env.sim.calls) == calls
+
+
+def test_cancel_probe_needs_a_frozen_baseline_then_cancels_on_purpose(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03_PROBE)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03_PROBE: STEP_BASELINE_MISSING
+    }
+    closed = receipts(env.run, C03_PROBE)[-1]
+    assert closed.outcome is Outcome.NOT_RUN and debit_for_row(env.run, C03_PROBE) is None
+
+    env = live(wp8_root, "t2")
+    fork_row(env, C03_PROBE)
+    baseline_id, identity = import_sdxl_baseline(env)
+    env.sim.dispatch = [("candidate_running", None)] * 20
+    env.sim.telemetry = [
+        snap(idle(0)),
+        snap(tw(generation=1, phase="denoising", steps=1, total=4, since=2.0)),
+        snap(tw(generation=1, phase="denoising", steps=2, total=4, since=5.5)),
+    ]
+    result = run_execute_phase(env.run, env.ctx, env.inputs)
+    assert result["executed"] == {C03_PROBE: "cancelled"}
+    row = receipts(env.run, C03_PROBE)[-1]
+    assert row.watchdog is not None and row.watchdog.trigger_reason == "cancel_probe"
+    assert row.watchdog.cancel_acknowledged is True and row.watchdog.baseline_status == "frozen"
+    assert row.release is not None and row.release.cancel_requested
+    assert load_baseline(env.run, baseline_id, identity).state == "frozen"
+
+
+def test_non_default_cancel_probe_delay_and_release_poll_apply(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    """The probe cancels at the configured 1.5 s (the 5 s example would not fire at 2 s)."""
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["cancel_probe"]["cancel_after_running_seconds"] = 1.5
+        raw["resources"]["release_poll_interval_seconds"] = 0.5
+
+    write_settings(wp8_root, mutate)
+    env = live(wp8_root)
+    fork_row(env, C03_PROBE)
+    import_sdxl_baseline(env)
+    env.sim.dispatch = [("candidate_running", None)] * 20
+    env.sim.telemetry = [
+        snap(idle(0)),
+        snap(tw(generation=1, phase="denoising", steps=1, total=4, since=2.0)),
+    ]
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03_PROBE: "cancelled"}
+    row = receipts(env.run, C03_PROBE)[-1]
+    assert row.watchdog is not None and row.watchdog.trigger_reason == "cancel_probe"
+    assert row.watchdog.steps_completed == 1 and row.watchdog.cancel_acknowledged is True
+    # The cancel wait polls at the configured release interval.
+    assert 0.5 in env.clock.sleeps
+
+
+def test_watchdog_trigger_cancels_records_and_stops_the_phase(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    env.sim.dispatch = [("candidate_running", None)] * 20
+    env.sim.telemetry = [
+        snap(idle(0)),
+        snap(tw(generation=1, phase="denoising", steps=1, total=4, since=901.0)),
+    ]
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == WATCHDOG_TRIGGERED
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.CANCELLED and row.generation_calls == 1
+    assert row.watchdog is not None and row.watchdog.trigger_reason == "generation_deadline"
+    assert env.sim.jobs[fork.child_job_id].state == "cancelled"
+    status = load_baseline(env.run, *sdxl_identity(env))
+    assert status.state == "unusable" and status.reason_code == CALIBRATION_INTERRUPTED
+    assert phase_names(env.run).count("job-begin") == phase_names(env.run).count("job-end")
+
+
+def test_non_default_generation_deadline_and_slowdown_factor_apply(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    """600 s and 2x come from the profile; the example's 900 s and 3x would not fire here."""
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["generation"]["generation_timeout_seconds"] = 600.0
+        raw["generation"]["step_slowdown_factor"] = 2.0
+
+    write_settings(wp8_root, mutate)
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.dispatch = [("candidate_running", None)] * 20
+    env.sim.telemetry = [snap(idle(0)), snap(tw(generation=1, since=601.0))]
+    with pytest.raises(InfrastructureStopError) as deadline:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert deadline.value.reason_code == WATCHDOG_TRIGGERED
+    row = receipts(env.run, C03)[-1]
+    assert row.watchdog is not None and row.watchdog.trigger_reason == "generation_deadline"
+    assert row.watchdog.generation_deadline_seconds == 600.0
+
+    env = live(wp8_root, "t2")
+    fork_row(env, C03)
+    import_sdxl_baseline(env)  # frozen max step 0.5 s: 2x is 1.0 s, 3x would be 1.5 s
+    env.sim.dispatch = [("candidate_running", None)] * 20
+    env.sim.telemetry = [
+        snap(idle(0)),
+        snap(tw(generation=1, since=3.0, in_phase=0.2, first=1.0, max_step=1.2)),
+    ]
+    with pytest.raises(InfrastructureStopError) as stalled:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert stalled.value.reason_code == WATCHDOG_TRIGGERED
+    row = receipts(env.run, C03)[-1]
+    assert row.watchdog is not None and row.watchdog.trigger_reason == "step_stall"
+    assert row.watchdog.step_slowdown_factor == 2.0
+    assert row.watchdog.baseline_status == "frozen"
+
+
+def test_unacknowledged_cancel_escalates(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.ignore_cancel = True
+    env.sim.dispatch = [("candidate_running", None)] * 200
+    env.sim.telemetry = [snap(idle(0)), snap(tw(generation=1, since=901.0))]
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == WATCHDOG_ESCALATED
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.FAILED and row.reason_code == WATCHDOG_ESCALATED
+    assert row.watchdog is not None and row.watchdog.escalated
+    assert row.watchdog.cancel_acknowledged is False and not row.artifacts
+
+
+@pytest.mark.parametrize(
+    ("response", "reason", "cancelled"),
+    [
+        (409, PLAN_REVIEW_DISPATCH_REFUSED, False),
+        (LoopbackTransportError("ReadTimeout"), PLAN_REVIEW_DISPATCH_AMBIGUOUS, True),
+    ],
+    ids=["refused", "ambiguous"],
+)
+def test_a_debited_dispatch_that_did_not_start_is_a_failed_generation(
+    wp8_root: Path,  # noqa: F811
+    response: int | Exception,
+    reason: str,
+    cancelled: bool,
+) -> None:
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    env.sim.plan_review_response = response
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03: "failed"}
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.FAILED and row.reason_code == reason
+    assert row.generation_calls == 1 and debit_for_row(env.run, C03) is not None
+    cancel = f"POST /v1/correction/jobs/{fork.child_job_id}/cancel"
+    assert (cancel in env.sim.calls) is cancelled
+    status = load_baseline(env.run, *sdxl_identity(env))
+    assert status.state == "unusable" and status.reason_code == CALIBRATION_INTERRUPTED
+
+
+def test_an_owned_service_exit_fails_the_generation_and_stops(wp8_root: Path) -> None:  # noqa: F811
+    log: list[str] = []
+    editor = Child("editor-serve", log, exit_after=2)
+    env = live(wp8_root, launcher=Launcher(log, **{"editor-serve": editor}))
+    fork_row(env, C03)
+    env.sim.dispatch = [("candidate_running", None)] * 20
+    env.sim.telemetry = [snap(idle(0)), snap(tw(generation=1, since=2.0))]
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == OWNED_SERVICE_EXITED
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.FAILED and row.reason_code == OWNED_SERVICE_EXITED
+
+
+def test_cleanup_failure_after_the_debit_records_a_failure_without_copies(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    log: list[str] = []
+    stuck = Child("correction-serve", log)
+    stuck.stop_result = False
+    env = live(wp8_root, launcher=Launcher(log, **{"correction-serve": stuck}))
+    fork_row(env, C03)
+    env.sim.telemetry = calibrating_telemetry()
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == OWNED_CLEANUP_UNVERIFIED
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.FAILED and row.reason_code == OWNED_CLEANUP_UNVERIFIED
+    assert not row.artifacts
+    assert not (env.root / env.run.run_root_relative / "candidates").exists()
+    # The fork job closed; the execute job stays open and is charged its whole bound.
+    names = phase_names(env.run)
+    assert names[-1] == "job-begin" and names.count("job-begin") == names.count("job-end") + 1
+
+
+def test_pre_dispatch_refusals_never_debit(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    env.sim.jobs[fork.child_job_id].move("awaiting_plan_review", None)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: JOB_CHANGED_AFTER_REVIEW
+    }
+    assert receipts(env.run, C03)[-1].outcome is Outcome.NOT_RUN
+    assert debit_for_row(env.run, C03) is None
+
+    env = live(wp8_root, "t2")
+    fork_row(env, C03)
+    env.operator.override["register"] = OperatorResult(
+        2, b'{"status":"failed","reason":"correction_review_registration"}\n'
+    )
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: PLAN_REVIEW_REGISTRATION_REFUSED
+    }
+    assert env.log == [] and debit_for_row(env.run, C03) is None
+
+    env = live(wp8_root, "t3")
+    fork_row(env, C03)
+    env.sim.telemetry = [snap(tw(generation=1))]
+    with pytest.raises(InfrastructureStopError) as busy:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert busy.value.reason_code == STEP_TELEMETRY_UNAVAILABLE
+    assert receipts(env.run, C03)[-1].stage == "plan" and debit_for_row(env.run, C03) is None
+    names = phase_names(env.run)
+    assert names.count("job-begin") == names.count("job-end") == 2  # fork, then execute
+
+    env = live(wp8_root, "t4")
+    fork_row(env, C03)
+    env.operator.override["register"] = OperatorResult(1, b"")
+    with pytest.raises(InfrastructureStopError) as unresolved:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert unresolved.value.reason_code == OPERATOR_COMMAND_UNRESOLVED
+    assert receipts(env.run, C03)[-1].stage == "plan" and env.log == []
+
+
+def test_budget_and_admission_refusals_close_the_row_and_stop(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    fork_row(env, C03)
+    total = env.run.settings.budget.total_active_runtime_seconds
+    begin_job(env.run, label="test-owned", heavy=True, bound_seconds=total - 1.0, now=NOW)
+    with pytest.raises(InfrastructureStopError) as budget:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert budget.value.reason_code == RUNTIME_BUDGET_EXHAUSTED
+    assert receipts(env.run, C03)[-1].reason_code == RUNTIME_BUDGET_EXHAUSTED
+
+    env = live(wp8_root, "t2")
+    fork_row(env, C03)
+    env.with_context(resources=SampleProbe(sample(1)))
+    with pytest.raises(InfrastructureStopError) as admission:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert admission.value.reason_code == RESOURCE_ADMISSION
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.NOT_RUN and row.reason_code == RESOURCE_ADMISSION
+    assert env.log == [] and debit_for_row(env.run, C03) is None
+
+
+def test_imported_only_policy_without_a_baseline_never_dispatches(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    def imported_only(raw: dict[str, Any]) -> None:
+        raw["generation"]["step_baseline_policy"] = "imported_only"
+
+    write_settings(wp8_root, imported_only)
+    env = live(wp8_root)
+    fork_row(env, C03)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: STEP_BASELINE_MISSING
+    }
+    assert env.log == [] and env.operator.calls[-1][0] == "fork"
+
+
+def test_decision_file_problems_leave_the_row_open(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    plan_unit(env.run, main_unit("C03"))
+    advance_rows(env.run, env.ctx, env.inputs)
+    request = load_review_request(env.run, C03, "fork")
+    env.run.store.create_bytes(
+        reviewer_file_path(C03, "fork"), json.dumps(packet_payload(request)).encode()
+    )
+    run_fork_phase(env.run, env.ctx, env.inputs)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03: "decision_absent"}
+    decision = load_review_request(env.run, C03, "decision")
+    reseeded = {**decision_payload(decision), "editor_seed": 7}
+    env.run.store.create_bytes(reviewer_file_path(C03, "decision"), json.dumps(reseeded).encode())
+    before = phase_names(env.run)
+    result = run_execute_phase(env.run, env.ctx, env.inputs)
+    assert result["executed"] == {} and result["invalid"][0]["row"] == C03
+    assert result["invalid"][0]["reason_code"] == REVIEWER_PACKET_INVALID
+    assert phase_names(env.run) == before and debit_for_row(env.run, C03) is None
+
+
+def test_an_interrupted_debit_is_recorded_from_the_store_never_redispatched(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    slot = env.run.slot(C03)
+    persist_debit(
+        env.run,
+        slot=slot,
+        job_id=fork.child_job_id,
+        authorization_id=f"{fork.child_job_id}-authorization",
+        profile_id=SDXL_PROFILE,
+        now=NOW,
+    )
+    baseline_id, identity = sdxl_identity(env)
+    claim_baseline(
+        env.run,
+        baseline_id,
+        identity,
+        route_id=SDXL,
+        row_slug=C03,
+        job_id=fork.child_job_id,
+        now=NOW,
+    )
+    job = env.sim.jobs[fork.child_job_id]
+    job.move("awaiting_candidate_review", None)
+    for kind, media_type, data in env.sim.candidate_artifacts:
+        env.sim.add_artifact(job.job_id, kind, media_type, data)
+    result = run_execute_phase(env.run, env.ctx, env.inputs)
+    assert result == {
+        "phase": "execute",
+        "recovered": {C03: "candidate_pending_review"},
+        "executed": {},
+        "invalid": [],
+    }
+    assert env.sim.calls == [] and env.log == []
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.CANDIDATE_PENDING_REVIEW and len(row.artifacts) == 2
+    status = load_baseline(env.run, baseline_id, identity)
+    assert status.state == "unusable" and status.reason_code == CALIBRATION_INTERRUPTED
+
+    env = live(wp8_root, "t2")
+    fork = fork_row(env, C03)
+    persist_debit(
+        env.run,
+        slot=env.run.slot(C03),
+        job_id=fork.child_job_id,
+        authorization_id=f"{fork.child_job_id}-authorization",
+        profile_id=SDXL_PROFILE,
+        now=NOW,
+    )
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["recovered"] == {C03: "failed"}
+    assert receipts(env.run, C03)[-1].reason_code == DISPATCH_INTERRUPTED
+
+
+def test_execute_family_filter_and_phase_arguments(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    fork_row(env, C03)
+    result = run_live_phase(
+        env.run, "execute", env.ctx, env.inputs, family=EditorFamily.FLUX2_KLEIN
+    )
+    assert result["executed"] == {} and env.sim.calls == []
+    with pytest.raises(WP8EvaluationError, match="unknown live phase"):
+        run_live_phase(env.run, "ground", env.ctx, env.inputs)
+    with pytest.raises(WP8EvaluationError, match="family filter"):
+        run_live_phase(env.run, "plan", env.ctx, env.inputs, family=EditorFamily.SDXL)
+
+
+# Candidate review.
+
+
+def pending_candidate(env: Live) -> Any:
+    fork = fork_row(env, C03)
+    env.sim.telemetry = calibrating_telemetry()
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: "candidate_pending_review"
+    }
+    env.log.clear()
+    env.sim.calls.clear()
+    return fork
+
+
+def write_candidate_review(env: Live, decision: str, **changes: object) -> None:
+    request = load_review_request(env.run, C03, "candidate")
+    body = {
+        "schema_version": "r2-wp8-candidate-review-v1",
+        "run_id": env.run.run_id,
+        "row_slug": C03,
+        "job_id": request["job_id"],
+        "expected_etag": request["expected_etag"],
+        "decision": decision,
+        "reviewer_id": "test-reviewer",
+        "reviewed_at": REVIEWER_TIME,
+        "rationale": "test-owned review",
+        **changes,
+    }
+    env.run.store.create_bytes(reviewer_file_path(C03, "candidate"), json.dumps(body).encode())
+
+
+def test_candidate_accept_runs_only_correction_serve_and_records_once(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    fork = pending_candidate(env)
+    write_candidate_review(env, "accept")
+    result = run_live_phase(env.run, "candidate-review", env.ctx, env.inputs)
+    assert result["reviewed"] == {C03: "review"}
+    assert env.log == [
+        "launch:correction-serve",
+        "verify:correction-serve",
+        "stop:correction-serve:60.0",
+    ]
+    assert f"POST /v1/correction/jobs/{fork.child_job_id}/candidate-review" in env.sim.calls
+    row = receipts(env.run, C03)[-1]
+    assert row.stage == "review" and row.outcome is Outcome.REVIEW
+    assert row.reason_code == "evaluation_candidate_not_production_eligible"
+    assert row.generation_calls == 1 and len(row.artifacts) == 2
+    env.sim.calls.clear()
+    assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {}
+    assert env.sim.calls == []
+
+
+def test_candidate_reject_settles_without_generating(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    fork = pending_candidate(env)
+    write_candidate_review(env, "reject")
+    assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {C03: "rejected"}
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.REJECTED and row.reason_code == CANDIDATE_REJECTED_BY_REVIEW
+    assert env.sim.jobs[fork.child_job_id].state == "needs_review"
+    assert not any("plan-review" in call for call in env.sim.calls)
+
+
+def test_candidate_reject_that_would_generate_again_stops(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    pending_candidate(env)
+    env.sim.reject_script = [("candidate_running", None)]
+    write_candidate_review(env, "reject")
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == DURABLE_CANDIDATE_RESUME_PENDING
+    assert receipts(env.run, C03)[-1].stage == "execute"
+
+
+def test_candidate_review_file_must_bind_the_job_etag(wp8_root: Path) -> None:  # noqa: F811
+    env = live(wp8_root)
+    pending_candidate(env)
+    write_candidate_review(env, "accept", expected_etag="d" * 64)
+    result = run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert result["reviewed"] == {} and result["invalid"][0]["row"] == C03
+    assert env.sim.calls == [] and env.log == []
+    assert receipts(env.run, C03)[-1].stage == "execute"
+
+
+def test_non_default_live_bounds_reach_the_phases(wp8_root: Path) -> None:  # noqa: F811
+    """Poll, stop and operator bounds and the review text bound come from the profile."""
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["resources"].update(
+            cooldown_seconds=12.0,
+            progress_poll_interval_seconds=0.25,
+            service_stop_timeout_seconds=7.0,
+            operator_command_timeout_seconds=123.0,
+        )
+        raw["limits"]["max_review_text_characters"] = 16
+
+    write_settings(wp8_root, mutate)
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.telemetry = calibrating_telemetry()
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: "candidate_pending_review"
+    }
+    assert [kind for kind, _ in env.operator.calls] == ["fork", "register"]
+    assert set(env.operator.timeouts) == {123.0}
+    assert "stop:editor-serve:7.0" in env.log and "stop:correction-serve:7.0" in env.log
+    assert 0.25 in env.clock.sleeps and 1.0 not in env.clock.sleeps
+    assert env.clock.sleeps[-1] == 12.0 and 300.0 not in env.clock.sleeps
+    # The 17-character rationale exceeds the configured 16-character bound.
+    write_candidate_review(env, "accept")
+    result = run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert result["reviewed"] == {} and result["invalid"][0]["row"] == C03
+    assert "rationale exceeds" in result["invalid"][0]["detail"]
+    assert receipts(env.run, C03)[-1].stage == "execute"
+
+
+def test_an_already_applied_review_is_recorded_without_a_second_post(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    fork = pending_candidate(env)
+    write_candidate_review(env, "reject")
+    env.sim.jobs[fork.child_job_id].move("needs_review", CANDIDATE_ROUTES_EXHAUSTED)
+    assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {C03: "rejected"}
+    assert env.sim.calls == [] and env.log == []
+
+    env = live(wp8_root, "t2")
+    fork = pending_candidate(env)
+    write_candidate_review(env, "accept")
+    env.sim.jobs[fork.child_job_id].move("candidate_running", None)
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == JOB_STATUS_UNAVAILABLE
+
+
+# Outcome allowlists (decision 130 property tests).
+
+_STATES = sorted(item.value for item in CorrectionJobState)
+_REASONS = st.one_of(
+    st.none(),
+    st.sampled_from(
+        [
+            "planning_no_op",
+            "candidate_accepted_by_review",
+            CANDIDATE_REJECTED_BY_REVIEW,
+            CANDIDATE_ROUTES_EXHAUSTED,
+            "candidate_rejected_by_gate",
+            "evaluation_candidate_not_production_eligible",
+            "cancellation_acknowledged",
+            "job_deadline_exceeded",
+        ]
+    ),
+    st.text(max_size=12),
+)
+_FORBIDDEN = {Outcome.NOT_RUN, Outcome.NO_OP, Outcome.UNSUPPORTED, Outcome.PLAN_READY}
+
+
+def durable(state: str, reason: str | None) -> DurableCorrectionJob:
+    return Sim()._durable(SimJob("job-1", state, reason))
+
+
+@PROPERTY
+@given(
+    state=st.sampled_from(_STATES),
+    reason=_REASONS,
+    dispatch=st.sampled_from([None, PLAN_REVIEW_DISPATCH_REFUSED, PLAN_REVIEW_DISPATCH_AMBIGUOUS]),
+    trigger=st.sampled_from([None, "cancel_probe", "step_stall", "generation_deadline"]),
+    escalated=st.booleans(),
+    exited=st.booleans(),
+    present=st.booleans(),
+)
+def test_candidate_outcome_passes_only_a_stable_mapped_store_state(
+    state: str,
+    reason: str | None,
+    dispatch: str | None,
+    trigger: Any,
+    escalated: bool,
+    exited: bool,
+    present: bool,
+) -> None:
+    state_ = _Dispatch(
+        debited=True,
+        dispatch_reason=dispatch,
+        trigger=trigger,
+        escalated=escalated,
+        exited=exited,
+    )
+    outcome, code = _candidate_outcome(state_, durable(state, reason) if present else None)
+    assert outcome not in _FORBIDDEN
+    assert code is None or _REASON_PATTERN.fullmatch(code)
+    if outcome is not Outcome.FAILED:
+        assert present and dispatch is None and state in CANDIDATE_STABLE_STATES
+        assert trigger is None or state in TERMINAL_STATES
+        assert not escalated or state in TERMINAL_STATES
+        assert outcome is outcome_for_state(state, reason)
+
+
+@PROPERTY
+@given(
+    decision=st.sampled_from(["accept", "reject"]),
+    state=st.sampled_from(_STATES),
+    reason=_REASONS,
+)
+def test_review_outcome_rejects_only_where_the_service_settles_a_rejection(
+    decision: Any, state: str, reason: str | None
+) -> None:
+    outcome, code = _review_outcome(decision, durable(state, reason))
+    assert outcome not in _FORBIDDEN
+    if decision == "reject":
+        settled = (state, reason) in {
+            ("needs_review", CANDIDATE_ROUTES_EXHAUSTED),
+            ("failed", CANDIDATE_REJECTED_BY_REVIEW),
+        }
+        expected = (
+            (Outcome.REJECTED, CANDIDATE_REJECTED_BY_REVIEW)
+            if settled
+            else (Outcome.FAILED, UNMAPPED_JOB_STATE)
+        )
+        assert (outcome, code) == expected
+    elif outcome is not Outcome.FAILED:
+        try:
+            assert outcome is outcome_for_state(state, reason)
+        except WP8ContractError:  # pragma: no cover - an unmapped state never passes
+            pytest.fail("an unmapped accepted state passed")
+
+
+def test_review_reasons_match_the_candidate_coordinator() -> None:
+    source = inspect.getsource(candidate_coordinator)
+    for code in (CANDIDATE_REJECTED_BY_REVIEW, CANDIDATE_ROUTES_EXHAUSTED):
+        assert f'reason_code="{code}"' in source
+
+
+# Grounding gate and baseline import.
+
+
+def test_ground_phase_records_the_blocked_gate_once_and_closes_continuations(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    run = prepare(wp8_root)
+    inputs = load_live_inputs(run, require_verified_fixtures=False)
+    ids = placement_case_ids(run, inputs)
+    assert ids
+    with pytest.raises(WP8EvaluationError, match="before the grounding gate"):
+        run_ground_phase(run, inputs)
+    for case_id in ids:
+        plan_unit(
+            run,
+            main_unit(case_id),
+            state="needs_review",
+            reason="placement_review_required",
+            bundle=None,
+            audit_plan=None,
+            reason_codes=(wp8_grounding.PLACEMENT_NOT_PERMITTED,),
+        )
+    expected = [
+        slot.key.slug
+        for slot in run.slots
+        if slot.key.experiment_stratum is Stratum.PLACEMENT
+        and not is_zero_call(slot)
+        and not receipts(run, slot.key.slug)
+    ]
+    result = run_ground_phase(run, inputs)
+    assert result["status"] == "not_passed" and result["reason_code"] == C2_BLOCKED_REASON
+    assert result["closed_rows"] == expected
+    for row in expected:
+        assert receipts(run, row)[-1].reason_code == C2_BLOCKED_REASON
+    record = load_ground_record(run)
+    assert record is not None and record["approved_scope_enabled"] is False
+    assert [item["case_id"] for item in record["cases"]] == list(ids)
+    with pytest.raises(WP8EvaluationError, match="already recorded"):
+        run_ground_phase(run, inputs)
+
+
+@pytest.mark.parametrize(
+    "problem", ["unknown-placement-code", "malformed-annotation", "malformed-visual"]
+)
+def test_invalid_grounding_inputs_stop_the_gate_without_a_record(
+    wp8_root: Path,  # noqa: F811
+    problem: str,
+) -> None:
+    run = prepare(wp8_root)
+    inputs = load_live_inputs(run, require_verified_fixtures=False)
+    ids = placement_case_ids(run, inputs)
+    for case_id in ids:
+        codes = ("placement_test_unknown",) if problem == "unknown-placement-code" else ()
+        plan_unit(run, main_unit(case_id), bundle=None, audit_plan=None, reason_codes=codes)
+    if problem == "malformed-annotation":
+        run.store.create_bytes(grounding_file_path(ids[0], "annotation"), b"{}")
+    if problem == "malformed-visual":
+        run.store.create_bytes(grounding_file_path(ids[0], "visual"), b"[]")
+    with pytest.raises(WP8EvaluationError, match="grounding input is invalid"):
+        run_ground_phase(run, inputs)
+    assert load_ground_record(run) is None
+
+
+def test_baseline_import_binds_the_route_identity_and_refuses_incomplete_values(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    baseline_id, identity = sdxl_identity(env)
+    body: dict[str, object] = {
+        "schema_version": BASELINE_IMPORT_SCHEMA,
+        "run_id": env.run.run_id,
+        "profile_id": SDXL_PROFILE,
+        "identity_sha256": identity,
+        "first_step_seconds": 2.0,
+        "max_step_seconds": 1.0,
+        "tail_seconds": 1.5,
+        "total_steps": 4,
+        "source_report_sha256": "b" * 64,
+    }
+    for change, message in (
+        ({"identity_sha256": "c" * 64}, "another route timing identity"),
+        ({"run_id": "other"}, "another schema or run"),
+        ({"source_report_sha256": "x"}, "source report digest"),
+        ({"tail_seconds": 0.0}, "tail_seconds must be positive"),
+        ({"total_steps": True}, "total_steps must be a positive integer"),
+        ({"extra": 1}, "fields differ"),
+    ):
+        with pytest.raises(WP8EvaluationError, match=message):
+            import_step_baseline(env.run, env.ctx, json.dumps({**body, **change}).encode(), now=NOW)
+    with pytest.raises(WP8EvaluationError, match="strict bounded JSON"):
+        import_step_baseline(env.run, env.ctx, b"{", now=NOW)
+    assert load_baseline(env.run, baseline_id, identity).state == "absent"
+    import_step_baseline(env.run, env.ctx, json.dumps(body).encode(), now=NOW)
+    status = load_baseline(env.run, baseline_id, identity)
+    assert status.state == "frozen" and status.baseline is not None
+    assert status.baseline.first_step_seconds == 2.0
+    with pytest.raises(WP8EvaluationError, match="already claimed or frozen"):
+        import_step_baseline(env.run, env.ctx, json.dumps(body).encode(), now=NOW)

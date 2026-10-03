@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -21,11 +21,13 @@ from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .editor_contracts import EditorResult, EditRequest
 from .editor_worker_protocol import (
     MAX_BATCH_ITEMS,
+    MAX_PROGRESS_FRAMES,
     EditorWorkerProtocolError,
     batch_payload,
     check_envelope,
     encode_frame,
     minimum_result_frame_bytes,
+    parse_progress,
     parse_results,
     read_frame,
     validate_limit,
@@ -151,6 +153,146 @@ class EditorProcessSnapshot:
     io_worker_alive: bool
     last_startup_seconds: float | None
     last_inference_seconds: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class EditorStepTelemetry:
+    """Live denoising-step timing of the current (or last) compute generation.
+
+    Times are parent-side receive times of the worker's frames, measured on this
+    process's monotonic clock; ``seconds_since_start`` and ``seconds_in_phase`` are
+    computed when the snapshot is taken, so a remote observer needs no clock sync.
+    Phases: ``idle`` (no child), ``starting`` (spawned, model loading), ``loaded``
+    (ready, before the first step), ``denoising``, ``decoding`` (the last step of a
+    call is done, the result is not), ``finishing`` (result received, child stopping).
+    """
+
+    generation: int
+    phase: str
+    steps_completed: int
+    call_step: int | None
+    total_steps: int | None
+    seconds_since_start: float | None
+    seconds_in_phase: float | None
+    startup_seconds: float | None
+    first_step_seconds: float | None
+    max_step_seconds: float | None
+    mean_step_seconds: float | None
+    tail_seconds: float | None
+    completed: bool
+
+
+class _StepClock:
+    """Mutable telemetry of one generation; guarded by the adapter's telemetry lock."""
+
+    __slots__ = (
+        "active",
+        "call_step",
+        "completed",
+        "first_step_at",
+        "last_step_at",
+        "max_interval",
+        "ready_at",
+        "result_at",
+        "started_at",
+        "steps",
+        "total",
+    )
+
+    def __init__(self, started_at: float | None = None) -> None:
+        self.active = started_at is not None
+        self.started_at = started_at
+        self.ready_at: float | None = None
+        self.first_step_at: float | None = None
+        self.last_step_at: float | None = None
+        self.result_at: float | None = None
+        self.steps = 0
+        self.call_step: int | None = None
+        self.total: int | None = None
+        self.max_interval: float | None = None
+        self.completed = False
+
+    def step(self, at: float, steps: int, call_step: int, total: int | None) -> None:
+        if self.last_step_at is not None:
+            interval = at - self.last_step_at
+            self.max_interval = (
+                interval if self.max_interval is None else max(self.max_interval, interval)
+            )
+        if self.first_step_at is None:
+            self.first_step_at = at
+        self.last_step_at = at
+        self.steps = steps
+        self.call_step = call_step
+        self.total = total
+
+    def snapshot(self, generation: int, now: float) -> EditorStepTelemetry:
+        if not self.active:
+            phase, since = "idle", None
+        elif self.result_at is not None:
+            phase, since = "finishing", self.result_at
+        elif self.ready_at is None:
+            phase, since = "starting", self.started_at
+        elif self.last_step_at is None:
+            phase, since = "loaded", self.ready_at
+        elif self.total is not None and self.call_step == self.total:
+            phase, since = "decoding", self.last_step_at
+        else:
+            phase, since = "denoising", self.last_step_at
+        mean = None
+        if self.steps >= 2 and self.first_step_at is not None and self.last_step_at is not None:
+            mean = (self.last_step_at - self.first_step_at) / (self.steps - 1)
+        return EditorStepTelemetry(
+            generation=generation,
+            phase=phase,
+            steps_completed=self.steps,
+            call_step=self.call_step,
+            total_steps=self.total,
+            seconds_since_start=(
+                None if not self.active or self.started_at is None else now - self.started_at
+            ),
+            seconds_in_phase=None if since is None else now - since,
+            startup_seconds=_interval(self.started_at, self.ready_at),
+            first_step_seconds=_interval(self.ready_at, self.first_step_at),
+            max_step_seconds=self.max_interval,
+            mean_step_seconds=mean,
+            tail_seconds=_interval(self.last_step_at, self.result_at),
+            completed=self.completed,
+        )
+
+
+def _interval(start: float | None, end: float | None) -> float | None:
+    return None if start is None or end is None else end - start
+
+
+def read_generation_frames(
+    stream: BinaryIO,
+    *,
+    generation: int,
+    limit: int,
+    on_ready: Callable[[], None],
+    on_progress: Callable[[int, int, int | None], None],
+) -> dict[str, Any]:
+    """Read ``ready``, any bounded ``progress`` frames, then return the terminal frame.
+
+    A first frame other than ``ready`` (an early error, or a result without readiness)
+    is returned unread so the caller applies its own checks. Progress before readiness
+    is never accepted: it is returned as the terminal frame and fails its envelope check.
+    """
+
+    first = read_frame(stream, limit)
+    if first.get("kind") != "ready":
+        return first
+    check_envelope(first, generation, "ready", set())
+    on_ready()
+    steps = 0
+    while True:
+        frame = read_frame(stream, limit)
+        if frame.get("kind") != "progress":
+            return frame
+        if steps >= MAX_PROGRESS_FRAMES:
+            raise EditorWorkerProtocolError("editor worker progress stream exceeds its bound")
+        steps, call_step, total = parse_progress(frame, generation, previous_steps=steps)
+        on_progress(steps, call_step, total)
 
 
 def project_editor_python(root: Path) -> Path:
@@ -299,6 +441,37 @@ class EditorProcessAdapter:
         self._ownership = "not_started"
         self._last_startup_seconds: float | None = None
         self._last_inference_seconds: float | None = None
+        # Separate from the state lock, which a stopping child holds for its whole
+        # bounded teardown: a telemetry read never waits for reaping.
+        self._telemetry_lock = threading.Lock()
+        self._step_clock = _StepClock()
+        self._telemetry_generation = 0
+
+    def step_telemetry(self) -> EditorStepTelemetry:
+        """Return the current or last generation's live step timing (never blocks on IPC)."""
+
+        with self._telemetry_lock:
+            return self._step_clock.snapshot(self._telemetry_generation, time.monotonic())
+
+    def _telemetry_ready(self) -> None:
+        now = time.monotonic()
+        with self._telemetry_lock:
+            self._step_clock.ready_at = now
+
+    def _telemetry_step(self, steps: int, call_step: int, total: int | None) -> None:
+        now = time.monotonic()
+        with self._telemetry_lock:
+            self._step_clock.step(now, steps, call_step, total)
+
+    def _telemetry_result(self, completed: bool) -> None:
+        now = time.monotonic()
+        with self._telemetry_lock:
+            self._step_clock.result_at = now
+            self._step_clock.completed = completed
+
+    def _telemetry_stopped(self) -> None:
+        with self._telemetry_lock:
+            self._step_clock.active = False
 
     @property
     def loaded(self) -> bool:
@@ -448,13 +621,21 @@ class EditorProcessAdapter:
                         remaining = remaining[written:]
                     process.stdin.close()
                     stdout = cast(BinaryIO, process.stdout)
-                    first = read_frame(stdout, self.config.max_frame_bytes)
-                    if first.get("kind") == "ready":
-                        check_envelope(first, self._generation, "ready", set())
+
+                    def on_ready() -> None:
                         ready_at.append(time.monotonic())
+                        self._telemetry_ready()
                         ready.set()
                         progressed.set()
-                        first = read_frame(stdout, self.config.max_frame_bytes)
+
+                    first = read_generation_frames(
+                        stdout,
+                        generation=self._generation,
+                        limit=self.config.max_frame_bytes,
+                        on_ready=on_ready,
+                        on_progress=self._telemetry_step,
+                    )
+                    self._telemetry_result(first.get("kind") == "result")
                     received.append(first)
                     completed.set()
                     progressed.set()
@@ -615,6 +796,9 @@ class EditorProcessAdapter:
                 self.config.project_root, log_directory / f"worker-{uuid4().hex}.log"
             )
             self._generation += 1
+            with self._telemetry_lock:
+                self._step_clock = _StepClock(time.monotonic())
+                self._telemetry_generation = self._generation
             self._last_startup_seconds = None
             self._last_inference_seconds = None
             self._reaped = False
@@ -779,6 +963,7 @@ class EditorProcessAdapter:
                 self._process = None
                 self._cleanup_verified = True
                 self._healthy = True
+                self._telemetry_stopped()
             except BaseException as error:
                 self._healthy = False
                 self._cleanup_verified = False

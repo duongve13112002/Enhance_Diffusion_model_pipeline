@@ -231,13 +231,52 @@ def test_route_provider_policy_and_gemini_budget_contradictions_fail_closed(
     with pytest.raises(ValidationError, match="call ceiling"):
         load_evaluation_suite(project_root, write_manifest(project_tmp, budget))
 
-    local_reference = deepcopy(base)
-    local_reference["cases"][0]["references"][0]["send_to_editor"] = True  # type: ignore[index]
-    with pytest.raises(ValidationError, match="SDXL route"):
-        load_evaluation_suite(
-            project_root,
-            write_manifest(project_tmp, local_reference),
-        )
+    # Decision 71: transport intent is route-neutral, but a rejected reference that is
+    # intended for an editor can never expect an edited candidate.
+    rejected_intent = deepcopy(base)
+    reference = rejected_intent["cases"][0]["references"][0]  # type: ignore[index]
+    reference["expected_applicability"] = "rejected"
+    reference["rejection_reason"] = "wrong_version"
+    with pytest.raises(ValidationError, match="must expect review"):
+        load_evaluation_suite(project_root, write_manifest(project_tmp, rejected_intent))
+
+    verification_only = deepcopy(base)
+    only_reference = verification_only["cases"][0]["references"][0]  # type: ignore[index]
+    only_reference["role"] = "verification_only"
+    with pytest.raises(ValidationError, match="verification-only"):
+        load_evaluation_suite(project_root, write_manifest(project_tmp, verification_only))
+
+
+def test_decision_71_flags_change_only_transport_intent(project_root: Path) -> None:
+    suite = production_suite(project_root)
+    flags = {
+        case.case_id: tuple(item.send_to_editor for item in case.references)
+        for case in suite.cases
+        if case.references
+    }
+    assert flags == {"C01": (True,), "C08": (False,), "C13": (True,)}
+    c01 = suite.case("C01").references[0]
+    c13 = suite.case("C13").references[0]
+    assert (c01.asset.asset_id, c01.asset.sha256, c01.asset.width, c01.asset.height) == (
+        "asset-cap-correct",
+        "e279998e5cbeda2ea9970543e81bd3d9ef5667f03b95489cf92feab615529239",
+        1254,
+        1254,
+    )
+    assert (c13.asset.asset_id, c13.asset.sha256, c13.asset.width, c13.asset.height) == (
+        "asset-cap-wrong-version",
+        "feb8c52a3151fff5a8d345a2e1c856d416ba3d5815e86e12b9329ceaed46331a",
+        1254,
+        1254,
+    )
+    # The intent does not authorize the wrong version: C13 keeps its rejection and review.
+    assert c13.expected_applicability.value == "rejected"
+    assert c13.rejection_reason == "wrong_version"
+    assert suite.case("C13").expected_route is ExpectedRoute.REVIEW
+    # Legacy cloud permissions and routes are unchanged by the intent flags.
+    assert suite.case("C01").expected_route is ExpectedRoute.LOCAL_EDITOR
+    assert suite.case("C01").providers.local_editor
+    assert not suite.case("C01").policy.allow_cloud
 
 
 def test_requirement_spans_references_and_unknown_fields_are_validated(
@@ -272,7 +311,8 @@ def test_c11_c13_and_c14_fail_safe_invariants_are_mandatory(project_root: Path) 
     assert c11.selection is not None and c11.selection.evidence_required
     assert c11.selection.evidence_id is None
     assert c13.references[0].rejection_reason == "wrong_version"
-    assert not c13.references[0].send_to_editor
+    assert c13.references[0].send_to_editor
+    assert c13.expected_route is ExpectedRoute.REVIEW
     assert c14.requirements[0].expected_status.value == "unverifiable"
     assert c14.requirements[0].expected_observation.value == "too_small"
 

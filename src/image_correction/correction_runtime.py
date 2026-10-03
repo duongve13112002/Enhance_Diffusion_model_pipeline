@@ -19,6 +19,7 @@ from image_correction.candidate_coordinator import (
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.correction_gate import (
     CorrectionGateInvocation,
+    CorrectionReviewBundle,
     PreEditorOutcome,
     PreEditorStatus,
 )
@@ -42,6 +43,14 @@ from image_correction.reference_pipeline import (
 )
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.reviewed_plan_lineage import (
+    LINEAGE_MEDIA_TYPE,
+    ReviewedPlanLineage,
+    decode_lineage,
+    encode_lineage,
+    semantic_content_sha256,
+)
+from image_correction.support_assembly import policy_sha256
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -353,14 +362,7 @@ class DurableCorrectionRuntime:
             cloud_editor=False,
             evaluated_at=evaluated_at,
         )
-        request_sha256 = hashlib.sha256(
-            b"correction-request-v1\0"
-            + request_bytes
-            + b"\0"
-            + hashlib.sha256(source_bytes).digest()
-            + b"\0"
-            + hashlib.sha256(bundle_bytes).digest()
-        ).hexdigest()
+        request_sha256 = _request_digest(request_bytes, source_bytes, bundle_bytes)
         deadline_at = datetime.now(UTC) + timedelta(seconds=self._settings.job_timeout_seconds)
         job, created = self._store.create_job(
             request.request_id,
@@ -400,6 +402,259 @@ class DurableCorrectionRuntime:
             planning_request=_planning_request(request),
             created=created,
         )
+
+    def submit_reviewed_fork(
+        self,
+        request: CorrectionRequest | CorrectionRequestV06,
+        *,
+        actor_id: str,
+        source_bytes: bytes,
+        source_media_type: str,
+        reference_bundle: FrozenReferenceBundle | None,
+        idempotency_key: str,
+        evaluated_at: datetime,
+        lineage_payload: bytes,
+        review_bundle: CorrectionReviewBundle,
+    ) -> tuple[DurableCorrectionJob, bool]:
+        """Queue a reviewed child job and settle it with lineage instead of planning.
+
+        Only the trusted operator calls this after it re-verified the parent evidence.
+        The child is submitted exactly like any request, then moved through the normal
+        QUEUED -> PLANNING -> AWAITING_PLAN_REVIEW transitions with create-only
+        artifacts; no planner, auditor or provider runs. A repeated identical call
+        returns the existing child; any difference refuses.
+        """
+
+        self._require_open()
+        if not isinstance(review_bundle, CorrectionReviewBundle):
+            raise TypeError("reviewed fork bundle is invalid")
+        if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
+            raise TypeError("correction request has an unsupported schema")
+        # Refuse a lineage that cannot bind this child before any job is created, so a
+        # mismatched packet never leaves a queued child behind.
+        lineage = self._decode_fork_lineage(lineage_payload)
+        child = lineage.child
+        if (
+            child.job_id != request.request_id
+            or child.actor_id != actor_id
+            or child.config_sha256 != self._settings.config_sha256
+            or review_bundle.request_id != request.request_id
+            or review_bundle.qwen_live_receipt is not None
+            or child.request_sha256
+            != correction_request_sha256(
+                request, source_bytes=source_bytes, reference_bundle=reference_bundle
+            )
+        ):
+            raise CorrectionRuntimeError("reviewed fork lineage does not bind this child request")
+        submission = self.submit(
+            request,
+            actor_id=actor_id,
+            source_bytes=source_bytes,
+            source_media_type=source_media_type,
+            reference_bundle=reference_bundle,
+            idempotency_key=idempotency_key,
+            evaluated_at=evaluated_at,
+        )
+        job = submission.job
+        if job.state is CorrectionJobState.QUEUED and not self._fork_evidence(job.job_id):
+            return (
+                self.import_reviewed_fork(
+                    job.job_id,
+                    expected_etag=job.etag,
+                    lineage_payload=lineage_payload,
+                    review_bundle=review_bundle,
+                    evaluated_at=evaluated_at,
+                ),
+                submission.created,
+            )
+        if submission.created:
+            raise CorrectionRuntimeError("a new reviewed child job was not queued")
+        self._require_identical_fork(job, lineage_payload, review_bundle)
+        return job, False
+
+    def import_reviewed_fork(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+        lineage_payload: bytes,
+        review_bundle: CorrectionReviewBundle,
+        evaluated_at: datetime,
+    ) -> DurableCorrectionJob:
+        """Settle one queued child with its lineage and reviewed bundle (create-only).
+
+        The runtime rechecks every identity it owns: job, actor, request digest,
+        configuration, policy and the exact plan, semantic and ledger digests. The
+        bundle must not carry a Qwen receipt; a parent receipt stays with its parent.
+        """
+
+        self._require_open()
+        if not isinstance(review_bundle, CorrectionReviewBundle):
+            raise TypeError("reviewed fork bundle is invalid")
+        if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
+            raise ValueError("reviewed fork evaluation time must include a timezone")
+        lineage = self._decode_fork_lineage(lineage_payload)
+        job = self._store.get_job(job_id)
+        if job is None or job.etag != expected_etag:
+            raise CorrectionRuntimeError("reviewed fork child ETag is stale")
+        if job.state is not CorrectionJobState.QUEUED or job.cancel_requested:
+            raise CorrectionRuntimeError("reviewed fork child is not queued")
+        if job.deadline_expired:
+            raise CorrectionRuntimeError("reviewed fork child deadline has expired")
+        if self._fork_evidence(job_id):
+            raise CorrectionRuntimeError("reviewed fork child already has planning evidence")
+        try:
+            self._require_fork_binding(job, lineage, review_bundle, evaluated_at=evaluated_at)
+        except CorrectionRuntimeError:
+            # A child whose binding refuses can never become this fork; settle it so
+            # service recovery does not plan it as an ordinary request.
+            self._store.transition(
+                job_id,
+                CorrectionJobState.FAILED,
+                expected_etag=job.etag,
+                reason_code="reviewed_fork_binding_refused",
+            )
+            raise
+        self._store.transition(
+            job_id,
+            CorrectionJobState.PLANNING,
+            expected_etag=job.etag,
+            reason_code="reviewed_fork_import",
+        )
+        try:
+            self._store.add_artifact(
+                job_id,
+                CorrectionArtifactKind.PLANNING_EVIDENCE,
+                LINEAGE_MEDIA_TYPE,
+                lineage_payload,
+            )
+            self._store.add_artifact(
+                job_id,
+                CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+                "application/json",
+                review_bundle.model_dump_json().encode("utf-8"),
+            )
+            current = self._store.get_job(job_id)
+            if current is None:
+                raise CorrectionRuntimeError("correction job disappeared")
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.AWAITING_PLAN_REVIEW,
+                expected_etag=current.etag,
+                reason_code="reviewed_fork_imported",
+            )
+        except Exception:
+            # A partial import never stays resumable as PLANNING: settle it fail-closed
+            # (or cancelled when requested) and keep whatever evidence was written.
+            current = self._store.get_job(job_id)
+            if current is not None and current.state is CorrectionJobState.PLANNING:
+                self._store.transition(
+                    job_id,
+                    (
+                        CorrectionJobState.CANCELLED
+                        if current.cancel_requested
+                        else CorrectionJobState.FAILED
+                    ),
+                    expected_etag=current.etag,
+                    reason_code=(
+                        "cancellation_acknowledged"
+                        if current.cancel_requested
+                        else "reviewed_fork_import_failed"
+                    ),
+                )
+            raise
+
+    @staticmethod
+    def _decode_fork_lineage(lineage_payload: bytes) -> ReviewedPlanLineage:
+        try:
+            lineage = decode_lineage(lineage_payload)
+            canonical = encode_lineage(lineage)
+        except (TypeError, ValueError) as error:
+            raise CorrectionRuntimeError("reviewed fork lineage is invalid") from error
+        if canonical != lineage_payload:
+            raise CorrectionRuntimeError("reviewed fork lineage is not canonical")
+        return lineage
+
+    def _fork_evidence(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]:
+        return tuple(
+            item
+            for item in self._store.artifacts_for_job(job_id)
+            if item.kind
+            in {CorrectionArtifactKind.PLANNING_EVIDENCE, CorrectionArtifactKind.PLAN_REVIEW_BUNDLE}
+        )
+
+    def _require_fork_binding(
+        self,
+        job: DurableCorrectionJob,
+        lineage: ReviewedPlanLineage,
+        review_bundle: CorrectionReviewBundle,
+        *,
+        evaluated_at: datetime,
+    ) -> None:
+        child = lineage.child
+        if (
+            child.job_id != job.job_id
+            or child.actor_id != job.actor_id
+            or child.request_sha256 != job.request_sha256
+            or child.config_sha256 != self._settings.config_sha256
+        ):
+            raise CorrectionRuntimeError("reviewed fork lineage names another child job")
+        if review_bundle.qwen_live_receipt is not None:
+            raise CorrectionRuntimeError("a reviewed fork bundle cannot carry a Qwen receipt")
+        try:
+            assets = self.load_request_assets(
+                job.job_id,
+                cloud_editor=False,
+                evaluated_at=evaluated_at,
+            )
+        except CorrectionRuntimeError as error:
+            raise CorrectionRuntimeError("reviewed fork child request is invalid") from error
+        request = assets.request
+        if (
+            review_bundle.request_id != job.job_id
+            or review_bundle.source_image_id != request.source_image_id
+            or review_bundle.source_sha256 != request.source_sha256
+            or review_bundle.original_prompt_sha256
+            != hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+            or review_bundle.policy_sha256 != policy_sha256(request.policy)
+            or review_bundle.policy_sha256 != child.policy_sha256
+        ):
+            raise CorrectionRuntimeError("reviewed fork bundle differs from the child request")
+        if (
+            review_bundle.audit_plan_sha256 != lineage.plan_sha256
+            or semantic_content_sha256(review_bundle.audit_plan) != lineage.semantic_content_sha256
+            or review_bundle.ledger_sha256 != lineage.parent.ledger_sha256
+            or review_bundle.ledger.ledger_id != lineage.parent.ledger_id
+        ):
+            raise CorrectionRuntimeError("reviewed fork bundle differs from its lineage")
+        if child.reference_bundle_sha256 != assets.references.bundle_sha256 or (
+            child.expires_at != assets.references.expires_at
+        ):
+            raise CorrectionRuntimeError("reviewed fork references differ from the child request")
+
+    def _require_identical_fork(
+        self,
+        job: DurableCorrectionJob,
+        lineage_payload: bytes,
+        review_bundle: CorrectionReviewBundle,
+    ) -> None:
+        if job.state is not CorrectionJobState.AWAITING_PLAN_REVIEW:
+            raise CorrectionRuntimeError("existing reviewed child is not awaiting review")
+        records = self._fork_evidence(job.job_id)
+        expected = {
+            (
+                CorrectionArtifactKind.PLANNING_EVIDENCE,
+                LINEAGE_MEDIA_TYPE,
+                hashlib.sha256(lineage_payload).hexdigest(),
+            ),
+            (
+                CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+                "application/json",
+                hashlib.sha256(review_bundle.model_dump_json().encode("utf-8")).hexdigest(),
+            ),
+        }
+        if len(records) != 2 or {(r.kind, r.media_type, r.sha256) for r in records} != expected:
+            raise CorrectionRuntimeError("existing reviewed child has different evidence")
 
     @staticmethod
     def bind_references(
@@ -1114,6 +1369,41 @@ def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
     )
 
 
+def correction_request_sha256(
+    request: CorrectionRequest | CorrectionRequestV06,
+    *,
+    source_bytes: bytes,
+    reference_bundle: FrozenReferenceBundle | None,
+) -> str:
+    """Return the job request digest ``submit`` binds for these exact inputs.
+
+    Public so the trusted operator can name a reviewed child's request in its lineage
+    before submission; ``submit`` uses the same single protocol implementation.
+    """
+
+    if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
+        raise TypeError("correction request has an unsupported schema")
+    if type(source_bytes) is not bytes or not source_bytes:
+        raise ValueError("correction source image must be immutable non-empty bytes")
+    return _request_digest(
+        request.model_dump_json().encode("utf-8"),
+        source_bytes,
+        b"" if reference_bundle is None else reference_bundle.model_dump_json().encode("utf-8"),
+    )
+
+
+def _request_digest(request_bytes: bytes, source_bytes: bytes, bundle_bytes: bytes) -> str:
+    # Protocol-bound domain separator of the durable request digest.
+    return hashlib.sha256(
+        b"correction-request-v1\0"
+        + request_bytes
+        + b"\0"
+        + hashlib.sha256(source_bytes).digest()
+        + b"\0"
+        + hashlib.sha256(bundle_bytes).digest()
+    ).hexdigest()
+
+
 def planning_request(
     request: CorrectionRequest | CorrectionRequestV06,
 ) -> CorrectionRequest:
@@ -1191,6 +1481,7 @@ __all__ = [
     "CorrectionRuntimeSettings",
     "CorrectionSubmission",
     "DurableCorrectionRuntime",
+    "correction_request_sha256",
     "correction_settings_from_runtime",
     "correction_store_from_runtime",
 ]

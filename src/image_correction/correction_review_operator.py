@@ -1,14 +1,34 @@
-"""In-process human-review bridge for a real durable correction plan."""
+"""In-process human-review bridge for a real durable correction plan.
+
+Two trusted operator actions live here:
+
+- ``register_human_reviewed_plan`` turns one reviewed durable plan into one exact
+  route authorization. A plan planned by live Qwen keeps its original receipt path.
+  A plan imported into a reviewed child job is accepted only with its durable,
+  re-verified fork lineage, and only that path may forward rights-reviewed schema
+  0.6 references to the editor and verifier (never to the observation audit).
+- ``fork_reviewed_child`` creates such a child job: it re-verifies the parent's
+  durable evidence, binds the child request, route and reference rights, and imports
+  the reviewed plan through the runtime's create-only state transitions.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
 
 from image_correction.audit_plan import (
     AuditPlan,
@@ -18,37 +38,90 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.config import ResolvedRuntimeSettings
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    ReferenceBundleIdentity,
+)
 from image_correction.correction_composition import technical_profiles_from_runtime
-from image_correction.correction_gate import CorrectionReviewBundle
+from image_correction.correction_gate import (
+    CorrectionReviewBundle,
+    PreEditorOutcome,
+    PreEditorStatus,
+)
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
+    CorrectionArtifactRecord,
     CorrectionAuthorizationRecord,
     CorrectionJobState,
+    CorrectionJobStoreError,
+    DurableCorrectionJob,
 )
 from image_correction.correction_production import (
     CorrectionProductionComposition,
     _load_route_capabilities,
 )
+from image_correction.correction_runtime import (
+    CorrectionRequestAssets,
+    CorrectionRuntimeError,
+    DurableCorrectionRuntime,
+    correction_request_sha256,
+)
+from image_correction.editor_contracts import EditorCapabilities
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
     ReviewedPlanReplay,
+    canonical_plan_sha256,
 )
-from image_correction.requirement_ledger import RequirementLedger
-from image_correction.requirement_reconciliation import ObservationReconciliation
+from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
+from image_correction.reference_bundles import FrozenReferenceBundle
+from image_correction.reference_bundles import _digest as reference_bundle_digest
+from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    LedgerStatus,
+    RequirementLedger,
+)
+from image_correction.requirement_reconciliation import (
+    ObservationReconciliation,
+    reconcile_audit_plan,
+)
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     runtime_config_sha256,
 )
+from image_correction.reviewed_plan_lineage import (
+    LINEAGE_MEDIA_TYPE,
+    LineageChild,
+    LineageParent,
+    LineageReference,
+    ReviewedPlanLineage,
+    ReviewedPlanSource,
+    decode_lineage,
+    encode_lineage,
+    lineage_sha256,
+    semantic_content_sha256,
+)
 from image_correction.sam3_contracts import SamProvenance
 from image_correction.support_assembly import (
     CandidateApproval,
+    ReferenceImageEvidence,
     SupportAssemblyEvidence,
     SupportAssemblyRequest,
     _preflight,
     policy_sha256,
 )
 from image_correction.visual_composition import ReviewedVisualContext
+
+# Safety-bound: the only project-local roots an operator file may name for reviewed
+# reference bytes (Sprint 4 fixtures under outputs/, run-owned copies under runs/).
+# Trust never comes from the path: the bytes must match the frozen rights hash.
+_REFERENCE_IMAGE_DIRECTORIES = frozenset({"outputs", "runs"})
+# Safety-bound: operator packets and reviewed reference bundles live in run evidence.
+_PACKET_DIRECTORIES = frozenset({"runs"})
+# Protocol-bound: the runtime's reason when a parent's own planning stopped for review.
+_PARENT_NEEDS_REVIEW_REASON = "planning_requires_review"
 
 
 class OperatorReviewError(RuntimeError):
@@ -81,10 +154,29 @@ class _SupportDecisionFile(_OperatorFileModel):
     protected_evidence_complete: StrictBool
 
 
-class OperatorReviewDecisionFile(_OperatorFileModel):
-    """Strict local review document; it grants no authority without durable rechecks."""
+class _ReferenceImageFile(_OperatorFileModel):
+    reference_asset_id: str = Field(min_length=1, max_length=128)
+    image_id: str = Field(min_length=1, max_length=128)
+    path: str = Field(min_length=1, max_length=4_096)
 
-    schema_version: str = Field(pattern=r"^correction-operator-review-v1$")
+
+@dataclass(frozen=True, slots=True)
+class ReviewedReferenceImage:
+    """A project-local locator for one reviewed reference; never trusted by itself."""
+
+    reference_asset_id: str
+    image_id: str
+    path: str
+
+
+class OperatorReviewDecisionFile(_OperatorFileModel):
+    """Strict local review document; it grants no authority without durable rechecks.
+
+    Version 2 adds ``reference_images``: locators for the rights-reviewed reference
+    bytes of a reviewed child job. Version 1 files keep their exact meaning.
+    """
+
+    schema_version: str = Field(pattern=r"^correction-operator-review-v[12]$")
     reviewed_plan_confirmed: StrictBool
     support_scope_confirmed: StrictBool
     rights_confirmed: StrictBool
@@ -102,6 +194,16 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
     support_evidence: _SupportDecisionFile
     expected_sam_provenance: SamProvenance | None
     editor_seed: StrictInt | None = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
+    reference_images: tuple[_ReferenceImageFile, ...] = Field(default=(), max_length=64)
+
+    @model_validator(mode="after")
+    def require_versioned_reference_images(self) -> Self:
+        if (
+            self.schema_version == "correction-operator-review-v1"
+            and "reference_images" in self.model_fields_set
+        ):
+            raise ValueError("reference images require the v2 operator review schema")
+        return self
 
     def to_human_decision(self) -> HumanPlanReview:
         if not (
@@ -152,6 +254,14 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
             support_evidence=evidence,
             expected_sam_provenance=self.expected_sam_provenance,
             editor_seed=self.editor_seed,
+            reference_images=tuple(
+                ReviewedReferenceImage(
+                    reference_asset_id=item.reference_asset_id,
+                    image_id=item.image_id,
+                    path=item.path,
+                )
+                for item in self.reference_images
+            ),
         )
 
 
@@ -173,6 +283,61 @@ class HumanPlanReview:
     support_evidence: SupportAssemblyEvidence
     expected_sam_provenance: SamProvenance | None
     editor_seed: int | None
+    reference_images: tuple[ReviewedReferenceImage, ...] = ()
+
+
+class ReviewedForkPacketFile(_OperatorFileModel):
+    """Strict reviewed-fork packet; every claim is re-verified against durable evidence.
+
+    The child keeps the parent's prompt, source, policy and upstream metadata. Only
+    the request identity, output directory and reference selection may differ, and
+    the reviewed plan is revalidated against the child's own reference rights.
+    """
+
+    schema_version: str = Field(pattern=r"^correction-reviewed-fork-v1$")
+    fork_confirmed: StrictBool
+    reviewed_plan_confirmed: StrictBool
+    rights_confirmed: StrictBool
+    lineage_id: str = Field(min_length=1, max_length=128)
+    parent_job_id: str = Field(min_length=1, max_length=128)
+    parent_actor_id: str = Field(min_length=1, max_length=128)
+    parent_expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
+    parent_evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    child_job_id: str = Field(min_length=1, max_length=128)
+    child_output_dir: str = Field(min_length=1, max_length=4_096)
+    child_idempotency_key: str = Field(min_length=1, max_length=128)
+    explicit_reference_ids: tuple[str, ...] = Field(max_length=64)
+    reference_bundle_path: str | None = Field(min_length=1, max_length=4_096)
+    service_id: str = Field(min_length=1, max_length=128)
+    capability_id: str = Field(min_length=1, max_length=128)
+    plan_source: ReviewedPlanSource
+    planner_provider_id: str = Field(min_length=1, max_length=128)
+    planner_model_id: str = Field(min_length=1, max_length=128)
+    reviewer_id: str = Field(min_length=1, max_length=128)
+    reviewed_at: datetime
+    reviewed_plan: dict[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedForkResult:
+    """Identities the operator reports for one imported reviewed child."""
+
+    child_job_id: str
+    child_etag: str
+    child_state: CorrectionJobState
+    review_bundle_sha256: str
+    plan_sha256: str
+    semantic_content_sha256: str
+    lineage_sha256: str
+    created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ParentEvidence:
+    job: DurableCorrectionJob
+    assets: CorrectionRequestAssets
+    ledger: RequirementLedger
+    lineage_parent: LineageParent
 
 
 def register_human_reviewed_plan(
@@ -214,22 +379,15 @@ def register_human_reviewed_plan(
     correction = settings.correction
     if settings.requirement_planner is None or not settings.requirement_planner.enabled:
         raise OperatorReviewError("current requirement planner is unavailable")
-    if correction is None or (
-        job.candidate_index >= settings.execution.max_edit_rounds
-        or job.candidate_index >= len(correction.candidate_policy.ordered_service_ids)
-        or correction.candidate_policy.ordered_service_ids[job.candidate_index]
-        != decision.service_id
-    ):
+    if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
-    selected = settings.editor.services.get(decision.service_id)
-    if selected is None or not selected.enabled:
-        raise OperatorReviewError("human-reviewed editor route is unavailable")
-    capability = _load_route_capabilities(resolved, decision.service_id)
-    if (
-        composition.route_capability_ids.get(decision.service_id) != decision.capability_id
-        or capability.capability_id != decision.capability_id
-    ):
-        raise OperatorReviewError("human-reviewed editor capability changed")
+    capability = _require_selected_route(
+        composition,
+        resolved,
+        service_id=decision.service_id,
+        capability_id=decision.capability_id,
+        candidate_index=job.candidate_index,
+    )
 
     assets = composition.runtime.load_request_assets(
         decision.job_id,
@@ -237,15 +395,17 @@ def register_human_reviewed_plan(
         evaluated_at=evaluated_at,
     )
     request = assets.references.correction_request
-    if assets.references.destination_bindings or request.explicit_reference_ids:
-        raise OperatorReviewError(
-            "reviewed reference provenance requires a separate trusted operator integration"
-        )
-    context = AuditPlanValidationContext(
-        original_prompt=request.original_prompt,
-        policy=request.policy,
+    lineage_record = _lineage_record(composition, decision.job_id)
+    if lineage_record is None and (
+        assets.references.destination_bindings
+        or request.explicit_reference_ids
+        or decision.reference_images
+    ):
+        raise OperatorReviewError("reviewed reference provenance requires a reviewed fork lineage")
+    context = _reference_context(request, assets.references)
+    record, bundle = _durable_review_bundle(
+        composition, decision.job_id, decision.expected_bundle_sha256, context
     )
-    record, bundle = _durable_review_bundle(composition, decision, context)
     if decision.reviewed_at < record.created_at:
         raise OperatorReviewError("human review predates the stored plan")
     if (
@@ -261,19 +421,49 @@ def register_human_reviewed_plan(
         raise OperatorReviewError("job request hash changed")
     if decision.approved_plan_sha256 != bundle.audit_plan_sha256:
         raise OperatorReviewError("reviewer did not approve the stored plan hash")
-    _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
+    if lineage_record is None:
+        _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
+        evidence_source = PlannerEvidenceSource.QWEN_LIVE
+        planner_provider_id: str = settings.requirement_planner.qwen_provider
+        planner_model_id = settings.require_vision().model_alias
+        reference_images: dict[str, ReferenceImageEvidence] = {}
+    else:
+        lineage = _verify_child_lineage(
+            composition,
+            resolved,
+            job=job,
+            decision=decision,
+            bundle=bundle,
+            assets=assets,
+            lineage_record=lineage_record,
+            evaluated_at=evaluated_at,
+        )
+        evidence_source = lineage.plan_source.evidence_source
+        planner_provider_id = lineage.planner_provider_id
+        planner_model_id = lineage.planner_model_id
+        reference_images = _load_reference_images(
+            resolved, decision.reference_images, assets.references
+        )
     evidence = decision.support_evidence
     if not evidence.reviewed or not evidence.frozen or evidence.reviewed_by != decision.reviewer_id:
         raise OperatorReviewError("support decisions lack this human review")
+    if evidence.reference_bindings or evidence.reference_images:
+        raise OperatorReviewError("reference evidence is rebuilt only from durable rights")
+    # The editor and verifier receive exactly the destination projection; the
+    # observation audit stays SOURCE-only and never sees these bytes.
+    evidence = replace(
+        evidence,
+        reference_bindings=assets.references.destination_bindings,
+        reference_images=reference_images,
+    )
     config_sha256 = runtime_config_sha256(resolved)
     if evidence.config_sha256 != config_sha256:
         raise OperatorReviewError("support evidence is stale for current configuration")
-    planner_model_id = settings.require_vision().model_alias
     provenance = ReviewedPlanProvenance(
         replay_id=decision.authorization_id,
         plan_id=f"plan-{bundle.audit_plan_sha256[:24]}",
-        evidence_source=PlannerEvidenceSource.QWEN_LIVE,
-        planner_provider_id=settings.requirement_planner.qwen_provider,
+        evidence_source=evidence_source,
+        planner_provider_id=planner_provider_id,
         planner_model_id=planner_model_id,
         prompt_revision="V06",
         prompt_sha256=bundle.original_prompt_sha256,
@@ -356,17 +546,603 @@ def register_human_reviewed_plan(
     return registered.authorization_id, created
 
 
+def fork_reviewed_child(
+    composition: CorrectionProductionComposition,
+    packet: ReviewedForkPacketFile,
+    *,
+    evaluated_at: datetime,
+) -> ReviewedForkResult:
+    """Create one reviewed child job from re-verified parent evidence (create-only).
+
+    Nothing here plans, audits or edits. The parent's bytes and states are never
+    changed; its Qwen receipt stays with its own plan and is only named in lineage.
+    """
+
+    if not isinstance(composition, CorrectionProductionComposition):
+        raise TypeError("correction composition is invalid")
+    if not isinstance(packet, ReviewedForkPacketFile):
+        raise TypeError("reviewed fork packet is invalid")
+    if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
+        raise OperatorReviewError("fork evaluation time must include a timezone")
+    if packet.reviewed_at.tzinfo is None or packet.reviewed_at.utcoffset() is None:
+        raise OperatorReviewError("fork review time must include a timezone")
+    if packet.reviewed_at > evaluated_at:
+        raise OperatorReviewError("fork review time is in the future")
+    if not (packet.fork_confirmed and packet.reviewed_plan_confirmed and packet.rights_confirmed):
+        raise OperatorReviewError("operator has not confirmed the complete fork scope")
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise OperatorReviewError("resolved correction settings are invalid")
+    settings = resolved.settings
+    correction = settings.correction
+    planner = settings.requirement_planner
+    if planner is None or not planner.enabled or correction is None:
+        raise OperatorReviewError("current requirement planner is unavailable")
+    vision = settings.require_vision()
+    store = composition.runtime.store
+    parent_job = store.get_job(packet.parent_job_id)
+    if (
+        parent_job is None
+        or parent_job.actor_id != packet.parent_actor_id
+        or parent_job.etag != packet.parent_expected_etag
+    ):
+        raise OperatorReviewError("fork parent is not at the reviewed state and ETag")
+    has_bundle = any(
+        item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        for item in store.artifacts_for_job(packet.parent_job_id)
+    )
+    reviewable = (parent_job.state is CorrectionJobState.AWAITING_PLAN_REVIEW and has_bundle) or (
+        parent_job.state is CorrectionJobState.NEEDS_REVIEW
+        and parent_job.reason_code == _PARENT_NEEDS_REVIEW_REASON
+        and not has_bundle
+    )
+    if not reviewable:
+        raise OperatorReviewError("fork parent is not at a reviewable planning state")
+    parent = _load_parent_evidence(
+        composition,
+        resolved,
+        parent_job_id=packet.parent_job_id,
+        actor_id=packet.parent_actor_id,
+        evidence_sha256=packet.parent_evidence_sha256,
+        evaluated_at=evaluated_at,
+    )
+    if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
+        packet.planner_provider_id != planner.qwen_provider
+        or packet.planner_model_id != vision.model_alias
+    ):
+        raise OperatorReviewError("an unchanged Qwen fork must name the configured Qwen identity")
+    if (
+        packet.plan_source is ReviewedPlanSource.STRONGER_MODEL_SIMULATION
+        and packet.planner_model_id == vision.model_alias
+    ):
+        raise OperatorReviewError("a simulation must name a model other than the configured Qwen")
+    # A child is created only for the route its profile selects first; registration
+    # repeats this check for the job's actual candidate index.
+    _require_selected_route(
+        composition,
+        resolved,
+        service_id=packet.service_id,
+        capability_id=packet.capability_id,
+        candidate_index=0,
+    )
+    reference_bundle = _load_reference_bundle(resolved, packet.reference_bundle_path)
+    if reference_bundle is not None and (
+        reference_bundle.ledger_id != parent.ledger.ledger_id
+        or reference_bundle.ledger_sha256
+        != reference_bundle_digest(parent.ledger.model_dump(mode="python"))
+    ):
+        raise OperatorReviewError("reference bundle is bound to another requirement ledger")
+    child_request = _child_request(parent, packet, reference_bundle)
+    try:
+        destination = DurableCorrectionRuntime.bind_references(
+            child_request,
+            reference_bundle,
+            cloud_editor=settings.editor.route_uses_cloud_boundary(packet.service_id),
+            evaluated_at=evaluated_at,
+        )
+    except (CorrectionRuntimeError, ReferencePipelineError) as error:
+        raise OperatorReviewError(
+            f"child reference rights refused: {error.reason_code.value}"
+        ) from error
+    context = _reference_context(destination.correction_request, destination)
+    try:
+        plan = AuditPlan.validate_payload(packet.reviewed_plan, context=context)
+    except (TypeError, ValueError) as error:
+        raise OperatorReviewError("reviewed plan is invalid for the child request") from error
+    if _plan_reference_scope(plan) != _destination_reference_scope(destination):
+        raise OperatorReviewError("reviewed plan references differ from destination rights")
+    ledger = parent.ledger
+    try:
+        bundle = CorrectionReviewBundle(
+            request_id=child_request.request_id,
+            original_prompt_id=ledger.original_prompt_id,
+            original_prompt_sha256=ledger.original_prompt_sha256,
+            enhanced_prompt_id=ledger.enhanced_prompt_id,
+            enhanced_prompt_sha256=ledger.enhanced_prompt_sha256,
+            source_image_id=child_request.source_image_id,
+            source_sha256=child_request.source_sha256,
+            policy_sha256=policy_sha256(child_request.policy),
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=canonical_plan_sha256(plan),
+            audit_plan=plan,
+            reconciliation=reconcile_audit_plan(ledger, plan),
+            qwen_live_receipt=None,
+        )
+    except (TypeError, ValueError) as error:
+        raise OperatorReviewError(
+            "reviewed plan is not an authorized edit for the parent ledger"
+        ) from error
+    try:
+        lineage = ReviewedPlanLineage(
+            schema_version="reviewed-plan-lineage-v1",
+            lineage_id=packet.lineage_id,
+            parent=parent.lineage_parent,
+            child=LineageChild(
+                job_id=child_request.request_id,
+                actor_id=packet.parent_actor_id,
+                request_sha256=correction_request_sha256(
+                    child_request,
+                    source_bytes=parent.assets.source_bytes,
+                    reference_bundle=reference_bundle,
+                ),
+                policy_sha256=bundle.policy_sha256,
+                config_sha256=runtime_config_sha256(resolved),
+                service_id=packet.service_id,
+                capability_id=packet.capability_id,
+                reference_bundle_sha256=destination.bundle_sha256,
+                expires_at=destination.expires_at,
+            ),
+            plan_source=packet.plan_source,
+            planner_provider_id=packet.planner_provider_id,
+            planner_model_id=packet.planner_model_id,
+            reviewer_id=packet.reviewer_id,
+            reviewed_at=packet.reviewed_at,
+            plan_sha256=bundle.audit_plan_sha256,
+            semantic_content_sha256=semantic_content_sha256(plan),
+            references=_lineage_references(destination),
+        )
+        payload = encode_lineage(lineage)
+    except (TypeError, ValueError) as error:
+        raise OperatorReviewError("reviewed fork lineage is invalid") from error
+    try:
+        child, created = composition.runtime.submit_reviewed_fork(
+            child_request,
+            actor_id=packet.parent_actor_id,
+            source_bytes=parent.assets.source_bytes,
+            source_media_type=parent.assets.source_record.media_type,
+            reference_bundle=reference_bundle,
+            idempotency_key=packet.child_idempotency_key,
+            evaluated_at=evaluated_at,
+            lineage_payload=payload,
+            review_bundle=bundle,
+        )
+    except (CorrectionRuntimeError, CorrectionJobStoreError) as error:
+        raise OperatorReviewError("reviewed child import was refused") from error
+    return ReviewedForkResult(
+        child_job_id=child.job_id,
+        child_etag=child.etag,
+        child_state=child.state,
+        review_bundle_sha256=hashlib.sha256(bundle.model_dump_json().encode("utf-8")).hexdigest(),
+        plan_sha256=bundle.audit_plan_sha256,
+        semantic_content_sha256=lineage.semantic_content_sha256,
+        lineage_sha256=lineage_sha256(lineage),
+        created=created,
+    )
+
+
+def _require_selected_route(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    *,
+    service_id: str,
+    capability_id: str,
+    candidate_index: int,
+) -> EditorCapabilities:
+    settings = resolved.settings
+    correction = settings.correction
+    if correction is None or (
+        candidate_index >= settings.execution.max_edit_rounds
+        or candidate_index >= len(correction.candidate_policy.ordered_service_ids)
+        or correction.candidate_policy.ordered_service_ids[candidate_index] != service_id
+    ):
+        raise OperatorReviewError("human-reviewed editor route is not selected")
+    selected = settings.editor.services.get(service_id)
+    if selected is None or not selected.enabled:
+        raise OperatorReviewError("human-reviewed editor route is unavailable")
+    capability = _load_route_capabilities(resolved, service_id)
+    if (
+        composition.route_capability_ids.get(service_id) != capability_id
+        or capability.capability_id != capability_id
+    ):
+        raise OperatorReviewError("human-reviewed editor capability changed")
+    return capability
+
+
+def _reference_context(
+    request: CorrectionRequest,
+    references: BoundReferenceContext,
+) -> AuditPlanValidationContext:
+    """Validation context whose reference scope is exactly the destination rights."""
+
+    scope = _destination_reference_scope(references)
+    return AuditPlanValidationContext(
+        original_prompt=request.original_prompt,
+        policy=request.policy,
+        reference_ids=frozenset(scope),
+        reference_requirement_allowlist={key: frozenset(value) for key, value in scope.items()},
+    )
+
+
+def _destination_reference_scope(references: BoundReferenceContext) -> dict[str, set[str]]:
+    scope: dict[str, set[str]] = {}
+    for binding in references.destination_bindings:
+        scope.setdefault(binding.reference_asset_id, set()).add(binding.requirement_id)
+    return scope
+
+
+def _plan_reference_scope(plan: AuditPlan) -> dict[str, set[str]]:
+    scope: dict[str, set[str]] = {}
+    for edit in plan.edits:
+        for reference_id in edit.reference_ids:
+            scope.setdefault(reference_id, set()).update(edit.requirement_ids)
+    return scope
+
+
+def _lineage_references(references: BoundReferenceContext) -> tuple[LineageReference, ...]:
+    grouped: dict[str, list[Any]] = {}
+    for binding in references.destination_bindings:
+        grouped.setdefault(binding.reference_asset_id, []).append(binding)
+    result: list[LineageReference] = []
+    for asset_id in sorted(grouped):
+        items = grouped[asset_id]
+        identities = {(item.reference_version_id, item.reference_sha256) for item in items}
+        if len(identities) != 1:
+            raise OperatorReviewError("one reference asset has conflicting frozen versions")
+        version_id, digest = identities.pop()
+        result.append(
+            LineageReference(
+                reference_asset_id=asset_id,
+                reference_version_id=version_id,
+                reference_sha256=digest,
+                binding_ids=tuple(sorted({item.binding_id for item in items})),
+                requirement_ids=tuple(sorted({item.requirement_id for item in items})),
+            )
+        )
+    return tuple(result)
+
+
+def _lineage_record(
+    composition: CorrectionProductionComposition, job_id: str
+) -> CorrectionArtifactRecord | None:
+    records = [
+        item
+        for item in composition.runtime.store.artifacts_for_job(job_id)
+        if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+    ]
+    lineage = [item for item in records if item.media_type == LINEAGE_MEDIA_TYPE]
+    if not lineage:
+        return None
+    if len(records) != 1:
+        raise OperatorReviewError("reviewed child planning evidence is ambiguous")
+    return lineage[0]
+
+
+def _verify_child_lineage(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    *,
+    job: DurableCorrectionJob,
+    decision: HumanPlanReview,
+    bundle: CorrectionReviewBundle,
+    assets: CorrectionRequestAssets,
+    lineage_record: CorrectionArtifactRecord,
+    evaluated_at: datetime,
+) -> ReviewedPlanLineage:
+    """Re-verify a child's lineage, its own bindings and its parent's durable evidence."""
+
+    if bundle.qwen_live_receipt is not None:
+        raise OperatorReviewError("a reviewed child cannot carry a copied Qwen receipt")
+    payload = composition.runtime.store.read_artifact(lineage_record.artifact_id)
+    try:
+        lineage = decode_lineage(payload)
+        canonical = encode_lineage(lineage)
+    except (TypeError, ValueError) as error:
+        raise OperatorReviewError("reviewed fork lineage is invalid") from error
+    if canonical != payload:
+        raise OperatorReviewError("reviewed fork lineage is not canonical")
+    child = lineage.child
+    if (
+        child.job_id != job.job_id
+        or child.actor_id != job.actor_id
+        or child.request_sha256 != job.request_sha256
+        or child.config_sha256 != runtime_config_sha256(resolved)
+        or child.service_id != decision.service_id
+        or child.capability_id != decision.capability_id
+        or child.policy_sha256 != bundle.policy_sha256
+        or child.reference_bundle_sha256 != assets.references.bundle_sha256
+        or child.expires_at != assets.references.expires_at
+    ):
+        raise OperatorReviewError("reviewed fork lineage does not bind this child route")
+    if (
+        lineage.plan_sha256 != bundle.audit_plan_sha256
+        or lineage.semantic_content_sha256 != semantic_content_sha256(bundle.audit_plan)
+        or lineage.parent.ledger_sha256 != bundle.ledger_sha256
+        or lineage.parent.ledger_id != bundle.ledger.ledger_id
+    ):
+        raise OperatorReviewError("reviewed fork lineage does not bind the stored plan")
+    if lineage.references != _lineage_references(assets.references):
+        raise OperatorReviewError("reviewed fork lineage references changed")
+    if lineage.reviewer_id != decision.reviewer_id or decision.reviewed_at < lineage.reviewed_at:
+        raise OperatorReviewError("reviewed fork reviewer or review time changed")
+    vision = resolved.settings.require_vision()
+    if lineage.plan_source is ReviewedPlanSource.STRONGER_MODEL_SIMULATION and (
+        lineage.planner_model_id == vision.model_alias
+    ):
+        raise OperatorReviewError("a simulation must name a model other than the configured Qwen")
+    parent = _load_parent_evidence(
+        composition,
+        resolved,
+        parent_job_id=lineage.parent.job_id,
+        actor_id=job.actor_id,
+        evidence_sha256=lineage.parent.evidence_sha256,
+        evaluated_at=evaluated_at,
+    )
+    if parent.lineage_parent != lineage.parent:
+        raise OperatorReviewError("reviewed fork parent evidence changed")
+    return lineage
+
+
+def _load_parent_evidence(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    *,
+    parent_job_id: str,
+    actor_id: str,
+    evidence_sha256: str,
+    evaluated_at: datetime,
+) -> _ParentEvidence:
+    """Rebuild the parent's lineage record from its immutable durable artifacts."""
+
+    store = composition.runtime.store
+    job = store.get_job(parent_job_id)
+    if job is None or job.actor_id != actor_id:
+        raise OperatorReviewError("fork parent job or actor changed")
+    if job.request_sha256 != _request_hash(composition, parent_job_id):
+        raise OperatorReviewError("fork parent request hash changed")
+    records = store.artifacts_for_job(parent_job_id)
+    planning = [item for item in records if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE]
+    bundles = [item for item in records if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE]
+    if any(item.media_type == LINEAGE_MEDIA_TYPE for item in planning):
+        raise OperatorReviewError("a reviewed child cannot be the parent of another fork")
+    try:
+        assets = composition.runtime.load_request_assets(
+            parent_job_id, cloud_editor=False, evaluated_at=evaluated_at
+        )
+    except CorrectionRuntimeError as error:
+        raise OperatorReviewError("fork parent request evidence is invalid") from error
+    request = assets.request
+    if (
+        assets.references.destination_bindings
+        or request.explicit_reference_ids
+        or (isinstance(request, CorrectionRequestV06) and request.reference_bundle is not None)
+    ):
+        raise OperatorReviewError("a fork parent must be planned without references")
+    context = AuditPlanValidationContext(
+        original_prompt=request.original_prompt, policy=request.policy
+    )
+    vision = resolved.settings.require_vision()
+    if bundles:
+        if len(bundles) != 1 or bundles[0].sha256 != evidence_sha256:
+            raise OperatorReviewError("fork parent review bundle is missing or changed")
+        _, bundle = _durable_review_bundle(composition, parent_job_id, evidence_sha256, context)
+        try:
+            composition.registry.resolve_review_bundle(
+                parent_job_id,
+                actor_id=actor_id,
+                expected_bundle_sha256=evidence_sha256,
+                audit_context=context,
+            )
+        except (RuntimeError, ValueError) as error:
+            raise OperatorReviewError("fork parent review evidence is untrusted") from error
+        _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
+        receipt = bundle.qwen_live_receipt
+        assert receipt is not None  # _verify_qwen_live_receipt refuses a missing receipt
+        lineage_parent = LineageParent(
+            job_id=parent_job_id,
+            actor_id=actor_id,
+            request_sha256=job.request_sha256,
+            state="awaiting_plan_review",
+            evidence_kind="plan_review_bundle",
+            evidence_sha256=evidence_sha256,
+            output_dir=request.output_dir,
+            ledger_id=bundle.ledger.ledger_id,
+            ledger_sha256=bundle.ledger_sha256,
+            plan_sha256=bundle.audit_plan_sha256,
+            semantic_content_sha256=semantic_content_sha256(bundle.audit_plan),
+            qwen_model_id=receipt.model_id,
+            qwen_receipt=receipt,
+            failure_codes=(),
+        )
+        return _ParentEvidence(job, assets, bundle.ledger, lineage_parent)
+    if len(planning) != 1 or planning[0].sha256 != evidence_sha256:
+        raise OperatorReviewError("fork parent planning evidence is missing or changed")
+    if planning[0].media_type != "application/json":
+        raise OperatorReviewError("fork parent planning evidence has an unknown media type")
+    outcome = _parent_failure_outcome(store.read_artifact(planning[0].artifact_id), parent_job_id)
+    ledger = outcome.ledger
+    assert isinstance(ledger, RequirementLedger)  # _parent_failure_outcome requires it
+    if any(attempt.model_id != vision.model_alias for attempt in ledger.planner_attempts):
+        raise OperatorReviewError("fork parent was planned by another Qwen model")
+    lineage_parent = LineageParent(
+        job_id=parent_job_id,
+        actor_id=actor_id,
+        request_sha256=job.request_sha256,
+        state="needs_review",
+        evidence_kind="planning_evidence",
+        evidence_sha256=evidence_sha256,
+        output_dir=request.output_dir,
+        ledger_id=ledger.ledger_id,
+        ledger_sha256=ledger.sha256,
+        plan_sha256=outcome.audit_plan_sha256,
+        semantic_content_sha256=None,
+        qwen_model_id=vision.model_alias,
+        qwen_receipt=None,
+        failure_codes=outcome.reason_codes,
+    )
+    return _ParentEvidence(job, assets, ledger, lineage_parent)
+
+
+def _parent_failure_outcome(payload: bytes, job_id: str) -> PreEditorOutcome:
+    """Decode a parent's stopped planning outcome; only a trusted ledger may be reused."""
+
+    raw = _strict_json(payload)
+    if not isinstance(raw, dict) or raw.get("ledger") is None:
+        raise OperatorReviewError("a failed parent without a trusted ledger cannot be forked")
+    try:
+        ledger = RequirementLedger.model_validate(raw["ledger"])
+        outcome = PreEditorOutcome.model_validate({**raw, "ledger": ledger})
+    except (TypeError, ValueError) as error:
+        raise OperatorReviewError("fork parent planning evidence is invalid") from error
+    if (
+        outcome.status is not PreEditorStatus.NEEDS_REVIEW
+        or outcome.request_id != job_id
+        or outcome.review_bundle is not None
+        or ledger.contract_version != "2"
+        or ledger.upgraded_from_version is not None
+        or ledger.status is not LedgerStatus.COMPLETE
+        or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+    ):
+        raise OperatorReviewError("a failed parent without a trusted ledger cannot be forked")
+    return outcome
+
+
+def _child_request(
+    parent: _ParentEvidence,
+    packet: ReviewedForkPacketFile,
+    reference_bundle: FrozenReferenceBundle | None,
+) -> CorrectionRequest | CorrectionRequestV06:
+    """Derive the child request; only identity, output and reference choice change."""
+
+    request = parent.assets.request
+    if packet.child_job_id == request.request_id or packet.child_output_dir == request.output_dir:
+        raise OperatorReviewError("a reviewed child needs its own job and output directory")
+    payload = request.model_dump(mode="python")
+    payload["request_id"] = packet.child_job_id
+    payload["output_dir"] = packet.child_output_dir
+    payload["explicit_reference_ids"] = packet.explicit_reference_ids
+    child: CorrectionRequest | CorrectionRequestV06
+    try:
+        if isinstance(request, CorrectionRequestV06):
+            payload["reference_bundle"] = (
+                None
+                if reference_bundle is None
+                else ReferenceBundleIdentity(
+                    bundle_id=reference_bundle.bundle_id,
+                    snapshot_id=reference_bundle.snapshot_id,
+                    sha256=reference_bundle.bundle_sha256,
+                )
+            )
+            upgraded = CorrectionRequestV06.model_validate(payload)
+            if upgraded.prompt_evidence.original.prompt_id != parent.ledger.original_prompt_id:
+                raise OperatorReviewError("child prompt identity differs from the parent ledger")
+            child = upgraded
+        else:
+            if reference_bundle is not None or packet.explicit_reference_ids:
+                raise OperatorReviewError("reviewed references require a schema 0.6 parent")
+            child = CorrectionRequest.model_validate(payload)
+    except ValueError as error:
+        raise OperatorReviewError("reviewed child request is invalid") from error
+    return child
+
+
+def _load_reference_bundle(
+    resolved: ResolvedRuntimeSettings, path: str | None
+) -> FrozenReferenceBundle | None:
+    if path is None:
+        return None
+    correction = resolved.settings.correction
+    if correction is None:
+        raise OperatorReviewError("correction service is not configured")
+    maximum = correction.service.max_metadata_bytes
+    try:
+        resolved_path = resolved.project_paths.resolve(
+            path, approved_directories=_PACKET_DIRECTORIES, require_exists=True
+        )
+        with resolved_path.open("rb") as stream:
+            payload = stream.read(maximum + 1)
+    except (OSError, ValueError) as error:
+        raise OperatorReviewError("reviewed reference bundle is unavailable") from error
+    if not payload or len(payload) > maximum:
+        raise OperatorReviewError("reviewed reference bundle exceeds the configured bound")
+    _strict_json(payload)
+    try:
+        return FrozenReferenceBundle.model_validate_json(payload, strict=True)
+    except ValueError as error:
+        raise OperatorReviewError("reviewed reference bundle is invalid") from error
+
+
+def _load_reference_images(
+    resolved: ResolvedRuntimeSettings,
+    requested: tuple[ReviewedReferenceImage, ...],
+    references: BoundReferenceContext,
+) -> dict[str, ReferenceImageEvidence]:
+    """Load exactly the destination projection's bytes and prove their frozen hashes."""
+
+    correction = resolved.settings.correction
+    if correction is None:
+        raise OperatorReviewError("correction service is not configured")
+    digests: dict[str, set[str]] = {}
+    for entry in references.editor_references:
+        digests.setdefault(entry.reference_asset_id, set()).add(entry.reference_sha256)
+    asset_ids = [item.reference_asset_id for item in requested]
+    if len(asset_ids) != len(set(asset_ids)) or set(asset_ids) != set(digests):
+        raise OperatorReviewError("reviewed reference images differ from the destination rights")
+    service = correction.service
+    images: dict[str, ReferenceImageEvidence] = {}
+    for item in requested:
+        expected = digests[item.reference_asset_id]
+        if len(expected) != 1:
+            raise OperatorReviewError("one reference asset has conflicting frozen hashes")
+        try:
+            path = resolved.project_paths.resolve(
+                item.path,
+                approved_directories=_REFERENCE_IMAGE_DIRECTORIES,
+                require_exists=True,
+            )
+            with path.open("rb") as stream:
+                data = stream.read(service.max_image_bytes + 1)
+        except (OSError, ValueError) as error:
+            raise OperatorReviewError("reviewed reference image is unavailable") from error
+        if not data or len(data) > service.max_image_bytes:
+            raise OperatorReviewError("reviewed reference image exceeds the configured bound")
+        if hashlib.sha256(data).hexdigest() not in expected:
+            raise OperatorReviewError("reviewed reference image differs from its frozen hash")
+        try:
+            read_encoded_image_header(data, max_image_pixels=service.max_image_pixels)
+            require_single_frame_image(data)
+            images[item.reference_asset_id] = ReferenceImageEvidence(
+                reference_asset_id=item.reference_asset_id,
+                image_id=item.image_id,
+                data=data,
+            )
+        except ValueError as error:
+            raise OperatorReviewError("reviewed reference image is not a bounded image") from error
+    return images
+
+
 def _durable_review_bundle(
     composition: CorrectionProductionComposition,
-    decision: HumanPlanReview,
+    job_id: str,
+    expected_bundle_sha256: str,
     context: AuditPlanValidationContext,
-) -> tuple[Any, CorrectionReviewBundle]:
+) -> tuple[CorrectionArtifactRecord, CorrectionReviewBundle]:
     records = tuple(
         item
-        for item in composition.runtime.store.artifacts_for_job(decision.job_id)
+        for item in composition.runtime.store.artifacts_for_job(job_id)
         if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
     )
-    if len(records) != 1 or records[0].sha256 != decision.expected_bundle_sha256:
+    if len(records) != 1 or records[0].sha256 != expected_bundle_sha256:
         raise OperatorReviewError("human-reviewed bundle is missing or changed")
     raw = _strict_json(composition.runtime.store.read_artifact(records[0].artifact_id))
     if not isinstance(raw, dict):
@@ -451,6 +1227,19 @@ def parse_operator_review_decision(payload: bytes, *, max_bytes: int) -> HumanPl
         raise OperatorReviewError("operator decision is invalid") from error
 
 
+def parse_reviewed_fork_packet(payload: bytes, *, max_bytes: int) -> ReviewedForkPacketFile:
+    """Decode a bounded project-local reviewed-fork packet without trusting its claims."""
+
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise ValueError("reviewed fork packet byte limit is invalid")
+    if type(payload) is not bytes or not payload or len(payload) > max_bytes:
+        raise OperatorReviewError("reviewed fork packet is empty or exceeds the configured bound")
+    try:
+        return ReviewedForkPacketFile.model_validate(_strict_json(payload))
+    except (TypeError, ValueError) as error:
+        raise OperatorReviewError("reviewed fork packet is invalid") from error
+
+
 def _request_hash(composition: CorrectionProductionComposition, job_id: str) -> str:
     records = composition.runtime.store.artifacts_for_job(job_id)
     sources = [item for item in records if item.kind is CorrectionArtifactKind.SOURCE_IMAGE]
@@ -476,6 +1265,11 @@ __all__ = [
     "HumanPlanReview",
     "OperatorReviewDecisionFile",
     "OperatorReviewError",
+    "ReviewedForkPacketFile",
+    "ReviewedForkResult",
+    "ReviewedReferenceImage",
+    "fork_reviewed_child",
     "parse_operator_review_decision",
+    "parse_reviewed_fork_packet",
     "register_human_reviewed_plan",
 ]

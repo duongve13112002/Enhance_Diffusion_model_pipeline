@@ -22,7 +22,18 @@ class ReplayModel(BaseModel):
 
 class PlannerEvidenceSource(StrEnum):
     QWEN_LIVE = "qwen_live"
+    # Historical v1 simulation label; it stays bound to the exact GPT-5.6 Luna identity.
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
+    # Reviewed-fork plans (WP8 W2). Each names the actual author of the plan content and is
+    # registered only with a durable reviewed-plan lineage, never with a Qwen receipt.
+    REVIEWER_CORRECTED = "reviewer_corrected"
+    AGENT_SIMULATION = "agent_simulation"
+
+
+# The model identity recorded by historical v1 Luna simulation artifacts. A new simulation
+# must name its own model and may never reuse this identity under another label.
+HISTORICAL_LUNA_PROVIDER_ID = "codex"
+HISTORICAL_LUNA_MODEL_ID = "gpt-5.6-luna"
 
 
 class ReplayExpectations(ReplayModel):
@@ -60,9 +71,16 @@ class ReviewedPlanProvenance(ReplayModel):
         if not self.reviewed or not self.frozen:
             raise ValueError("planner replay must be explicitly reviewed and frozen")
         if self.evidence_source is PlannerEvidenceSource.LUNA_AGENT_SIMULATION and (
-            self.planner_provider_id != "codex" or self.planner_model_id != "gpt-5.6-luna"
+            self.planner_provider_id != HISTORICAL_LUNA_PROVIDER_ID
+            or self.planner_model_id != HISTORICAL_LUNA_MODEL_ID
         ):
             raise ValueError("Luna simulation provenance requires the exact Codex Luna identity")
+        if (
+            self.evidence_source
+            in {PlannerEvidenceSource.AGENT_SIMULATION, PlannerEvidenceSource.REVIEWER_CORRECTED}
+            and self.planner_model_id == HISTORICAL_LUNA_MODEL_ID
+        ):
+            raise ValueError("historical Luna identity cannot be relabelled as a reviewed fork")
         return self
 
 

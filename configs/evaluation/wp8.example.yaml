@@ -1,0 +1,200 @@
+# R2 P7 WP8 editor-comparison profile (tasks/R2_P7_WP8_PLAN.md). Strict: every key is
+# required, no YAML anchors or aliases, no source defaults. Copy it to an ignored
+# configs/evaluation/wp8.local.yaml for a live run and replace the three route profile
+# paths with the PM's selected-B single-route runtime profiles.
+#
+# Numeric values are PM proposals pending user review, not measured SLAs. User decisions
+# 125 (Qwen-Image-2.1 deferred: defer_stale, the fail-closed default kept here), 126
+# (anchor-host exemption) and 127 (unattended batch) are bound below.
+#
+# Decision 131 (Qwen-Image-2.1 at the end of the batch) is opt-in: set
+# qwen_selection_decision "131", qwen_mode include_after_requalification, give the
+# qwen-image-images-edit route its single-route runtime profile and owned services
+# (editor-serve service_id qwen-image-editor on the 1536x1024 listener, then
+# correction-serve), add a qwen_image_2_1 phase cap {initial: 7, placement: 0,
+# diagnostic: 0, cancel_probe: 0, dilation: 0} and raise max_generation_invocations to
+# 55. The Qwen phase runs only after the SDXL/FLUX family seal and only when its fresh
+# requalification evidence binds; otherwise its rows close not_run.
+schema_version: r2-wp8-settings-v1
+authority:
+  qwen_selection_decision: "125"
+  unattended_batch_decision: "127"
+  kept_host_decision: "126"
+qwen_mode: defer_stale
+c2:
+  # C2 is accepted (PLACEMENT_REFINE_V08, merged on main). The initial phase stays
+  # review_required, so V08 is not called there; approved_scope is a later dev freeze
+  # only after the live V08 grounding gate passes (decisions 124b/127).
+  disposition: accepted
+  accepted_revision: PLACEMENT_REFINE_V08
+  initial_placement_policy: review_required
+suite:
+  suite_path: configs/evaluation/sprint4-cases.yaml
+  suite_sha256: ed5270f589f72e7b4b4aef4f508d4cffa08a018610f65bdd0298521e14884ad9
+  case_ids: [C01, C02, C03, C04, C05, C06, C07, C08, C09, C10, C11, C12, C13, C14]
+  reference_variant_case_ids: [C01, C13]
+  supplement_path: configs/evaluation/wp9-diagnostic-cases.yaml
+  supplement_sha256: 4db62b514da3d391bf69090f0d822286b57ad02dbea533cd93f70dde77ab731a
+  supplement_case_ids: [vi-mug, json-lake, zh-mug, xml-umbrella, tags-mug]
+  supplement_policy:
+    allow_cloud: false
+    allow_pose_change: false
+    allow_layout_change: false
+    allow_global_edit: false
+    placement_approval: review_required
+    preservation_mode: semantic
+    require_same_size: true
+    reference_asset_paste: false
+    generated_region_reinsert: false
+    max_edit_rounds: 1
+    allow_partial_result: false
+    max_reference_images: 0
+    max_extra_vlm_calls: 1
+routes:
+  - route_id: sdxl-images-edit
+    family: sdxl
+    runtime_profile: configs/evaluation/wp8-sdxl.local.yaml
+    reference_profile: null
+    reference_capability: unsupported
+    # The editor-serve service ID is the listener's ``service.service_id`` in the route
+    # profile; both origins must equal that profile's listener and correction origins.
+    owned_services:
+      - command: editor-serve
+        service_id: sdxl-editor
+        readiness_base_url: http://127.0.0.1:8100
+      - command: correction-serve
+        service_id: null
+        readiness_base_url: http://127.0.0.1:8070
+  - route_id: flux2-klein-images-edit
+    family: flux2_klein
+    runtime_profile: configs/evaluation/wp8-flux2.local.yaml
+    # null keeps C01 W and its cancel probe not_run: reference_evidence_stale.
+    reference_profile: configs/evaluation/wp8-flux2-reference.local.yaml
+    reference_capability: requires_reference_profile
+    owned_services:
+      - command: editor-serve
+        service_id: flux2-klein-editor
+        readiness_base_url: http://127.0.0.1:8101
+      - command: correction-serve
+        service_id: null
+        readiness_base_url: http://127.0.0.1:8070
+  - route_id: qwen-image-images-edit
+    family: qwen_image_2_1
+    runtime_profile: null
+    reference_profile: null
+    reference_capability: not_qualified
+    owned_services: []
+paths:
+  run_root: runs/r2-editor-comparison/{run_id}
+  manifest_name: manifest.json
+  html_name: comparison.html
+  artifact_packet_directory: artifact-packet
+  score_directory: scores
+  scratch_root: .tmp/wp8-{run_id}
+resources:
+  max_resident_heavy_models: 1
+  minimum_free_host_ram_bytes: 17500000000
+  cooldown_seconds: 300.0
+  resource_wait_timeout_seconds: 300.0
+  resource_poll_interval_seconds: 5.0
+  resource_probe_timeout_seconds: 10.0
+  progress_poll_interval_seconds: 1.0
+  cancel_release_timeout_seconds: 60.0
+  release_poll_interval_seconds: 1.0
+  gpu_return_tolerance_mib: 64
+  host_ram_return_tolerance_bytes: 536870912
+  service_readiness_timeout_seconds: 240.0
+  service_stop_timeout_seconds: 60.0
+  operator_command_timeout_seconds: 600.0
+  # Per-request bound of loopback reads with no profile deadline (readiness probes and
+  # the editor step-telemetry route).
+  local_http_timeout_seconds: 5.0
+generation:
+  quality_generations_per_row: 1
+  images_edit_retries: 0
+  generation_timeout_seconds: 900.0
+  step_slowdown_factor: 3.0
+  # PM decision pending user review: the first generation of each baseline identity is
+  # its one calibration call (900 s bound only); imported_only requires imported receipts.
+  step_baseline_policy: first_generation_calibrates
+  case_seeds:
+    C01: 20261003
+    C02: 20261003
+    C03: 20261003
+    C04: 20261003
+    C05: 20261003
+    C06: 20261003
+    C07: 20261003
+    C08: 20261003
+    C09: 20261003
+    C10: 20261003
+    C11: 20261003
+    C12: 20261003
+    C13: 20261003
+    C14: 20261003
+  supplement_seeds:
+    vi-mug: 20261003
+    json-lake: 20261003
+    zh-mug: 20261003
+    xml-umbrella: 20261003
+    tags-mug: 20261003
+budget:
+  # 48 with an accepted C2 (the placement reservation stays unused until a separate
+  # dev freeze); a BLOCKED C2 reserves no placement continuation (44).
+  max_generation_invocations: 48
+  phase_caps:
+    sdxl: {initial: 7, placement: 2, diagnostic: 5, cancel_probe: 1, dilation: 8}
+    flux2_klein: {initial: 8, placement: 2, diagnostic: 5, cancel_probe: 2, dilation: 8}
+  # 48 x 900 s generation ceiling; wall adds cool-down (48 x 300 s) and resource waits.
+  total_active_runtime_seconds: 43200.0
+  total_wall_runtime_seconds: 72000.0
+dilation:
+  baseline_mask_dilation_px: 0
+  probe_widths: [2, 4]
+  max_case_variants_per_editor: 4
+  defect_min_score: 1
+  defect_order: severity_desc_case_variant_asc
+  inner_feather_px: 0
+thinking:
+  measured_stages: [planner, audit]
+  max_time_ratio: 2.0
+  min_fixed_failures: 1
+  max_regressions: 0
+  # The one stage an arm enables gets {thinking: true, these two caps}; others stay off.
+  thinking_budget_tokens: 2048
+  max_output_tokens: 4096
+cancel_probe:
+  native_case_id: C03
+  reference_case_id: C01
+  cancel_after_running_seconds: 5.0
+scoring:
+  rubric_path: configs/evaluation/wp8-rubric.yaml
+  rubric_sha256: 52a2b0543de1b05a0b8ad7131ab549bf43320ff9f71a2550068759dd9f90c2a6
+  primary_scorer:
+    scorer_id: wp8-primary-sol
+    host: codex
+    model_id: gpt-6.1-sol
+    role: primary
+  pm_scorer:
+    scorer_id: wp8-pm-opus
+    host: claude-code
+    model_id: claude-opus-5-5
+    role: pm_sample
+  pm_sample_fraction: 0.2
+  pm_sample_seed: 20261003
+limits:
+  max_manifest_bytes: 8388608
+  max_row_bytes: 2097152
+  max_score_bytes: 1048576
+  max_report_bytes: 16777216
+  max_rows: 256
+  max_review_text_characters: 2048
+delivery:
+  allowed_asset_formats: [png, jpeg, webp]
+  private_delivery_mode: local_html_and_private_claude_artifact
+  # One gallery column per configured editor family. A deferred or refused Qwen phase
+  # keeps its column and shows the row's not_run reason, never historical results.
+  column_labels:
+    sdxl: SDXL
+    flux2_klein: FLUX.2 Klein
+    qwen_image_2_1: Qwen-Image-2.1 (1536x1024)

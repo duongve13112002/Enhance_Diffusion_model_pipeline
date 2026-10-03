@@ -36,7 +36,9 @@ from .correction_production import (
 )
 from .correction_review_operator import (
     OperatorReviewError,
+    fork_reviewed_child,
     parse_operator_review_decision,
+    parse_reviewed_fork_packet,
     register_human_reviewed_plan,
 )
 from .correction_runtime import correction_store_from_runtime
@@ -481,6 +483,15 @@ def _build_parser() -> argparse.ArgumentParser:
     correction_review.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     correction_review.add_argument("--review-decision", type=Path, required=True)
     correction_review.add_argument("--confirm-reviewed-plan", action="store_true")
+
+    correction_fork = subparsers.add_parser(
+        "correction-review-fork",
+        help="Import one reviewed plan into a new child job for one route or reference variant",
+    )
+    correction_fork.add_argument("--project-root", type=Path, default=Path.cwd())
+    correction_fork.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    correction_fork.add_argument("--fork-packet", type=Path, required=True)
+    correction_fork.add_argument("--confirm-reviewed-fork", action="store_true")
 
     retention = subparsers.add_parser(
         "correction-retention-plan",
@@ -1670,6 +1681,60 @@ def _correction_review_register(args: argparse.Namespace) -> int:
     return 0
 
 
+def _correction_review_fork(args: argparse.Namespace) -> int:
+    try:
+        if not args.confirm_reviewed_fork:
+            raise OperatorReviewError("operator confirmation is required")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        correction = resolved.settings.correction
+        if correction is None or correction.service.development_actor_id is None:
+            raise OperatorReviewError("local operator review requires a loopback development actor")
+        packet_path = resolved.project_paths.resolve(
+            args.fork_packet,
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        maximum = correction.service.max_metadata_bytes
+        with packet_path.open("rb") as packet_file:
+            payload = packet_file.read(maximum + 1)
+        packet = parse_reviewed_fork_packet(payload, max_bytes=maximum)
+        if packet.parent_actor_id != correction.service.development_actor_id:
+            raise OperatorReviewError("fork actor differs from the local service actor")
+        composition = correction_production_from_settings(resolved)
+        try:
+            result = fork_reviewed_child(composition, packet, evaluated_at=datetime.now(UTC))
+        finally:
+            asyncio.run(composition.runtime.close())
+    except (
+        ConfigurationError,
+        CorrectionProductionError,
+        OperatorReviewError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "correction_review_fork"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "imported",
+                "child_job_id": result.child_job_id,
+                "child_etag": result.child_etag,
+                "child_state": result.child_state.value,
+                "review_bundle_sha256": result.review_bundle_sha256,
+                "plan_sha256": result.plan_sha256,
+                "semantic_content_sha256": result.semantic_content_sha256,
+                "lineage_sha256": result.lineage_sha256,
+                "created": result.created,
+                "model_or_editor_invoked": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _correction_retention_plan(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -1771,6 +1836,8 @@ def main(
         return _correction_serve(args)
     if args.command == "correction-review-register":
         return _correction_review_register(args)
+    if args.command == "correction-review-fork":
+        return _correction_review_fork(args)
     if args.command == "correction-retention-plan":
         return _correction_retention_plan(args)
     if args.command == "service-info":

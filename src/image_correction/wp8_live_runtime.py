@@ -1,0 +1,847 @@
+"""Owned-service sessions, the decision-53 step watchdog, baselines, resources and budget.
+
+These are the bounded building blocks of the live WP8 phases (``wp8_live``). Every
+external effect goes through an injected protocol (launcher, HTTP client, port probe,
+resource probe, store reader, clock), so the CPU tests drive the same logic with
+labelled doubles and the production adapters live in ``wp8_live_process``.
+
+Fail-closed invariants kept here:
+
+- the watchdog triggers a cancel on any structural telemetry anomaly, on the absolute
+  generation deadline, on the dispatch deadline and, with a frozen baseline, on a step
+  slower than ``step_slowdown_factor`` times the frozen step;
+- a service session stops every child it started on every exit path and refuses to
+  report success unless each owned tree is verified gone and each port is released;
+- admission waits only within the configured resource bound; release compares the
+  measured host and device memory with the pre-job sample and its tolerances;
+- the runtime budget charges an unmatched job begin its whole bound.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal, Protocol
+
+from image_correction.correction_jobs import (
+    CorrectionArtifactRecord,
+    CorrectionJobState,
+    DurableCorrectionJob,
+)
+from image_correction.wp8_contracts import (
+    STEP_BASELINE_SCHEMA,
+    ResourceSettings,
+    ServeCommand,
+    WatchdogTrigger,
+    canonical_sha256,
+)
+from image_correction.wp8_evaluation import (
+    BASELINES_DIRECTORY,
+    PHASES_DIRECTORY,
+    FrozenRun,
+    StoredFile,
+    WP8EvaluationError,
+    record_phase,
+    utc_text,
+)
+from image_correction.wp8_live_io import (
+    CALIBRATION_INCOMPLETE,
+    DURABLE_CANDIDATE_RESUME_PENDING,
+    DURABLE_JOB_RESUME_PENDING,
+    FOREIGN_DURABLE_JOB,
+    OWNED_CLEANUP_UNVERIFIED,
+    OWNED_PORT_IN_USE,
+    OWNED_SERVICE_EXITED,
+    OWNED_SERVICE_NOT_READY,
+    RESOURCE_ADMISSION,
+    HttpClient,
+    InfrastructureStopError,
+    LoopbackTransportError,
+    OperatorKind,
+    TelemetrySnapshot,
+    WorkerTelemetry,
+    WP8LiveError,
+    loopback_origin,
+)
+
+# Protocol-bound record schemas owned by this module.
+BASELINE_CLAIM_SCHEMA = "r2-wp8-step-baseline-claim-v1"
+BASELINE_IMPORT_SCHEMA = "r2-wp8-step-baseline-import-v1"
+BASELINE_IDENTITY_SCHEMA = "r2-wp8-step-baseline-identity-v1"
+_MIB = 1_048_576
+_ACTIVE_PHASES = frozenset({"starting", "loaded", "denoising", "decoding"})
+
+
+@dataclass(frozen=True, slots=True)
+class Clock:
+    """Injected time: a monotonic reader, an aware wall clock and a sleeper."""
+
+    monotonic: Callable[[], float]
+    now: Callable[[], datetime]
+    sleep: Callable[[float], None]
+
+
+@dataclass(frozen=True, slots=True)
+class StepBaseline:
+    """A frozen single-request step-timing baseline of one route identity."""
+
+    baseline_id: str
+    sha256: str
+    first_step_seconds: float
+    max_step_seconds: float
+    tail_seconds: float
+    total_steps: int
+
+
+@dataclass(frozen=True, slots=True)
+class WatchdogDecision:
+    action: Literal["continue", "done", "trigger"]
+    trigger: WatchdogTrigger | None = None
+
+
+class GenerationWatchdog:
+    """Decision 53: per-generation live step observation of one dispatched row.
+
+    ``before`` is the all-idle snapshot taken just before dispatch. Exactly one worker
+    slot may advance its generation by exactly one; that worker is the watched one.
+    """
+
+    def __init__(
+        self,
+        before: TelemetrySnapshot,
+        *,
+        generation_timeout_seconds: float,
+        dispatch_deadline_seconds: float,
+        slowdown_factor: float,
+        baseline: StepBaseline | None,
+        cancel_after_seconds: float | None,
+    ) -> None:
+        if not before.all_idle:
+            raise WP8LiveError("the pre-dispatch telemetry is not all idle")
+        for value in (generation_timeout_seconds, dispatch_deadline_seconds, slowdown_factor):
+            if not math.isfinite(value) or value <= 0:
+                raise WP8LiveError("watchdog bounds must be positive and finite")
+        self._before = before.by_slot()
+        self._timeout = generation_timeout_seconds
+        self._dispatch = dispatch_deadline_seconds
+        self._factor = slowdown_factor
+        self._baseline = baseline
+        self._cancel_after = cancel_after_seconds
+        self._watched: int | None = None
+        self.last: WorkerTelemetry | None = None
+
+    def observe(
+        self, snapshot: TelemetrySnapshot | None, elapsed_seconds: float
+    ) -> WatchdogDecision:
+        if elapsed_seconds > self._dispatch:
+            return WatchdogDecision("trigger", "dispatch_deadline")
+        if snapshot is None:
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        current = snapshot.by_slot()
+        if set(current) != set(self._before):
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        advanced: list[int] = []
+        for slot, worker in current.items():
+            delta = worker.generation - self._before[slot].generation
+            if delta not in {0, 1}:
+                return WatchdogDecision("trigger", "telemetry_unavailable")
+            if delta == 1:
+                advanced.append(slot)
+        if len(advanced) > 1:
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        if self._watched is not None and advanced != [self._watched]:
+            # The watched worker switched or its generation rolled back.
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        if not advanced:
+            # Planning/support may still run before the editor child starts; the
+            # dispatch deadline bounds that wait.
+            return WatchdogDecision("continue")
+        worker = current[advanced[0]]
+        previous = self.last
+        if previous is not None and worker.steps_completed < previous.steps_completed:
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        if worker.total_steps is not None and worker.steps_completed > worker.total_steps:
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        if worker.phase in _ACTIVE_PHASES and worker.seconds_since_start is None:
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        self._watched = advanced[0]
+        self.last = worker
+        if worker.phase in {"finishing", "idle"}:
+            return WatchdogDecision("done")
+        assert worker.seconds_since_start is not None
+        if worker.seconds_since_start > self._timeout:
+            return WatchdogDecision("trigger", "generation_deadline")
+        if (
+            self._cancel_after is not None
+            and worker.phase == "denoising"
+            and worker.seconds_since_start >= self._cancel_after
+        ):
+            return WatchdogDecision("trigger", "cancel_probe")
+        return self._compare(worker)
+
+    def _compare(self, worker: WorkerTelemetry) -> WatchdogDecision:
+        baseline = self._baseline
+        if baseline is None:
+            return WatchdogDecision("continue")
+        factor = self._factor
+        in_phase = worker.seconds_in_phase or 0.0
+        if worker.total_steps is not None and worker.total_steps != baseline.total_steps:
+            # Another step count is another identity; its timing is not comparable.
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        if worker.phase == "loaded" and in_phase > factor * baseline.first_step_seconds:
+            return WatchdogDecision("trigger", "first_step_stall")
+        if (
+            worker.first_step_seconds is not None
+            and worker.first_step_seconds > factor * baseline.first_step_seconds
+        ):
+            return WatchdogDecision("trigger", "first_step_stall")
+        if worker.phase == "denoising" and (
+            in_phase > factor * baseline.max_step_seconds
+            or (
+                worker.max_step_seconds is not None
+                and worker.max_step_seconds > factor * baseline.max_step_seconds
+            )
+        ):
+            return WatchdogDecision("trigger", "step_stall")
+        if worker.phase == "decoding" and in_phase > factor * baseline.tail_seconds:
+            return WatchdogDecision("trigger", "tail_stall")
+        return WatchdogDecision("continue")
+
+    def evidence(
+        self,
+        *,
+        elapsed_seconds: float,
+        trigger: WatchdogTrigger | None,
+        cancel_acknowledged: bool | None,
+        escalated: bool,
+    ) -> dict[str, object]:
+        """The row's WatchdogEvidence payload (validated by the row model)."""
+
+        worker = self.last
+        total = None if worker is None else worker.total_steps
+        steps = 0 if worker is None else worker.steps_completed
+        if total is not None and steps > total:
+            total = None
+        return {
+            "generation_deadline_seconds": self._timeout,
+            "elapsed_seconds": max(0.0, elapsed_seconds),
+            "triggered": trigger is not None,
+            "trigger_reason": trigger,
+            "baseline_status": "frozen" if self._baseline is not None else "calibrating",
+            "baseline_sha256": None if self._baseline is None else self._baseline.sha256,
+            "step_slowdown_factor": self._factor,
+            "telemetry_generation": (
+                None if worker is None or worker.generation < 1 else worker.generation
+            ),
+            "steps_completed": steps,
+            "total_steps": total,
+            "first_step_seconds": None if worker is None else worker.first_step_seconds,
+            "max_step_seconds": None if worker is None else worker.max_step_seconds,
+            "tail_seconds": None if worker is None else worker.tail_seconds,
+            "cancel_acknowledged": cancel_acknowledged if trigger is not None else None,
+            "escalated": escalated,
+        }
+
+
+def baseline_identity(route_id: str, components: Mapping[str, object]) -> tuple[str, str]:
+    """(baseline_id, identity digest) of one route's generation-timing identity."""
+
+    digest = canonical_sha256(
+        {"schema_version": BASELINE_IDENTITY_SCHEMA, "route_id": route_id, **dict(components)}
+    )
+    return f"{route_id}--{digest[:16]}", digest
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineStatus:
+    state: Literal["absent", "claimed", "frozen", "unusable"]
+    baseline: StepBaseline | None
+    reason_code: str | None
+
+
+def _baseline_paths(baseline_id: str) -> tuple[str, str]:
+    return (
+        f"{BASELINES_DIRECTORY}/{baseline_id}.json",
+        f"{BASELINES_DIRECTORY}/{baseline_id}--claim.json",
+    )
+
+
+def _positive(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise WP8EvaluationError("baseline timing is not a number")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise WP8EvaluationError("baseline timing must be positive and finite")
+    return number
+
+
+def load_baseline(run: FrozenRun, baseline_id: str, identity_sha256: str) -> BaselineStatus:
+    result_path, claim_path = _baseline_paths(baseline_id)
+    if run.store.exists(result_path):
+        value, digest = run.store.read_json(result_path)
+        if (
+            not isinstance(value, dict)
+            or value.get("schema_version") != STEP_BASELINE_SCHEMA
+            or value.get("run_id") != run.run_id
+            or value.get("baseline_id") != baseline_id
+            or value.get("identity_sha256") != identity_sha256
+        ):
+            raise WP8EvaluationError(f"step baseline {baseline_id} is invalid or rebound")
+        if value.get("status") == "unusable":
+            reason = value.get("reason_code")
+            return BaselineStatus("unusable", None, reason if isinstance(reason, str) else None)
+        if value.get("status") != "frozen":
+            raise WP8EvaluationError(f"step baseline {baseline_id} has an unknown status")
+        total = value.get("total_steps")
+        if isinstance(total, bool) or not isinstance(total, int) or total < 1:
+            raise WP8EvaluationError(f"step baseline {baseline_id} has no step count")
+        return BaselineStatus(
+            "frozen",
+            StepBaseline(
+                baseline_id,
+                str(digest),
+                _positive(value.get("first_step_seconds")),
+                _positive(value.get("max_step_seconds")),
+                _positive(value.get("tail_seconds")),
+                total,
+            ),
+            None,
+        )
+    if run.store.exists(claim_path):
+        return BaselineStatus("claimed", None, None)
+    return BaselineStatus("absent", None, None)
+
+
+def claim_baseline(
+    run: FrozenRun,
+    baseline_id: str,
+    identity_sha256: str,
+    *,
+    route_id: str,
+    row_slug: str,
+    job_id: str,
+    now: datetime,
+) -> StoredFile:
+    """Reserve the one calibration call of this identity before its dispatch."""
+
+    return run.store.create_json(
+        _baseline_paths(baseline_id)[1],
+        {
+            "schema_version": BASELINE_CLAIM_SCHEMA,
+            "run_id": run.run_id,
+            "baseline_id": baseline_id,
+            "identity_sha256": identity_sha256,
+            "route_id": route_id,
+            "row_slug": row_slug,
+            "job_id": job_id,
+            "created_at": utc_text(now),
+        },
+    )
+
+
+def baseline_claim(run: FrozenRun, baseline_id: str) -> Mapping[str, object] | None:
+    """The stored calibration claim of one identity, or None when it was never claimed."""
+
+    claim_path = _baseline_paths(baseline_id)[1]
+    if not run.store.exists(claim_path):
+        return None
+    value, _ = run.store.read_json(claim_path)
+    if (
+        not isinstance(value, dict)
+        or value.get("schema_version") != BASELINE_CLAIM_SCHEMA
+        or value.get("run_id") != run.run_id
+        or value.get("baseline_id") != baseline_id
+    ):
+        raise WP8EvaluationError(f"step baseline claim {baseline_id} is invalid")
+    return value
+
+
+def write_baseline_result(
+    run: FrozenRun,
+    baseline_id: str,
+    identity_sha256: str,
+    *,
+    route_id: str,
+    source: Literal["calibration", "imported"],
+    worker: WorkerTelemetry | None,
+    timings: Mapping[str, object] | None,
+    reason_code: str | None,
+    row_slug: str | None,
+    job_id: str | None,
+    import_sha256: str | None,
+    now: datetime,
+) -> StoredFile:
+    """Create the baseline result once: frozen only with complete positive timing.
+
+    A calibration freezes from its watched worker's completed telemetry; an import
+    freezes from verified imported values. Anything incomplete is recorded unusable.
+    """
+
+    values: dict[str, object] = {}
+    status = "unusable"
+    if reason_code is None:
+        if source == "calibration" and worker is not None:
+            values = {
+                "first_step_seconds": worker.first_step_seconds,
+                "max_step_seconds": worker.max_step_seconds,
+                "tail_seconds": worker.tail_seconds,
+                "total_steps": worker.total_steps,
+            }
+            complete = (
+                worker.completed
+                and worker.total_steps is not None
+                and worker.steps_completed == worker.total_steps
+            )
+        elif source == "imported" and timings is not None:
+            values = dict(timings)
+            complete = True
+        else:
+            complete = False
+        try:
+            for key in ("first_step_seconds", "max_step_seconds", "tail_seconds"):
+                _positive(values.get(key))
+            total = values.get("total_steps")
+            complete = complete and isinstance(total, int) and not isinstance(total, bool)
+        except WP8EvaluationError:
+            complete = False
+        if complete:
+            status = "frozen"
+        else:
+            reason_code = CALIBRATION_INCOMPLETE
+    return run.store.create_json(
+        _baseline_paths(baseline_id)[0],
+        {
+            "schema_version": STEP_BASELINE_SCHEMA,
+            "run_id": run.run_id,
+            "baseline_id": baseline_id,
+            "identity_sha256": identity_sha256,
+            "route_id": route_id,
+            "status": status,
+            "source": source,
+            "reason_code": None if status == "frozen" else reason_code,
+            "first_step_seconds": values.get("first_step_seconds") if status == "frozen" else None,
+            "max_step_seconds": values.get("max_step_seconds") if status == "frozen" else None,
+            "tail_seconds": values.get("tail_seconds") if status == "frozen" else None,
+            "total_steps": values.get("total_steps") if status == "frozen" else None,
+            "row_slug": row_slug,
+            "job_id": job_id,
+            "telemetry_generation": None if worker is None else worker.generation,
+            "import_sha256": import_sha256,
+            "created_at": utc_text(now),
+        },
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceSample:
+    host_available_bytes: int
+    # (device ID, used bytes) of every visible device, sorted by ID.
+    devices: tuple[tuple[int, int], ...]
+
+
+class ResourceProbe(Protocol):
+    def sample(self) -> ResourceSample: ...
+
+
+def _sample(probe: ResourceProbe) -> ResourceSample:
+    try:
+        return probe.sample()
+    except Exception as error:  # every probe failure is an unknown resource state
+        raise InfrastructureStopError(RESOURCE_ADMISSION, "resource probe failed") from error
+
+
+def admit_resources(
+    probe: ResourceProbe, settings: ResourceSettings, clock: Clock
+) -> ResourceSample:
+    """Wait (bounded) until the configured host RAM is free; refuse otherwise."""
+
+    deadline = clock.monotonic() + settings.resource_wait_timeout_seconds
+    while True:
+        sample = _sample(probe)
+        if sample.host_available_bytes >= settings.minimum_free_host_ram_bytes:
+            return sample
+        if clock.monotonic() + settings.resource_poll_interval_seconds > deadline:
+            raise InfrastructureStopError(
+                RESOURCE_ADMISSION, "host RAM stayed below the admission minimum"
+            )
+        clock.sleep(settings.resource_poll_interval_seconds)
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseCheck:
+    returned: bool
+    host_available_delta_bytes: int | None
+    gpu_used_delta_mib: int | None
+    devices: tuple[int, ...]
+    waited_seconds: float
+
+
+def _returned(
+    before: ResourceSample, after: ResourceSample, settings: ResourceSettings
+) -> tuple[bool, int | None]:
+    host_ok = (
+        after.host_available_bytes
+        >= before.host_available_bytes - settings.host_ram_return_tolerance_bytes
+    )
+    before_devices = dict(before.devices)
+    after_devices = dict(after.devices)
+    if set(before_devices) != set(after_devices):
+        return False, None
+    if not before_devices:
+        return host_ok, None
+    deltas = [
+        math.ceil((after_devices[key] - before_devices[key]) / _MIB) for key in before_devices
+    ]
+    worst = max(deltas)
+    return host_ok and worst <= settings.gpu_return_tolerance_mib, worst
+
+
+def verify_release(
+    probe: ResourceProbe, before: ResourceSample, settings: ResourceSettings, clock: Clock
+) -> ReleaseCheck:
+    """Poll within the cancel-release bound until RAM and device memory returned."""
+
+    started = clock.monotonic()
+    deadline = started + settings.cancel_release_timeout_seconds
+    while True:
+        after = _sample(probe)
+        returned, worst = _returned(before, after, settings)
+        if returned or clock.monotonic() + settings.release_poll_interval_seconds > deadline:
+            return ReleaseCheck(
+                returned,
+                after.host_available_bytes - before.host_available_bytes,
+                worst,
+                tuple(sorted(dict(after.devices))) if worst is not None else (),
+                clock.monotonic() - started,
+            )
+        clock.sleep(settings.release_poll_interval_seconds)
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetState:
+    active_seconds: float
+    wall_seconds: float
+
+
+class BudgetRefusedError(WP8LiveError):
+    """Starting this job could exceed the frozen active or wall runtime bound."""
+
+
+def _freeze_created(run: FrozenRun) -> datetime:
+    created = run.freeze.get("created_at")
+    if not isinstance(created, str):
+        raise WP8EvaluationError("freeze has no creation time")
+    return datetime.fromisoformat(created)
+
+
+def budget_state(run: FrozenRun, now: datetime) -> BudgetState:
+    """Charged active time (unmatched begins charge their bound) and elapsed wall time."""
+
+    begins: dict[str, float] = {}
+    ended: dict[str, float] = {}
+    for name in run.store.list(PHASES_DIRECTORY):
+        relative = f"{PHASES_DIRECTORY}/{name}"
+        value, _ = run.store.read_json(relative)
+        if not isinstance(value, dict):
+            raise WP8EvaluationError("phase record is invalid")
+        if value.get("phase") == "job-begin":
+            begins[relative] = _positive(value.get("bound_seconds"))
+        elif value.get("phase") == "job-end":
+            begin = value.get("begin_receipt")
+            active = value.get("active_seconds")
+            if (
+                not isinstance(begin, str)
+                or begin not in begins
+                or begin in ended
+                or isinstance(active, bool)
+                or not isinstance(active, (int, float))
+                or not math.isfinite(active)
+                or active < 0
+            ):
+                raise WP8EvaluationError("job-end record does not close one open begin")
+            ended[begin] = float(active)
+    active = sum(ended.get(path, bound) for path, bound in begins.items())
+    wall = max(0.0, (now - _freeze_created(run)).total_seconds())
+    return BudgetState(active, wall)
+
+
+def require_budget(run: FrozenRun, bound_seconds: float, now: datetime) -> BudgetState:
+    state = budget_state(run, now)
+    budget = run.settings.budget
+    if (
+        state.active_seconds + bound_seconds > budget.total_active_runtime_seconds
+        or state.wall_seconds + bound_seconds > budget.total_wall_runtime_seconds
+    ):
+        raise BudgetRefusedError("the frozen runtime budget cannot cover this job's bound")
+    return state
+
+
+def begin_job(
+    run: FrozenRun, *, label: str, heavy: bool, bound_seconds: float, now: datetime
+) -> str:
+    stored = record_phase(
+        run,
+        "job-begin",
+        {
+            "label": label,
+            "heavy": heavy,
+            "started_at": utc_text(now),
+            "bound_seconds": bound_seconds,
+        },
+    )
+    return stored.relative_path
+
+
+def end_job(run: FrozenRun, begin: str, *, active_seconds: float, now: datetime) -> None:
+    record_phase(
+        run,
+        "job-end",
+        {
+            "begin_receipt": begin,
+            "active_seconds": max(0.0, active_seconds),
+            "ended_at": utc_text(now),
+        },
+    )
+
+
+class StoreReader(Protocol):
+    """Read-only view of the run-local durable correction store."""
+
+    def get_job(self, job_id: str) -> DurableCorrectionJob | None: ...
+
+    def runnable_jobs(self) -> tuple[DurableCorrectionJob, ...]: ...
+
+    def artifacts(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]: ...
+
+    def read_artifact(self, artifact_id: str) -> bytes: ...
+
+
+def scan_store(
+    reader: StoreReader | None, *, known_job_ids: set[str], allowed_queued: set[str]
+) -> None:
+    """Refuse to start correction-serve when its recovery would run unplanned work.
+
+    Startup recovery resumes queued planning and queued candidates; a queued candidate
+    would generate without a debit or watchdog, a foreign job is not this run's, and a
+    queued plan outside the current group would call Qwen outside its phase.
+    """
+
+    if reader is None:
+        return
+    for job in reader.runnable_jobs():
+        if job.job_id not in known_job_ids:
+            raise InfrastructureStopError(FOREIGN_DURABLE_JOB, "the run store holds a foreign job")
+        if job.state is CorrectionJobState.CANDIDATE_QUEUED:
+            raise InfrastructureStopError(
+                DURABLE_CANDIDATE_RESUME_PENDING, "a queued candidate would resume on start"
+            )
+        if job.job_id not in allowed_queued:
+            raise InfrastructureStopError(
+                DURABLE_JOB_RESUME_PENDING, "a queued job would resume outside its phase"
+            )
+    for job_id in sorted(known_job_ids - allowed_queued):
+        known = reader.get_job(job_id)
+        if known is not None and known.state is CorrectionJobState.SUBMITTED:
+            raise InfrastructureStopError(
+                DURABLE_JOB_RESUME_PENDING, "a submitted job would resume outside its phase"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceSpec:
+    command: ServeCommand
+    service_id: str | None
+    profile_path: str
+    readiness_base_url: str
+    log_name: str
+
+
+class OwnedChild(Protocol):
+    def poll(self) -> int | None: ...
+
+    def process_ids(self) -> tuple[int, ...]: ...
+
+    def stop(self, timeout_seconds: float) -> bool: ...
+
+
+class ServiceLauncher(Protocol):
+    def launch(self, spec: ServiceSpec) -> OwnedChild: ...
+
+    def verify_owned(self, spec: ServiceSpec, child: OwnedChild) -> None: ...
+
+
+class PortProbe(Protocol):
+    def free(self, origin: str) -> bool: ...
+
+    def released(self, origin: str, timeout_seconds: float, poll_seconds: float) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorResult:
+    exit_code: int
+    stdout: bytes
+
+
+class OperatorRunner(Protocol):
+    def run(
+        self, kind: OperatorKind, *, profile_path: str, input_path: str, timeout_seconds: float
+    ) -> OperatorResult: ...
+
+
+def _ready(http: HttpClient, spec: ServiceSpec, timeout: float) -> bool:
+    url = f"{loopback_origin(spec.readiness_base_url)}{spec.command.readiness_path}"
+    try:
+        response = http.request(
+            "GET", url, headers={}, body=None, timeout_seconds=timeout, max_response_bytes=4_096
+        )
+    except (LoopbackTransportError, WP8LiveError):
+        return False
+    return response.status == 200
+
+
+class ServiceSession:
+    """Started owned services; ``alive`` checks them, ``stop`` proves their teardown."""
+
+    def __init__(
+        self,
+        launcher: ServiceLauncher,
+        ports: PortProbe,
+        settings: ResourceSettings,
+        clock: Clock,
+    ) -> None:
+        self._launcher = launcher
+        self._ports = ports
+        self._settings = settings
+        self._clock = clock
+        self._started: list[tuple[ServiceSpec, OwnedChild]] = []
+
+    def start(self, specs: Sequence[ServiceSpec], http: HttpClient) -> None:
+        settings = self._settings
+        for spec in specs:
+            if not self._ports.free(spec.readiness_base_url):
+                raise InfrastructureStopError(
+                    OWNED_PORT_IN_USE, f"{spec.command.value} port is in use"
+                )
+        for spec in specs:
+            child = self._launcher.launch(spec)
+            self._started.append((spec, child))
+            deadline = self._clock.monotonic() + settings.service_readiness_timeout_seconds
+            while True:
+                if child.poll() is not None:
+                    raise InfrastructureStopError(
+                        OWNED_SERVICE_EXITED, f"{spec.command.value} exited before readiness"
+                    )
+                if _ready(http, spec, settings.local_http_timeout_seconds):
+                    break
+                if self._clock.monotonic() + settings.progress_poll_interval_seconds > deadline:
+                    raise InfrastructureStopError(
+                        OWNED_SERVICE_NOT_READY, f"{spec.command.value} readiness expired"
+                    )
+                self._clock.sleep(settings.progress_poll_interval_seconds)
+            self._launcher.verify_owned(spec, child)
+
+    def alive(self) -> bool:
+        return all(child.poll() is None for _, child in self._started)
+
+    def stop(self) -> None:
+        """Stop in reverse start order; raise unless every tree and port is released."""
+
+        verified = True
+        settings = self._settings
+        while self._started:
+            spec, child = self._started.pop()
+            try:
+                stopped = child.stop(settings.service_stop_timeout_seconds)
+            except Exception:  # an unverifiable stop is an unknown state
+                stopped = False
+            released = self._ports.released(
+                spec.readiness_base_url,
+                settings.service_stop_timeout_seconds,
+                settings.release_poll_interval_seconds,
+            )
+            verified = verified and stopped and released
+        if not verified:
+            raise InfrastructureStopError(
+                OWNED_CLEANUP_UNVERIFIED, "an owned service tree or port was not released"
+            )
+
+
+@contextmanager
+def owned_services(
+    launcher: ServiceLauncher,
+    ports: PortProbe,
+    settings: ResourceSettings,
+    clock: Clock,
+    specs: Sequence[ServiceSpec],
+    http: HttpClient,
+) -> Iterator[ServiceSession]:
+    """Start ``specs`` in order and stop every started child on every exit path."""
+
+    session = ServiceSession(launcher, ports, settings, clock)
+    try:
+        session.start(specs, http)
+        yield session
+    finally:
+        session.stop()
+
+
+def service_specs(
+    commands: Sequence[Any], *, profile_path: str, include_editor: bool, label: str
+) -> tuple[ServiceSpec, ...]:
+    """Owned service specs of one route in its configured order (editor optional)."""
+
+    specs: list[ServiceSpec] = []
+    for item in commands:
+        if item.command is ServeCommand.EDITOR and not include_editor:
+            continue
+        specs.append(
+            ServiceSpec(
+                command=item.command,
+                service_id=item.service_id,
+                profile_path=profile_path,
+                readiness_base_url=item.readiness_base_url,
+                log_name=f"{label}--{item.command.value}",
+            )
+        )
+    return tuple(specs)
+
+
+__all__ = [
+    "BASELINE_CLAIM_SCHEMA",
+    "BASELINE_IMPORT_SCHEMA",
+    "BaselineStatus",
+    "BudgetRefusedError",
+    "BudgetState",
+    "Clock",
+    "GenerationWatchdog",
+    "OperatorResult",
+    "OperatorRunner",
+    "OwnedChild",
+    "PortProbe",
+    "ReleaseCheck",
+    "ResourceProbe",
+    "ResourceSample",
+    "ServiceLauncher",
+    "ServiceSession",
+    "ServiceSpec",
+    "StepBaseline",
+    "StoreReader",
+    "WatchdogDecision",
+    "admit_resources",
+    "baseline_claim",
+    "baseline_identity",
+    "begin_job",
+    "budget_state",
+    "claim_baseline",
+    "end_job",
+    "load_baseline",
+    "owned_services",
+    "require_budget",
+    "scan_store",
+    "service_specs",
+    "verify_release",
+    "write_baseline_result",
+]

@@ -6,6 +6,8 @@ import argparse
 import json
 import os
 import sys
+import threading
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO, TextIO
@@ -83,6 +85,34 @@ def failure_diagnostic(error: BaseException, code: str, secrets: tuple[str, ...]
     )
 
 
+def _progress_writer(
+    wire: BinaryIO, generation: int, frame_limit: int
+) -> Callable[[int, int | None], None]:
+    """Forward each backend denoising step as one ``progress`` frame to the parent."""
+
+    from .editor_worker_protocol import progress_payload, write_frame
+
+    lock = threading.Lock()
+    completed = 0
+
+    def report(call_step: int, total_steps: int | None) -> None:
+        nonlocal completed
+        if total_steps is not None and call_step > total_steps:
+            # Telemetry never fails a generation: an inconsistent total is withheld.
+            total_steps = None
+        with lock:
+            payload = progress_payload(
+                generation,
+                steps_completed=completed + 1,
+                call_step=call_step,
+                total_steps=total_steps,
+            )
+            write_frame(wire, payload, frame_limit)
+            completed += 1
+
+    return report
+
+
 def _run_generation(
     launch_json: str,
     generation: int,
@@ -93,6 +123,7 @@ def _run_generation(
     """Run one trusted generation with injectable streams for CPU contract tests."""
 
     from .editor_process import EditorProcessConfig, project_editor_python
+    from .editor_progress import step_reporting
     from .editor_worker_protocol import (
         envelope,
         parse_requests,
@@ -238,7 +269,8 @@ def _run_generation(
         # here and its inference deadline begins.
         backend_instance.load()
         write_frame(wire, envelope(generation, "ready"), frame_limit)
-        results = registry.edit_batch(tuple(EditorWorkItem(request) for request in requests))
+        with step_reporting(_progress_writer(wire, generation, frame_limit)):
+            results = registry.edit_batch(tuple(EditorWorkItem(request) for request in requests))
         write_frame(wire, result_payload(results, generation), frame_limit)
         return 0
     except Exception as error:
