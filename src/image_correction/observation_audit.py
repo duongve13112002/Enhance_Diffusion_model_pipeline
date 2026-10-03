@@ -1479,6 +1479,7 @@ class PlacementCode(StrEnum):
     TARGET_UNBOUND = "placement_target_unbound"
     TARGET_AMBIGUOUS = "placement_target_ambiguous"
     COUNT_UNESTABLISHED = "placement_count_unestablished"
+    MODIFIER_UNCERTIFIED = "placement_modifier_uncertified"
     RELATION_UNESTABLISHED = "placement_relation_unestablished"
     RELATION_UNSUPPORTED = "placement_relation_unsupported"
     RESPONSE_INVALID = "placement_response_invalid"
@@ -2049,6 +2050,40 @@ _MEASURE_UNITS = frozenset(
 )
 _MEASURE_ADJECTIVES = frozenset({"tall", "high", "wide", "long", "deep", "thick", "old"})
 
+# N1, safety-bound authorization vocabulary, not a user setting. Certification
+# requires head-independent meaning: no existence, number or real/representation-kind
+# change for any plausible head. A safe sense on one head does not certify a token.
+# Attempt 8 removes whole unproved classes; no noun exception or sense fallback exists.
+_PLACEMENT_MODIFIER_CLASSES: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        # Coherent: consistency/connectedness/phase alignment of the same referent.
+        # Intact: preservation of that referent's integrity, never a substitute for it.
+        "integrity": frozenset({"coherent", "intact"}),
+        # Lakeside: spatial adjacency; neither creates nor substitutes a referent.
+        "location": frozenset({"lakeside"}),
+    }
+)
+_PLACEMENT_MODIFIERS = frozenset().union(*_PLACEMENT_MODIFIER_CLASSES.values())
+
+
+def _modifiers_certified(phrase: tuple[str, ...]) -> bool:
+    """Certify every pre-head token, after the grammar has established an optional owner.
+
+    The final token is the noun head, not an adjective to normalize. Empty location
+    slots carry no modifiers. Existing parsers establish phrase shape and alphabet.
+    """
+
+    words = phrase[1:] if phrase and phrase[0] in _NOMINAL_DETERMINERS else phrase
+    return all(word in _PLACEMENT_MODIFIERS for word in words[:-1])
+
+
+def _subject_modifiers_certified(subject: _Subject) -> bool:
+    return (
+        _modifiers_certified(subject.phrase)
+        and (subject.predicate is None or subject.predicate in _PLACEMENT_MODIFIERS)
+        and (subject.place is None or _modifiers_certified(subject.place[1]))
+    )
+
 
 def _target_identity(target: str) -> tuple[str, ...] | None:
     """The identity a proposal target is grouped by.
@@ -2326,6 +2361,8 @@ def _bind_group(
         for item in ledger.requirements
     ):
         return PlacementCode.COUNT_UNESTABLISHED
+    if not _modifiers_certified(nominal):
+        return PlacementCode.MODIFIER_UNCERTIFIED
     entity_names = tuple(
         item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     )
@@ -2343,15 +2380,19 @@ def _bind_group(
         if not (quantified or names_target):
             continue
         if not quantified:
+            if in_group and item.kind is RequirementKind.RELATION:
+                # Keep the established relation refusal precedence.
+                pending = _bound_relation(target, item.text)
+                if isinstance(pending, PlacementCode):
+                    return pending
+            # A related outside sentence can negate existence too. Certify its modifiers
+            # even though it contributes neither a proposal nor a merge slot.
+            subject = _certify_subject(item.kind, item.text, nominal)
+            if subject is None:
+                return PlacementCode.COUNT_UNESTABLISHED
+            if not _subject_modifiers_certified(subject):
+                return PlacementCode.MODIFIER_UNCERTIFIED
             if in_group:
-                if item.kind is RequirementKind.RELATION:
-                    # A relation text reports its own reason before the sentence parse.
-                    pending = _bound_relation(target, item.text)
-                    if isinstance(pending, PlacementCode):
-                        return pending
-                subject = _certify_subject(item.kind, item.text, nominal)
-                if subject is None:
-                    return PlacementCode.COUNT_UNESTABLISHED
                 group_owners.append(subject.owner)
                 phrases.append(subject.phrase)
                 sentence_slots.add(subject.slots())
@@ -2359,11 +2400,21 @@ def _bind_group(
         if not names_target:
             if not _is_measure_phrase(item.text):
                 return PlacementCode.COUNT_UNESTABLISHED
+            measure_tokens = _tokens(item.text)
+            measure_end = next(
+                i for i, token in enumerate(measure_tokens) if token in _MEASURE_COPULAS
+            )
+            measure_subject = _certified_phrase(measure_tokens[:measure_end], 0)
+            assert measure_subject is not None  # Established by the whole measure parse.
+            if not _modifiers_certified(measure_subject[1]):
+                return PlacementCode.MODIFIER_UNCERTIFIED
             continue
         value = trusted_count(item.text, target, entity_names=entity_names)
         counted = _count_phrase(item.text, entity_names)
         if value is None or counted is None:
             return PlacementCode.COUNT_UNESTABLISHED
+        if not _modifiers_certified(counted[1]) or not _modifiers_certified(counted[2]):
+            return PlacementCode.MODIFIER_UNCERTIFIED
         totals.add(value)
         count_owners.append(_leading_owner(item.text))
         count_places.add((_COUNT_PLACE_RELATION, counted[2]) if counted[2] else None)

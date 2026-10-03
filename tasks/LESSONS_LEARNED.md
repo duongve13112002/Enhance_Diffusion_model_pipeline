@@ -1128,3 +1128,6 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **C2R root cause:** invariants were stated as noun-phrase rules, while identity also lives in predicates, leads and modifiers.
 - **C2R prevention:** state an identity invariant over every parsed slot before code is written.
 
+- **N1 symptom:** a perceptual allowlist still leaked kind changes.
+- **N1 root cause:** token membership is not semantic safety when meaning depends on the head.
+- **N1 prevention:** require head-independence for any context-free lexical allowlist.

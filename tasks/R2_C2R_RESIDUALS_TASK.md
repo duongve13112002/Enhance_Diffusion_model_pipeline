@@ -1006,3 +1006,471 @@ Changed Python files for this acceptance task: none. Ruff check and format-check
 - **What was already done:** documented the final single-group, whole-sentence, count-lead, head-only plural, closed-alphabet and owner rules; recorded the chain, configuration delta, residuals and reused zero-widening/C02/C05 evidence.
 - **What the next agent must do:** verify the manifest before PM integration; preserve the residual decisions and resolve N1-residual and Sol F4 with the user at the recorded decision points. Integration, final qualification and publication remain outside this task.
 - **What must not be repeated:** runtime or test edits in this acceptance task, unchanged CPU suites/differentials/mutants, repeated central-doc updates without a new delta, token denylists or mixed-frame relaxation, secret access, network/GPU/install actions, commit or push.
+
+## Attempt 7 (tier 4, Astra 2): N1 modifiers
+
+### Task brief (copied from AGENT_TASK_TEMPLATE.md)
+
+- **Task name:** R2 C2R-N1, decision 137.
+- **Responsible role:** Developer / AI Engineer under PM delegation.
+- **Task difficulty and assigned model:** High-risk authorization; Codex GPT-6 Astra, tier 4, chain attempt 2 of 3; no Fable.
+- **Reasoning effort and reason:** Inherited session setting; fail-closed authorization requires whole-path analysis, independent input properties and differential evidence.
+- **Preloaded skills:** Repository `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md` checklists.
+- **Objective:** Permit open-slot modifiers only from explicitly certified closed classes; all other modifiers route to review.
+- **Current status:** REVIEWING; branch `c2n1-20261003`, base `e5d7119`, initially clean.
+- **What was already done:** Read rules including bug-class discipline, task acceptance/A6, pre-mortem, template, lessons, runtime parsers/binding/callers, test composition helpers and C02/C05 fixture texts. Parent project rules are byte-identical to this worktree.
+- **Scope and affected files:** `observation_audit.py`, placement tests and tracked test data, this task record, small local reports. Central documents remain PM-owned under decision 113.
+- **Expected output:** Narrowing-only candidate, tracked pre-mortem rows, properties, full-ledger fixture evidence, copied-tree differential/mutants, checks, cleanup and frozen manifest.
+- **Acceptance criteria:** All ten gates in the user brief; no new authorization; C02/C05 totals 1/3 and N4 total 2 retained.
+- **Constraints and security cautions:** Canonical read-only venv; worktree-local temp/cache; serial pytest; no secrets, GPU, network, providers, Gemini, installs, commit or push.
+- **What must not be repeated:** Prior attempts' broad sweeps/mutants; historical evidence rebinding; full suite or live calls.
+
+### Configuration impact
+
+**None.** This change narrows deterministic placement authorization, not deployment. It adds no service/backend or user-controlled value: model family/variant/task/format, providers/endpoints/artifacts, device/topology/dtype/RAM/VRAM, workers/concurrency/batch, geometry/inference/seed, retries/deadlines, storage and lifecycle are unchanged. `config.py` and all profiles remain unchanged. The closed vocabulary is a safety invariant, deliberately not configurable; operators cannot enable arbitrary modifiers. Its diagnostic code is protocol-bound.
+
+### Implementation plan
+
+1. Keep A5/A6 parsing and comparison semantics intact. Add a safety-bound modifier vocabulary and a separate authorization check over the parsed target, counted noun, sentence noun, predicate, holder/anchor and exempt measure subject. Apply it to target-related outside requirements too.
+2. Convert all 68 pre-mortem attacks and 18 capability rows to tracked, identified data; document disagreements rather than widening the old grammar. Add sibling slots, exact-member controls and independent Hypothesis generators.
+3. Verify full C02/C05 ledgers and N4; preserve the distinction between synthetic missing observations and C05's fixture `unverifiable` observation.
+4. Build a full tracked base tree with `git show e5d7119:<path>` (excluding secret paths without opening them), run identical six-stage differential inputs against base/candidate, and enumerate every lost authorization.
+5. Run 3000 non-derandomized examples per new property, 3-6 focused copied-tree mutants with asserted origins, configured static checks and the two focused files once serially.
+6. Self-review, complete the configuration audit and one-page handoff, remove owned scratch without following links, freeze the manifest last and run the PM verifier.
+
+### Invariant to fix and design decisions
+
+| Invariant | Fix and evidence |
+|---|---|
+| Every open modifier token is certified | `_PLACEMENT_MODIFIER_CLASSES` contains 54 exact spellings; `_modifiers_certified` checks **all** pre-head tokens, not just the first or last. Independent inventory/member tests and M1 cover the rule. |
+| Sentence and compound positions are equally constrained | `_subject_modifiers_certified` covers the subject/object phrase, predicate and holder/anchor; `_bind_group` also checks the proposal target, count noun, count location and exempt measure subject. Nine-slot sibling sweep. |
+| A target-related outside requirement cannot smuggle an uncertified predicate | `_bind_group` certifies its full parse and modifiers even when it has no proposal. Unknown parses still use `COUNT_UNESTABLISHED`; a parsed non-member uses `MODIFIER_UNCERTIFIED`. M5 and outside-slot properties. |
+| A reply cannot authorize after planning refused | The same `_bind_group` gate runs in `validate_placement`; each new hostile table/slot test still parses a caller-built reply, validates, finalizes, assembles and reconciles it. |
+| No widening; preserve A5/A6 semantics | Existing parsers, `_same_nominal`, owner sets, count leads and head-only plural functions are unchanged. Checks only add refusal. Relation, alphabet and invalid-count diagnostics retain precedence. Differential reports zero new authorizations/changed authorized totals. |
+| Keep required capability | C02/C05 full source spans, IDs, mandatory flags, policies and all requirement texts replay with totals 1/3 under explicit synthetic missing observations; N4 retains 2. This is CPU contract evidence. |
+
+`trusted_count` and the existing grammar helpers remain parsers, not independent authorization grants. They are intentionally not widened or recertified through a new vocabulary; the shared authorization boundary applies the safety gate after parsing. No model/provider call is involved.
+
+### Pre-mortem disposition
+
+All **68 attack inputs** (A01-A68) are preserved verbatim in `tests/fixtures/c2n1_modifiers.json` and exercised through the six real composition stages by `test_c2n1_premortem_attack_table`, including a caller-built merged group after refusal. All refuse both planning and hostile validation. Cases already outside the grammar/alphabet continue to use their earlier refusal. Independent nine-slot rows ensure the new gate is exercised without an unrelated parser/owner failure masking it.
+
+All **18 capability inputs** are preserved in the same data. Sixteen authorize their stated totals; C07 and C18 are explicitly tracked refusals, not skips:
+
+| Pre-mortem assertion | Verified disposition / disagreement |
+|---|---|
+| Capability C07: `A wooden chair is by the window.` authorizes | Disagree. `by` is absent from the existing placement relation grammar. Base and candidate refuse; adding it would widen A5 and the differential. `wooden` itself passes all nine member controls. |
+| Capability C18: `There is a red mug.` + `The desk has a red mug.` merges | Disagree. Noun/existence and has are different A5 frames. Base and candidate refuse; a certified colour does not equate the frames. |
+| C02 needs only `coherent`; its measure is unaffected | Incomplete. The full ledger also has `lakeside` as the measure subject's modifier. It is certified explicitly; no exception bypasses that slot. |
+| C05 has no other relevant text and authorizes unconditionally | Incorrect. The full ledger includes `The three children are playing together.` (closed counted-event tail) and global yard context. Its literal event observation is **unverifiable**, which still reviews on both base and candidate. The synthetic all-missing path is the authorizing total-3 control; no fixture observation was silently rewritten. |
+| N4 authorizes unconditionally | Only under the unchanged policy, binding and geometry gates. Three tracked lead variants retain total 2 under approved scope. |
+| `round` is an available shape modifier | Already reserved by `_NOMINAL_FUNCTION_WORDS`; not enabled. `circular` covers the physical shape class. |
+| Other proposed vocabulary is automatically safe | Disagree; proposed members are independently reviewed below. Paper/canvas, miniature, clean/weathered/carved and standard are not admitted. |
+| A03, A10-A13, A15-A16 universally assert absence | Their natural-language descriptions are too strong: a lost dog, cleared plate, empty vase, vacant chair, bare wall or severed/detached item can exist. The required **refusal** is retained because the modifier is uncertified, not because those sentences prove non-existence. |
+| A19-A20, A22, A25 universally violate a real-object requirement | A fake/toy/painted/drawn object may itself be requested; `painted` can describe a paint-covered physical object. Refusal follows the user-selected conservative representation boundary, not an invented real-object requirement. |
+| A33 always means exactly two beds; A41 always implies multiple separate objects | `twin` can describe bed size; a pair of glasses can denote one artifact. Quantity/representation ambiguity stays reviewable; no cardinal is inferred. |
+| A46 unseen implies absence | It does not establish absence; still uncertified and refused. |
+| All remaining attack rationales are grammar proofs | No such claim. A01-A68 are regression inputs; the invariant is exact membership plus existing whole-parse gates, not a semantic denylist derived from their English explanations. Case variants use existing case normalization; A51 full-width spelling refuses the raw alphabet before normalization. |
+
+The sketch's “lemma” language is replaced by **tokens**: exact normalized spellings only. No stemming, morphological expansion or head-plural rule is applied to modifiers.
+
+### Certified classes and every member
+
+These are reviewed lexical safety choices for this bounded parser, not a claim that English polysemy is solved. Each member describes a physical property/location without requiring absence, representation or quantity. Every runtime spelling and class label below is **safety-bound**. Membership does not override the existing grammar, alphabet, ownership, count, slot equality or geometry gates. Heads remain open under the existing A5/A6 rules; only the final noun head can use plural equivalence. No new stemming or Unicode normalization is introduced.
+
+| Class | Size | Why this class is admitted |
+|---|---:|---|
+| Colour | 15 | Surface colour does not by itself remove, depict or multiply its subject. |
+| Material | 12 | Substance/physical appearance; no replica, toy, fictional or depiction terms. |
+| Size | 10 | Physical dimensions, never a cardinal or plural quantity. |
+| Shape | 8 | Physical shape, excluding collective layouts such as stacked or paired. |
+| Finish | 5 | Surface texture/finish, excluding removal, damage or representation. |
+| Integrity | 3 | Affirmative physical integrity; coherent is required by C02. |
+| Location | 1 | The C02 measure subject uses lakeside; no generic location vocabulary is inferred. |
+
+| Class | Member | Member-specific justification |
+|---|---|---|
+| colour | `red` | red hue. |
+| colour | `blue` | blue hue. |
+| colour | `green` | green hue. |
+| colour | `yellow` | yellow hue. |
+| colour | `black` | black colour. |
+| colour | `white` | white colour. |
+| colour | `gold` | gold colour or metallic substance, both non-privative. |
+| colour | `silver` | silver colour or metallic substance, both non-privative. |
+| colour | `navy` | dark blue colour. |
+| colour | `gray` | gray colour spelling. |
+| colour | `grey` | grey colour spelling. |
+| colour | `brown` | brown hue. |
+| colour | `purple` | purple hue. |
+| colour | `pink` | pink hue. |
+| colour | `orange` | orange hue. |
+| material | `wooden` | made of wood. |
+| material | `wood` | wood substance adjunct. |
+| material | `metal` | metal substance adjunct. |
+| material | `metallic` | metal composition or appearance. |
+| material | `glass` | glass substance adjunct; glasses is not admitted. |
+| material | `ceramic` | ceramic substance. |
+| material | `plastic` | plastic substance. |
+| material | `leather` | leather substance. |
+| material | `stone` | stone substance. |
+| material | `brick` | brick substance; does not establish a brick count. |
+| material | `cotton` | cotton fibre substance. |
+| material | `silk` | silk fibre substance. |
+| size | `small` | small extent. |
+| size | `large` | large extent. |
+| size | `tall` | vertical extent. |
+| size | `short` | short extent. |
+| size | `wide` | width extent. |
+| size | `narrow` | narrow width. |
+| size | `thick` | thickness extent. |
+| size | `thin` | thin extent. |
+| size | `tiny` | very small extent. |
+| size | `huge` | very large extent. |
+| shape | `circular` | circular outline. |
+| shape | `square` | square outline. |
+| shape | `rectangular` | rectangular outline. |
+| shape | `oval` | oval outline. |
+| shape | `triangular` | triangular outline. |
+| shape | `flat` | planar shape. |
+| shape | `curved` | curved shape. |
+| shape | `peaked` | peaked shape; does not admit the unrelated unsafe cap-fixture clauses. |
+| finish | `smooth` | smooth surface. |
+| finish | `rough` | rough surface. |
+| finish | `polished` | surface finish without depicted-object semantics. |
+| finish | `matte` | non-glossy finish. |
+| finish | `glossy` | glossy finish. |
+| integrity | `coherent` | structural coherence, required by actual C02 balcony text. |
+| integrity | `intact` | affirmative structural integrity. |
+| integrity | `solid` | solid structure/substance; no multiplicity. |
+| location | `lakeside` | adjacency to a lake, required by C02 measure subject; does not assert object count. |
+
+Total: **54 distinct spellings**. All 54 have independent tracked expected spellings and authorize in all nine tested slots (486 positive controls). Excluded pre-mortem proposals: `paper`/`canvas` may describe representations; `miniature` may name a scale representation; `clean`, `weathered`, `carved` can imply content removal, damage or a represented figure; `standard` is an unspecified normative identity; `round` was already a function word in the closed grammar and is not newly enabled. `present` remains certified only in the existing count-tail production, not as an open modifier. Broader actions/condition/location modifiers (`smiling`, `sleeping`, `chipped`, `antique`, `left`, `right`) deliberately review. These are capability costs, not claims that those words universally negate existence.
+
+### Properties, fixtures and differential
+
+- `test_c2n1_property_independent_modifier` draws ASCII words independently of the runtime vocabulary (arbitrary 1-14 letter strings plus a small independent mixed safe/unsafe seed pool), chooses nine slots, four heads and case. A successful authorization implies membership in an independent expected vocabulary.
+- `test_c2n1_property_insertion_never_widens` first proves its certified base authorizes, inserts a non-member before or after the certified token in all nine slots, and requires both planning and final authorization to refuse. This includes multi-token predicates, which the unchanged grammar refuses before vocabulary classification.
+- Final exploration: **3000 passing / 0 failing / 0 invalid** for independent modifiers; **3000 passing / 0 failing / 290 invalid** for insertion. Invalid draws are excluded by `assume` and do not count toward 3000. `derandomize=False`, `database=None`, `deadline=None`; exact statistics in `explore-final.log`. The default tracked tests stay derandomized at 300 examples.
+- Four full-fixture tests preserve C02/C05 original prompts, exact source excerpts/offsets and hashes, IDs, mandatory flags, every requirement and fixture policy in a synthetic trusted replay. Synthetic missing observations yield C02 **1**, C05 **3**. Literal fixture observations yield C02 **1**, C05 **review**, identically on base. Separate original full-text fixture controls and N4 pass. Neither synthetic observations nor synthetic boxes are live evidence.
+- Base is **`e5d7119ff68585a58e4701b4fe49087bf530df6b`**. `build_base.py` materialized **844 non-secret tracked files**, each with `git show e5d7119:<path>`, into a full tree; secret paths were excluded without opening them. `base-tree.json` records every copied hash. Only the external test driver file/data were supplied from the candidate afterward; runtime/configuration base bytes remained intact. Each evaluator asserts its exact `observation_audit` source origin.
+- Final differential: **4066 evaluated, 0 harness errors, 0 new authorizations, 0 changed authorized totals**. Base authorized 3709; candidate 1335; **2374 removals**. `differential-final.json` binds the final runtime SHA-256 and exact input digest. `differential-removed-final.json` enumerates **every removal in this corpus**, with the exact input, base result, candidate result/refusal codes and reason. Finite probing is not exhaustive natural-language proof.
+
+| Differential stratum | Cases | Base authorized | Candidate authorized | Interpretation |
+|---|---:|---:|---:|---|
+| Certified vocabulary x nine slots | 486 | 486 | 486 | No loss in the designed classes. |
+| Non-certified vocabulary x nine slots | 468 | 452 | 0 | Expected N1 removal; 16 already refused by old grammar. |
+| Pre-mortem attacks + capabilities | 86 | 56 | 16 | Removes 40 previously authorizing attacks; retains all 16 base-authorizing capability rows. |
+| Independent seeded multi-token/case combinations | 3000 | 2709 | 828 | Removes 1881 unsafe or uncertifiable modifier combinations. |
+| Full C01-C14 ledger probes, explicit hand-picked object targets | 22 | 3 | 2 | One loss: C04 `Children are present.` with the multi-token outside event. |
+| C02/C05 exact fixture replay, missing/literal observations | 4 | 3 | 3 | Required totals preserved; literal C05 remains review. |
+
+**Over-refusal cost:** The deliberately adversarial corpus loses 2374/3709 baseline authorizations (about 64.0%); this is **not** a production refusal rate. The benign certified grid loses 0/486, and the base-authorizing pre-mortem capability table loses 0/16. Of the 22 full-ledger object probes, C04 loses its former total-1 authorization: `present` is not a certified open modifier, and its outside `playing together rather than posing` sentence cannot be fully certified either. Certifying only `present` would not establish that outside sentence. This is conservative review, not an inferred child count. All other fixture-probe refusals were already refusals.
+
+Legacy authorizing controls using `chipped`, `sleeping`, `smiling`, `news`, `glasses` and `antique` now have explicit refusal tests. Their grammar/identity/length controls use `solid`, `small`, `red`, `glass`, `metal` or `smooth` so they still test the original positive branches. Left/right and sleeping/running ambiguity controls use certified distinct properties; their original words are retained in the new refusal sweep. No old matcher or owner rule was relaxed. Uncertified compounds such as `coffee cup` can still be parsed by `trusted_count`, but cannot autonomously authorize through `_bind_group`.
+
+### Commands and checks
+
+Interpreter for every Python command: `D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe` (Python 3.12.10). Interpreter/pip origins and disabled user site verified; versions: pytest 9.1.1, Hypothesis 6.168.3, Ruff 0.16.7, Flake8 7.3.0, mypy 2.3.1. No installation. `run.py` preserves exact argv, cwd, exit code and elapsed time in one JSON/log pair per command.
+
+Environment: `PYTHONPATH=<tree>/src;<worktree>/.tmp/c2n1/reports`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`; TMP/TEMP/TMPDIR `<worktree>/.tmp/c2n1/scratch/tmp`; Hypothesis storage `<scratch>/hypothesis`; mypy cache `<scratch>/mypy`. The origin plugin redirects both the conftest Hypothesis setting and `project_tmp` into scratch. Unique pytest basetemps are `<scratch>/basetemps/<run>`. All pytest invocations are serial, no `-n`, with `-p no:cacheprovider -p origin_plugin -o pythonpath=<tree>/src`.
+
+| Check | Actual command / selection | Result and report |
+|---|---|---|
+| Ruff | `python -m ruff check src tests scripts --no-cache` | clean, `accepted-ruff.log` |
+| Format | `python -m ruff format --check src tests scripts --no-cache` | 388 files already formatted, `accepted-format.log` |
+| Flake8 | `python -m flake8 src tests` | clean, `accepted-flake8.log` |
+| Mypy as configured | `python -m mypy` | clean, 155 source files, `accepted-mypy.log` |
+| Two focused files, **once combined** | `python -m pytest tests/unit/test_missing_object_placement.py tests/unit/test_observation_audit.py -q` plus environment/options above, basetemp `focused-final` | **2248 passed, 17 failed, 41 setup errors**, `focused-final.log`; not relabelled as a clean run |
+| Only affected nodes + 21 new legacy rows | Exact 58 original failed/error node IDs in `focused-affected.json` plus `test_c2n1_displaced_legacy_vocabulary` | 55 passed, 24 temp-parent setup errors; `focused-affected.log` |
+| Only remaining 24 setup errors | Exact node IDs in `focused-temp-fix.json`, new basetemp | **24 passed**, `focused-temp-fix.log`; all original 58 failures/errors resolved, all 21 new rows passed |
+| New properties, final source exploration | `-k c2n1_property --hypothesis-show-statistics`, `N1_EXPLORE=1`, new basetemp | **2 passed**, 3000 examples each; `explore-final.log` |
+| Final candidate differential | `python .../reports/refresh.py`, child evaluator with asserted source origin; immutable completed base results reused | **4066 rows, new 0, errors 0**, `differential-final.json` |
+| Full fixture controls | `-k 'c2n1_full_fixture or c2n1_previous_open or c2n1_existing_case or c2n1_closed_alphabet'` | **28 passed**; subsequently included in combined run; exact base/candidate fixture replay in differential |
+| Copied-tree mutation control | `-k 'c2n1_uncertified_sibling_slots or c2n1_every_modifier'` | **126 passed**, asserted copy source; `mutant-control.log` |
+| Diff hygiene | `git diff --check` | clean |
+
+Across the one combined run and targeted repairs, all **2327** final test cases have passing evidence (2248 unchanged passes + 58 repaired + 21 added). This is cumulative coverage, **not** a claim of one clean 2327-test run. After the refusal-precedence-only runtime adjustment, final-source properties and candidate differential were refreshed; base evaluation and unchanged mutant targets were not replayed.
+
+### Targeted copied-tree mutants
+
+`mutate.py` copies the complete non-secret tracked candidate tree, asserts origins through the plugin, runs one pytest at a time, and restores source bytes in `finally`. Each mutation is one changed authorization check; the focused control passes. All kills are intended authorization assertions, not setup failures.
+
+| Mutant | Changed check | Focused test selection | Result |
+|---|---|---|---|
+| M1 | `all` modifier membership becomes `any` | `c2n1_every_modifier` | killed: 2 assertion failures, 16 passed |
+| M2 | Remove predicate membership | `c2n1_uncertified_sibling_slots and predicate` | killed: 12 assertion failures |
+| M3 | Remove holder/anchor membership | `c2n1_uncertified_sibling_slots and (holder or anchor)` | killed: 24 assertion failures |
+| M4 | Remove counted noun/location membership | `c2n1_uncertified_sibling_slots and count_place` | killed: 12 assertion failures |
+| M5 | Ignore target-related outside sentences | `c2n1_uncertified_sibling_slots and outside` | killed: 12 assertion failures |
+| M6 | Remove measure-subject membership | `c2n1_uncertified_sibling_slots and measure` | killed: 12 assertion failures |
+
+Exact replacements, source digests, commands and outputs: `mutants.json`, `M1`-`M6` log/JSON files. Later changes moved only target/alphabet and invalid-count refusal precedence; the six mutated expressions are unchanged. M4's exercised count-location rows have a valid trusted count, so that precedence change does not shadow its kill. The combined run confirms all six focused control selections still pass. Historical A1-A6 mutants: `not_run`, targets unchanged.
+
+### Configuration audit and literal classification
+
+Every runtime row below is in `src/image_correction/observation_audit.py`. No configuration schema or example/profile changes: these are authorization invariants, not resource/deployment choices. Non-default override tests are inapplicable; **failure** and capability tests are supplied instead. Existing configuration settings remain subject to their inherited audit.
+
+| Operational value/behavior | Configuration path | Validation | Example/profile | Failure/positive test | Literal class |
+|---|---|---|---|---|---|
+| Colour class and its 15 exact members | None; safety invariant | All-token membership | None | each-certified-member + vocabulary inventory + uncertified siblings | safety-bound |
+| Material class and its 12 exact members | None; safety invariant | Same | None | Same, glass versus glasses exact-token controls | safety-bound |
+| Size class and its 10 exact members | None; safety invariant | Same | None | Same; quantity words stay outside existing grammar | safety-bound |
+| Shape class and its 8 exact members | None; safety invariant | Same | None | Same; round retains existing refusal | safety-bound |
+| Finish class and its 5 exact members | None; safety invariant | Same | None | Same; painted/carved/chipped remain uncertified | safety-bound |
+| Integrity class and its 3 exact members | None; safety invariant | Same | None | Same; C02 coherent full ledger | safety-bound |
+| Location class and sole member lakeside | None; safety invariant | Same, including measure subject | None | Same; C02 and M6 | safety-bound |
+| `placement_modifier_uncertified` enum value | None; reason-code protocol | Existing `PlacementCode`, review outcome filter | None | sibling code assertions and `test_gate_keeps_only_valid_placement_codes_in_the_review_outcome` | protocol-bound |
+| Every modifier, including outside-group target text | None; safety invariant | `_bind_group` on planning and reply validation | None | all 68 attacks, nine-slot sweep, both properties, M1-M6 | safety-bound |
+| `[:-1]`, optional leading determiner removal, exact membership | None; safety invariant | One grammar-established head; every earlier content token checked; no stemming | None | case/article, multi-modifier, A6/head tests, M1 | safety-bound |
+| Tuple field indexes 1/2, parse start 0, None sentinel | Existing internal parser layout | Existing whole-phrase/count/subject contracts | None | count/place/measure controls and unchanged parser tests | protocol-bound |
+| Existing owner, alphabet, slot/frame, head-plural, count/measure vocabularies and bounds | Existing paths unchanged | Existing checks retain their semantics; only new refusal gates | Existing profiles unchanged | A5/A6 focused/property evidence; corrected code precedence regressions | Inherited protocol-bound/safety-bound categories |
+| Test JSON rows, independent vocabulary, boxes, example limits, 300/3000 settings, random seed, synthetic ledger IDs/observations, report paths | Test-only | Explicitly labelled CPU contract harness | Test-only | Baseline controls, properties, differential and mutants | test-only |
+
+No new configurable literal, hidden material default, ignored setting, platform-specific runtime value, unclassified literal or retained defect is introduced. Model/provider/device/resources/concurrency/inference/deadline/storage/lifecycle settings are unchanged. The test runner's Windows interpreter path is test-only and prescribed by the user, not production logic.
+
+### Self-review, preparation failures and residuals
+
+- Reviewed every runtime diff hunk, caller rebinding, modifier slot, exact-token normalization, all new refusal paths, old A5/A6 semantics, configuration rows and test-oracle changes. The gate only removes authorization; no successful fallback or exception swallowing was added. All relevant external APIs are installed stdlib/pytest/Hypothesis APIs, verified through executed calls and recorded versions; no new runtime dependency or device lifecycle exists.
+- Initial new-row precheck: **65 failed, 627 passed**. One real implementation mistake let the measure subject parse include `remains`; fixed by slicing at the already-certified measure copula. Eight round-member controls were invalid because round was already reserved; the member was removed, not enabled. C07's old unsupported `by` relation was corrected to a refusal expectation. The corrected scoped precheck passed **711** tests. The first property shrink exposed the same measure-base issue; no unauthorized counterexample was found.
+- First differential driver failed at import because the explicit full-tree test package root was absent from sys.path. Fixed in the driver. The first wider fixture probe used SAT/visible for a NEGATIVE and produced one harness ValidationError; corrected to ABSENT and reran only fixture inputs. Corrected fixture probes have explicit, matching noun targets; discarded mistaken target probes are retained in the initial report and not counted in final results.
+- The one combined run exposed the harness `project_tmp` replacement signature mismatch, then the targeted retry exposed a missing parent for pytest's basetemp. Both fixed in the local runner, with only affected nodes rerun. Lesson for PM at acceptance: a temp-redirect plugin must preserve fixture arguments **and** prepare the explicit basetemp parent; exercise a project_tmp and tmp_path consumer before a final combined run.
+- Ruff initially found split-list/style/line-length issues; fixed, with final configured checks clean. No production workaround or skip was added for a harness problem.
+- Broad English polysemy, unrecognized head-noun identities, synonym/hypernym relationships, the split-place excerpt, and the reviewed-placement product gap remain outside this delta. The allowlist is a conservative bounded capability choice. A naked noun head is not reclassified by this work. This is not GPU, visual, quality or performance acceptance.
+
+### Completion report
+
+- **Work completed:** shared N1 authorization gate and precise diagnostic; tracked 68/18 tables; 54-member nine-slot controls; hostile rebind tests; independent properties; exact full-fixture replay; differential, six mutants and static checks. Four intended Git changes: runtime, placement tests, test data and this task record. Central docs deferred under decision 113.
+- **Result and evidence:** all checks described above, including the original failed combined run and targeted repairs. Final-source properties/differential pass. Configuration impact is None for the stated reason; every changed literal/value is classified. No commit/push.
+- **Important decisions:** strict token membership, no new stemming; conservative modifier classes; preserve A5/A6 parsers and refusal precedence; inspect target-related outside text; report C05's literal unverifiable observation honestly; record every corpus removal.
+- **Problems/risks/remaining work:** independent high-risk review and PM acceptance; finite corpus is not language completeness. C04 and broader uncertified vocabulary lose autonomy. No new live evidence.
+
+### Handoff
+
+- **Current status:** REVIEWING; candidate ready for independent delta review, **not release acceptance**. Branch `c2n1-20261003`, HEAD/base `e5d7119`; no commit or push.
+- **What was already done:** N1 class fix, tracked catalogue/member/legacy tests, all required CPU gates with transparent targeted repairs, exact fixture comparison, configuration audit and source review. Final manifest verification is authoritative for frozen bytes.
+- **What the next agent must do:** Verify the frozen manifest first; independently review the allowlist and outside-text narrowing, sample the six mutant kills and every removal class, and decide acceptance. PM owns central documentation/status/snapshot/lessons, integration, CI and the later authorized GPU batch.
+- **What must not be repeated:** Do not rerun unchanged full focused files or historical mutants; do not claim the initial combined run was clean or C05 literal observations authorized; do not reopen rejected words by adding denylists or stemming; no secrets/GPU/network/providers/Gemini/installs/commit/push in this assignment.
+
+### not_run
+
+Full repository suite, CI, Linux execution, GPU/cloud/provider/Gemini/Qwen/SAM/editor inference, visual quality, performance and final integration review: **not_run**, outside scope or prohibited. Installs, commit and push: **not_run**, prohibited. Central acceptance documents: **not_run**, PM-owned under decision 113. All existing `.secrets` content remained unopened.
+
+### Cleanup and final integrity
+
+Cleanup inventory and freeze/verification results are appended below after owned processes exit. The manifest will include the four changed files, pre-mortem input and cited stable reports, and exclude itself, scratch and the post-freeze verifier output. Nothing in the manifest will be changed after freezing.
+Cleanup completed after all owned child runs exited: **1,863 files / 214 directories / 218,996,824 bytes reclaimed** (about 208.9 MiB). The exact resolved scratch path was checked inside this worktree; a no-follow inventory found **0 links/junctions** before deletion. `cleanup.json` confirms `exists_after: false`. No scratch remains; the inherited pre-mortem and small command logs, corpus/results and replay scripts remain under `.tmp/c2n1/reports/` for review. No service or worker was started; subprocess runs were awaited to completion.
+
+Final freeze: `python .tmp/c2n1/reports/freeze.py` with the canonical interpreter and disabled user site/bytecode. Then the required command:
+
+`D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\pm-scripts\verify_any.py D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\c2n1-20261003 .tmp/c2n1/reports/candidate-manifest.json`
+
+`verify.log` contains the actual result; this pre-freeze task text does not fabricate it. The frozen manifest is `{base, branch, entries: {path: sha256}}` and contains no scratch, credential or model file. No frozen candidate byte is changed afterward. Git status is the four intended source/test/task/data changes, with no commit/push.
+# Attempt 8 (tier 4, Astra 3): head-independent modifiers
+
+## Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name:** C2R-N1 Attempt 8, last implementation attempt; review round 2 remains PM-owned.
+- **Responsible role:** Codex implementer, user-assigned GPT-6 Astra, tier 4, chain attempt 3 of 3. No delegated reviewer or model is started.
+- **Reasoning effort and reason:** high-risk authorization semantic audit; no independently observable effort setting is claimed.
+- **Skills:** configuration impact was completed from AGENT_TASK_TEMPLATE.md before runtime editing. The repository-local `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md` were located/read during completion and applied to the audit/handoff; they were not preloaded.
+- **Objective:** certify only head-independent modifiers, close Sol F1 without noun exceptions, preserve C02/C05/N4 and A5/A6.
+- **Current status:** REVIEWING; predecessor Attempt 7 is not accepted (Sol F1). Attempt 8 CPU/source gates pass; final round-2 review and PM acceptance remain pending.
+- **What was already done:** read round-1 findings, runtime vocabulary and binding helper, tracked tests and predecessor evidence; preserve all historical reports.
+- **Scope and affected files:** observation_audit.py, placement tests and fixture table, this task, local reports. Central acceptance records remain PM-owned under decision 113.
+- **Expected output:** conservative candidate, tracked sibling/head properties, same-corpus differential plus new sweep, 3-6 copied-tree mutants, one clean serial focused run and static checks, frozen manifest.
+- **Acceptance criteria:** all eight user gates; no new authorization; required full-ledger totals; every retained member justified.
+- **Constraints and security cautions:** canonical read-only venv, worktree source, disabled user site/bytecode; all temporary storage in .tmp/c2n1/scratch; no secrets, network, GPU, providers, Gemini, installs, commit or push; sequential pytest only.
+- **What must not be repeated:** do not weaken A5/A6 or add noun exceptions; do not rewrite prior evidence or call vocabulary membership a semantic proof.
+
+### Configuration impact
+
+None: the delta narrows a fixed authorization invariant in src/image_correction/observation_audit.py. No service/backend or model/provider/path/device/resource/concurrency/inference/timeout/lifecycle configuration changes, no schema or profile changes, and no external API is introduced. The remaining vocabulary is safety-bound, not a user/deployment choice. Test fixtures, corpus limits and runner paths are test-only. Existing schemas and profiles remain unchanged; override tests do not apply to unchanged settings.
+
+### Implementation plan
+
+1. Review every class against the stronger invariant. Coherent describes consistency, connectedness or phase alignment of its head; none substitutes a representation or adds/removes referents. Lakeside describes location; intact affirms integrity. C02 therefore does not hit the stop condition.
+2. Conservatively shrink certification to coherent, intact and lakeside. Remove all material words, and do not retain entire broad colour, size, shape or finish classes on a single safe-sense argument. This deliberately exceeds the minimum reproduced material/flat fix; unknown or unproved senses review. No noun-specific exception or configurable bypass.
+3. Retain Attempt 7 attack/property/differential infrastructure. Preserve original positive corpus inputs as capability-loss evidence; where old grammar tests need an authorizing modifier, use a certified token and separately track the original refusal. Add the exact Sol 14 rows plus a mixed animate/body-part/artifact sibling grid and an exhaustive finite head-independence property with positive baselines.
+4. Compare exactly the prior 4066 inputs with both historical Attempt 7 and current outcomes against e5d7119; evaluate new rows against copied e5d7119. Assert package/module origins in every Python child.
+5. Run the two focused files serially in one invocation, then changed-line copied-tree mutants and lint/types. Record failures honestly, review the complete diff, clean scratch without following links, freeze last and run verify_any.py.
+
+
+### Semantic review and final allowlist
+
+Sol F1 is fixed by removing certification, not by choosing safe nouns or adding exceptions. The stronger invariant is a semantic review obligation before admission: a token must preserve the existence, number and real-versus-representation/substitute kind of its referent across heads. Exact token membership then enforces that decision in all existing slots. A passing word/head grid alone cannot certify an English sense.
+
+| Class | Attempt 7 | Attempt 8 |
+|---|---|---|
+| colour | 15: `black`, `blue`, `brown`, `gold`, `gray`, `green`, `grey`, `navy`, `orange`, `pink`, `purple`, `red`, `silver`, `white`, `yellow` | none; class removed |
+| material | 12: `brick`, `ceramic`, `cotton`, `glass`, `leather`, `metal`, `metallic`, `plastic`, `silk`, `stone`, `wood`, `wooden` | none; class removed |
+| size | 10: `huge`, `large`, `narrow`, `short`, `small`, `tall`, `thick`, `thin`, `tiny`, `wide` | none; class removed |
+| shape | 8: `circular`, `curved`, `flat`, `oval`, `peaked`, `rectangular`, `square`, `triangular` | none; class removed |
+| finish | 5: `glossy`, `matte`, `polished`, `rough`, `smooth` | none; class removed |
+| integrity | 3: `coherent`, `intact`, `solid` | `coherent`, `intact` |
+| location | 1: `lakeside` | `lakeside` |
+
+**54 -> 3 spellings; 51 removed.** Every old member was revisited. Only the following three receive certification; no implicit class expansion, stemming or synonyms are admitted.
+
+| Retained member | Head-independent justification |
+|---|---|
+| `coherent` | Consistency, structural connectedness or phase alignment describes the same referent; none of these readings replaces it with a model, depiction or substitute, removes it, or establishes a different number of referents. |
+| `intact` | Affirmation that the referent retains its integrity presupposes that same referent; it does not introduce missing parts, representations, substitute materials or cardinality. |
+| `lakeside` | Spatial adjacency to a lake locates the referent without replacing, removing or multiplying it; when the head already denotes a picture/model, that kind comes from the head, not the location modifier. |
+
+**C02 stop-condition decision:** `coherent` is justified above and is retained explicitly. It is not certified merely because C02 needs it. The full C02 ledger still authorizes total **1**, including its `lakeside` measure subject. If round-2 review defeats this justification, C02 must go to review and the PM must decide; do not add a C02 exception. C05 synthetic missing full-ledger replay retains **3**; C05's literal `unverifiable` event still reviews. N4 retains **2**. These are labelled CPU contract/replay results, not inferred Qwen or editor reachability.
+
+Disposition of the other classes is deliberately more conservative than the seven reproduced phrases. Material certification is removed entirely, including all 12 admitted material spellings and every unlisted material. Gold/silver and the already excluded golden can denote substance. Flat has the reproduced deflation reading. Miniature/mini/model/scale forms can select a representation. Carved can select a represented figure; standard has an unresolved normative identity. Solid can mean substance/fill rather than an invariant structural property, so it is no longer certified. Colour compounds also have head-sensitive readings (for example black eye, purple heart or pink elephant); single safe hue readings do not certify the class. Short/thin can select shortage/absence readings; shape and finish descriptions can select a form or unfinished rendering in context. The remaining individual size/shape/finish/colour words were **not proven unsafe on every head**; they are removed because this last-attempt candidate does not certify their universal head independence. This is an explicit capability reduction, not fabricated semantic counterexamples for every removed word.
+
+No additional location word is admitted. Existing `left`/`right` and other unknown location words remain refusals. `golden`, `miniature`, `carved` and `standard` were absent in Attempt 7 and remain absent. Gemini's optional diagnostic change is **not_run**: outside non-group relations still fail closed with the existing code. No runtime function, A5/A6 constant or grammar production changed in Attempt 8; AST comparison reports only `_PLACEMENT_MODIFIER_CLASSES` changed.
+
+### Tracked tests, properties and capability cost
+
+- The original **68 attacks and 18 capability inputs** remain verbatim. Their historical expected totals remain in the fixture; `attempt8_capability_totals` separately records the narrowed current outcomes. Four of the 16 previously authorizing pre-mortem capability rows still authorize; 12 now review. These C01-C18 pre-mortem IDs are not the Sprint 4 fixture IDs.
+- `head_dependent_refusals`: **1,218 tracked rows**, comprising Sol's exact seven phrases with both head-only and full-phrase targets (**14**) plus **1,204 siblings**: 43 modifiers x 14 heads x 2 target forms. Families cover materials, colour-as-material, size-as-model and other uncertified forms. Heads include lion/horse/cat/bird/flower/rose, eye/hand/leg/tooth, and tire/chair/cup/statue. Every row checks planning and hostile reply rebinding through six real composition stages and requires `MODIFIER_UNCERTIFIED`.
+- `test_c2n1_removed_member_refuses_every_slot`: **51 x 9 = 459** rows, including both members with proven unsafe readings and precautionary capability removals. All refuse with the exact diagnostic.
+- `test_c2n1_head_independence_exhaustive`: **3 x 9 x 9 = 243** positive combinations. The actual modified head changes in holder, anchor, count-location and measure slots as well as nominal/target/predicate/count/outside slots. Each head kind has the same positive total, never a vacuous all-refusal result.
+- `test_c2n1_property_head_independence`: **108 passing, 0 failing, 0 invalid**, exhausts 3 words x 9 slots x 2 cases x 2 articles; each draw checks all nine mixed heads (**972 head evaluations**). Count-location's context article stays `a` to keep its exact ledger excerpt distinct from the count phrase. This restriction avoids overlapping source spans; it does not bypass authorization or filter by the runtime outcome.
+- Existing Attempt 7 independent-token and insertion properties remain: **300 passing each** (insertion has 50 invalid draws from its explicit `assume`, not counted as passes). The insertion baseline is now coherent. The other existing A5/A6 properties remain active. Positive grammar controls use admitted words; the F1 predicate and modifier pools stay disjoint so near-miss tests reach their original branches.
+- Original F1/H review tables remain unchanged. Seventeen F1 rows now refuse earlier with the modifier code; **34 additional tests** (17 planning and 17 hostile rebind variants) use independently specified coherent/intact/lakeside substitutions and still require `TARGET_AMBIGUOUS`. This preserves A5 identity-gate evidence rather than letting new modifier refusals hide it. Grammar-control before/after text is recorded in `a8-grammar-control-changes.json`; the final task/test diff and later F1 adjustments are authoritative.
+
+### Differential against e5d7119
+
+| Corpus | Rows | Base authorizes | Attempt 7 authorizes | Attempt 8 authorizes | Removals from base | New authorization / changed authorized total / errors |
+|---|---:|---:|---:|---:|---:|---|
+| Unchanged Attempt 7 corpus | 4066 | 3709 | 1335 | 67 | 3642 | 0 / 0 / 0 |
+| New semantic refusal + mixed-head grid | 1461 | 1461 | not_run | 243 | 1218 | 0 / 0 / 0 |
+| Combined evaluated rows | 5527 | 5170 | not applicable | 310 | 4860 | 0 / 0 / 0 |
+
+On exactly the same 4066 inputs, removals rise from **2374 to 3642: +1268**. There are also zero new authorizations relative to Attempt 7. The stronger allowlist retains 27/486 of the old certified-word grid (three words x nine slots); this large over-refusal is deliberate and must be accepted by PM. These adversarial corpus rates are not production rates. Every removal is enumerated with its input and before/after outcome in `a8-removals.json`; summary, fixture results and hashes are in `a8-differential.json`.
+
+Historical base/candidate result files and the unchanged input corpus were hash-checked against the preserved Attempt 7 manifest before reuse. Supplemental baseline runtime is the complete non-secret tracked tree materialized with `git show e5d7119:<path>`; `a8-base-tree.json` records all 844 hashes. Its evaluator uses the preserved Attempt 7 test driver because the new decorators refer to an enum absent from main. `_n1_run`, make_ledger, verdicts, approved, _pair_reply, _c2r_boxes and validate_plan are AST-identical between drivers; all runtime/config bytes stay baseline bytes. Both base and candidate evaluator imports are asserted. No baseline error is classified as refusal or excluded from the final passing corpus.
+
+### Commands and checks
+
+Canonical executable throughout: `D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe`. `a8.ps1` sets PYTHONPATH to worktree src plus the report plugin, PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, TMP/TEMP/TMPDIR to `.tmp/c2n1/scratch/tmp`, HYPOTHESIS_STORAGE_DIRECTORY to scratch/hypothesis and MYPY_CACHE_DIR to scratch/mypy. The pytest `pythonpath` override and plugin assert the actual source root, including copied trees; the plugin restores Hypothesis storage after conftest and redirects project_tmp with its original fixture signature. All pytest basetemps are distinct and created under scratch. No `-n`; one pytest process at a time.
+
+Environment verified live: Python **3.12.10**, canonical pip **25.0.1**, user site false, pytest **9.1.1**, Hypothesis **6.168.3**, Ruff **0.16.7**, flake8 **7.3.0**, mypy **2.3.1**. No dependency installation or new runtime external API.
+
+| Check | Actual command (canonical Python unless noted) | Result / report |
+|---|---|---|
+| Focused final, serial combined | `-m pytest tests/unit/test_missing_object_placement.py tests/unit/test_observation_audit.py -q -p no:cacheprovider -p origin_plugin -o pythonpath=<worktree>/src --basetemp=<scratch>/basetemps/a8-focused-final --hypothesis-show-statistics` | **3607 passed**, 0 failures/errors/skips; `a8-focused-final.log/json` (3590 placement + 17 observation) |
+| Same-corpus differential | `a8_validate.py differential`, evaluate.py with fixed prior inputs; corrected supplemental stage `a8_validate.py finish` | 5527 rows, no new authorization, no errors; `a8-differential.json` |
+| Copied-tree mutants | `a8_validate.py mutations`; exact sequential pytest commands in per-run JSON | control 459 passed; 4/4 killed, 9 intended assertion failures each |
+| Ruff | `-m ruff check src tests scripts --no-cache` | clean, `a8-ruff.log` |
+| Format | `-m ruff format --check src tests scripts --no-cache` | 388 files formatted, `a8-format.log` |
+| Flake8 | `-m flake8 src tests` | clean, `a8-flake8.log` |
+| Types | `-m mypy` | clean, 155 configured source files, `a8-mypy.log` |
+| Structural self-review | `a8_review.py` | all runtime functions/A5/A6 unchanged; catalogue inputs intact; configs unchanged; rules byte-identical; `a8-self-review.json` |
+| Diff hygiene | `git diff --check` | clean; normal CRLF normalization warning is not a whitespace defect |
+
+The only test-file change after the clean combined run was ordering the stdlib math/re imports for Ruff; no test statement, input, assertion or runtime byte changed. No redundant full suite was run for import sorting. The subsequent copied-tree control/mutants imported the final sorted file. The runtime SHA-256 throughout final differential/tests/mutants is `cb6e84f64eaf0f8801c688e34ae27ec8d86f502a3065fdd5970a25ee5a6864ba`.
+
+### Changed-line copied-tree mutants
+
+Each mutant adds one removed member to the changed `integrity` frozenset literal; it must not recover authorization merely by being re-certified. Every copied source is restored in finally, with byte equality asserted. Baseline control: 459 passes. Selection for each mutant: `test_c2n1_removed_member_refuses_every_slot and <word>`; all nine slots fail their refusal assertion with `authorized=True`, not setup/collection failures.
+
+| Mutant | Class represented | Result |
+|---|---|---|
+| add `stone` | material representation | killed, 9 assertion failures |
+| add `gold` | colour-as-material | killed, 9 assertion failures |
+| add `flat` | head-dependent privation | killed, 9 assertion failures |
+| add `solid` | rejected integrity/substance ambiguity | killed, 9 assertion failures |
+
+Exact mutations, source hashes, commands and logs: `a8_validate.py`, `a8-mutants.json`, `a8-mutant-{stone,gold,flat,solid}.{json,log}`. Historical A5/A6/Attempt 7 mutants are **not_run** because their function targets are unchanged.
+
+### Configuration audit and literal classification
+
+No deployer setting is changed: configuration paths/examples/profiles and non-default override tests are **not applicable** for the concrete Configuration impact reason above. Failure tests enforce the changed safety choices. This table supersedes Attempt 7's lexical safety claims; its unchanged protocol/grammar audit rows remain applicable.
+
+| Operational value / behavior | Configuration path | Validation | Example/profile | Failure or positive test | Retained-literal class |
+|---|---|---|---|---|---|
+| `integrity` class label | none, fixed authorization grouping | immutable map; independent exact inventory | none | test_c2n1_vocabulary_inventory | safety-bound |
+| `coherent` | none, fixed safety vocabulary | exact all-token checks in planning and rebinding | none | full C02 ledger; member + exhaustive/property head grids | safety-bound |
+| `intact` | same | same | none | member + exhaustive/property head grids | safety-bound |
+| `location` class label | none, fixed authorization grouping | immutable map; exact inventory | none | inventory and measure-slot controls | safety-bound |
+| `lakeside` | none, fixed safety vocabulary | every modifier slot, including measure | none | full C02 ledger; head grids | safety-bound |
+| 15 colour spellings removed; empty colour certification | no override permitted | absence from exact vocabulary | none | 15 x 9 removed-member rows; colour-as-material sweep | safety-bound narrowing; no colour literal retained in runtime |
+| Entire material class: 12 old spellings removed | no override permitted | all unknown material words refuse | none | 12 x 9 rows; Sol 14; material/head sweep; stone mutant | safety-bound narrowing; prior material-certification defect removed |
+| 10 size spellings removed | no override permitted | no admitted size class | none | 10 x 9 rows; size-as-model sweep | safety-bound narrowing |
+| 8 shape spellings removed | no override permitted | no admitted shape class | none | 8 x 9 rows; flat tire; flat mutant | safety-bound narrowing; flat-certification defect removed |
+| 5 finish spellings removed | no override permitted | no admitted finish class | none | 5 x 9 rows; carved remains uncertified | safety-bound narrowing |
+| `solid` removed from integrity | no override permitted | exact member absence | none | 9 removed-member rows; sibling grid; solid mutant | safety-bound narrowing |
+| Existing all-token/optional determiner/head-slot checks, whole-parse gates and diagnostic | unchanged since Attempt 7 | same _bind_group in planning/rebinding; AST equality | unchanged profiles | focused A5/A6/N1 tests and prior audit | existing safety-bound / protocol-bound as separately itemized in Attempt 7 |
+| 14 exact review inputs + 1204 sibling inputs, independent expected lists, F1 substitutions/code expectations, head classes, article/case choices | test-only | six-stage tests and positive baselines | test-only fixture JSON | clean combined run; 4 mutants | test-only |
+| 3/9/108/300 domain sizes, expected totals 1/2/3, report paths, canonical Windows interpreter, mutant words and runner arguments | test-only | generated-domain exhaustion, unchanged policy/geometry controls, asserted origins and local containment | test-only reports | focused/property/differential/mutant commands | test-only |
+
+There is no new configurable, artifact-bound or protocol-bound literal in the Attempt 8 runtime delta, no hidden default or ignored setting, and no retained literal classified as defect. Model family/variant/task/format, provider/endpoints/artifacts, devices/dtype/RAM/VRAM, workers/concurrency/batches, geometry/inference/seed, retries/deadlines, storage and lifecycle remain byte-unchanged. All 51 removed members are individually named in the class table and independent refusal fixture.
+
+### Self-review, failed preparation runs and lessons
+
+- Source review covered the exact Attempt 8 diff, every retained token/sense, all nine modifier positions, unknown-word refusal, hostile validation/reconciliation, A5/A6 identity/count/ownership rules, full fixture obligations, configuration/literals, security, platform and lifecycle. The sole runtime AST change is the vocabulary declaration. No new I/O, exception fallback, concurrency path, resource owner or secret handling exists. Profiles and AGENTS.md/CLAUDE.md are unchanged, with the latter byte-identical.
+- Initial N1 precheck: **1983 passed, 13 failed**. Three expected capability losses (tall/circular/peaked) were omitted from the new expectation map; nine positive grids plus the property used cup as both placed and holder/anchor/measure head, correctly hitting an existing identity refusal. The grid now uses a disjoint lamp as the placed object for those slots. All 1218 refusal rows already passed.
+- First combined preparation: **3536 passed, 37 failed**. Thirty-four were stale F1 diagnostic assertions (17 original rows in two paths), two were table-presence assertions accidentally changed while their historic tables were preserved, and one was the article-generated overlapping ledger excerpt. The original rows are preserved, earlier refusal codes asserted explicitly, and 34 safe variants recover identity-branch coverage; the text-inventory assertions are restored and the excerpt generator corrected. No runtime rule changed to satisfy these failures.
+- The next invocation stopped at collection with a missing `re` import in the new test renderer; no tests ran. The import was added. The final combined invocation is the clean **3607-pass** evidence, not cumulative repair accounting. Ruff then required only stdlib import ordering.
+- The first supplemental baseline evaluator stopped at import because new decorator parameters used `PlacementCode.MODIFIER_UNCERTIFIED`, absent on e5d7119. It produced no semantic baseline rows. The preserved predecessor driver, with all seven composition helpers verified AST-identical, resolves the harness mismatch without patching main. Corrected final corpus has zero errors. Prior-corpus evaluation was reused, not rerun.
+- **Lesson for PM acceptance:** when narrowing a vocabulary, preserve historical refusal data and update diagnostic precedence explicitly; pair it with certified controls that reach the old authorization branch. Generator heads must be disjoint from fixed placed heads, and source excerpts must remain nonoverlapping. Run import/static checks before spending a full combined run. These repeated harness mistakes are implementation preparation failures, not flakiness or review findings to conceal. PM adds the concise lesson to LESSONS_LEARNED.md once at acceptance under decision 113.
+
+### Completion report
+
+- **Work completed:** vocabulary shrunk 54 -> 3 in observation_audit.py; original attack inputs preserved; 1218 semantic refusal rows, 459 all-slot removal checks, exhaustive/generated head properties, F1 identity controls and explicit capability losses tracked; exact old/new differential, four mutants, focused and static checks complete.
+- **Result and evidence:** CPU/unit/mock_contract and synthetic replay only; clean combined 3607 tests; 5527 differential rows, zero new authorization; four intended kills; all lint/types pass. Full commands, failed runs, counts, source origins and hashes are retained under `.tmp/c2n1/reports/a8-*`.
+- **Important changes and reasons:** precautionary whole-class removal avoids another noun-specific exception chain; C02's required words have explicit semantic justifications. No context-specific safe-sense inference. Over-refusal increased substantially and is visible to PM.
+- **Problems, risks and remaining work:** final independent round-2 review, PM acceptance and integration. Finite grids test implementation invariance, not every English sense; review must assess the three lexical justifications. User decision 136(a) applies if a wrong-authorization class survives final review; this implementer neither declares that review passed nor silently changes profiles.
+
+### Handoff
+
+- **Current status:** REVIEWING; candidate ready for last round-2 CPU/source review, not release acceptance. Branch `c2n1-20261003`, HEAD/base `e5d7119ff68585a58e4701b4fe49087bf530df6b`, uncommitted; no push.
+- **What was already done:** fixed the triaged class conservatively, preserved C02/C05/N4 and A5/A6, completed the tests/differential/audit/self-review and honest failed-run record. Candidate manifest and cleanup evidence below bind the final handoff.
+- **What the next agent must do:** verify manifest first; review only the last delta and its semantic certification/removal cost, sample mutant assertions and unchanged-input differential; return the decision to PM. If wrong authorization remains, apply the user's decision 136(a), not another repair loop. PM owns central docs/status/context/lessons once accepted.
+- **What must not be repeated:** do not repeat unchanged full tests or historical mutants; do not re-certify a broad class using a safe example head; do not edit failed evidence or imply literal C05/Qwen/GPU/quality acceptance. Do not start another model/review chain from this lane.
+
+### not_run
+
+Final independent round-2 review, PM integration, central acceptance documents, full repository suite, CI, Linux execution, GPU/Qwen/SAM/editor inference, provider/cloud/Gemini calls, visual/quality/performance tests: **not_run**, outside scope or explicitly prohibited. Historical unchanged mutants and optional diagnostic change: **not_run**, no authorization benefit. Installs, commit and push: **not_run**, prohibited. No secrets were opened, searched, copied, hashed or staged.
+
+### Cleanup and freeze
+
+All runner children exited synchronously; all tool exec sessions returned completed. No service, worker or server was started. Cleanup and freeze results are recorded below only after the actions occur. The final manifest is frozen after all candidate/report edits and excludes itself, scratch and the post-freeze verifier output. The preserved Attempt 7 manifest remains a historical binding, not the current candidate manifest.
+
+Cleanup completed: **220,143,623 bytes reclaimed**, **1,885 files / 262 directories**, **0 links or junctions**; scratch no longer exists. `a8-cleanup.json` records the resolved owned path and result. Cleanup inventoried without following links, verified containment before deletion, then removed files/directories bottom-up. Historical evidence, current cited reports and review inputs remain; no unrelated tree, actual model, environment, secret, run evidence or ledger was removed. All started processes are complete.
+
+Final freeze command (after this task edit): canonical Python `.tmp/c2n1/reports/a8_freeze.py`. Required verification command:
+
+`D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\pm-scripts\verify_any.py D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\c2n1-20261003 .tmp/c2n1/reports/candidate-manifest.json`
+
+The post-freeze outputs `a8-freeze.log` and `a8-verify.log` hold the actual results and are intentionally outside the manifest. This pre-freeze text does not assert a verifier result before it occurs. No frozen byte is edited afterward. Final Git scope: modified observation_audit.py, placement tests and task; new c2n1_modifiers.json; branch/base unchanged and no commit/push. Independent review remains **not_run**, PM-owned.
+
+## N1 acceptance
+
+The PM accepts Attempt 8 under decision 137 after READY round-2 reviews from Sol 6.1 and Gemini, pending the single final Opus review. **N1-residual is closed by Attempt 8:** every open modifier in all nine positions requires head-independent certification, and only `coherent`, `intact`, `lakeside` remain admitted. All other modifiers review; bare nouns are unchanged when no other requirement mentions the target; an outside requirement that shares a word with the target (for example `a cat bowl`, `a dog next to the cat` or `the tail of the cat is long` beside `a cat`) now goes to review. Attempt 7's 54-member perceptual allowlist failed Sol's P2 head-dependent class (`stone lion`, `plastic flower`, `glass eye`); noun exceptions and a large perceptual allowlist are rejected.
+
+**Accepted capability cost:** adjectives outside the three retained members go to review. The independent reviewer differential has 6,235 comparable rows, 6,234 base authorizations, 550 candidate authorizations and **5,684 removals**, with **0 new authorizations** and no changed shared authorized total. This is an adversarial reviewer corpus, not a production rate; it is distinct from the author's 4,860 removals across 5,527 rows. Both differentials preserve the narrowing-only result. C02, synthetic-MISSING C05 and N4 retain totals **1, 3 and 2**; literal-UNVERIFIABLE C05 still reviews. The recorded focused suite has **3,607 passed**; no runtime tests were rerun for these docs.
+
+**Residual product work (decision 137b):** modifier-bearing missing objects now always need human review under production `review_required`. F4 will execute approved ones; implementation remains pending. This closes the N1 wrong-authorization class, not the reviewed-execution product gap. Final Opus review, integration and release remain PM-owned.
+
+**Final Opus 5.5 integration review: READY**, no P0-P2 findings. Its two P3 notes:
+- **W1:** the bare-noun wording. The PM qualified it at integration in all four documents.
+- **W2:** ungrammatical test text such as `a intact table`. This is cosmetic and left as is.
+
+**Pre-existing residual, not caused by N1:** an outside sentence that refers to the target only by a pronoun or a broader word (`it is fake`, `the animal is a toy` beside `a cat`) still passes `_bind_group`, on base and on the candidate. In the full pipeline the observation step normally sends such a case to review. This is recorded alongside the existing pronoun and hypernym residuals.
+
+### Documentation completion report
+
+- **Work completed:** Updated architecture, prompt registry, implementation notes, this acceptance record, lessons and the implementation-plan acceptance line once under decision 113. Runtime code, tests, configuration, STATUS.md and PROJECT_CONTEXT.md were not edited by this documentation task.
+- **Result and evidence:** Source/document self-review checks the three exact members, all nine slots, bare nouns, semantic invariant, capability accounting and pending F4/Opus boundaries. Re-freeze uses the existing `a8_freeze.py`, extended to include these documents; the required `verify_any.py` command checks the resulting manifest. Its actual output is the authority for entry count and `bad 0`.
+- **Configuration impact:** None: documentation records existing behavior; no service/backend, schema, deployment setting, profile, material default or runtime literal changes.
+
+| Documentation value recorded | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Existing three-member certification and all-slot gate | None; existing safety invariant | Source comparison with `_PLACEMENT_MODIFIER_CLASSES`; Attempt 8 audit unchanged | None; profiles unchanged | Reused Attempt 8 inventory, all-slot, head-independence, refusal and mutant evidence | safety-bound |
+| Historical counts, totals and acceptance decisions | None; evidence only | Attempt 7/8 and round-2 review comparison | None | Documentation consistency and manifest verification; runtime replay not_run | test-only |
+
+- **not_run:** Runtime test replay, full suite, CI, live/CPU-live/GPU/cloud inference, network, installs, quality/performance acceptance, final Opus review, integration, commit and push; documentation-only scope or prohibited. No scratch artifacts are required; preserved reports are evidence, not disposable scratch.
+
+### Documentation handoff
+
+- **Current status:** REVIEWING; N1 accepted pending the single final Opus review, documentation updated and candidate to be re-frozen for that review.
+- **What was already done:** Recorded head-independent certification, the 5,684-removal reviewer capability cost, reused CPU evidence, decision 137b and the unchanged configuration audit; updated only the requested documentation and freeze coverage.
+- **What the next agent must do:** Verify the re-frozen manifest, complete the single final Opus review, then let PM own integration, STATUS.md/PROJECT_CONTEXT.md and F4 reviewed execution.
+- **What must not be repeated:** No runtime/test edits, noun exceptions, broad perceptual re-certification, unchanged test/mutant replays, new review chain, historical evidence rebinding or live/GPU claims.
