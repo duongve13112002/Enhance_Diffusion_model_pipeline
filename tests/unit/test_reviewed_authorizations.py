@@ -80,6 +80,10 @@ class StoredReviewProbe(CorrectionJobStore):
         assert job_id == self.job.job_id
         return self.job
 
+    def placement_for_child(self, child_job_id: str) -> None:
+        """This labeled legacy test store contains no F4 publications."""
+        return None
+
     def artifacts_for_job(self, job_id):
         assert job_id == self.job.job_id
         return tuple(self.records.values())

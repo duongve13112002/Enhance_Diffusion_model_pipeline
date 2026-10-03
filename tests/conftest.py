@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,8 @@ from hypothesis import settings
 # database, so CI and local runs see the same examples. Reviewers hunting for bugs
 # select the wider `explore` profile with `--hypothesis-profile=explore`.
 hypothesis.configuration.set_hypothesis_home_dir(
-    Path(__file__).resolve().parents[1] / ".tmp" / "hypothesis"
+    os.environ.get("HYPOTHESIS_STORAGE_DIRECTORY")
+    or Path(__file__).resolve().parents[1] / ".tmp" / "hypothesis"
 )
 settings.register_profile("ci", derandomize=True, database=None, deadline=None)
 settings.register_profile("explore", max_examples=2000, database=None, deadline=None)

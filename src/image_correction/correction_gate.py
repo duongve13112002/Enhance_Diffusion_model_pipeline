@@ -42,6 +42,7 @@ from image_correction.requirement_reconciliation import (
     reconcile_audit_plan,
 )
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.reviewed_placement import PendingPlacementEvidence
 from image_correction.support_assembly import SupportAssemblyRequest, policy_sha256
 
 # Same character set and bound as RegistryId, so a detail code can never invalidate
@@ -101,6 +102,11 @@ class PreEditorOutcome(GateModel):
     ledger: SkipValidation[RequirementLedger] | None = None
     audit_plan_sha256: Sha256Digest | None = None
     review_bundle: CorrectionReviewBundle | None = None
+    placement_proposal: PendingPlacementEvidence | None = None
+    placement_receipt: QwenAuditExecutionReceipt | None = None
+    placement_prompt_sha256: Sha256Digest | None = None
+    placement_response_sha256s: tuple[Sha256Digest, ...] = ()
+    placement_response_paths: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def validate_terminal_shape(self) -> PreEditorOutcome:
@@ -118,6 +124,15 @@ class PreEditorOutcome(GateModel):
                 raise ValueError("review handoff requires an exact review bundle")
         elif self.review_bundle is not None:
             raise ValueError("terminal pre-editor outcomes cannot contain a review bundle")
+        if self.placement_proposal is not None and (
+            self.status is not PreEditorStatus.NEEDS_REVIEW
+            or self.ledger is None
+            or self.placement_receipt is None
+            or self.placement_receipt.plan_sha256 != self.audit_plan_sha256
+            or self.placement_prompt_sha256 is None
+            or not self.placement_response_sha256s
+        ):
+            raise ValueError("pending placement needs complete stopped planning evidence")
         return self
 
 
@@ -254,6 +269,38 @@ class RequirementAuditCoordinator:
             reconciliation.outcome is not ReconciliationOutcome.EDIT
             or not reconciliation.edit_authorized
         ):
+            if execution.placement_proposal is not None:
+                if (
+                    execution.qwen_live_receipt is None
+                    or type(self._auditor) is not QwenAuditService
+                ):
+                    return _blocked(
+                        invocation.request.request_id,
+                        "placement_provenance_missing",
+                        ledger=ledger,
+                        audit_plan_sha256=plan_sha256,
+                    )
+                return PreEditorOutcome(
+                    status=PreEditorStatus.NEEDS_REVIEW,
+                    reason_codes=("placement_not_permitted",),
+                    request_id=invocation.request.request_id,
+                    ledger_sha256=ledger.sha256,
+                    ledger=ledger,
+                    audit_plan_sha256=plan_sha256,
+                    placement_proposal=PendingPlacementEvidence.from_execution(
+                        execution.placement_proposal
+                    ),
+                    placement_receipt=execution.qwen_live_receipt,
+                    placement_prompt_sha256=hashlib.sha256(
+                        (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
+                    ).hexdigest(),
+                    placement_response_sha256s=tuple(
+                        item.sha256 for item in execution.raw_response_artifacts
+                    ),
+                    placement_response_paths=tuple(
+                        item.relative_path for item in execution.raw_response_artifacts
+                    ),
+                )
             # Placement codes say which check stopped an added object; they are fixed
             # application identifiers, filtered again so no other text can pass.
             placement_codes = tuple(

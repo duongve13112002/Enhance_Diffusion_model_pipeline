@@ -2635,12 +2635,25 @@ def _raw(relative: str) -> dict[str, Any]:
 
 
 def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
-    for path in (EXAMPLE_PROFILE, CORRECTION_PROFILE):
-        settings = load_runtime_settings(path, ROOT).settings
+    # Schema/profile validation is independent of machine-specific interpreter paths.
+    # Managed-runtime environment resolution remains a canonical-checkout check.
+    profiles = ("configs/dev.yaml", EXAMPLE_PROFILE, CORRECTION_PROFILE, "configs/linux-h200.yaml")
+    loaded = {}
+    for path in profiles:
+        raw = _raw(path)
+        assert raw["policy"]["placement_approval"] == "review_required"
+        settings = RuntimeSettings.model_validate(raw)
+        loaded[path] = settings
         assert settings.placement_planning is not None and settings.placement_planning.enabled
         # Placement edits still need trusted approval; the examples keep review.
         assert settings.policy.placement_approval == "review_required"
-    dev = load_runtime_settings("configs/dev.yaml", ROOT).settings
+        serialized = runtime_settings_profile_payload(settings)
+        assert serialized["placement_planning"] == raw["placement_planning"]
+        assert (
+            RuntimeSettings.model_validate(serialized).placement_planning
+            == settings.placement_planning
+        )
+    dev = loaded["configs/dev.yaml"]
     assert dev.placement_planning is not None
     assert dev.placement_planning.model_dump() == {
         "enabled": True,
@@ -2657,9 +2670,49 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     }
     # approved_scope is enabled only after the PM's live grounding check (decision 124b).
     assert dev.policy.placement_approval == "review_required"
-    production = load_runtime_settings("configs/linux-h200.yaml", ROOT).settings
-    assert production.placement_planning is None
-    assert "placement_planning" not in production.model_dump(mode="json")
+    production = loaded["configs/linux-h200.yaml"]
+    assert production.placement_planning == loaded[CORRECTION_PROFILE].placement_planning
+    assert production.placement_planning is not None
+    assert production.placement_planning.max_added_instances == 2
+    assert production.placement_planning.request_timeout_seconds == 60.0
+    assert production.correction is not None and production.vision is not None
+    assert 2 * production.placement_planning.request_timeout_seconds <= (
+        production.correction.service.planning_timeout_seconds
+    )
+    assert production.placement_planning.request_timeout_seconds <= (
+        production.vision.request_timeout_seconds
+    )
+    too_slow = _raw("configs/linux-h200.yaml")
+    too_slow["placement_planning"]["request_timeout_seconds"] = 121.0
+    with pytest.raises(ValueError, match="vision request timeout"):
+        RuntimeSettings.model_validate(too_slow)
+    for field, value in (
+        ("enabled", False),
+        ("max_added_instances", 3),
+        ("min_box_area_fraction", 0.01),
+        ("max_box_area_fraction", 0.4),
+        ("max_occlusion_fraction", 0.1),
+        ("min_host_contact_fraction", 0.5),
+        ("max_adjacency_gap_fraction", 0.1),
+        ("max_instance_scale_ratio", 2.0),
+        ("max_schema_repairs", 0),
+        ("request_timeout_seconds", 45.0),
+    ):
+        override = _raw("configs/linux-h200.yaml")
+        assert override["placement_planning"][field] != value
+        override["placement_planning"][field] = value
+        settings = RuntimeSettings.model_validate(override)
+        assert settings.placement_planning is not None
+        assert getattr(settings.placement_planning, field) == value
+        limits = placement_limits_from_settings(settings.placement_planning)
+        if field == "enabled":
+            assert limits is None
+        else:
+            assert limits is not None and getattr(limits, field) == value
+    multiple_groups = _raw("configs/linux-h200.yaml")
+    multiple_groups["placement_planning"]["max_placements_per_audit"] = 2
+    with pytest.raises(ValueError, match="less than or equal to 1"):
+        RuntimeSettings.model_validate(multiple_groups)
 
 
 def test_every_correction_profile_declares_the_placement_key() -> None:
@@ -2861,8 +2914,10 @@ def test_profile_payload_round_trips_through_the_loader(tmp_path: Path, profile:
 
 def test_round_trip_covers_a_disabled_profile_and_dev() -> None:
     profiles = _round_trip_profiles()
-    assert {"configs/dev.yaml", "configs/linux-h200.yaml"} <= set(profiles)
-    disabled = load_runtime_settings("configs/linux-h200.yaml", ROOT).settings
+    # F4 enables reviewed proposals on linux-h200, so a single-host example keeps the null case.
+    disabled_profile = "configs/r1-white-mug-e2e.example.yaml"
+    assert {"configs/dev.yaml", disabled_profile} <= set(profiles)
+    disabled = load_runtime_settings(disabled_profile, ROOT).settings
     assert disabled.placement_planning is None
     # The hash dump still omits the null block; only the profile serializer keeps it.
     assert "placement_planning" not in disabled.model_dump(mode="json")

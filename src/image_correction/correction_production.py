@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -271,7 +271,9 @@ def correction_production_from_settings(
             )
     store = correction_store_from_runtime(resolved)
     runtime_settings = correction_settings_from_runtime(resolved)
-    registry = ReviewedExecutionRegistry(store, config_sha256=runtime_settings.config_sha256)
+    registry = ReviewedExecutionRegistry(
+        store, config_sha256=runtime_settings.config_sha256, resolved=resolved
+    )
     technical = technical_profiles_from_runtime(resolved)
     callbacks: dict[str, CandidateRouteCallbacks] = {}
     capability_ids: dict[str, str] = {}
@@ -404,6 +406,9 @@ def correction_production_from_settings(
         ),
         candidates=candidates,
         settings=runtime_settings,
+        placement_publisher=lambda job, outcome: _publish_pending_placement(
+            resolved, runtime, job, outcome, capability_ids
+        ),
     )
 
     def resolve_review(authorization_id: str, actor_id: str) -> PlanReviewAuthorization | None:
@@ -455,6 +460,29 @@ def correction_production_from_settings(
         route_capability_ids=capability_ids,
         flux_budget_routes=flux_budget_routes,
         qwen_budget_routes=qwen_budget_routes,
+    )
+
+
+def _publish_pending_placement(
+    resolved: ResolvedRuntimeSettings,
+    runtime: DurableCorrectionRuntime,
+    job: Any,
+    outcome: Any,
+    capability_ids: Mapping[str, str],
+) -> object:
+    from image_correction.reviewed_placement import publish_pending_placement
+
+    correction = resolved.settings.correction
+    if correction is None:
+        raise CorrectionProductionError("placement correction settings are unavailable")
+    service_id = correction.candidate_policy.ordered_service_ids[0]
+    return publish_pending_placement(
+        resolved,
+        runtime,
+        job,
+        outcome,
+        service_id=service_id,
+        capability_id=capability_ids[service_id],
     )
 
 

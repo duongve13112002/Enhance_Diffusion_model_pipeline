@@ -4194,6 +4194,9 @@ class CorrectionStoreSettings(FrozenConfigModel):
 
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
+    # Frozen before the human sees an F4 proposal; null explicitly delegates seed
+    # selection to the chosen editor. Shipped correction profiles declare it.
+    placement_editor_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
 
 
 class CorrectionCandidatePolicySettings(FrozenConfigModel):

@@ -254,6 +254,7 @@ class Registry:
             )
             self.authorizations[job_id] = SimpleNamespace(
                 job_id=job_id,
+                actor_id="actor-1",
                 service_id=service_id,
                 authorization_id=f"auth-{job_id}-{service_id}",
                 capability_id=self.capabilities.capability_id,
@@ -284,6 +285,10 @@ class Registry:
 
     def validate_destination_now(self, *_args: object, **_kwargs: object) -> None:
         self.validations += 1
+
+    def resolve_placement(self, *_args: object, **_kwargs: object) -> None:
+        """The labeled route double contains no F4 proposal."""
+        return None
 
 
 class Runtime:

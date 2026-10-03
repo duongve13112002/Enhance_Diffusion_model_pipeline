@@ -174,6 +174,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         reference_timeout_seconds=4.0,
         shutdown_timeout_seconds=0.5,
         max_request_bytes=1_000_000,
+        max_metadata_bytes=500_000,
         max_source_image_pixels=1_000,
         max_planner_logical_calls=1,
         max_edit_rounds=1,
@@ -1233,7 +1234,7 @@ def test_reference_binding_deadline_has_a_safe_reason(
 
 def test_submit_rejects_configured_total_byte_bound_before_job_creation(project_tmp: Path) -> None:
     runtime = composed_runtime(project_tmp)
-    runtime._settings = replace(runtime_settings(), max_request_bytes=100)
+    runtime._settings = replace(runtime_settings(), max_request_bytes=100, max_metadata_bytes=50)
     source = png_bytes()
     with pytest.raises(ValueError, match="configured byte bound"):
         runtime.submit(

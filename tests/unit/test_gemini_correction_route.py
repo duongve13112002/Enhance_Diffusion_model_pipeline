@@ -259,6 +259,7 @@ def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untype
     support = replace(support, policy=policy)
     authorization = SimpleNamespace(
         job_id="job-1",
+        actor_id="actor-1",
         service_id="gemini-c06",
         authorization_id="authorization-1",
         capability_id=capabilities.capability_id,
@@ -289,6 +290,10 @@ def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untype
             self.validations += 1
             if not rights_ok:
                 raise ValueError("cloud rights expired")
+
+        def resolve_placement(self, *_args: object, **_kwargs: object) -> None:
+            """The labeled route double contains no F4 proposal."""
+            return None
 
     class Runtime:
         def load_request_assets(self, *_args, **kwargs):  # type: ignore[no-untyped-def]

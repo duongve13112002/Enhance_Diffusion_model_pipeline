@@ -1,5 +1,27 @@
 # Implementation Notes and Decision Log
 
+## 2026-10-04 R2 F4 reviewed placement (decisions 137 and 138)
+
+Decision 137b permits a human to accept or reject the exact missing-object proposal through WP8 W2, while retaining `review_required`. Decision 138 accepts Attempt 1 after Sol 6.1 READY and Gemini READY reviews, pending the single final Opus integration review; only concrete wrong outcomes block. Decision 113 makes this the single acceptance documentation update. See the [F4 acceptance/audit](tasks/R2_F4_REVIEWED_PLACEMENT_TASK.md#acceptance), [architecture](docs/architecture.md#f4-reviewed-missing-object-placement-decisions-137-and-138) and [operator instructions](docs/upstream-integration.md#f4-placement-review-operator).
+
+The Gemini pre-mortem's five binding corrections govern the implementation:
+
+| Gap | Accepted implementation |
+|---|---|
+| G1: serializable authority | Only the immutable, non-serializable in-process registry token grants placement authority; wire/context models carry data only. |
+| G2: caller-edited plan | The child plan comes solely from the durable, hash-bound proposal; decision packets carrying a plan refuse. |
+| G3: caller-injected regions/support | Support and region IDs derive from the frozen group; external decision/support fields cannot grant F4 scope. |
+| G4: stopped evidence treated as a proposal | Distinct typed proposal artifact/media and publication counterparts separate pending placement from planner failure evidence. |
+| G5: omitted negatives | Reconstruct C2/N1 validation and check every negative ledger entry before dispatch, independently of reply forbidden indices; display all negatives for review. This is lexical validation, not semantic hypernym inference. |
+
+Rejected alternatives: an editable plan would approve different content from the proposal; a second approval mechanism would duplicate the existing registry and W2 authorization path. Acceptance instead consumes one immutable decision, one destination-bound child and one dispatch. It never renews the parent deadline, changes policy, reruns Qwen for the child, retries uncertain provider work or allows route fallback. References, arbitrary masks, mixed existing edits and widened support remain unsupported for this path. C2/N1 validator refusals cannot be waived by acceptance.
+
+Residuals: decision 138b retains semantic hypernym/synonym negation (`no animals` versus `kitten`) for informed human review, and self-consistent wrong visual counts remain a quality risk. Placement job graphs are permanently excluded from automatic retention pruning; safe graph reclamation needs a separately designed operation. Existing author/reviewer scratch cleanup was blocked and remains PM-owned; this documentation task does not retry those deletions.
+
+PM fix `6283edd` makes `wp8_evaluation.parse_fork_packet` explicitly refuse F4 decisions after the public fork parser return type widened, adds its regression, and keeps a disabled placement profile in the legacy round-trip test. The lesson is to run mypy on all of `src` whenever a public signature changes, including unchanged callers. No new runtime/test/configuration edits or runtime tests occur in this documentation task; the executed row-by-row configuration audit and CPU evidence remain in the implementer record.
+
+All seven top evidence scopes change and require requalification in the final GPU batch: served micro-batch, served capacity-one, FLUX private HTTP, Gemini references, Qwen HTTP, Qwen base and Qwen service. Qwen base/service path inventories did not expand, but member bytes changed. Historical evidence must not be rebound; this acceptance grants no new live-call budget. GPU live, Linux live, CI, quality/performance and final Opus review are `not_run`/pending. H200 activation values are bounded configuration recommendations, not measured H200 evidence. Earlier dated descriptions of the missing reviewed-placement path are historical; F4 supplies only the constrained CPU/source path now documented.
+
 ## 2026-10-03 R2 WP8 harness
 
 **Disposition:** attempt 3 is accepted in CPU/source scope, pending one final Opus review. Decision 113 applies: documentation is updated once at acceptance. The [specification](tasks/R2_P7_WP8_PLAN.md) remains separate from the [implementation/acceptance record](tasks/R2_P7_WP8_HARNESS_TASK.md#acceptance). Round-1 Sol reported F1-F7; Gemini returned READY. Round 2 Gemini returned READY, while Sol returned FAIL on F5 only. Attempt-3 delta reviews by Sol and Gemini both returned READY. Review files are named in the acceptance record without links into temporary storage.

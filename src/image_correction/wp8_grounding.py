@@ -11,9 +11,9 @@ The branch is selected by ``WP8Settings.c2.disposition``:
   ``c2_blocked_no_continuation`` and C02/C05 keep their actual review/unsupported stops.
 - ``accepted`` (``PLACEMENT_REFINE_V08``): every placement case needs an actual V08
   proposal, measured before any editor dispatch, plus the pre-registered annotation and
-  an independent visual verdict. Under ``review_required`` the accepted C2 code does not
-  call V08 (``placement_not_permitted``); that is recorded as a reachability failure,
-  never as a pass.
+  an independent visual verdict. Under ``review_required`` F4 may retain a non-executable
+  V08 proposal, but ``placement_not_permitted`` still records the absence of exact
+  human acceptance. A pending proposal never makes this gate pass.
 
 Even a passed gate never enables ``approved_scope`` here: dev continuation is a separate
 PM freeze with fresh child authority (decision 124b), so continuation rows stay

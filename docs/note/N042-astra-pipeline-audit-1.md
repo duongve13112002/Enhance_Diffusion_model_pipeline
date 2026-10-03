@@ -7,6 +7,12 @@
 
 ## PM verification (Claude Opus 5.5, code inspection)
 
+### 2026-10-04 A05 placement follow-up: F4 CPU/source acceptance
+
+The original A05 finding and scorecard below describe audited commit `e9ff47f`, not the current placement implementation. C2/N1 now provide bounded placement planning; F4 Attempt 1 adds exact human accept/reject execution through the durable W2 child and in-process reviewed registry while retaining `review_required`. Sol 6.1 and Gemini returned READY under decision 138; the single final Opus integration review is pending. PM fix `6283edd` makes the WP8 harness parser refuse F4 decision packets and keeps the disabled-profile roundtrip.
+
+See [current architecture](../architecture.md#f4-reviewed-missing-object-placement-decisions-137-and-138), [operator instructions](../upstream-integration.md#f4-placement-review-operator) and [acceptance/audit](../../tasks/R2_F4_REVIEWED_PLACEMENT_TASK.md#acceptance). This closes the reviewed-placement product path only in CPU/source scope, without waiving C2/N1 refusals. Hypernym/synonym negation (138b), visual-count truth and permanent placement job-graph retention remain residuals. GPU live, Linux live, CI and quality/performance are `not_run`; no automatic effectiveness or image-quality score is upgraded. All seven affected top evidence scopes require fresh qualification in the final GPU batch.
+
 | Finding | Verdict | Evidence checked |
 |---|---|---|
 | A01 complete ledger can omit meaning | **Confirmed (code).** `words_uncovered` is advisory; only `segment_uncovered` and `segment_not_atomic` block. This is a documented design trade-off, not an accident. Whether to tighten it is a user decision. | `requirement_ledger.py:343-346,519-530,661` |

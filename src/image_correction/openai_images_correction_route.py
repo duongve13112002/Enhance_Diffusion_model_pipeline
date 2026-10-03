@@ -495,6 +495,11 @@ class OpenAIImagesCorrectionRouteExecutor:
                     config = self._config.model_copy(
                         update={"request_timeout_seconds": float(bounded)}
                     )
+                    if cancelled():
+                        return _cancelled_result(request)
+                    self._revalidate(authorization, source_sha256=source_sha256)
+                    if time.monotonic() >= context.deadline_monotonic:
+                        raise TimeoutError("Images Edit deadline expired before dispatch")
                     return asyncio.run(self._run_call(owned, config, request, instruction))
                 finally:
                     self._transport_slots.release()
@@ -536,6 +541,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                 context.authorization_id,
                 support,
                 external_cancel_requested=cancelled,
+                placement_authority=self._registry.resolve_placement(
+                    authorization.job_id, actor_id=authorization.actor_id
+                ),
             )
             return binding.runner(binding.work)
         finally:

@@ -9,6 +9,7 @@ import logging
 import math
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -45,6 +46,7 @@ from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.reviewed_plan_lineage import (
     LINEAGE_MEDIA_TYPE,
+    PLACEMENT_LINEAGE_MEDIA_TYPE,
     ReviewedPlanLineage,
     decode_lineage,
     encode_lineage,
@@ -91,6 +93,7 @@ class CorrectionRuntimeSettings:
     reference_timeout_seconds: float
     shutdown_timeout_seconds: float
     max_request_bytes: int
+    max_metadata_bytes: int
     max_source_image_pixels: int
     max_planner_logical_calls: int
     max_edit_rounds: int
@@ -132,6 +135,11 @@ class CorrectionRuntimeSettings:
             536_870_912
         ):
             raise ValueError("correction request byte bound is invalid")
+        if (
+            type(self.max_metadata_bytes) is not int
+            or not 1 <= self.max_metadata_bytes <= self.max_request_bytes
+        ):
+            raise ValueError("correction metadata byte bound is invalid")
         if type(self.max_source_image_pixels) is not int or not (
             1 <= self.max_source_image_pixels <= 268_435_456
         ):
@@ -193,6 +201,8 @@ class DurableCorrectionRuntime:
         requirement_runtime: RequirementAuditRuntime,
         candidates: CandidateCoordinator,
         settings: CorrectionRuntimeSettings,
+        placement_publisher: Callable[[DurableCorrectionJob, PreEditorOutcome], object]
+        | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("correction runtime store is invalid")
@@ -206,6 +216,7 @@ class DurableCorrectionRuntime:
         self._requirements = requirement_runtime
         self._candidates = candidates
         self._settings = settings
+        self._placement_publisher = placement_publisher
         self._planning_slots = asyncio.Semaphore(settings.max_concurrent_jobs)
         self._admission_lock = threading.Lock()
         self._admitted = 0
@@ -232,6 +243,9 @@ class DurableCorrectionRuntime:
         evaluated_at: datetime,
     ) -> CorrectionSubmission:
         """Rebuild only a safe queued submission from integrity-checked artifacts."""
+
+        if self._store.placement_for_child(job_id) is not None:
+            raise CorrectionRuntimeError("placement children cannot enter ordinary planning")
 
         job = self._store.get_job(job_id)
         if job is None or job.state is not CorrectionJobState.QUEUED:
@@ -338,6 +352,8 @@ class DurableCorrectionRuntime:
         self._require_open()
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
             raise TypeError("correction request has an unsupported schema")
+        if self._store.placement_for_child(request.request_id) is not None:
+            raise CorrectionRuntimeError("placement children require the reviewed fork path")
         if type(source_bytes) is not bytes or not source_bytes:
             raise ValueError("correction source image must be immutable non-empty bytes")
         self._validate_request_policy(request)
@@ -434,6 +450,12 @@ class DurableCorrectionRuntime:
         # mismatched packet never leaves a queued child behind.
         lineage = self._decode_fork_lineage(lineage_payload)
         child = lineage.child
+        if lineage.placement_proposal_id is not None and (
+            len(lineage_payload) > self._settings.max_metadata_bytes
+            or len(review_bundle.model_dump_json().encode("utf-8"))
+            > self._settings.max_metadata_bytes
+        ):
+            raise CorrectionRuntimeError("placement fork metadata exceeds its configured bound")
         if (
             child.job_id != request.request_id
             or child.actor_id != actor_id
@@ -446,6 +468,52 @@ class DurableCorrectionRuntime:
             )
         ):
             raise CorrectionRuntimeError("reviewed fork lineage does not bind this child request")
+        if lineage.placement_proposal_id is not None:
+            from image_correction.reviewed_placement import validate_stored_proposal
+
+            proposal = validate_stored_proposal(
+                self._store,
+                lineage.placement_proposal_id,
+                config_sha256=self._settings.config_sha256,
+                evaluated_at=evaluated_at,
+                max_metadata_bytes=self._settings.max_metadata_bytes,
+            )
+            claim = self._store.placement_claim(proposal.proposal_id)
+            job = self._store.get_job(child.job_id)
+            if (
+                claim is None
+                or job is None
+                or claim.child_job_id != child.job_id
+                or job.state is not CorrectionJobState.SUBMITTED
+                or request != proposal.child_request
+                or review_bundle.audit_plan_sha256 != proposal.plan_sha256
+            ):
+                raise CorrectionRuntimeError("placement fork has no exact reserved child")
+            self._store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.REQUEST,
+                "application/json",
+                request.model_dump_json().encode("utf-8"),
+            )
+            self._store.add_artifact(
+                job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, source_media_type, source_bytes
+            )
+            job = self._store.transition(
+                job.job_id,
+                CorrectionJobState.QUEUED,
+                expected_etag=job.etag,
+                reason_code="reviewed_fork_import",
+            )
+            return (
+                self.import_reviewed_fork(
+                    job.job_id,
+                    expected_etag=job.etag,
+                    lineage_payload=lineage_payload,
+                    review_bundle=review_bundle,
+                    evaluated_at=evaluated_at,
+                ),
+                True,
+            )
         submission = self.submit(
             request,
             actor_id=actor_id,
@@ -495,6 +563,12 @@ class DurableCorrectionRuntime:
             raise ValueError("reviewed fork evaluation time must include a timezone")
         lineage = self._decode_fork_lineage(lineage_payload)
         job = self._store.get_job(job_id)
+        if lineage.placement_proposal_id is not None and (
+            len(lineage_payload) > self._settings.max_metadata_bytes
+            or len(review_bundle.model_dump_json().encode("utf-8"))
+            > self._settings.max_metadata_bytes
+        ):
+            raise CorrectionRuntimeError("placement fork metadata exceeds its configured bound")
         if job is None or job.etag != expected_etag:
             raise CorrectionRuntimeError("reviewed fork child ETag is stale")
         if job.state is not CorrectionJobState.QUEUED or job.cancel_requested:
@@ -525,7 +599,9 @@ class DurableCorrectionRuntime:
             self._store.add_artifact(
                 job_id,
                 CorrectionArtifactKind.PLANNING_EVIDENCE,
-                LINEAGE_MEDIA_TYPE,
+                PLACEMENT_LINEAGE_MEDIA_TYPE
+                if lineage.placement_proposal_id
+                else LINEAGE_MEDIA_TYPE,
                 lineage_payload,
             )
             self._store.add_artifact(
@@ -592,6 +668,15 @@ class DurableCorrectionRuntime:
         evaluated_at: datetime,
     ) -> None:
         child = lineage.child
+        publication = self._store.placement_for_child(job.job_id)
+        if (publication is None) != (lineage.placement_proposal_id is None):
+            raise CorrectionRuntimeError("reviewed fork placement lineage is missing or forged")
+        if publication is not None and (
+            lineage.placement_proposal_id != publication.proposal_id
+            or lineage.placement_proposal_sha256 != publication.proposal_sha256
+            or lineage.placement_deadline_at != job.deadline_at
+        ):
+            raise CorrectionRuntimeError("reviewed fork placement binding changed")
         if (
             child.job_id != job.job_id
             or child.actor_id != job.actor_id
@@ -859,6 +944,8 @@ class DurableCorrectionRuntime:
     ) -> tuple[DurableCorrectionJob, bool]:
         """Move a queued job to PLANNING; return ``(job, False)`` when it timed out."""
 
+        if self._store.placement_for_child(submission.job.job_id) is not None:
+            raise CorrectionRuntimeError("placement children cannot enter ordinary planning")
         job = self._store.get_job(submission.job.job_id)
         if job is None or job.etag != submission.job.etag:
             raise CorrectionRuntimeError("correction planning submission is stale")
@@ -915,14 +1002,27 @@ class DurableCorrectionRuntime:
     ) -> DurableCorrectionJob:
         """Persist the gate evidence and move the job to its post-planning state."""
 
+        payload = outcome.model_dump_json().encode("utf-8")
+        if (
+            outcome.placement_proposal is not None
+            and len(payload) > self._settings.max_metadata_bytes
+        ):
+            raise CorrectionRuntimeError("placement planning metadata exceeds its configured bound")
         self._store.add_artifact(
             job_id,
             CorrectionArtifactKind.PLANNING_EVIDENCE,
             "application/json",
-            outcome.model_dump_json().encode("utf-8"),
+            payload,
         )
         try:
-            return self._settle_planning_outcome(job_id, outcome)
+            settled = self._settle_planning_outcome(job_id, outcome)
+            if (
+                outcome.placement_proposal is not None
+                and settled.state is CorrectionJobState.NEEDS_REVIEW
+                and self._placement_publisher is not None
+            ):
+                self._placement_publisher(settled, outcome)
+            return settled
         except CorrectionJobConflictError:
             # One re-read: only a concurrent cancellation request is absorbed, so no
             # artifact is written twice; any other stale write still fails closed.
@@ -1450,6 +1550,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         reference_timeout_seconds=service.reference_timeout_seconds,
         shutdown_timeout_seconds=service.cleanup_timeout_seconds,
         max_request_bytes=service.max_request_bytes,
+        max_metadata_bytes=service.max_metadata_bytes,
         max_source_image_pixels=service.max_image_pixels,
         max_planner_logical_calls=correction.cloud_budget.max_planner_logical_calls,
         max_edit_rounds=resolved.settings.execution.max_edit_rounds,

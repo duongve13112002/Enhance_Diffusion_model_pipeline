@@ -18,7 +18,7 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Self, cast
+from typing import Any, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -37,6 +37,7 @@ from image_correction.audit_plan import (
     RegionKind,
     RegionSelection,
 )
+from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import (
     CorrectionRequest,
@@ -93,6 +94,7 @@ from image_correction.reviewed_authorizations import (
 )
 from image_correction.reviewed_plan_lineage import (
     LINEAGE_MEDIA_TYPE,
+    PLACEMENT_LINEAGE_MEDIA_TYPE,
     LineageChild,
     LineageParent,
     LineageReference,
@@ -122,6 +124,7 @@ _REFERENCE_IMAGE_DIRECTORIES = frozenset({"outputs", "runs"})
 _PACKET_DIRECTORIES = frozenset({"runs"})
 # Protocol-bound: the runtime's reason when a parent's own planning stopped for review.
 _PARENT_NEEDS_REVIEW_REASON = "planning_requires_review"
+_PLACEMENT_OPERATOR_KEY = object()
 
 
 class OperatorReviewError(RuntimeError):
@@ -332,6 +335,23 @@ class ReviewedForkResult:
     created: bool
 
 
+class PlacementAcceptancePacket(_OperatorFileModel):
+    """The F4 operator may accept or reject; no editable plan or support is admitted."""
+
+    schema_version: Literal["correction-placement-decision-v1"]
+    proposal_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+    proposal_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    decision: Literal["accept", "reject"]
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementDecisionResult:
+    proposal_id: str
+    decision: Literal["accept", "reject"]
+    child_job_id: str | None
+    authorization_id: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class _ParentEvidence:
     job: DurableCorrectionJob
@@ -345,6 +365,7 @@ def register_human_reviewed_plan(
     decision: HumanPlanReview,
     *,
     evaluated_at: datetime,
+    _placement_key: object = None,
 ) -> tuple[str, bool]:
     """Rebuild the frozen plan from the durable job and register one exact route."""
 
@@ -352,6 +373,9 @@ def register_human_reviewed_plan(
         raise TypeError("correction composition is invalid")
     if not isinstance(decision, HumanPlanReview):
         raise TypeError("human plan decision is invalid")
+    placement = composition.runtime.store.placement_for_child(decision.job_id)
+    if placement is not None and _placement_key is not _PLACEMENT_OPERATOR_KEY:
+        raise OperatorReviewError("placement decisions accept only the frozen proposal")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise OperatorReviewError("review evaluation time must include a timezone")
     if decision.reviewed_at.tzinfo is None or decision.reviewed_at.utcoffset() is None:
@@ -406,7 +430,7 @@ def register_human_reviewed_plan(
     record, bundle = _durable_review_bundle(
         composition, decision.job_id, decision.expected_bundle_sha256, context
     )
-    if decision.reviewed_at < record.created_at:
+    if decision.reviewed_at < record.created_at and placement is None:
         raise OperatorReviewError("human review predates the stored plan")
     if (
         bundle.request_id != request.request_id
@@ -501,7 +525,13 @@ def register_human_reviewed_plan(
     if set(evidence.accepted_candidates) != required_candidate_regions:
         raise OperatorReviewError("reviewed SAM candidate selection is incomplete")
     strategy = technical_profiles_from_runtime(resolved)[decision.service_id].preservation
-    support_problem = _preflight(support, strategy)
+    support_problem = _preflight(
+        support,
+        strategy,
+        placement_authority=composition.registry.resolve_placement(
+            decision.job_id, actor_id=decision.actor_id
+        ),
+    )
     if support_problem is not None:
         raise OperatorReviewError(f"reviewed support is not executable: {support_problem.reason}")
     applied = {
@@ -548,16 +578,21 @@ def register_human_reviewed_plan(
 
 def fork_reviewed_child(
     composition: CorrectionProductionComposition,
-    packet: ReviewedForkPacketFile,
+    packet: ReviewedForkPacketFile | PlacementAcceptancePacket,
     *,
     evaluated_at: datetime,
-) -> ReviewedForkResult:
+    reviewer_id: str | None = None,
+) -> ReviewedForkResult | PlacementDecisionResult:
     """Create one reviewed child job from re-verified parent evidence (create-only).
 
     Nothing here plans, audits or edits. The parent's bytes and states are never
     changed; its Qwen receipt stays with its own plan and is only named in lineage.
     """
 
+    if isinstance(packet, PlacementAcceptancePacket):
+        return _fork_accepted_placement(
+            composition, packet, evaluated_at=evaluated_at, reviewer_id=reviewer_id
+        )
     if not isinstance(composition, CorrectionProductionComposition):
         raise TypeError("correction composition is invalid")
     if not isinstance(packet, ReviewedForkPacketFile):
@@ -580,6 +615,8 @@ def fork_reviewed_child(
         raise OperatorReviewError("current requirement planner is unavailable")
     vision = settings.require_vision()
     store = composition.runtime.store
+    if store.placement_for_parent(packet.parent_job_id) is not None:
+        raise OperatorReviewError("placement proposals refuse caller-supplied reviewed plans")
     parent_job = store.get_job(packet.parent_job_id)
     if (
         parent_job is None
@@ -820,7 +857,11 @@ def _lineage_record(
         for item in composition.runtime.store.artifacts_for_job(job_id)
         if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
     ]
-    lineage = [item for item in records if item.media_type == LINEAGE_MEDIA_TYPE]
+    lineage = [
+        item
+        for item in records
+        if item.media_type in {LINEAGE_MEDIA_TYPE, PLACEMENT_LINEAGE_MEDIA_TYPE}
+    ]
     if not lineage:
         return None
     if len(records) != 1:
@@ -875,6 +916,9 @@ def _verify_child_lineage(
         raise OperatorReviewError("reviewed fork lineage references changed")
     if lineage.reviewer_id != decision.reviewer_id or decision.reviewed_at < lineage.reviewed_at:
         raise OperatorReviewError("reviewed fork reviewer or review time changed")
+    if lineage.placement_proposal_id is not None:
+        _verify_placement_lineage(composition, lineage, evaluated_at=evaluated_at)
+        return lineage
     vision = resolved.settings.require_vision()
     if lineage.plan_source is ReviewedPlanSource.STRONGER_MODEL_SIMULATION and (
         lineage.planner_model_id == vision.model_alias
@@ -1008,6 +1052,7 @@ def _parent_failure_outcome(payload: bytes, job_id: str) -> PreEditorOutcome:
         outcome.status is not PreEditorStatus.NEEDS_REVIEW
         or outcome.request_id != job_id
         or outcome.review_bundle is not None
+        or outcome.placement_proposal is not None
         or ledger.contract_version != "2"
         or ledger.upgraded_from_version is not None
         or ledger.status is not LedgerStatus.COMPLETE
@@ -1150,7 +1195,16 @@ def _durable_review_bundle(
     try:
         typed = dict(raw)
         typed["ledger"] = RequirementLedger.model_validate(raw["ledger"])
-        typed["audit_plan"] = AuditPlan.validate_payload(raw["audit_plan"], context=context)
+        job = composition.runtime.store.get_job(job_id)
+        if job is None:
+            raise ValueError("reviewed job is unavailable")
+        typed["audit_plan"] = AuditPlan.validate_payload(
+            raw["audit_plan"],
+            context=context,
+            placement_authority=composition.registry.resolve_placement(
+                job_id, actor_id=job.actor_id
+            ),
+        )
         typed["reconciliation"] = ObservationReconciliation.model_validate(raw["reconciliation"])
         bundle = CorrectionReviewBundle.model_validate(typed)
     except (KeyError, TypeError, ValueError) as error:
@@ -1227,7 +1281,9 @@ def parse_operator_review_decision(payload: bytes, *, max_bytes: int) -> HumanPl
         raise OperatorReviewError("operator decision is invalid") from error
 
 
-def parse_reviewed_fork_packet(payload: bytes, *, max_bytes: int) -> ReviewedForkPacketFile:
+def parse_reviewed_fork_packet(
+    payload: bytes, *, max_bytes: int
+) -> ReviewedForkPacketFile | PlacementAcceptancePacket:
     """Decode a bounded project-local reviewed-fork packet without trusting its claims."""
 
     if type(max_bytes) is not int or max_bytes < 1:
@@ -1235,7 +1291,13 @@ def parse_reviewed_fork_packet(payload: bytes, *, max_bytes: int) -> ReviewedFor
     if type(payload) is not bytes or not payload or len(payload) > max_bytes:
         raise OperatorReviewError("reviewed fork packet is empty or exceeds the configured bound")
     try:
-        return ReviewedForkPacketFile.model_validate(_strict_json(payload))
+        raw = _strict_json(payload)
+        if (
+            isinstance(raw, dict)
+            and raw.get("schema_version") == "correction-placement-decision-v1"
+        ):
+            return PlacementAcceptancePacket.model_validate(raw, strict=True)
+        return ReviewedForkPacketFile.model_validate(raw)
     except (TypeError, ValueError) as error:
         raise OperatorReviewError("reviewed fork packet is invalid") from error
 
@@ -1259,6 +1321,273 @@ def _request_hash(composition: CorrectionProductionComposition, job_id: str) -> 
         + b"\0"
         + hashlib.sha256(bundle_bytes).digest()
     ).hexdigest()
+
+
+def _verify_placement_lineage(
+    composition: CorrectionProductionComposition,
+    lineage: ReviewedPlanLineage,
+    *,
+    evaluated_at: datetime,
+) -> None:
+    from image_correction.reviewed_placement import validate_stored_proposal
+
+    store = composition.runtime.store
+    if lineage.placement_proposal_id is None:
+        raise OperatorReviewError("placement lineage has no proposal")
+    proposal = validate_stored_proposal(
+        store,
+        lineage.placement_proposal_id,
+        config_sha256=runtime_config_sha256(composition.resolved),
+        evaluated_at=evaluated_at,
+        max_metadata_bytes=_proposal_metadata_limit(composition.resolved),
+    )
+    publication = store.get_placement_publication(proposal.proposal_id)
+    decision = store.placement_decision(proposal.proposal_id)
+    claim = store.placement_claim(proposal.proposal_id)
+    if (
+        publication is None
+        or decision is None
+        or claim is None
+        or (
+            decision.decision != "accept"
+            or lineage.placement_decision_id != decision.decision_id
+            or lineage.placement_parent_etag != publication.parent_etag
+            or lineage.placement_proposal_sha256 != publication.proposal_sha256
+            or lineage.placement_deadline_at != proposal.deadline_at
+            or lineage.child.job_id != proposal.child_request.request_id
+            or claim.child_job_id != lineage.child.job_id
+            or lineage.plan_sha256 != proposal.plan_sha256
+            or lineage.reviewer_id != decision.reviewer_id
+            or lineage.reviewed_at != decision.decided_at
+            or lineage.parent.evidence_sha256 != publication.proposal_sha256
+            or lineage.parent.request_sha256 != proposal.parent_request_sha256
+            or lineage.parent.plan_sha256 != proposal.stopped_plan_sha256
+            or lineage.parent.ledger_sha256 != proposal.ledger.sha256
+            or lineage.planner_provider_id != proposal.planner_provider_id
+            or lineage.planner_model_id != proposal.planner_model_id
+        )
+    ):
+        raise OperatorReviewError("placement lineage differs from immutable acceptance")
+
+
+def _fork_accepted_placement(
+    composition: CorrectionProductionComposition,
+    packet: PlacementAcceptancePacket,
+    *,
+    evaluated_at: datetime,
+    reviewer_id: str | None,
+) -> PlacementDecisionResult:
+    from image_correction.correction_jobs import PlacementDecisionRecord
+    from image_correction.reviewed_placement import (
+        placement_support_masks,
+        proposal_sha256,
+        validate_proposal_configuration,
+        validate_stored_proposal,
+    )
+
+    if not isinstance(composition, CorrectionProductionComposition) or not reviewer_id:
+        raise OperatorReviewError("placement requires an authenticated operator identity")
+    store = composition.runtime.store
+    resolved = composition.resolved
+    claimed_child_id: str | None = None
+    try:
+        proposal = validate_stored_proposal(
+            store,
+            packet.proposal_id,
+            config_sha256=runtime_config_sha256(resolved),
+            evaluated_at=evaluated_at,
+            max_metadata_bytes=_proposal_metadata_limit(resolved),
+        )
+        validate_proposal_configuration(proposal, resolved)
+        if proposal_sha256(proposal) != packet.proposal_sha256:
+            raise ValueError("placement operator hash differs from stored proposal")
+        publication = store.get_placement_publication(packet.proposal_id)
+        if publication is None:
+            raise ValueError("placement publication is missing")
+        decision_id = "decision-" + packet.proposal_sha256[:32]
+        store.record_placement_decision(
+            PlacementDecisionRecord(
+                packet.proposal_id,
+                packet.proposal_sha256,
+                decision_id,
+                reviewer_id,
+                packet.decision,
+                evaluated_at,
+            ),
+            expected_parent_etag=publication.parent_etag,
+            evaluated_at=evaluated_at,
+        )
+        if packet.decision == "reject":
+            return PlacementDecisionResult(packet.proposal_id, "reject", None, None)
+        child, _ = store.claim_reviewed_placement_fork(
+            packet.proposal_id,
+            proposal_sha256=packet.proposal_sha256,
+            config_sha256=proposal.config_sha256,
+            child_idempotency_key=proposal.proposal_id,
+            evaluated_at=evaluated_at,
+        )
+        claimed_child_id = child.job_id
+        authority = composition.registry.resolve_placement(child.job_id, actor_id=child.actor_id)
+        context = AuditPlanValidationContext(
+            original_prompt=proposal.child_request.original_prompt,
+            policy=proposal.child_request.policy,
+        )
+        plan = AuditPlan.validate_payload(
+            proposal.plan_payload, context=context, placement_authority=authority
+        )
+        ledger = proposal.ledger
+        request = proposal.child_request
+        bundle = CorrectionReviewBundle(
+            request_id=request.request_id,
+            original_prompt_id=ledger.original_prompt_id,
+            original_prompt_sha256=ledger.original_prompt_sha256,
+            enhanced_prompt_id=ledger.enhanced_prompt_id,
+            enhanced_prompt_sha256=ledger.enhanced_prompt_sha256,
+            source_image_id=request.source_image_id,
+            source_sha256=request.source_sha256,
+            policy_sha256=policy_sha256(request.policy),
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=proposal.plan_sha256,
+            audit_plan=plan,
+            reconciliation=reconcile_audit_plan(ledger, plan),
+            qwen_live_receipt=None,
+        )
+        parent_records = store.artifacts_for_job(proposal.parent_job_id)
+        stopped_record = next(
+            i for i in parent_records if i.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        )
+        stopped = _strict_json(store.read_artifact(stopped_record.artifact_id))
+        receipt = QwenAuditExecutionReceipt.model_validate(stopped["placement_receipt"])
+        lineage = ReviewedPlanLineage(
+            schema_version="reviewed-plan-lineage-v2",
+            lineage_id="lineage-" + packet.proposal_sha256[:32],
+            parent=LineageParent(
+                job_id=proposal.parent_job_id,
+                actor_id=proposal.parent_actor_id,
+                request_sha256=proposal.parent_request_sha256,
+                state="needs_review",
+                evidence_kind="placement_proposal",
+                evidence_sha256=packet.proposal_sha256,
+                output_dir=proposal.parent_request.output_dir,
+                ledger_id=ledger.ledger_id,
+                ledger_sha256=ledger.sha256,
+                plan_sha256=proposal.stopped_plan_sha256,
+                semantic_content_sha256=None,
+                qwen_model_id=proposal.planner_model_id,
+                qwen_receipt=receipt,
+                failure_codes=tuple(stopped["reason_codes"]),
+            ),
+            child=LineageChild(
+                job_id=child.job_id,
+                actor_id=child.actor_id,
+                request_sha256=proposal.child_request_sha256,
+                policy_sha256=bundle.policy_sha256,
+                config_sha256=proposal.config_sha256,
+                service_id=proposal.service_id,
+                capability_id=proposal.capability_id,
+                reference_bundle_sha256=None,
+                expires_at=None,
+            ),
+            plan_source=ReviewedPlanSource.ACCEPTED_PLACEMENT_PROPOSAL,
+            planner_provider_id=proposal.planner_provider_id,
+            planner_model_id=proposal.planner_model_id,
+            reviewer_id=reviewer_id,
+            reviewed_at=evaluated_at,
+            plan_sha256=proposal.plan_sha256,
+            semantic_content_sha256=semantic_content_sha256(plan),
+            references=(),
+            placement_proposal_id=proposal.proposal_id,
+            placement_proposal_sha256=packet.proposal_sha256,
+            placement_decision_id=decision_id,
+            placement_parent_etag=publication.parent_etag,
+            placement_deadline_at=proposal.deadline_at,
+        )
+        source_record = next(
+            i for i in parent_records if i.kind is CorrectionArtifactKind.SOURCE_IMAGE
+        )
+        source = store.read_artifact(source_record.artifact_id)
+        child, _ = composition.runtime.submit_reviewed_fork(
+            request,
+            actor_id=child.actor_id,
+            source_bytes=source,
+            source_media_type=proposal.source_media_type,
+            reference_bundle=None,
+            idempotency_key=proposal.proposal_id,
+            evaluated_at=evaluated_at,
+            lineage_payload=encode_lineage(lineage),
+            review_bundle=bundle,
+        )
+        authority = composition.registry.resolve_placement(child.job_id, actor_id=child.actor_id)
+        evidence = SupportAssemblyEvidence(
+            evidence_id="support-" + packet.proposal_sha256[:32],
+            plan_sha256=proposal.plan_sha256,
+            source_image_id=request.source_image_id,
+            source_sha256=request.source_sha256,
+            config_sha256=proposal.config_sha256,
+            policy_sha256=bundle.policy_sha256,
+            reviewed_by=reviewer_id,
+            reviewed=True,
+            frozen=True,
+            approved_placement_region_ids=frozenset(
+                i.id for i in plan.regions if i.kind is RegionKind.PLACEMENT
+            ),
+            protected_masks=placement_support_masks(proposal),
+            protected_evidence_complete=True,
+        )
+        authorization_id = "authorization-" + packet.proposal_sha256[:32]
+        # This is the existing W2 registration; the one immutable accept supplies it.
+        # The private call key blocks generic operator support/plan files for this child.
+        registered, _ = register_human_reviewed_plan(
+            composition,
+            HumanPlanReview(
+                job_id=child.job_id,
+                actor_id=child.actor_id,
+                reviewer_id=reviewer_id,
+                expected_job_etag=child.etag,
+                expected_bundle_sha256=hashlib.sha256(
+                    bundle.model_dump_json().encode()
+                ).hexdigest(),
+                approved_plan_sha256=proposal.plan_sha256,
+                authorization_id=authorization_id,
+                idempotency_key=authorization_id,
+                service_id=proposal.service_id,
+                capability_id=proposal.capability_id,
+                reviewed_at=evaluated_at,
+                support_evidence=evidence,
+                expected_sam_provenance=proposal.expected_sam_provenance,
+                editor_seed=proposal.editor_seed,
+            ),
+            evaluated_at=evaluated_at,
+            _placement_key=_PLACEMENT_OPERATOR_KEY,
+        )
+        composition.runtime.authorize_registered_candidates(
+            child.job_id, expected_etag=child.etag, authorization_id=registered
+        )
+        return PlacementDecisionResult(packet.proposal_id, "accept", child.job_id, registered)
+    except Exception as error:
+        if claimed_child_id is not None:
+            current = store.get_job(claimed_child_id)
+            if current is not None and not current.state.is_terminal:
+                try:
+                    store.transition(
+                        current.job_id,
+                        CorrectionJobState.FAILED,
+                        expected_etag=current.etag,
+                        reason_code="placement_fork_failed",
+                    )
+                except CorrectionJobStoreError as settlement_error:
+                    error.add_note(
+                        "Placement child settlement requires store recovery: "
+                        + type(settlement_error).__name__
+                    )
+        raise OperatorReviewError("placement acceptance refused") from error
+
+
+def _proposal_metadata_limit(resolved: object) -> int:
+    if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
+        raise OperatorReviewError("placement requires current correction settings")
+    return resolved.settings.correction.service.max_metadata_bytes
 
 
 __all__ = [

@@ -143,6 +143,8 @@ TOP_SCOPE_ROOTS = {
     "served": "images_edit_qualification",
     "capacity-one": "images_edit_capacity_one_qualification",
 }
+# F4 decoding and in-process placement authority are both execution dependencies.
+F4_REQUIRED = frozenset({"reviewed_placement.py", "placement_authority.py"})
 # Base and service scopes, and the top scopes whose reports bind (and so re-validate) them.
 # The FLUX and SDXL base digests are computed by flux2_smoke._implementation_sha256 and
 # editor_smoke._implementation_sha256 over these two files each.
@@ -316,6 +318,21 @@ def test_top_scope_equals_full_project_import_closure(name: str) -> None:
         name,
         {"missing": sorted(expected - declared), "extra": sorted(declared - expected)},
     )
+
+
+@pytest.mark.parametrize("name", sorted(TOP_SCOPES))
+@pytest.mark.parametrize("missing", sorted(F4_REQUIRED))
+def test_f4_scope_rejects_missing_proposal_or_authority(
+    name: str, missing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T13: neither data decoding nor registry authority may escape evidence hashing."""
+
+    files = TOP_SCOPES[name]
+    assert set(files) >= F4_REQUIRED
+    monkeypatch.setitem(TOP_SCOPES, name, tuple(item for item in files if item != missing))
+    with pytest.raises(AssertionError, match="missing") as failure:
+        test_top_scope_equals_full_project_import_closure(name)
+    assert missing in str(failure.value)
 
 
 @pytest.mark.parametrize("name", sorted(TOP_SCOPES))

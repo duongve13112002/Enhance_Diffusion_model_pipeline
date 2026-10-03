@@ -1090,7 +1090,8 @@ requirement_planner:
 # requirement adds, and the application validates it before any edit. Conservative
 # development values: one object per audit, at most 90 s per call plus one repair
 # (180 s, inside the 240 s planning stage). policy.placement_approval stays
-# review_required, so every placement still routes to review.
+# review_required: proposal-only work may spend this budget, but execution needs
+# the exact human-accepted F4 proposal through the W2 reviewed fork.
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
@@ -1364,6 +1365,7 @@ correction:
     retention_seconds: 604800
     recovery_policy: pause_incomplete
   review:
+    placement_editor_seed: null
     mode: policy_selectable
   candidate_policy:
     mode: ordered
