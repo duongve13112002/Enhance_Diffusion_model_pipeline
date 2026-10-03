@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.18. Updated: 2026-10-03.
+Documentation release: 0.19. Updated: 2026-10-03.
 
 AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identical. Update and validate both in one change set. Neither file is a pointer to the other. Also apply the parent-workspace instructions, and reconcile them rather than overwrite another repository's rules.
 
@@ -241,11 +241,12 @@ AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identica
 |---|---|
 | Claude | Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
 | Codex | GPT-6 Luna (`gpt-6-luna`), GPT-6.1 Sol (`gpt-6.1-sol`), GPT-6 Astra (`gpt-6-astra`) |
+| Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
 | Tier | Starting difficulty | With Codex (default) | Claude only |
 |---|---|---|---|
-| 1 | Easy or medium | Luna, at most 2 attempts | Not used; start at tier 2 |
-| 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 and Sonnet 5.5, at most 4 attempts (2 by one model, then 2 by the other) | Sonnet 5.5, at most 3 attempts |
+| 1 | Easy or medium | Luna or Gemini, at most 2 attempts in total | Not used; start at tier 2 |
+| 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 (or Gemini, on work that is not high-risk) and Sonnet 5.5, at most 4 attempts (2 by one model, then 2 by the other) | Sonnet 5.5, at most 3 attempts |
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 attempts | Opus 5.5, at most 4 attempts |
 | 4 | Only after tier 3 failed (costly) | Astra, at most 3 attempts, and Fable, at most 2 attempts (user decision 128, 2026-10-03) | Fable 5.1, at most 2 attempts |
 
@@ -253,13 +254,26 @@ AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identica
 - **Escalation.** Escalate only after the attempt budget is used, or after a recorded concrete blocker. Difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user.
 - **Who goes first.**
   - In tier 2, Sol 6.1 goes first by default: it balances usage, and the Codex sandbox denies `.secrets`. Sonnet goes first when the task needs Claude Code tools or the tier-1 failure points to the Codex environment.
+  - Gemini (user decision 134, 2026-10-03) shares the Luna slot in tier 1 and may take the Sol 6.1 slot in tier 2, but only on work that is not high-risk. The budgets do not grow. The PM alternates Gemini with Luna or Sol to balance usage, and picks Codex when the task needs Codex-only tools.
   - In tier 4, Astra goes first for code, web or execution work, and Fable for reasoning or design. The first model uses its whole budget before the other starts.
 - Both hosts have web, shell, file, browser and subagent tools. Claude web fetches may summarize, so quote exact upstream source only from a raw file read.
 
-### Third family: Gemini through Antigravity `agy` (user decision 133, 2026-10-03)
+### Third family: Gemini through Antigravity `agy` (user decisions 133 and 134, 2026-10-03)
 
-- **Role.** Gemini writes pre-mortem attack catalogues and adds a review for high-risk work. It never implements and is not on the ladder. The default model is `gemini-3.8-flash-high`.
-- **Safe invocation only** (PM safety trial, 2026-10-03, dummy canaries):
+- **Role.** Gemini writes pre-mortem attack catalogues and adds a review for high-risk work (decision 133). Under decision 134 it also implements easy and medium work at tiers 1-2, never high-risk work. The default model is `gemini-3.8-flash-high`.
+- **Implementation runs only as the restricted Windows account `agy-runner`.**
+  - The user set up this local standard account with Windows folder permissions:
+    - no access to `.secrets/`, the user profile, other projects or the other user folders on the data drive;
+    - read-only access to the project;
+    - write access only to `.tmp/agy-work/`.
+  - The PM writes `.tmp/agy-jobs/job.json` and a prompt file there; `agy-runner` can only read that folder. The PM then starts the `AgyRunner` scheduled task.
+  - The task runs a read-only wrapper and agy copy under `C:\Tools\agy`. Gemini edits and runs tests itself in `.tmp/agy-work/<workspace>`, and the results land in `.tmp/agy-work/_results/`.
+  - A PM probe (2026-10-03) confirmed that `agy-runner` cannot list `.secrets/` or the user's tool folders and cannot write outside the workspace.
+  - The PM never handles the account password and never changes the account. The user owns setup, sign-in and undo.
+  - The PM copies the workspace result into a worktree only after the required review.
+  - Setup, use and limits for other operators and agents: [N053](docs/note/N053-agy-runner-restricted-account.md) and `scripts/agy-runner/`.
+- **Review-only runs under the user account** keep the safe invocation below.
+- **Safe invocation for review-only runs** (PM safety trial, 2026-10-03, dummy canaries):
   - Run `agy -p` headless with `--output-format json` and a `--print-timeout`, using the **default permission policy**.
   - Under the default policy, reads inside the working directory are allowed. Reads outside it, writes and shell commands are auto-denied and reported in `denied_actions`.
   - **Never pass `--dangerously-skip-permissions`.** With it, even `--sandbox` let the agent write outside the workspace and print a file outside it.
@@ -273,6 +287,7 @@ Every delegated change is reviewed by fresh agents that did not write it. A revi
 | Implementer | Required review |
 |---|---|
 | Luna (easy or medium) | Sonnet 5.5 (cross-family) |
+| Gemini (easy or medium, never high-risk) | Sonnet 5.5 (cross-family); Opus 5.5 when the task is moderately hard |
 | Sol 6.1 | Sonnet 5.5 (cross-family); for high-risk work, a fresh Sol 6.1 and Opus 5.5 |
 | Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family), plus a fresh Opus 5.5 for high-risk work |
 | Astra or Fable | As for the implementer's family |

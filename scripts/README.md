@@ -71,6 +71,15 @@ The installed `image-correction` console entrypoint and `python -m image_correct
 
 Use `.venv\Scripts\python.exe -m image_correction` on Windows and `.venv/bin/python -m image_correction` on Linux. Every image/output argument must remain below `runs/`. External Qwen/SAM/editor profiles are consumed by application clients and do not run managed-local bootstrap/live-smoke commands.
 
+## Antigravity agy-runner (Windows, user decision 134)
+
+Gemini implementation jobs run as the restricted local account `agy-runner`, so code the agent writes and runs cannot reach `.secrets/` or the operator profile. Full design, setup, use and limits: [N053](../docs/note/N053-agy-runner-restricted-account.md).
+
+- `agy-runner/setup.ps1 -DenyAllRoots <folders>` (elevated, machine owner, rerun-safe) creates the account, grants the batch-logon right, applies the folder rules, installs the read-only tool folder and registers the `AgyRunner` task. Then sign the account in once with `runas /user:agy-runner "<ToolDir>\agy.exe"`.
+- `agy-runner/invoke-job.ps1 -Workspace <name> -PromptPath <file> -JobId <id> [-Conversation <uuid>]` (operator account) submits one job for `.tmp/agy-work/<name>/` and waits for `.tmp/agy-work/_results/<id>.json`.
+- `agy-runner/agy-job.ps1` is the wrapper the task runs. Setup installs it read-only; never run it directly.
+- `agy-runner/undo.ps1 -DenyAllRoots <same folders>` (elevated) removes everything.
+
 ## Evidence binding checkers (R2 P4a)
 
 Both read-only checkers were promoted from WP12-B2 scratch scripts. Run them with the project interpreter after every evidence rebinding:

@@ -2850,3 +2850,14 @@ User decision 114 allows stepping the dev Qwen reference count from 3 to 2, then
 ## 2026-10-02 R2 R-F1: deterministic deadline accounting
 
 The P4b SDXL service qualification failed nondeterministically. A queued request that expired was counted in `scheduler.rejected` or not, depending on whether the caller's cancel or the scheduler's expiry ran first, and an unlocked cancel could race `set_exception`. Sol 6.1 made the expiry count exactly once, serialized cancels under the scheduler lock, kept a shutdown cancel and a running timeout uncounted, required `rejected` 1 in the SDXL harness, and added fixed `failed_check` codes to every harness failure record. Two fresh reviews (Sol 6.1, Opus 5.5) were READY; the Opus P3 (an untested `close()` branch) gained a deterministic test, which one fresh Sol 6.1 delta review passed. Consequence: 11 of 13 dev reports become stale; the SDXL and FLUX base reports stay current. Following decisions 121 and 122, the final GPU batch requalifies the FLUX and SDXL service, HTTP and served reports; the six stale Qwen reports wait for a later batch. Record: [the task](tasks/R2_RF1_DEADLINE_ACCOUNTING_TASK.md).
+
+## 2026-10-03 Gemini implementation through a restricted Windows account (decision 134)
+
+Antigravity's `agy` CLI cannot contain agent-run code on Windows. Under the user account, a command allow rule lets agent-written tests read anything the user can read. `--sandbox` with skip-permissions escaped the workspace in the safety trial. So Gemini implementation jobs run as the local standard account `agy-runner`, which a scheduled task starts. The boundary is Windows folder permissions: the account cannot read `.secrets/` or the user profile, can read the project, and can write only `.tmp/agy-work/`. Gemini edits and runs tests there. The PM copies a result into a worktree only after review.
+
+Rejected alternatives:
+- edit-only with the PM running tests, because the user found it unreasonable;
+- a pytest-only command allow rule, because it is not containment;
+- WSL, because it is not installed and not qualified.
+
+Evidence: a PM ALLOWED/DENIED probe and two seeded coding jobs on 2026-10-03; Linux not_run. Note: [N053](docs/note/N053-agy-runner-restricted-account.md); scripts: `scripts/agy-runner/`.

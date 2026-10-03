@@ -3159,3 +3159,20 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - One trial `agy` process (PID 24072) outlived its run, and `Stop-Process` was denied. The PM did not elevate; the empty `.tmp/agy-trial/ws` folder waits for it to exit.
   The safe recipe was added to AGENTS.md and CLAUDE.md (release 0.18): default policy, a snapshot workspace, and never skip-permissions. Results are kept in `.tmp/pm-scripts/agy-trial-results.json`.
 
+- 2026-10-03 PM: **Gemini cannot implement safely under the user account on Windows.** `agy -p --mode accept-edits` still auto-denies tools, and the turn ends. `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` IS honoured for file read/write on 1.2.16, contrary to upstream issue #548, so edit-only coding with the PM running the tests worked (slugify demo: 1 failed, then 9 passed after one feedback round). A command allow rule would let agent-written code run with the user's full rights, so none was added; the user's `settings.json` was restored after each trial.
+- 2026-10-03 PM: **User chose option 1: a restricted Windows account.** The user ran the setup elevated. It created the local standard account `agy-runner` and the scheduled task `AgyRunner`, and set the folder rules:
+  - deny on the projects parent and personal data folders;
+  - read-only on the project;
+  - deny on `.secrets`;
+  - Modify on `.tmp/agy-work` only;
+  - read on the `.venv` base interpreter.
+  Two setup gaps were fixed on the way:
+  - the batch-logon right was missing (`0x80070569`);
+  - an admin password reset destroyed the account's DPAPI-stored Antigravity sign-in, so the user signed in again.
+  PM probe as `agy-runner` (printing only ALLOWED/DENIED): listing `.secrets`, the user's `.codex` and `.gemini`, other projects and the personal folder was DENIED, and so were writes outside the workspace. Gemini fixed seeded bugs and ran the `.venv` pytest itself (2 passed; then 1 passed through `invoke-job.ps1`). The user pasted the account password in chat. The PM never used it and advised changing it from the `agy-runner` session, then rerunning setup.
+- 2026-10-03 PM: **User decision 134 (option A).** Gemini 3.8 Flash high implements easy and medium work, never high-risk work. It shares the Luna slot in tier 1 and may take the Sol 6.1 slot in tier 2; budgets are unchanged. It is reviewed by Sonnet 5.5, or Opus 5.5 when the task is moderately hard, and remains the extra reviewer for high-risk work. AGENTS.md and CLAUDE.md release 0.19. Portable scripts are in `scripts/agy-runner/` (`setup`, `invoke-job`, `agy-job`, `undo`), with the setup and use note N053.
+  **For the user:** rerun `scripts/agy-runner/setup.ps1 -DenyAllRoots ...` once, elevated, to install the repo wrapper. It writes an error marker when it refuses a job; the installed copy is the earlier `.tmp` version, which works but does not write that marker.
+- 2026-10-03 PM: **C2R Attempt 5 (Opus tier 3, 1 of 4) handed off, then failed round 1.** The A4 F1 sentence pairs now refuse; C02 and C05 hold; the 5,943-ledger differential shows 0 new authorizations.
+  - **Gemini (decision 133 extra reviewer, read-only snapshot): FAIL.** It flagged a placeless count merging across frames. Opus refuted scenario B and judged A and C ambiguous, but the hint led to the real class.
+  - **Opus 5.5 review: FAIL F1 (P2, reproduced).** Count leads `has`/`have`/`with`/`is`/`are` carry a holder or place but are dropped, so `the shelf has two cups` + `the table has a cup` authorizes total 2 where the text needs 3. The same happens on base and A4. Fix: remove those leads from the allowed count leads, or bind them as unknown-holder counts.
+  - The Sol 6.1 review is still running.
