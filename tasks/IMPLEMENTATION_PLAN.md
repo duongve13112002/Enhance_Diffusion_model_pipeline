@@ -1520,3 +1520,5 @@ PM selected bounded active lease observation without a producer/schema change. T
 ### B3 launcher Attempt 2 delta plan (2026-10-03)
 
 Execute T1-T7 as mapped in tasks/R2_P6_B3_LAUNCHER_TASK.md: owned-tree cleanup with first-error retention; correct subset device semantics; shared abort and nonwaiting pool cancellation; configured public SAM/editor probes; generated-tree ignore rules and reviewer-mutant regressions. No contract, dependency, correction authorization or bound-profile changes. Finish with lean changed-file gates, focused changed-line mutants, one final serial suite, scratch cleanup and manifest refreeze. Independent delta review and live acceptance remain PM-owned.
+
+N1 accepted at Attempt 8 (decision 137), pending the single final Opus review; capability cost recorded in [N1 acceptance](R2_C2R_RESIDUALS_TASK.md#n1-acceptance), with F4 approved-placement execution pending under decision 137b.
