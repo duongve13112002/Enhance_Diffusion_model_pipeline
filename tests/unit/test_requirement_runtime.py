@@ -537,7 +537,10 @@ def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp
     )
     resolved = replace(
         resolved,
-        settings=resolved.settings.model_copy(update={"requirement_planner": changed}),
+        settings=resolved.settings.model_copy(
+            # Placement planning needs the observation-first audit, so it is disabled.
+            update={"requirement_planner": changed, "placement_planning": None}
+        ),
     )
 
     runtime = requirement_audit_runtime_from_settings(

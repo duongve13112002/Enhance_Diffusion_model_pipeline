@@ -399,14 +399,23 @@ def _probe_edit(
     capabilities = kwargs["capabilities"]
 
     class ProbeComposer:
-        def __init__(self, *, route_resolver: Any, sam_executor: Any) -> None:
+        def __init__(
+            self, *, route_resolver: Any, sam_executor: Any, min_host_contact_fraction: Any
+        ) -> None:
             self.route_resolver = route_resolver
+            # The route hands support assembly its configured placement host contact.
+            assert min_host_contact_fraction == 0.37
 
         def compose(self, *_args: Any, **_kwargs: Any) -> Any:
             route = self.route_resolver(capabilities)
             return SimpleNamespace(work=None, runner=lambda _work: probe(executor, route))
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ProbeComposer)
+    monkeypatch.setattr(
+        route_module,
+        "placement_host_contact_fraction",
+        lambda settings: 0.37 if settings is executor._resolved.settings else None,
+    )
     now = time.monotonic()
     context = CandidateExecutionContext(
         job_id="job-probe",
