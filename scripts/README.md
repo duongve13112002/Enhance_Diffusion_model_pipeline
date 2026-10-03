@@ -1,5 +1,29 @@
 # Project Commands and Remaining Script Deliverables
 
+## B3 cluster launcher
+
+Run `python -m image_correction.b3_cluster_smoke --project-root . --settings scripts/b3-launcher.example.json --dry-run` in the project environment. This module entry preserves existing CLI/import closures. All fields in [b3-launcher.example.json](b3-launcher.example.json) are required; no operational defaults are hidden in source. CPU dry-run validates six overlays, starts no services and removes generated credentials/scratch. Reports are create-only: select a fresh `report_path` each time.
+
+| Settings | Example defaults |
+|---|---|
+| `bind_host`; `ports` (VLM/SAM/editor/embedding/knowledge/correction); `vlm_private_port_base` | `127.0.0.1`; `18443/18090/18100/18093/18092/18070`; `18080` |
+| `startup_seconds`, `readiness_seconds`, `request_seconds`, `health_poll_seconds` | `30.0`, `180.0`, `10.0`, `0.1` |
+| `graceful_seconds`, `kill_seconds`, `port_release_seconds` | `30.0`, `10.0`, `30.0` |
+| `jobs_seconds`, `gpu_return_seconds`, `gpu_probe_seconds`, `gpu_memory_tolerance_mib` | `2400.0`, `30.0`, `5.0`, `32` |
+| `lease_timeout_seconds`, `observation_window_seconds`, `observation_interval_seconds` | `30.0`, `300.0`, `0.05` |
+| `concurrency`, `job_count`, `jobs`, `qualification`, `report_path` | `2`, `2`, `[]` (dry-run only), `null` (dry-run only), `.tmp/b3l/reports/dry-run.json` |
+| `profile_paths` | Six `configs/services/{vlm,sam3,editor-sdxl,embedding,knowledge,correction}.example.yaml` files; editor key is `editor` |
+| `sam_probe.request_count`, `width`, `height`, `deadline_seconds`, `prompt` | `1`, `512`, `512`, `180.0`, `object` |
+| `editor_probe.request_count`, `width`, `height`, `deadline_seconds`, `prompt`, `seed`, `strength` | `1`, `512`, `512`, `300.0`, `A red cube on a plain white background`, `7`, `0.8` |
+
+Live execution requires **both** `--confirm-live` and separately selected `--qualify-editor`. Supply `qualification` with explicit `source_path`, `source_sha256`, `output_directory`, `service_output_directory`, `prompt`, `seed`, `strength`, `rounds`, and `poll_milliseconds` (for example seed `7`, strength `0.8`, rounds `2`, poll `40`; paths/prompt/hash are operator inputs). The editor profile must bind current SDXL base evidence. This step generates fresh B3 service-concurrency evidence, then invokes the existing keyed Images Edit qualifier; its Windows-only live ownership restriction remains enforced. Supply exactly `job_count` entries in `jobs`, each with project-local `source_path` and `envelope_path` containing a `CorrectionJobSubmissionEnvelope`, matching source hash/bytes and `allow_cloud=false`. Permissions/prompts stay operator-owned; only request/idempotency/output identities become unique. No references/bundles, downloads or paid provider are acquired implicitly.
+
+Configured device IDs come from the supplied profiles, including single-/multi-GPU overrides. Idle readiness checks only `host_lease` and empty holders. Active service-info sampling fails only on IDs outside the configured set. Exact equality establishes `observed` once; subsets and empty sets preserve a prior observation, otherwise stay `not_observed`. A real embedding probe runs before knowledge starts, validates through the existing embedding client and binds fresh endpoint evidence. Its observation outcome is fixed when that probe window closes. During the later sampling window, dedicated `/v1/segment` and `/v1/images/edits` requests exercise SAM and the editor alongside correction planning. These use generated PNG source/mask bytes, configured counts/geometry/deadlines and explicit query/prompt/seed/strength; the real GPU edit requires `--confirm-live`. Counts bound each service's concurrent probe wave; increase them for a configured multi-GPU topology only within its service capacity. Each wave shares its configured total deadline. No correction plan is auto-approved. A missed window remains `device_observation: not_observed`, `outcome: incomplete`, exit 3. `boundary_observed` proves boundary checks, durable concurrent submission, device observations and cleanup, not editing quality or execution overlap.
+
+Direct `.tmp/b3-*` run roots own credentials. Unbound overlays/tool scratch use unique `configs/`, `.cache/`, `build/`, `wheelhouse/` trees because existing loaders require those roots. They and the credential run are identity/link-checked and removed after owned children reap. Live `data/` ledgers and `runs/` artifacts/qualification evidence are preserved; dry-run removes empty trees. Existing Qwen cache/temp behavior remains project-local under its established `.cache/`/`.tmp` contract; shared artifacts are never deleted. Reports contain no raw service-info/prompt/image/key/private material and are scanned before writing. The lease API has no read-only cross-process holder lookup (`not_available_read_only_api`); the driver never takes locks merely to inspect holders.
+
+CPU regressions: `tests/unit/test_b3_cluster_smoke.py`. Serial mutants: `python scripts/b3_launcher_mutations.py` (copied origins asserted, scratch removed). GPU/model/provider/quality, native Linux and independent reviews remain separate gates.
+
 The installed `image-correction` console entrypoint and `python -m image_correction` provide bounded project-local commands:
 
 - `doctor --project-root . --config configs/dev.yaml` validates the project environment/configured paths without reading credentials or loading models.

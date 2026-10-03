@@ -1,5 +1,9 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-03 R2 P6 B3 launcher: completed implementer plan
+
+PM resolved the preflight blocker without changing the producer contract: check empty holders at idle and observe exact profile-selected IDs during a bounded active request window. The six-service launcher, required settings, CPU tests, targeted mutants and documentation are complete for independent CPU/source review. The [resumed task](R2_P6_B3_LAUNCHER_TASK.md#attempt-1-resumed) holds the detailed implementation plan, configuration audit, hash lineage and checks. At host-restart continuation, fix only two Protocol blank lines, validate the formatting delta, clean scratch and refreeze every changed/new candidate file. Independent reviews, integration and the approved final GPU batch remain PM-owned; no commit/push in this lane.
+
 ## 2026-10-02 R2 pre-P4b residuals Attempt 2
 
 1. Apply the single PM-triaged list; completed Configuration impact is in `.tmp/resid2/task-brief.md`. Preserve Attempt 1 and both review reports.
@@ -1505,3 +1509,10 @@ Implement the final two-reference specification in R2_D2_GEMINI_REFERENCE_EVIDEN
 
 ## R2-D2 Attempt 2 (2026-10-02)
 Close only F1-F3 and PM wording notes; detailed scope, configuration impact, failure handling, tests, risks and delivery are in the task's Attempt 2 section. Serial CPU and three targeted mutants; no live calls or publication.
+# R2-P6 B3 launcher: Attempt 1 resumed, 2026-10-03
+
+PM selected bounded active lease observation without a producer/schema change. The detailed module/interface/settings/failure-path/test/delivery plan and pre-edit Configuration impact are in [the task brief](R2_P6_B3_LAUNCHER_TASK.md#attempt-1-resumed). Implement new launcher/CLI module only; preserve existing runtime evidence closures and tracked profiles. Complete serial CPU tests, platform lint/typing, targeted mutants, owned cleanup and manifest before PM-owned review/live integration.
+
+### B3 launcher Attempt 2 delta plan (2026-10-03)
+
+Execute T1-T7 as mapped in tasks/R2_P6_B3_LAUNCHER_TASK.md: owned-tree cleanup with first-error retention; correct subset device semantics; shared abort and nonwaiting pool cancellation; configured public SAM/editor probes; generated-tree ignore rules and reviewer-mutant regressions. No contract, dependency, correction authorization or bound-profile changes. Finish with lean changed-file gates, focused changed-line mutants, one final serial suite, scratch cleanup and manifest refreeze. Independent delta review and live acceptance remain PM-owned.
