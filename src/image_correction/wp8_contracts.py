@@ -1539,6 +1539,16 @@ class RowTimings(_Strict):
         return self
 
 
+class StageMeasurement(_Strict):
+    """Receipt-bound stage observations; whole-job durations are never substitutes."""
+
+    stage: Literal["planner", "audit", "verification"]
+    input_sha256: Sha256Digest
+    attempts: StrictInt = Field(ge=1, le=65_536)
+    seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    failed: StrictBool
+
+
 class PlanningEvidence(_Strict):
     job_state: str = Field(min_length=1, max_length=64)
     reason_code: ReasonCode | None
@@ -1548,6 +1558,14 @@ class PlanningEvidence(_Strict):
     missing_expectations: tuple[RegistryId, ...]
     mismatched_expectations: tuple[RegistryId, ...]
     route_safe: StrictBool | None
+    stage_measurements: tuple[StageMeasurement, ...] = ()
+
+    @model_validator(mode="after")
+    def unique_stages(self) -> Self:
+        stages = [item.stage for item in self.stage_measurements]
+        if len(stages) != len(set(stages)):
+            raise ValueError("stage measurements must be unique")
+        return self
 
 
 WatchdogTrigger = Literal[
@@ -1572,6 +1590,7 @@ class WatchdogEvidence(_Strict):
 
     generation_deadline_seconds: StrictFloat
     elapsed_seconds: StrictFloat
+    generation_seconds: StrictFloat | None = None
     triggered: StrictBool
     trigger_reason: WatchdogTrigger | None
     # frozen: compared against a frozen baseline; calibrating: this generation is the
@@ -1593,6 +1612,7 @@ class WatchdogEvidence(_Strict):
         _finite_or_none(
             self.generation_deadline_seconds,
             self.elapsed_seconds,
+            self.generation_seconds,
             self.first_step_seconds,
             self.max_step_seconds,
             self.tail_seconds,
@@ -1781,12 +1801,30 @@ class ScoreRecord(_Strict):
 
         return (
             bool(self.requirement_verdicts)
+            and bool(self.preservation_verdicts)
+            and self.inspection_scale == "canonical_and_final_display"
             and all(item.verdict == "met" for item in self.requirement_verdicts)
             and all(item.verdict == "preserved" for item in self.preservation_verdicts)
             and self.semantic >= rubric.semantic_threshold
             and self.preservation >= rubric.preservation_threshold
             and self.naturalness >= rubric.naturalness_threshold
         )
+
+    def require_coverage(
+        self, required_goals: frozenset[str], required_scales: frozenset[str]
+    ) -> None:
+        """Require the independently frozen candidate context at import and reload."""
+
+        covered = frozenset(item.goal_id for item in self.preservation_verdicts)
+        if not required_goals or covered != required_goals:
+            raise WP8ContractError("score must judge exactly the required preservation goals")
+        scales = (
+            frozenset({"canonical", "final_display"})
+            if self.inspection_scale == "canonical_and_final_display"
+            else frozenset({self.inspection_scale})
+        )
+        if not required_scales or not required_scales <= scales:
+            raise WP8ContractError("score lacks required inspection scales")
 
 
 __all__ = [

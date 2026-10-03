@@ -54,11 +54,11 @@ from image_correction.wp8_contracts import (
     Lane,
     MatrixSlot,
     Outcome,
-    PlanningEvidence,
     ReferenceVariant,
     RowRecord,
     ScoreRecord,
     ScorerIdentity,
+    StageMeasurement,
     Stratum,
     ThinkingArm,
     WP8ContractError,
@@ -69,6 +69,7 @@ from image_correction.wp8_contracts import (
 )
 from image_correction.wp8_evaluation import (
     BASELINES_DIRECTORY,
+    COMPARISONS_DIRECTORY,
     DEBITS_DIRECTORY,
     DILATION_SELECTION_NAME,
     FAMILY_SEAL_NAME,
@@ -93,6 +94,7 @@ from image_correction.wp8_evaluation import (
     WP8EvaluationError,
     all_slots,
     candidate_artifacts,
+    is_zero_call,
     load_qwen_admission,
     load_receipts,
     load_score,
@@ -100,6 +102,7 @@ from image_correction.wp8_evaluation import (
     score_path,
     utc_text,
     validate_run,
+    validate_score_context,
 )
 from image_correction.wp8_live import (
     CANDIDATES_DIRECTORY,
@@ -150,6 +153,7 @@ _RUN_LAYOUT = frozenset(
         PROFILES_DIRECTORY,
         PLAN_DIRECTORY,
         FORKS_DIRECTORY,
+        COMPARISONS_DIRECTORY,
         REVIEW_REQUESTS_DIRECTORY,
         REVIEW_DIRECTORY,
         RECEIPTS_DIRECTORY,
@@ -398,6 +402,7 @@ def import_scores(run: FrozenRun, data: bytes) -> dict[str, int]:
                 raise WP8EvaluationError(f"PM score for {key[0]} {key[1]} is outside the sample")
         elif record.scorer != primary_id:
             raise WP8EvaluationError("score names an unconfigured scorer identity")
+        validate_score_context(run, record)
         slot = slots[record.row_slug]
         if slot.key.suite_id == SUITE_ID:
             case = inputs.suite.case(slot.key.case_id)
@@ -610,6 +615,12 @@ class _RowView:
 
     @property
     def pipeline_accept(self) -> bool:
+        if (
+            self.record is not None
+            and self.record.watchdog is not None
+            and self.record.watchdog.triggered
+        ):
+            return False
         return self.outcome is Outcome.COMPLETED or (
             self.outcome is Outcome.REVIEW
             and self.reason == EVALUATION_ACCEPTED_REASON
@@ -623,6 +634,12 @@ class _RowView:
 
     @property
     def visual(self) -> str:
+        if (
+            self.record is not None
+            and self.record.watchdog is not None
+            and self.record.watchdog.triggered
+        ):
+            return "watchdog_failed"
         image = self.decisive
         return "no_image" if image is None else image.verdict
 
@@ -725,6 +742,7 @@ class _Model:
     ground: Mapping[str, Any] | None
     admission: Mapping[str, Any] | None
     selection: Mapping[str, Any] | None
+    completeness: Mapping[str, bool]
     blocking: tuple[str, ...]
     now: datetime
 
@@ -838,6 +856,58 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
     selection = None
     if run.store.exists(DILATION_SELECTION_NAME):
         selection, _ = run.store.read_json(DILATION_SELECTION_NAME)
+    scoring_complete = not blocking
+    pending = [
+        slug
+        for slug, row in rows.items()
+        if not is_zero_call(row.slot)
+        and (
+            row.record is None
+            or row.outcome is Outcome.CANDIDATE_PENDING_REVIEW
+            or (row.outcome is Outcome.PLAN_READY and row.slot.generation_phase is not None)
+            or (row.outcome is Outcome.NOT_RUN and row.reason == "phase_not_reached")
+        )
+    ]
+    accounting_complete = not pending and ground is not None and selection is not None
+    if pending:
+        blocking.append(f"{len(pending)} active rows are unprocessed")
+    if ground is None:
+        blocking.append("grounding phase is unprocessed")
+    if selection is None:
+        blocking.append("dilation selection is unprocessed")
+    lifecycle_complete = all(
+        row.record is not None
+        and row.record.release is not None
+        and row.record.release.resources_returned
+        and row.record.watchdog is not None
+        for row in rows.values()
+        if row.calls
+    )
+    # An unmatched begin is still active work, even when no image was emitted.
+    begun: set[str] = set()
+    ended: set[str] = set()
+    for name in run.store.list(PHASES_DIRECTORY):
+        phase, _ = run.store.read_json(f"{PHASES_DIRECTORY}/{name}")
+        if phase.get("phase") == "job-begin":
+            begun.add(f"{PHASES_DIRECTORY}/{name}")
+        elif phase.get("phase") == "job-end":
+            ended.add(str(phase.get("begin_receipt")))
+        elif phase.get("phase") == "phase-stop" and phase.get("reason_code") in {
+            "owned_cleanup_unverified",
+            "resource_release_unverified",
+        }:
+            lifecycle_complete = False
+    if begun - ended:
+        lifecycle_complete = False
+    if not lifecycle_complete:
+        blocking.append("lifecycle evidence is incomplete")
+    completeness = {
+        "run_accounting": accounting_complete,
+        "scoring": scoring_complete,
+        "lifecycle": lifecycle_complete,
+        # A rendered packet has not yet been delivered; record_delivery owns that receipt.
+        "delivery": False,
+    }
     return _Model(
         run,
         manifest,
@@ -852,6 +922,7 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
         ground,
         load_qwen_admission(run),
         selection,
+        completeness,
         tuple(blocking),
         now,
     )
@@ -1401,20 +1472,12 @@ def _dilation_section(model: _Model, href: Href) -> str:
     return "".join(parts)
 
 
-def _planning(row: _RowView | None) -> tuple[bool | None, float | None]:
-    """(plan failed, planning seconds); failure is unknown unless expectations were scored."""
-
-    if row is None or row.record is None:
-        return None, None
-    evidence: PlanningEvidence | None = row.record.planning
-    seconds = row.record.timings.planning_seconds
-    if evidence is None or evidence.expectation_status != "scored":
-        return None, seconds
-    failed = (
-        bool(evidence.missing_expectations or evidence.mismatched_expectations)
-        or evidence.route_safe is False
+def _planning(row: _RowView | None, stage: str) -> StageMeasurement | None:
+    if row is None or row.record is None or row.record.planning is None:
+        return None
+    return next(
+        (item for item in row.record.planning.stage_measurements if item.stage == stage), None
     )
-    return failed, seconds
 
 
 @dataclass(frozen=True, slots=True)
@@ -1503,18 +1566,22 @@ def thinking_summary(model: _Model) -> list[ThinkingSummary]:
             if row.outcome is Outcome.NOT_RUN:
                 verdict = "not_run"
             else:
-                on_failed, on_seconds = _planning(row)
-                off_failed, off_seconds = _planning(off.get((key.suite_id, key.case_id)))
-                if on_seconds is not None and off_seconds is not None and off_seconds > 0:
-                    ratio = on_seconds / off_seconds
+                on = _planning(row, stage)
+                baseline = _planning(off.get((key.suite_id, key.case_id)), stage)
+                if (
+                    on is not None
+                    and baseline is not None
+                    and on.input_sha256 == baseline.input_sha256
+                ):
+                    ratio = on.seconds / baseline.seconds
                     ratios.append(ratio)
-                if on_failed is None or off_failed is None or ratio is None:
+                if on is None or baseline is None or ratio is None:
                     unpaired += 1
                     verdict = "unpaired"
-                elif off_failed and not on_failed:
+                elif baseline.failed and not on.failed:
                     fixed += 1
                     verdict = "fixed"
-                elif on_failed and not off_failed:
+                elif on.failed and not baseline.failed:
                     regressions += 1
                     verdict = "regression"
                 else:
@@ -1580,20 +1647,24 @@ def _header(model: _Model) -> str:
     label = str(manifest["delivery_label"])
     columns = _family_columns(run)
     qwen = EditorFamily.QWEN_IMAGE_2_1
-    # Decision 131 gallery rule: the sealed manifest's label, never inferred here.
     delivery = (
-        "Three-editor measured comparison: " + ", ".join(item[2] for item in columns)
-        if label == "three_editor"
-        else "Two-editor delivery: "
-        + ", ".join(item[2] for item in columns if item[1] is not qwen)
-        + " measured; "
-        + ", ".join(item[2] for item in columns if item[1] is qwen)
-        + " did not run in this delivery"
+        "Three-editor scope: " if label == "three_editor" else "Two-editor scope: "
+    ) + ", ".join(item[2] for item in columns if label == "three_editor" or item[1] is not qwen)
+    sample_status = (
+        "not applicable"
+        if not any(row.images for row in model.rows.values())
+        else "reviewed"
+        if model.completeness["scoring"] and model.sample is not None
+        else "incomplete"
     )
     completeness = (
-        "Gallery complete: every emitted image is scored and the PM sample is reviewed."
+        f"Gallery complete; PM sample: {sample_status}."
         if not model.blocking
-        else "Gallery INCOMPLETE: " + "; ".join(model.blocking)
+        else "Gallery INCOMPLETE: " + "; ".join(model.blocking) + f"; PM sample: {sample_status}"
+    )
+    completeness += "; " + ", ".join(
+        f"{name}: {'complete' if complete else 'incomplete'}"
+        for name, complete in model.completeness.items()
     )
     legend = "".join(
         f"<li>{_e(text)}: "
@@ -1601,6 +1672,15 @@ def _header(model: _Model) -> str:
             _e(_qwen_status(model))
             if family is EditorFamily.QWEN_IMAGE_2_1
             else "measured in this run"
+            if any(
+                row.slot.family is family
+                and row.calls > 0
+                and row.record is not None
+                and row.record.watchdog is not None
+                and row.record.watchdog.telemetry_generation is not None
+                for row in model.rows.values()
+            )
+            else "not measured in this run"
         )
         + "</li>"
         for _, family, text in columns
@@ -1740,6 +1820,8 @@ def render_report(run: FrozenRun, *, now: datetime) -> dict[str, object]:
             "delivery_label": model.manifest["delivery_label"],
             "qwen_phase_status": model.manifest["qwen_phase_status"],
             "gallery_complete": not model.blocking,
+            "completeness": dict(model.completeness),
+            "comparison_complete": all(model.completeness.values()),
             "blocking": list(model.blocking),
             "gallery": {"path": gallery.relative_path, "sha256": gallery.sha256},
             "packet": {"path": packet_receipt.relative_path, "sha256": packet_receipt.sha256},
@@ -1756,6 +1838,8 @@ def render_report(run: FrozenRun, *, now: datetime) -> dict[str, object]:
         "packet": run.store.project_relative(packet_receipt.relative_path),
         "receipt_sha256": receipt.sha256,
         "gallery_complete": not model.blocking,
+        "completeness": dict(model.completeness),
+        "comparison_complete": all(model.completeness.values()),
         "blocking": list(model.blocking),
         "delivery_label": model.manifest["delivery_label"],
     }
@@ -1815,6 +1899,11 @@ def record_delivery(
             "artifact_url": _artifact_url(artifact_url),
             "visibility": "private",
             "pm_verified_matches_local": True,
+            "completeness": {**receipt.get("completeness", {}), "delivery": True},
+            "comparison_complete": all(
+                value for key, value in receipt.get("completeness", {}).items() if key != "delivery"
+            )
+            and bool(receipt.get("completeness")),
             "recorded_at": utc_text(now),
         },
     )

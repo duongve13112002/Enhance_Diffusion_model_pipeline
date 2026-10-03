@@ -1,5 +1,141 @@
 # R2 P7: WP8 harness implementation (code only, no GPU)
 
+## Attempt 2 (tier 4, Astra 1)
+
+### Task brief (AGENT_TASK_TEMPLATE)
+
+- **Task name:** WP8 round-1 class repair F1-F7.
+- **Responsible role:** implementer, Codex; assigned GPT-6 Astra under decision 135.
+- **Task difficulty and assigned model:** high-risk, tier 4, Astra budget 1 of 3.
+- **Reasoning effort and reason:** inherited session setting; evidence binding, watchdog and lifecycle require class-wide checks.
+- **Preloaded skills:** no applicable installed configuration-audit or handoff skill; repository template used directly.
+- **Objective:** implement the PM-triaged seven classes, preserving historical evidence.
+- **Current status:** REVIEWING; CPU candidate ready for independent delta review. Base branch `wp8h-20261003`, HEAD `12852d9`, initially clean; no commit or push.
+- **What was already done:** read the specification, both round-1 reviews and affected contracts/callers; reproduced paths are converted to tracked regression tests, not repeated as separate probes.
+- **Scope and affected files:** WP8 contracts/evaluation/live/runtime/report, editor step telemetry and focused tests; this task record only for intermediate documentation (section 13 lean delivery).
+- **Expected output:** repaired CPU candidate, regression/property/mutation evidence and last-written manifest.
+- **Acceptance criteria:** F1-F7 class invariants; serial focused tests; 3-8 copied-tree mutants; Ruff, formatting, Flake8 and both mypy platforms; manifest `bad 0`.
+- **Constraints and security cautions:** no secrets, GPU, models, network, provider/Gemini calls, installs, SQLite edits, commit or push. Canonical read-only venv; worktree-owned source/scratch, no user site or bytecode.
+- **What must not be repeated:** historical evidence relabelling, broad test/mutant replays, root-venv tests in this worktree.
+
+### Configuration impact
+
+No new deployment/model/resource defaults are introduced. Existing `generation.generation_timeout_seconds`, `generation.step_slowdown_factor` and progress/deadline settings (`WP8Settings`, `configs/evaluation/wp8.example.yaml`) must govern final as well as active telemetry. Existing dilation minimum/cap/width configuration remains unchanged; reference-plus-width support remains explicitly unsupported. Decision-37 gates retain configured stage and ratio settings but require stage-specific evidence. New comparison/score-context/calibration-source identities are versioned evidence contracts, not operator knobs. Preservation IDs derive from reviewed plans. Conservative evidence choice: every context requests canonical and final-display views, so no heuristic can misclassify a tiny-detail case as canonical-only; this may request extra inspection for a simple case. It implements section 8's full-view/legibility obligations without claiming that section 8 explicitly prescribes both views for every case. All changed values/invariants have audit rows below.
+
+### Implementation plan and class invariants
+
+1. F1: unify completed-generation validation, retain end duration after teardown, propagate trigger and prevent dependent work.
+2. F2: freeze immutable comparison evidence before dispatch; compare canonical semantics/support/source/ordered references/seed across related rows, allowing only explicit N/W reference projection and mask width.
+3. F3: freeze reviewed preservation goals and required scales; validate exact coverage at import and reload.
+4. F4: use only receipt-bound per-stage measurements; absent evidence keeps gates off. Verification replay remains `not_run`.
+5. F5: derive measurement labels and separate accounting/scoring/lifecycle/delivery completeness from actual receipts.
+6. F6: inspect defect eligibility before explicit reference-dilation refusal; preserve eligible N selections.
+7. F7: resolve contained calibration source bytes/digest/contract/current identity before writing; derive timing values from that source.
+8. Run focused regression/property checks, 3-8 isolated changed-line mutants and static gates; self-review, clean owned scratch, freeze manifest last.
+
+### Completion report
+
+The round-1 catalogue is the pre-mortem input; no new Gemini invocation is authorized. Changes implement fail-closed classes, not just the seven individual probes. The first development run exposed an incorrect `FrozenRun.project_root` access; the actual root is `FrozenRun.store.project_root`. The complete sibling sweep corrected all new accesses. No missing environment or safety check was bypassed to make tests pass.
+
+| Class | Fix and invariant | Sibling sweep / tracked evidence |
+|---|---|---|
+| F1 watchdog finalization | `finalize` and completed snapshots share timing-history validation; stable durable states propagate the trigger. Finished violations become FAILED, cannot enter either acceptance count, and stop dependent execution. `_StepClock` freezes duration at result receipt and retains it in idle and `generation_seconds`. | Finishing/idle/decoding; first/max/tail/absolute violations; missing first/max/tail/start/total/worker; stable job with slow or unavailable telemetry; ordinary active cancellation and explicit cancel probes; retained idle duration. `test_final_watchdog_checks_all_history`, `test_final_watchdog_requires_complete_telemetry`, `test_durable_completion_cannot_bypass_watchdog`, existing live bounds/cancel tests and `test_step_clock_phases_and_intervals`. |
+| F2 matched identity | Create-only case/variant comparison plus per-row fork/decision binding before registration/dispatch. Equality covers source, semantic digest and normalized reviewed content, canonical original SAM/protected support, policy, ordered fixture references and seed. N/W may project only assignments; width lives on the bound row. Divergence refuses comparison. Reload re-derives the identity from packet/decision bytes and current frozen fixture. | Shared unit key covers SDXL/FLUX, N/W, cancel and 0/2/4-px rows; no route/width exception to semantic/support equality. Packet/fork/decision hash drift, changed support, and rehashed context checked. `test_comparison_equality_property` (Hypothesis), `test_comparison_revalidates_changed_support_and_packet`, existing live fork/execute and dilation tests. |
+| F3 preservation evidence | Required IDs derive from reviewed `preserve_content` with the production support identity convention. Import and reload require exact nonempty coverage and both canonical/final-display views; scalar scores cannot supply absent evidence. | Empty/substituted/partial sets, duplicates (existing schema tests), both image roles, primary and PM, canonical-only/display-only, rehashed context. `test_preservation_coverage_property` (Hypothesis), `test_score_import_and_reload_require_context`, `test_pm_sample_cannot_omit_preservation_evidence`, `test_reload_rederives_preservation_context_despite_rehashed_claim`. |
+| F4 stage gates | `StageMeasurement` binds stage/input/attempt count/duration/failure in the row's planning receipt. Gates use only same-stage, same-input pairs. Absent stage evidence keeps the gate off. Whole-job time is never substituted. | Planner/audit, unpaired inputs, missing measurements, slower stage hidden by aggregate timing, fixed failure/regression/ratio settings. `test_aggregate_planning_time_never_enables_a_stage`, `test_audit_gate_uses_audit_time_and_matched_inputs`, existing thinking tests now carry explicit stage measurements. Verification remains `no_verification_replay_seam`. |
+| F5 truthful completeness | Family measurement text derives from current generation telemetry. JSON/HTML expose run accounting, scoring, lifecycle and delivery separately; unmatched job begins and failed release block lifecycle. No-image PM sampling is not applicable. | Empty prepare/seal/report, partial active rows, stage-only planning rows, missing grounding/selection, pending candidates, unmatched begins, release failures, private delivery. `test_prepare_seal_report_does_not_claim_measured_or_complete`, `test_active_or_unreleased_work_blocks_lifecycle`, existing report/delivery tests. |
+| F6 bounded reference dilation | Evaluate W defect eligibility, then record `reference_dilation_unsupported`; never disguise that eligible cell as `no_eligible_defect`. N selection proceeds independently. | Eligible W alone, eligible W plus N, ungenerated W, absent scores/global edits, non-default defect minimum/cap. `test_reference_dilation_has_truthful_exclusion`, existing selector tests. |
+| F7 baseline provenance | Import v2 accepts only source-report path/digest and current profile identity. Resolve contained `runs/` bytes, verify digest and versioned frozen calibration fields, compare current complete timing-identity digest, derive timings/step count, and retain path/digest. Refuse before baseline write. | Missing/outside source, wrong hash/schema/identity/route/source/status, incomplete telemetry identity, nonpositive intervals/bool step count, imported timing injection and duplicate baseline. `test_baseline_import_refuses_unverified_calibration`, `test_baseline_import_retains_verified_source`, existing baseline-import test. |
+
+### Configuration audit (Attempt 2 delta)
+
+No new model, provider, endpoint, device, worker, concurrency, batch, RAM/VRAM, geometry, inference, cache or deployment default is introduced. Existing example/profile values remain authoritative. Empty optional telemetry means **unmeasured**, never a hidden runtime choice. Source-owned constants below are protocol or safety boundaries; test fixture values are test-only.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Absolute final-generation bound | `generation.generation_timeout_seconds` | Existing required finite setting and decision-53 maximum; also applied at finalization | `configs/evaluation/wp8.example.yaml` | `test_non_default_generation_deadline_and_slowdown_factor_apply`; final 901-second refusal | configurable |
+| Final first/max/tail slowdown | `generation.step_slowdown_factor` | Existing required bounded factor, consumed for complete history | Same example | Same non-default test; final first/max/tail regressions | configurable |
+| Dispatch/poll/cancel/release bounds | Existing resources and selected runtime profile timeouts | Existing validators unchanged; completion does not bypass dispatch bound or cleanup | Same example and frozen route profiles | Existing live bounds, cancel and release tests | configurable |
+| End duration and absent telemetry | `WatchdogEvidence.generation_seconds`; `_StepClock` | Nonnegative finite or absent; result timestamp retained in idle; missing required final telemetry triggers | Versioned row/telemetry records, no deployment profile knob | Idle retention and missing-field finalization regressions | protocol-bound |
+| Shared comparison identities and layout | `r2-wp8-comparison-shared-v1`, `r2-wp8-comparison-v1`, `r2-wp8-comparison-binding-v1`, `comparisons/` | Shared anchor created exclusively before either variant; sealed row/fork/decision/digest binding, rechecked before debit | Generated run evidence | Changed support/packet/decision, equality property, first-variant race and registration drift tests | protocol-bound |
+| Source and semantic/support equality | Reviewed fork/decision and frozen suite | Exact equality; SAM response/candidate/provenance and protected masks/completeness retained; changed content refuses | Frozen suite and reviewed child | F2 property and durable context tests | safety-bound |
+| Ordered references and N/W projection | Fixture editor-intent references and decision image order | Exact current descriptor/order binding; only assignment projection allowed across N/W | `sprint4-cases.yaml`; existing reference profiles | Existing reference tests; equality property | configurable |
+| Seed equality | Existing case/supplement seeds | Seed is part of immutable comparison identity | Existing WP8 example | Existing per-case non-default seed tests; equality property | configurable |
+| Dilation width projection | `dilation.baseline_mask_dilation_px`, `probe_widths`; row key/profile | Only width projects; support/content must stay equal | Existing example 0/2/4-px profiles | Existing profile/decision/dilation tests | configurable |
+| Preservation ID derivation | Reviewed plan `preserve_content` | Same `preserve-` plus 24 hex-character hash convention as production support assembly | Reviewed child evidence, no invented goal | Coverage property, import/reload/context regressions | protocol-bound |
+| Mandatory goal coverage and inspection views | Frozen comparison goal IDs and `required_inspection_scales` | Exact nonempty goal set; both views explicitly frozen as the conservative evidence choice described above | Frozen comparison context | Empty/substituted/partial property, primary/PM and both-role scale failures | safety-bound |
+| Stage observations | `PlanningEvidence.stage_measurements` | Unique stage; SHA-256 input, positive finite duration, strict attempt count 1..65536 and failure flag; absent tuple is unmeasured | Receipt contract; production currently exports no stage measurements | Aggregate-only and mismatched-input failures; explicit stage tests | protocol-bound |
+| Decision-37 gate thresholds | `thinking.min_fixed_failures`, `max_regressions`, `max_time_ratio` | Existing settings consumed only with complete stage pairs | Existing example | `test_non_default_fixed_failure_minimum_keeps_a_single_fix_off` (ratio 1.5/minimum 2), regression and 10x stage tests | configurable |
+| Completeness/measurement labels | Receipt-derived report fields | Active work, missing stage receipts and unverified lifecycle cannot become complete; delivery needs separate receipt | Report/packet/delivery contracts | Empty/partial report and active/release tests | safety-bound |
+| Reference-dilation limitation | Existing defect minimum and subset cap | W eligibility is checked, unsupported width capability explicit; N not masked | Existing example; no reference-width profiles added | Eligible W only/W+N and non-default minimum/cap | configurable |
+| Calibration source contract and bounds | `r2-wp8-step-baseline-import-v2`; contained source path/digest | Strict keys/schema; matching calibration identity/positive timing; bounded 65536-byte parser; no caller timing override | Generated calibration record under `runs/`; no deployment default | Missing/hash/schema/identity/route/timing failures and source retention | protocol-bound |
+| Calibration containment and immutable provenance | Source `runs/` reference and SHA-256 | Existing resolved containment; unresolved or changed bytes refuse before baseline write | Run-local report | Missing source/digest tests; existing project path tests | safety-bound |
+
+### Checks and execution record
+
+Environment: canonical `D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe`; `PYTHONPATH=<worktree>\src`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`; `TMP`, `TEMP`, `TMPDIR`, `HYPOTHESIS_STORAGE_DIRECTORY`, Ruff and mypy caches under `.tmp/wp8h/a2-scratch/`. Interpreter, pip and package import origin were asserted. Pytest is serial, `-p no:cacheprovider`, unique `--basetemp`; no `-n` used.
+
+The repository conftest explicitly overrides Hypothesis's home and creates `project_tmp` under `.tmp/tests`, regardless of these environment variables. Attempt-owned side files are included in cleanup; pre-existing scratch is preserved. Copied-tree mutants contain their own conftest and side directories inside the attempt scratch.
+
+Development checks remain development evidence: first focused run 375 passed/63 failed (61 root-attribute errors plus two updated watchdog expectations); targeted correction run 46 passed/2 old-expectation failures. Both classes of setup/assertion errors were corrected; these results are not represented as final passes. Strict typing of the changed test files also required fixture annotations and labelled-double casts; no mypy errors were suppressed globally.
+
+Small development diagnostics are retained as `a2-focused-1.log/.xml`, `a2-delta-2.log/.xml` and `a2-mypy-dev*.log` under [the report directory](../.tmp/wp8h/reports/), separately from final evidence.
+
+Final evidence is [a2-check-summary.json](../.tmp/wp8h/reports/a2-check-summary.json). No single red run is relabelled green: 629 passed/4 failed in the 633-case focused run; the four report fixture/expectation corrections passed their 4-case delta; the late shared-anchor/pre-debit check passed its 54-case delta, including two new cases. The latest result for each distinct case is **635 passed, 0 failed, 0 skipped**. The last report-test change was a type annotation only; the last source change was a comment clarifying the conservative inspection choice.
+
+| Check | Actual result and retained report |
+|---|---|
+| Canonical interpreter, pip and worktree import origin | Confirmed; Python 3.12.10, Windows. Package versions are in `a2-check-summary.json`. |
+| Serial focused CPU tests, 11 files | 629 passed/4 failed, then 4/4 corrected cases passed; `a2-final-focused.log/.xml`, `a2-report-delta.log/.xml`. Those failures were three obsolete completeness assertions and a test helper needing to reload Qwen's newly admitted profiles. |
+| F2 final sibling sweep | 54 passed; `a2-anchor-delta.log/.xml`. Shared create-only case anchor closes concurrent N/W first creation; current packet/decision/context are checked again immediately before debit. |
+| Focused aggregate | 635 distinct cases passed after the deltas; no unresolved failure or skip. Source/editor/watchdog, report/CLI, telemetry consumers and exact evidence scopes covered. |
+| Ruff, Ruff formatting, Flake8 | Clean on all 13 changed Python files; `a2-ruff.log`, `a2-format.log`, `a2-flake8.log`. |
+| Strict mypy, win32 and linux | Clean on all 13 changed Python files; `a2-mypy-win32.log`, `a2-mypy-linux.log`. Explicit targets, `--explicit-package-bases --follow-imports=silent`, `MYPYPATH=<worktree>/src;<worktree>/tests/unit`; unchanged imported modules are outside this delta gate. |
+| Copied-tree mutation | **8/8 killed**, serial, focused tests only, imported copy asserted in each subprocess; `a2-mutations.json`, `a2-mutant-M1.log` through `a2-mutant-M8.log`; runners `a2_mutations.py`, `a2_mutant_M8.py`. |
+| Diff/rules | `git diff --check` clean; AGENTS.md/CLAUDE.md unchanged and byte-identical. No credentials, models or private images added. |
+| Cleanup/lifecycle | **195,799,631 logical bytes reclaimed**, 789 files, no links traversed; `.tmp/wp8h/a2-scratch` and attempt-owned fixture/Hypothesis side trees removed. Twelve pre-existing `.tmp/tests` entries preserved, along with historical reports/reviews. No Python process left. See `a2-cleanup.json` and `a2_cleanup.ps1`. |
+| Manifest | `.tmp/wp8h/reports/candidate-manifest.json` is frozen after this handoff and all report writes. The incoming manifest's exact bytes are preserved as `a1-manifest-before-a2.json`. The final console result from the required `verify_any.py` is reported in chat. |
+
+Actual test command (canonical interpreter and environment above):
+
+```text
+python -m pytest -q -p no:cacheprovider --basetemp=.tmp/wp8h/a2-scratch/pytest-final tests/unit/test_editor_step_telemetry.py tests/unit/test_wp8_contracts.py tests/unit/test_wp8_evaluation.py tests/unit/test_wp8_live_runtime.py tests/unit/test_wp8_live.py tests/unit/test_wp8_report.py tests/unit/test_wp8_review_classes.py tests/unit/test_wp8_live_io.py tests/unit/test_wp8_live_process.py tests/unit/test_wp8_editor_comparison_script.py tests/unit/test_evidence_hash_scopes.py --junitxml=.tmp/wp8h/reports/a2-final-focused.xml
+```
+
+The report delta used the same flags and `pytest-report-delta` basetemp, selecting only `test_defer_mode_gallery_has_three_columns_scores_sample_and_versions`, `test_include_mode_three_editor_gallery_shows_only_this_runs_qwen_results`, `test_refused_qwen_admission_renders_not_run_and_the_two_editor_label`, and `test_adjudication_needs_both_bound_scores_and_a_disagreement`. The anchor delta used `pytest-anchor-delta`, `test_wp8_review_classes.py`, `test_wp8_live.py::test_execute_debits_dispatches_watches_and_calibrates_once` and `test_wp8_evaluation.py::test_dilation_selection_freezes_a_ranked_subset_after_the_baseline`.
+
+Static commands: `python -m ruff check <13 files>`, `python -m ruff format --check <13 files>`, `python -m flake8 <13 files>`, `python -m mypy --platform <win32|linux> --explicit-package-bases --follow-imports=silent <13 files>`. The file list is `git diff --name-only -- '*.py'` plus the new `tests/unit/test_wp8_review_classes.py`. No installs or source-wide type suppression were used.
+
+| Mutant | Changed-line defect | Killing focused test |
+|---|---|---|
+| M1 | Skip historical step comparison | `test_final_watchdog_checks_all_history` |
+| M2 | Ignore comparison inequality | `test_comparison_equality_property` |
+| M3 | Accept preservation subsets instead of exact coverage | `test_preservation_coverage_property` |
+| M4 | Substitute aggregate planning time for stage measurement | `test_aggregate_planning_time_never_enables_a_stage` |
+| M5 | Force run accounting complete | `test_prepare_seal_report_does_not_claim_measured_or_complete` |
+| M6 | Hide reference-width incapability behind old exclusion | `test_reference_dilation_has_truthful_exclusion` |
+| M7 | Skip source-report digest verification | `test_baseline_import_binds_the_route_identity_and_refuses_incomplete_values` |
+| M8 | Remove shared-anchor equality at freeze/reload | `test_first_variant_must_match_the_shared_anchor` |
+
+M1-M7 retain their actual earlier source hashes. After the late F2 sibling fix, their targeted lines were unchanged, so broad replay is `not_run` under decision 110; M8 covers the newly changed guards. No historical mutant evidence was rebound to the final file hash. The final manifest binds current files and these separate evidence records.
+
+Self-review covered all seven classes, source/semantic/reference/support provenance, exact preservation coverage and scale obligations, absent and contradictory telemetry, stage input matching, empty/partial report claims, create-only storage, the N/W first-writer race, registration-to-debit drift, containment, budgets, lifecycle, configuration literals, test doubles and docs. The cleanup helper first stopped before deletion because of a reserved PowerShell variable name; it was renamed before the successful cleanup. Prevention: task-prefixed shell names and target validation before deletion. No parent environment or protected files were changed.
+
+### Residuals and not_run
+
+- **F4:** verification replay/measurement is not implemented in this attempt, `not_run: no_verification_replay_seam`. Production planner/audit receipts currently lack per-stage export too; their gates remain off until actual stage measurements exist. Typed CPU stage records are not live measurements.
+- **F6 / plan section 5:** reference-plus-width profiles and execution remain unsupported; eligible W cells explicitly say `reference_dilation_unsupported`. No missing reference experiment is credited as a passing experiment.
+- Fresh independent delta reviews and PM final integration acceptance remain pending. Gemini is explicitly forbidden in this assignment; no reviewer was invoked by the implementer.
+- GPU/models/providers/network/Gemini/install, full suite, CI, Linux runtime, live quality/performance, private artifact delivery, commit and push: `not_run` by scope. `--platform linux` is static typing only.
+- Root-venv tests: no test in `test_editor_process.py`, `test_flux2_private_http.py` or `test_cli.py` was edited in Attempt 2. PM must trial-merge and run the root-venv tests, including Attempt 1's `test_editor_progress_before_ready_is_a_protocol_error` and `test_editor_progress_frames_drive_live_step_telemetry`; the underlying `editor_process.py` changed here. Worktree validation uses the CPU step-clock/telemetry module tests.
+
+### Handoff
+
+- **Current status:** REVIEWING; CPU candidate ready for independent review, not live/release acceptance. Branch `wp8h-20261003`, HEAD `12852d9`, uncommitted.
+- **What was already done:** F1-F7 class repairs, final F2 concurrency/drift sweep, configuration audit, 635 passing distinct focused cases, 8 killed mutants, clean static gates and owned-scratch cleanup. Historical evidence remains separate.
+- **What the next agent must do:** verify the final manifest, review the delta with the PM's required fresh reviewers, then trial-merge/root-venv checks. Keep F4 verification and F6 reference-width residuals explicit; obtain actual live/quality/delivery evidence separately.
+- **What must not be repeated:** unchanged mutant/full-suite replays, forbidden GPU/network/provider/Gemini/install work in this assignment, root-venv tests in a worktree, secret access, historical relabelling, commit or push.
+
 ## Task brief
 
 - **Task name:** R2-P7 WP8 harness.

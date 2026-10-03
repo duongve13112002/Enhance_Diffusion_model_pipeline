@@ -248,7 +248,9 @@ class _StepClock:
             call_step=self.call_step,
             total_steps=self.total,
             seconds_since_start=(
-                None if not self.active or self.started_at is None else now - self.started_at
+                None
+                if self.started_at is None
+                else (self.result_at if self.result_at is not None else now) - self.started_at
             ),
             seconds_in_phase=None if since is None else now - since,
             startup_seconds=_interval(self.started_at, self.ready_at),

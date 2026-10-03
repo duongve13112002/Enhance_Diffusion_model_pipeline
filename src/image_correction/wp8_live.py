@@ -57,6 +57,7 @@ from image_correction.wp8_contracts import (
     CANDIDATE_STABLE_STATES,
     PLANNING_STABLE_STATES,
     STEP_BASELINE_MISSING,
+    STEP_BASELINE_SCHEMA,
     SUITE_ID,
     TERMINAL_STATES,
     Disposition,
@@ -95,6 +96,7 @@ from image_correction.wp8_evaluation import (
     actual_lane_for,
     all_slots,
     append_receipt,
+    bind_comparison,
     case_for_slot,
     case_unit_request,
     debit_for_row,
@@ -102,6 +104,7 @@ from image_correction.wp8_evaluation import (
     fork_expectation,
     fork_record,
     is_zero_call,
+    load_comparison,
     load_fork_record,
     load_ledger,
     load_receipts,
@@ -1072,6 +1075,8 @@ def _dispatch_and_watch(
         ),
     )
     state.watchdog = watchdog
+    # Registration may take time. Recheck immutable inputs immediately before debit.
+    load_comparison(run, slot.key.slug)
     persist_debit(
         run,
         slot=slot,
@@ -1118,8 +1123,8 @@ def _dispatch_and_watch(
         current = _try_status(jobs, child)
         if current is not None and current.state in CANDIDATE_STABLE_STATES:
             final = _telemetry(ctx, run, editor)
-            if final is not None:
-                watchdog.observe(final, elapsed)
+            decision_w = watchdog.finalize(final, elapsed)
+            state.trigger = decision_w.trigger
             state.settled_seconds = elapsed
             return
         if not session.alive():
@@ -1154,6 +1159,8 @@ def _candidate_outcome(
     job_state = job.state.value
     if state.escalated and job_state not in TERMINAL_STATES:
         return Outcome.FAILED, WATCHDOG_ESCALATED
+    if state.trigger is not None and state.trigger != "cancel_probe":
+        return Outcome.FAILED, WATCHDOG_TRIGGERED
     if state.exited and job_state not in CANDIDATE_STABLE_STATES:
         return Outcome.FAILED, OWNED_SERVICE_EXITED
     if job_state not in CANDIDATE_STABLE_STATES:
@@ -1398,6 +1405,7 @@ def _execute_row(
     decision = _decision_for(run, slot, fork, inputs, facts, profile)
     if decision is None:
         return "decision_absent"
+    bind_comparison(run, slot, fork, decision, case=inputs.case_for(slot))
     assert slot.family is not None and slot.generation_phase is not None
     if load_ledger(run).remaining(slot.family, slot.generation_phase) < 1:
         raise WP8EvaluationError(f"row {slug} has no remaining frozen generation reservation")
@@ -2043,10 +2051,7 @@ def import_step_baseline(
         "run_id",
         "profile_id",
         "identity_sha256",
-        "first_step_seconds",
-        "max_step_seconds",
-        "tail_seconds",
-        "total_steps",
+        "source_report_path",
         "source_report_sha256",
     }
     if not isinstance(value, dict) or set(value) != keys:
@@ -2056,20 +2061,18 @@ def import_step_baseline(
     report = value["source_report_sha256"]
     if not isinstance(report, str) or re.fullmatch(r"[0-9a-f]{64}", report) is None:
         raise WP8EvaluationError("baseline import must bind its source report digest")
-    # An operator typo must not burn the identity: incomplete timing is refused before
-    # anything is written (a calibration, by contrast, records an unusable result).
-    for key in ("first_step_seconds", "max_step_seconds", "tail_seconds"):
-        timing = value[key]
-        if (
-            isinstance(timing, bool)
-            or not isinstance(timing, (int, float))
-            or not math.isfinite(timing)
-            or timing <= 0
-        ):
-            raise WP8EvaluationError(f"baseline import {key} must be positive and finite")
-    steps = value["total_steps"]
-    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
-        raise WP8EvaluationError("baseline import total_steps must be a positive integer")
+    path = value["source_report_path"]
+    if not isinstance(path, str):
+        raise WP8EvaluationError("baseline import must name a contained source report")
+    source_bytes = read_project_file(
+        run.store.project_root, path, directories={"runs"}, max_bytes=MAX_BASELINE_IMPORT_BYTES
+    )
+    if _sha256(source_bytes) != report:
+        raise WP8EvaluationError("baseline source report digest differs")
+    try:
+        source = load_strict_json(source_bytes, max_bytes=MAX_BASELINE_IMPORT_BYTES)
+    except WP8ContractError as error:
+        raise WP8EvaluationError("baseline source is not strict bounded JSON") from error
     profile = run.profile(str(value["profile_id"]))
     route = run.settings.route(profile.route_id)
     baseline_id, identity = baseline_identity(
@@ -2077,6 +2080,70 @@ def import_step_baseline(
     )
     if value["identity_sha256"] != identity:
         raise WP8EvaluationError("baseline import binds another route timing identity")
+    if (
+        not isinstance(source, dict)
+        or set(source)
+        != {
+            "schema_version",
+            "run_id",
+            "baseline_id",
+            "identity_sha256",
+            "route_id",
+            "status",
+            "source",
+            "reason_code",
+            "first_step_seconds",
+            "max_step_seconds",
+            "tail_seconds",
+            "total_steps",
+            "row_slug",
+            "job_id",
+            "telemetry_generation",
+            "import_sha256",
+            "source_report_path",
+            "source_report_sha256",
+            "created_at",
+        }
+        or source.get("schema_version") != STEP_BASELINE_SCHEMA
+        or source.get("source") != "calibration"
+        or source.get("status") != "frozen"
+        or source.get("reason_code") is not None
+        or source.get("route_id") != route.route_id
+        or source.get("baseline_id") != baseline_id
+        or source.get("identity_sha256") != identity
+        or not isinstance(source.get("job_id"), str)
+        or not source.get("job_id")
+        or not isinstance(source.get("row_slug"), str)
+        or not source.get("row_slug")
+        or type(source.get("telemetry_generation")) is not int
+        or source["telemetry_generation"] < 1
+        or source.get("import_sha256") is not None
+        or source.get("source_report_path") is not None
+        or source.get("source_report_sha256") is not None
+        or not isinstance(source.get("run_id"), str)
+        or not source.get("run_id")
+    ):
+        raise WP8EvaluationError("baseline source is not a matching versioned calibration")
+    try:
+        created = datetime.fromisoformat(source["created_at"])
+        if created.tzinfo is None or created.utcoffset() is None:
+            raise ValueError("timezone absent")
+    except (TypeError, ValueError) as error:
+        raise WP8EvaluationError("baseline calibration timestamp is invalid") from error
+    # An operator typo must not burn the identity: incomplete timing is refused before
+    # anything is written (a calibration, by contrast, records an unusable result).
+    for key in ("first_step_seconds", "max_step_seconds", "tail_seconds"):
+        timing = source.get(key)
+        if (
+            isinstance(timing, bool)
+            or not isinstance(timing, (int, float))
+            or not math.isfinite(timing)
+            or timing <= 0
+        ):
+            raise WP8EvaluationError(f"baseline import {key} must be positive and finite")
+    steps = source.get("total_steps")
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+        raise WP8EvaluationError("baseline import total_steps must be a positive integer")
     if load_baseline(run, baseline_id, identity).state != "absent":
         raise WP8EvaluationError("this baseline identity is already claimed or frozen")
     return write_baseline_result(
@@ -2087,13 +2154,15 @@ def import_step_baseline(
         source="imported",
         worker=None,
         timings={
-            key: value[key]
+            key: source[key]
             for key in ("first_step_seconds", "max_step_seconds", "tail_seconds", "total_steps")
         },
         reason_code=None,
         row_slug=None,
         job_id=None,
         import_sha256=_sha256(data),
+        source_report_path=path,
+        source_report_sha256=report,
         now=now,
     )
 

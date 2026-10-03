@@ -148,6 +148,7 @@ STORE_DIRECTORY = "store"
 PROFILES_DIRECTORY = "profiles"
 PLAN_DIRECTORY = "plan"
 FORKS_DIRECTORY = "forks"
+COMPARISONS_DIRECTORY = "comparisons"
 REVIEW_REQUESTS_DIRECTORY = "review-requests"
 REVIEW_DIRECTORY = "review"
 RECEIPTS_DIRECTORY = "receipts"
@@ -198,6 +199,7 @@ SEALED_DIRECTORIES: tuple[str, ...] = (
     PROFILES_DIRECTORY,
     PLAN_DIRECTORY,
     FORKS_DIRECTORY,
+    COMPARISONS_DIRECTORY,
     REVIEW_REQUESTS_DIRECTORY,
     REVIEW_DIRECTORY,
     PHASES_DIRECTORY,
@@ -2514,10 +2516,284 @@ def validate_plan_decision(decision: HumanPlanReview, expectation: Mapping[str, 
         raise WP8EvaluationError("plan decision support binds another profile configuration")
     names = [item.reference_asset_id for item in decision.reference_images]
     expected = expectation.get("reference_asset_ids")
-    if len(names) != len(set(names)) or sorted(names) != sorted(
-        expected if isinstance(expected, list) else ()
-    ):
+    if len(names) != len(set(names)) or names != expected:
         raise WP8EvaluationError("plan decision references differ from the fixture intent")
+
+
+def comparison_identity(
+    slot: MatrixSlot,
+    fork: ForkRecord,
+    decision: HumanPlanReview,
+    packet: ReviewedForkPacketFile,
+    references: Sequence[Mapping[str, object]],
+) -> dict[str, Any]:
+    """Canonical original support: route/job/config and dilation are projections only.
+
+    The operator has validated the packet against durable authority. Keep its semantic
+    digest AND the reviewed content here; only reference assignments are normalized.
+    No new registry authority is minted by this evaluation record.
+    """
+
+    plan = copy.deepcopy(packet.reviewed_plan)
+    edits = plan.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise WP8EvaluationError("comparison requires the reviewed edit plan")
+    preservation: list[str] = []
+    assignments: list[object] = []
+    for edit in edits:
+        if not isinstance(edit, dict):
+            raise WP8EvaluationError("comparison edit is invalid")
+        texts = edit.get("preserve_content")
+        if (
+            not isinstance(texts, list)
+            or not texts
+            or any(not isinstance(text, str) or not text.strip() for text in texts)
+        ):
+            raise WP8EvaluationError("comparison preservation context is missing")
+        preservation.extend(str(text) for text in texts)
+        assignments.append({"edit_id": edit.get("id"), "reference_ids": edit.get("reference_ids")})
+        edit["reference_ids"] = []
+    # Same application-owned identity as support_assembly._preservation_bindings.
+    goals = sorted({f"preserve-{_sha256_bytes(text.encode())[:24]}" for text in preservation})
+    support = decision.support_evidence
+    return {
+        "source_image_id": support.source_image_id,
+        "source_sha256": support.source_sha256,
+        "semantic_content_sha256": fork.semantic_content_sha256,
+        "reviewed_content_sha256": canonical_sha256(plan),
+        "policy_sha256": support.policy_sha256,
+        "support": {
+            "accepted_candidates": {
+                key: {
+                    "candidate_id": item.candidate_id,
+                    "sam_response_sha256": item.sam_response_sha256,
+                }
+                for key, item in sorted(support.accepted_candidates.items())
+            },
+            "approved_placement_region_ids": sorted(support.approved_placement_region_ids),
+            "approved_global_region_ids": sorted(support.approved_global_region_ids),
+            "protected_masks": [_sha256_bytes(item) for item in support.protected_masks],
+            "protected_evidence_complete": support.protected_evidence_complete,
+            "sam_provenance": (
+                None
+                if decision.expected_sam_provenance is None
+                else decision.expected_sam_provenance.model_dump(mode="json")
+            ),
+        },
+        "ordered_references": list(references),
+        "reference_assignments": assignments,
+        "seed": slot.seed,
+        "preservation_goal_ids": goals,
+        # Bind both views: zoomed evidence cannot establish final-display legibility.
+        "required_inspection_scales": ["canonical", "final_display"],
+    }
+
+
+def require_matched_comparison(
+    expected: Mapping[str, Any], actual: Mapping[str, Any], *, reference_projection: bool
+) -> None:
+    left, right = dict(expected), dict(actual)
+    if reference_projection:
+        left.pop("reference_assignments", None)
+        right.pop("reference_assignments", None)
+    if left != right:
+        raise WP8EvaluationError("matched comparison semantic/support identity differs")
+
+
+def bind_comparison(
+    run: FrozenRun,
+    slot: MatrixSlot,
+    fork: ForkRecord,
+    decision: HumanPlanReview,
+    *,
+    case: EvaluationCase | None,
+) -> StoredFile:
+    """Create/revalidate case-variant and row bindings before registration/dispatch."""
+
+    require_unsealed(run)
+    require_row_writable(run, slot)
+    if load_fork_record(run, slot.key.slug) != fork:
+        raise WP8EvaluationError("comparison fork differs from its stored row")
+    data, digest = read_reviewer_file(
+        run,
+        reviewer_file_path(slot.key.slug, "fork"),
+        max_bytes=run.profile(fork.profile_id).max_metadata_bytes,
+    )
+    if digest != fork.packet_sha256:
+        raise WP8EvaluationError("comparison fork packet changed")
+    packet = parse_fork_packet(data, max_bytes=run.profile(fork.profile_id).max_metadata_bytes)
+    references = (
+        []
+        if case is None
+        else [item.model_dump(mode="json") for item in case.references if item.send_to_editor]
+    )
+    if case is not None and (
+        decision.support_evidence.source_image_id != case.source.asset_id
+        or decision.support_evidence.source_sha256 != case.source.sha256
+    ):
+        raise WP8EvaluationError("comparison source differs from the frozen case")
+    identity = comparison_identity(slot, fork, decision, packet, references)
+    decision_data, decision_sha = read_reviewer_file(
+        run,
+        reviewer_file_path(slot.key.slug, "decision"),
+        max_bytes=run.profile(fork.profile_id).max_metadata_bytes,
+    )
+    if (
+        parse_plan_decision(
+            decision_data, max_bytes=run.profile(fork.profile_id).max_metadata_bytes
+        )
+        != decision
+    ):
+        raise WP8EvaluationError("comparison decision differs from its source file")
+    prefix = f"{COMPARISONS_DIRECTORY}/{unit_id_for(slot)}"
+    # One shared create-only anchor closes the N/W first-writer race. A concurrent
+    # creator loses the exclusive write and refuses before dispatch; never retry it.
+    shared_identity = {
+        key: value for key, value in identity.items() if key != "reference_assignments"
+    }
+    shared_path = f"{prefix}--shared.json"
+    shared = {
+        "schema_version": "r2-wp8-comparison-shared-v1",
+        "run_id": run.run_id,
+        "unit_id": unit_id_for(slot),
+        "identity": shared_identity,
+    }
+    if run.store.exists(shared_path):
+        previous_shared, _ = run.store.read_json(shared_path)
+        if previous_shared != shared:
+            raise WP8EvaluationError("matched comparison shared identity differs")
+    else:
+        run.store.create_json(shared_path, shared)
+    path = f"{prefix}--{slot.key.reference_variant.value}.json"
+    for variant in ReferenceVariant:
+        sibling = f"{prefix}--{variant.value}.json"
+        if run.store.exists(sibling):
+            existing, _ = run.store.read_json(sibling)
+            if (
+                existing.get("schema_version") != "r2-wp8-comparison-v1"
+                or existing.get("run_id") != run.run_id
+            ):
+                raise WP8EvaluationError("comparison record identity is invalid")
+            require_matched_comparison(
+                existing["identity"],
+                identity,
+                reference_projection=variant is not slot.key.reference_variant,
+            )
+    if not run.store.exists(path):
+        run.store.create_json(
+            path,
+            {
+                "schema_version": "r2-wp8-comparison-v1",
+                "run_id": run.run_id,
+                "unit_id": unit_id_for(slot),
+                "variant": slot.key.reference_variant.value,
+                "identity": identity,
+            },
+        )
+    comparison_sha, _ = run.store.digest(path)
+    binding = {
+        "schema_version": "r2-wp8-comparison-binding-v1",
+        "run_id": run.run_id,
+        "row_slug": slot.key.slug,
+        "comparison_path": path,
+        "comparison_sha256": comparison_sha,
+        "fork_sha256": canonical_sha256(fork.model_dump(mode="json")),
+        "decision_sha256": decision_sha,
+        "dilation_px": slot.key.mask_dilation_px,
+    }
+    target = f"{COMPARISONS_DIRECTORY}/{slot.key.slug}--binding.json"
+    if run.store.exists(target):
+        previous, _ = run.store.read_json(target)
+        if previous != binding:
+            raise WP8EvaluationError("comparison row binding changed")
+        digest, size = run.store.digest(target)
+        return StoredFile(target, digest, size)
+    return run.store.create_json(target, binding)
+
+
+def load_comparison(run: FrozenRun, slug: str) -> dict[str, Any]:
+    binding, _ = run.store.read_json(f"{COMPARISONS_DIRECTORY}/{slug}--binding.json")
+    slot = run.slot(slug)
+    expected_path = (
+        f"{COMPARISONS_DIRECTORY}/{unit_id_for(slot)}--{slot.key.reference_variant.value}.json"
+    )
+    if (
+        binding.get("schema_version") != "r2-wp8-comparison-binding-v1"
+        or binding.get("run_id") != run.run_id
+        or binding.get("row_slug") != slug
+        or binding.get("comparison_path") != expected_path
+        or binding.get("dilation_px") != slot.key.mask_dilation_px
+    ):
+        raise WP8EvaluationError("comparison binding differs from the row")
+    record, digest = run.store.read_json(expected_path)
+    if digest != binding.get("comparison_sha256"):
+        raise WP8EvaluationError("comparison digest changed")
+    if record.get("schema_version") != "r2-wp8-comparison-v1" or record.get("run_id") != run.run_id:
+        raise WP8EvaluationError("comparison record identity is invalid")
+    fork = load_fork_record(run, slug)
+    if fork is None or canonical_sha256(fork.model_dump(mode="json")) != binding.get("fork_sha256"):
+        raise WP8EvaluationError("comparison fork identity changed")
+    limit = run.profile(fork.profile_id).max_metadata_bytes
+    packet_data, packet_sha = read_reviewer_file(
+        run, reviewer_file_path(slug, "fork"), max_bytes=limit
+    )
+    decision_data, decision_sha = read_reviewer_file(
+        run, reviewer_file_path(slug, "decision"), max_bytes=limit
+    )
+    if packet_sha != fork.packet_sha256 or decision_sha != binding.get("decision_sha256"):
+        raise WP8EvaluationError("comparison reviewed inputs changed")
+    packet = parse_fork_packet(packet_data, max_bytes=limit)
+    decision = parse_plan_decision(decision_data, max_bytes=limit)
+    references = []
+    if slot.key.suite_id == SUITE_ID:
+        suite_bytes = read_project_file(
+            run.store.project_root,
+            run.settings.suite.suite_path,
+            directories={"configs"},
+            max_bytes=MAX_SUITE_BYTES,
+        )
+        if _sha256_bytes(suite_bytes) != run.settings.suite.suite_sha256:
+            raise WP8EvaluationError("comparison fixture changed")
+        case = load_evaluation_suite(run.store.project_root, run.settings.suite.suite_path).case(
+            slot.key.case_id
+        )
+        references = [
+            item.model_dump(mode="json") for item in case.references if item.send_to_editor
+        ]
+    identity = comparison_identity(slot, fork, decision, packet, references)
+    require_matched_comparison(record["identity"], identity, reference_projection=False)
+    shared, _ = run.store.read_json(f"{COMPARISONS_DIRECTORY}/{unit_id_for(slot)}--shared.json")
+    expected_shared = {
+        "schema_version": "r2-wp8-comparison-shared-v1",
+        "run_id": run.run_id,
+        "unit_id": unit_id_for(slot),
+        "identity": {
+            key: value for key, value in identity.items() if key != "reference_assignments"
+        },
+    }
+    if shared != expected_shared:
+        raise WP8EvaluationError("matched comparison shared identity differs")
+    for variant in ReferenceVariant:
+        sibling = f"{COMPARISONS_DIRECTORY}/{unit_id_for(slot)}--{variant.value}.json"
+        if run.store.exists(sibling):
+            other, _ = run.store.read_json(sibling)
+            require_matched_comparison(
+                other["identity"],
+                identity,
+                reference_projection=variant is not slot.key.reference_variant,
+            )
+    return identity
+
+
+def validate_score_context(run: FrozenRun, record: ScoreRecord) -> None:
+    context = load_comparison(run, record.row_slug)
+    try:
+        record.require_coverage(
+            frozenset(context["preservation_goal_ids"]),
+            frozenset(context["required_inspection_scales"]),
+        )
+    except WP8ContractError as error:
+        raise WP8EvaluationError(str(error)) from error
 
 
 def parse_candidate_review(data: bytes, *, max_bytes: int, max_text: int) -> CandidateReviewFile:
@@ -2600,6 +2876,7 @@ def load_score(run: FrozenRun, scorer_id: str, slug: str, role: ScoreRole) -> Sc
         or record.rubric_sha256 != run.settings.scoring.rubric_sha256
     ):
         raise WP8EvaluationError(f"score {relative} binds another row, scorer or rubric")
+    validate_score_context(run, record)
     return record
 
 
@@ -2647,9 +2924,7 @@ def select_dilation(run: FrozenRun, *, now: datetime) -> StoredFile:
             evidence: dict[str, object] = {}
             chain = load_receipts(run.store, key.slug)
             artifacts = candidate_artifacts(chain)
-            if key.reference_variant is ReferenceVariant.WITH:
-                reason = "reference_variant_excluded"
-            elif not chain or max(item[2].generation_calls for item in chain) != 1:
+            if not chain or max(item[2].generation_calls for item in chain) != 1:
                 reason = "no_generation"
             elif "raw_candidate" not in artifacts or "composite_candidate" not in artifacts:
                 reason = "no_local_mask_candidate"
@@ -2680,6 +2955,8 @@ def select_dilation(run: FrozenRun, *, now: datetime) -> StoredFile:
                         reason = "below_defect_minimum"
                     else:
                         evidence["severity"] = max(severities)
+                        if key.reference_variant is ReferenceVariant.WITH:
+                            reason = "reference_dilation_unsupported"
             if reason is not None:
                 excluded.append({"baseline_slug": key.slug, "reason": reason})
                 continue
@@ -2726,7 +3003,13 @@ def select_dilation(run: FrozenRun, *, now: datetime) -> StoredFile:
                 "family": route.family.value,
                 "route_id": route.route_id,
                 "status": "selected" if chosen else "not_run",
-                "reason": None if chosen else NO_ELIGIBLE_DEFECT,
+                "reason": (
+                    None
+                    if chosen
+                    else "reference_dilation_unsupported"
+                    if any(item["reason"] == "reference_dilation_unsupported" for item in excluded)
+                    else NO_ELIGIBLE_DEFECT
+                ),
                 "selected": selected,
                 "excluded": sorted(excluded, key=lambda item: str(item["baseline_slug"])),
                 "calls": calls,

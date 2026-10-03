@@ -17,7 +17,7 @@ import random
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from PIL import Image
@@ -30,6 +30,7 @@ from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
     QWEN_ROUTE,
     SDXL,
     decision_payload,
+    freeze_test_comparison,
     include_qwen,
     main_unit,
     plan_unit,
@@ -58,6 +59,7 @@ from image_correction.wp8_evaluation import (
     admit_qwen,
     append_receipt,
     candidate_artifacts,
+    load_frozen_run,
     load_receipts,
     load_unit_plan,
     make_row,
@@ -132,6 +134,7 @@ def candidate(
             json.dumps(decision_payload(expected)).encode(),
         )
     kinds = [("raw_candidate", "raw"), ("composite_candidate", "final")]
+    freeze_test_comparison(run, slot)
     if mask:
         kinds.append(("support_mask", "mask"))
     artifacts = []
@@ -217,7 +220,7 @@ def score_doc(
         "scorer": scorer.model_dump(mode="json"),
         "review_label": "agent review under user delegation",
         "scored_at": "2026-10-03T13:00:00+00:00",
-        "inspection_scale": "canonical",
+        "inspection_scale": "canonical_and_final_display",
         "viewed": True,
         "semantic": 4 if met else 1,
         "preservation": 3,
@@ -228,7 +231,11 @@ def score_doc(
             for item in mandatory(run, run.slot(row).key.case_id)
         ],
         "preservation_verdicts": [
-            {"goal_id": "keep-scene", "verdict": "preserved", "rationale": "t"}
+            {
+                "goal_id": "preserve-" + hashlib.sha256(b"Keep scene.").hexdigest()[:24],
+                "verdict": "preserved",
+                "rationale": "t",
+            }
         ],
         "rationale": rationale,
     }
@@ -301,9 +308,9 @@ def test_defer_mode_gallery_has_three_columns_scores_sample_and_versions(
         wp8_report.render_report(run, now=NOW)
     seal_run(run, now=NOW)
 
-    first = wp8_report.render_report(run, now=NOW)
+    first: Any = wp8_report.render_report(run, now=NOW)
     assert first["report_version"] == "v001" and first["gallery_complete"] is False
-    assert first["blocking"] == ["the PM sample is not frozen"]
+    assert "the PM sample is not frozen" in first["blocking"]
     assert first["delivery_label"] == "two_editor"
     v001 = run.store.path("reports/v001")
     frozen_v001 = files_under(v001)
@@ -334,9 +341,9 @@ def test_defer_mode_gallery_has_three_columns_scores_sample_and_versions(
             options["naturalness"] = 4
         pm_scores.append(score_doc(run, row, role, **options))
     wp8_report.import_scores(run, import_doc(run, pm_scores))
-    second = wp8_report.render_report(run, now=NOW)
+    second: Any = wp8_report.render_report(run, now=NOW)
     assert second["report_version"] == "v002"
-    assert second["blocking"] == ["1 primary/PM disagreements await adjudication"]
+    assert "1 primary/PM disagreements await adjudication" in second["blocking"]
     assert "visual final: disputed" in gallery(wp8_root, second)
 
     primary_path = score_path(run, "wp8-primary-sol", c03_flux, "final")
@@ -359,9 +366,10 @@ def test_defer_mode_gallery_has_three_columns_scores_sample_and_versions(
         "scores": 0,
         "adjudications": 1,
     }
-    third = wp8_report.render_report(run, now=NOW)
+    third: Any = wp8_report.render_report(run, now=NOW)
     assert third["report_version"] == "v003"
-    assert third["gallery_complete"] is True and third["blocking"] == []
+    assert third["gallery_complete"] is False
+    assert third["completeness"]["scoring"] is True
     # Regeneration is create-only: earlier versions keep their exact bytes.
     assert files_under(v001) == frozen_v001
 
@@ -369,14 +377,13 @@ def test_defer_mode_gallery_has_three_columns_scores_sample_and_versions(
     assert "<title>WP8 Editor Comparison</title>" in html_text
     for label in LABELS:
         assert f"<th>{label}</th>" in html_text
-    assert "Two-editor delivery: SDXL, FLUX.2 Klein measured" in html_text
-    assert f"; {LABELS[2]} did not run in this delivery" in html_text
+    assert "Two-editor scope: SDXL, FLUX.2 Klein" in html_text
     assert "excluded (decision 125, defer_stale)" in html_text
     assert STALE_QWEN_REASON in html_text
     assert "no editor dispatch" in html_text
     assert "adjudication by wp8-pm-opus: not accepted" in html_text
     assert ACCEPTED in html_text and CANDIDATE_REJECTED_BY_REVIEW in html_text
-    assert "Gallery complete" in html_text
+    assert "Gallery INCOMPLETE" in html_text
     # The local gallery links the run-store images relatively; nothing is remote.
     raw_link = f"../../jobs/{c04}/raw.png"
     assert f'src="{raw_link}"' in html_text
@@ -470,7 +477,7 @@ def _include_run(root: Path, checker: Callable[[str], dict[str, object]]) -> Fro
     candidate(run, "C03", SDXL, review="accept")
     seal_editor_families(run, now=NOW)
     admit_qwen(run, evidence_checker=checker, now=NOW)
-    return run
+    return load_frozen_run(root, run.run_root_relative)
 
 
 def test_include_mode_three_editor_gallery_shows_only_this_runs_qwen_results(
@@ -479,16 +486,16 @@ def test_include_mode_three_editor_gallery_shows_only_this_runs_qwen_results(
     run = _include_run(wp8_root, lambda path: {"bindings": "OK", "composition": "OK"})
     qwen = candidate(run, "C03", QWEN_ROUTE)
     seal_run(run, now=NOW)
-    result = wp8_report.render_report(run, now=NOW)
+    result: Any = wp8_report.render_report(run, now=NOW)
     assert result["delivery_label"] == "three_editor"
     html_text = gallery(wp8_root, result)
-    assert "Three-editor measured comparison: " + ", ".join(LABELS) in html_text
+    assert "Three-editor scope: " + ", ".join(LABELS) in html_text
     assert "ran in its separate decision-131 phase" in html_text
     assert "did not run in this delivery" not in html_text
     assert candidate_sha(run, qwen, "raw")[:12] in html_text
     assert f"../../jobs/{qwen}/final.png" in html_text
     # Unscored images block completeness; they are never shown as accepted.
-    assert result["blocking"] == [
+    assert result["blocking"][:2] == [
         "4 emitted images have no primary score",
         "the PM sample is not frozen",
     ]
@@ -508,7 +515,7 @@ def test_refused_qwen_admission_renders_not_run_and_the_two_editor_label(
     result = wp8_report.render_report(run, now=NOW)
     assert result["delivery_label"] == "two_editor"
     html_text = gallery(wp8_root, result)
-    assert f"; {LABELS[2]} did not run in this delivery" in html_text
+    assert "Two-editor scope: SDXL, FLUX.2 Klein" in html_text
     assert f"refused at admission: {QWEN_REQUALIFICATION_FAILED}" in html_text
     assert "MISMATCH qwen &lt;b&gt;evidence&lt;/b&gt;" in html_text
     assert "<b>evidence" not in html_text
@@ -799,7 +806,7 @@ def test_adjudication_needs_both_bound_scores_and_a_disagreement(
     wp8_report.import_scores(run, import_doc(run, [pm_agree, pm_disagree]))
     scorer = run.settings.scoring
 
-    def adjudication(role: str, **changes: Any) -> dict[str, Any]:
+    def adjudication(role: Literal["raw", "final"], **changes: Any) -> dict[str, Any]:
         document = {
             "schema_version": wp8_report.ADJUDICATION_SCHEMA,
             "run_id": run.run_id,
@@ -838,7 +845,8 @@ def test_adjudication_needs_both_bound_scores_and_a_disagreement(
     model = wp8_report._build_model(run, validate_run(wp8_root, run.run_root_relative), NOW)
     [view] = [item for item in model.rows[row].images if item.role == "final"]
     assert view.verdict == "accepted" and view.adjudication is not None
-    assert model.blocking == ()
+    assert model.completeness["scoring"] is True
+    assert model.completeness["run_accounting"] is False
 
 
 def test_pm_sample_needs_a_sealed_fully_scored_run(
@@ -978,15 +986,34 @@ def _unit(
 
 
 def _thinking_run(
-    root: Path, run_id: str, *, off_missing: tuple[str, ...], on_missing: tuple[str, ...], on: float
+    root: Path,
+    run_id: str,
+    *,
+    off_missing: tuple[str, ...],
+    on_missing: tuple[str, ...],
+    on: float,
+    stage_evidence: bool = True,
 ) -> wp8_report._Model:
     run = prepare(root, run_id=run_id)
     thinking = run.slot(slug("C03", PLANNER, stratum="thinking", arm="planner_on"))
     on_record = _unit(run, unit_id_for(thinking), missing=on_missing, seconds=on)
-    append_receipt(run, plan_receipt(run, thinking, on_record, case=None))
+    on_row = plan_receipt(run, thinking, on_record, case=None)
     edit = run.slot(slug("C03", SDXL))
     off_record = _unit(run, main_unit("C03"), missing=off_missing, seconds=12.5)
-    append_receipt(run, plan_receipt(run, edit, off_record, case=None))
+    off_row = plan_receipt(run, edit, off_record, case=None)
+    for row, seconds, missing in ((on_row, on, on_missing), (off_row, 12.5, off_missing)):
+        payload = row.model_dump(mode="json")
+        if stage_evidence:
+            payload["planning"]["stage_measurements"] = [
+                {
+                    "stage": "planner",
+                    "input_sha256": DIGEST,
+                    "attempts": 1,
+                    "seconds": seconds,
+                    "failed": bool(missing),
+                }
+            ]
+        append_receipt(run, type(row).model_validate(payload))
     seal_run(run, now=NOW)
     return wp8_report._build_model(run, validate_run(root, run.run_root_relative), NOW)
 

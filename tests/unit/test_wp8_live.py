@@ -447,6 +447,7 @@ class Operator:
                     "semantic_content_sha256",
                 )
             }
+            digests["semantic_content_sha256"] = "a" * 64
             payload: dict[str, object] = {
                 "status": "imported",
                 "child_job_id": child,
@@ -521,7 +522,7 @@ def live(root: Path, run_id: str = "t1", *, launcher: Launcher | None = None) ->
         launcher=launcher or Launcher(log),
         ports=Ports(),
         resources=SampleProbe(sample(64)),
-        operator=operator,  # type: ignore[arg-type]
+        operator=operator,
         clock=clock.clock,
         open_store=lambda profile: sim,
         facts=route_facts(root),
@@ -539,7 +540,7 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
 
     case = env.inputs.suite.case("C03")
     request = unit_request(env.run, env.inputs, env.run.unit(main_unit("C03")))
-    requirements = []
+    requirements: list[dict[str, Any]] = []
     violated = []
     for index, item in enumerate(case.requirements, start=1):
         requirement_id = f"plan-c03-q{index}"
@@ -695,7 +696,7 @@ def test_fixture_sources_verify_supplement_digest_media_and_location(
     digest = hashlib.sha256(PNG).hexdigest()
     unit = run.unit("plan--wp9-diagnostic--vi-mug")
 
-    def sources(**changes: object) -> FixtureSources:
+    def sources(**changes: Any) -> FixtureSources:
         case = SupplementCase(
             case_id="vi-mug",
             role="diagnostic",
@@ -741,7 +742,7 @@ def test_plan_phase_records_scored_and_no_op_units_through_one_light_session(
         [("completed", "planning_no_op")],
         [(CorrectionArtifactKind.PLANNING_EVIDENCE, "application/json", evidence())],
     )
-    result = run_live_phase(env.run, "plan", env.ctx, env.inputs)
+    result: Any = run_live_phase(env.run, "plan", env.ctx, env.inputs)
     assert result["planned_units"] == [main_unit("C03"), main_unit("C08")]
     # Planning never starts the editor: one correction-serve per profile group.
     assert env.log == [
@@ -860,11 +861,15 @@ def fork_row(env: Live, row: str) -> Any:
     env.run.store.create_bytes(
         reviewer_file_path(row, "fork"), json.dumps(packet_payload(request)).encode()
     )
-    result = run_fork_phase(env.run, env.ctx, env.inputs)
+    result: Any = run_fork_phase(env.run, env.ctx, env.inputs)
     assert row in result["forked"]
     decision = load_review_request(env.run, row, "decision")
+    decision_body = decision_payload(decision)
+    case = env.inputs.suite.case(slot.key.case_id)
+    decision_body["support_evidence"]["source_image_id"] = case.source.asset_id
+    decision_body["support_evidence"]["source_sha256"] = case.source.sha256
     env.run.store.create_bytes(
-        reviewer_file_path(row, "decision"), json.dumps(decision_payload(decision)).encode()
+        reviewer_file_path(row, "decision"), json.dumps(decision_body).encode()
     )
     fork = load_fork_record(env.run, row)
     assert fork is not None
@@ -886,7 +891,7 @@ def test_fork_phase_imports_refuses_and_keeps_invalid_packets_open(
     assert env.operator.calls == [
         ("fork", str(load_review_request(env.run, C03, "fork")["packet_path"]))
     ]
-    second = run_fork_phase(env.run, env.ctx, env.inputs)
+    second: Any = run_fork_phase(env.run, env.ctx, env.inputs)
     assert second["forked"] == [] and second["invalid"][0]["row"] == flux
     assert second["invalid"][0]["reason_code"] == REVIEWER_PACKET_INVALID
     assert receipts(env.run, flux)[-1].stage == "plan"
@@ -955,19 +960,44 @@ def import_sdxl_baseline(env: Live) -> tuple[str, str]:
     """Freeze the SDXL step baseline from a test-owned imported receipt."""
 
     baseline_id, identity = sdxl_identity(env)
-    imported = {
-        "schema_version": BASELINE_IMPORT_SCHEMA,
-        "run_id": env.run.run_id,
-        "profile_id": SDXL_PROFILE,
+    imported = baseline_import_document(env)
+    import_step_baseline(env.run, env.ctx, json.dumps(imported).encode(), now=NOW)
+    return baseline_id, identity
+
+
+def baseline_import_document(env: Live, **changes: object) -> dict[str, object]:
+    baseline_id, identity = sdxl_identity(env)
+    source = {
+        "schema_version": "r2-wp8-step-baseline-v1",
+        "run_id": "test-calibration",
+        "baseline_id": baseline_id,
         "identity_sha256": identity,
+        "route_id": SDXL,
+        "status": "frozen",
+        "source": "calibration",
+        "reason_code": None,
+        "row_slug": "test-row",
+        "job_id": "test-job",
+        "telemetry_generation": 1,
+        "import_sha256": None,
+        "source_report_path": None,
+        "source_report_sha256": None,
+        "created_at": NOW.isoformat(),
         "first_step_seconds": 1.0,
         "max_step_seconds": 0.5,
         "tail_seconds": 0.8,
         "total_steps": 4,
-        "source_report_sha256": "b" * 64,
+        **changes,
     }
-    import_step_baseline(env.run, env.ctx, json.dumps(imported).encode(), now=NOW)
-    return baseline_id, identity
+    stored = env.run.store.create_json("test-calibration.json", source)
+    return {
+        "schema_version": BASELINE_IMPORT_SCHEMA,
+        "run_id": env.run.run_id,
+        "profile_id": SDXL_PROFILE,
+        "identity_sha256": identity,
+        "source_report_path": env.run.store.project_relative(stored.relative_path),
+        "source_report_sha256": stored.sha256,
+    }
 
 
 def test_execute_debits_dispatches_watches_and_calibrates_once(
@@ -976,7 +1006,7 @@ def test_execute_debits_dispatches_watches_and_calibrates_once(
     env = live(wp8_root)
     fork = fork_row(env, C03)
     env.sim.telemetry = calibrating_telemetry()
-    result = run_live_phase(env.run, "execute", env.ctx, env.inputs)
+    result: Any = run_live_phase(env.run, "execute", env.ctx, env.inputs)
     assert result["executed"] == {C03: "candidate_pending_review"}
     assert env.operator.calls[-1][0] == "register"
     assert env.log[:4] == [
@@ -1028,7 +1058,7 @@ def test_cancel_probe_needs_a_frozen_baseline_then_cancels_on_purpose(
         snap(tw(generation=1, phase="denoising", steps=1, total=4, since=2.0)),
         snap(tw(generation=1, phase="denoising", steps=2, total=4, since=5.5)),
     ]
-    result = run_execute_phase(env.run, env.ctx, env.inputs)
+    result: Any = run_execute_phase(env.run, env.ctx, env.inputs)
     assert result["executed"] == {C03_PROBE: "cancelled"}
     row = receipts(env.run, C03_PROBE)[-1]
     assert row.watchdog is not None and row.watchdog.trigger_reason == "cancel_probe"
@@ -1075,7 +1105,7 @@ def test_watchdog_trigger_cancels_records_and_stops_the_phase(wp8_root: Path) ->
         run_execute_phase(env.run, env.ctx, env.inputs)
     assert stopped.value.reason_code == WATCHDOG_TRIGGERED
     row = receipts(env.run, C03)[-1]
-    assert row.outcome is Outcome.CANCELLED and row.generation_calls == 1
+    assert row.outcome is Outcome.FAILED and row.generation_calls == 1
     assert row.watchdog is not None and row.watchdog.trigger_reason == "generation_deadline"
     assert env.sim.jobs[fork.child_job_id].state == "cancelled"
     status = load_baseline(env.run, *sdxl_identity(env))
@@ -1287,7 +1317,7 @@ def test_decision_file_problems_leave_the_row_open(wp8_root: Path) -> None:  # n
     reseeded = {**decision_payload(decision), "editor_seed": 7}
     env.run.store.create_bytes(reviewer_file_path(C03, "decision"), json.dumps(reseeded).encode())
     before = phase_names(env.run)
-    result = run_execute_phase(env.run, env.ctx, env.inputs)
+    result: Any = run_execute_phase(env.run, env.ctx, env.inputs)
     assert result["executed"] == {} and result["invalid"][0]["row"] == C03
     assert result["invalid"][0]["reason_code"] == REVIEWER_PACKET_INVALID
     assert phase_names(env.run) == before and debit_for_row(env.run, C03) is None
@@ -1321,7 +1351,7 @@ def test_an_interrupted_debit_is_recorded_from_the_store_never_redispatched(
     job.move("awaiting_candidate_review", None)
     for kind, media_type, data in env.sim.candidate_artifacts:
         env.sim.add_artifact(job.job_id, kind, media_type, data)
-    result = run_execute_phase(env.run, env.ctx, env.inputs)
+    result: Any = run_execute_phase(env.run, env.ctx, env.inputs)
     assert result == {
         "phase": "execute",
         "recovered": {C03: "candidate_pending_review"},
@@ -1351,7 +1381,7 @@ def test_an_interrupted_debit_is_recorded_from_the_store_never_redispatched(
 def test_execute_family_filter_and_phase_arguments(wp8_root: Path) -> None:  # noqa: F811
     env = live(wp8_root)
     fork_row(env, C03)
-    result = run_live_phase(
+    result: Any = run_live_phase(
         env.run, "execute", env.ctx, env.inputs, family=EditorFamily.FLUX2_KLEIN
     )
     assert result["executed"] == {} and env.sim.calls == []
@@ -1398,7 +1428,7 @@ def test_candidate_accept_runs_only_correction_serve_and_records_once(
     env = live(wp8_root)
     fork = pending_candidate(env)
     write_candidate_review(env, "accept")
-    result = run_live_phase(env.run, "candidate-review", env.ctx, env.inputs)
+    result: Any = run_live_phase(env.run, "candidate-review", env.ctx, env.inputs)
     assert result["reviewed"] == {C03: "review"}
     assert env.log == [
         "launch:correction-serve",
@@ -1441,7 +1471,7 @@ def test_candidate_review_file_must_bind_the_job_etag(wp8_root: Path) -> None:  
     env = live(wp8_root)
     pending_candidate(env)
     write_candidate_review(env, "accept", expected_etag="d" * 64)
-    result = run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    result: Any = run_candidate_review_phase(env.run, env.ctx, env.inputs)
     assert result["reviewed"] == {} and result["invalid"][0]["row"] == C03
     assert env.sim.calls == [] and env.log == []
     assert receipts(env.run, C03)[-1].stage == "execute"
@@ -1473,7 +1503,7 @@ def test_non_default_live_bounds_reach_the_phases(wp8_root: Path) -> None:  # no
     assert env.clock.sleeps[-1] == 12.0 and 300.0 not in env.clock.sleeps
     # The 17-character rationale exceeds the configured 16-character bound.
     write_candidate_review(env, "accept")
-    result = run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    result: Any = run_candidate_review_phase(env.run, env.ctx, env.inputs)
     assert result["reviewed"] == {} and result["invalid"][0]["row"] == C03
     assert "rationale exceeds" in result["invalid"][0]["detail"]
     assert receipts(env.run, C03)[-1].stage == "execute"
@@ -1624,7 +1654,7 @@ def test_ground_phase_records_the_blocked_gate_once_and_closes_continuations(
         and not is_zero_call(slot)
         and not receipts(run, slot.key.slug)
     ]
-    result = run_ground_phase(run, inputs)
+    result: Any = run_ground_phase(run, inputs)
     assert result["status"] == "not_passed" and result["reason_code"] == C2_BLOCKED_REASON
     assert result["closed_rows"] == expected
     for row in expected:
@@ -1677,7 +1707,7 @@ async def test_accepted_ground_phase_reads_real_v08_evidence_and_closes_continua
     ]
     # The accepted branch reserves one continuation per placement case and family.
     assert len(expected) == 4
-    result = run_ground_phase(run, inputs)
+    result: Any = run_ground_phase(run, inputs)
     assert (result["status"], result["reason_code"]) == ("not_passed", C2_GATE_NOT_PASSED)
     assert result["closed_rows"] == expected
     for row in expected:
@@ -1719,23 +1749,13 @@ def test_baseline_import_binds_the_route_identity_and_refuses_incomplete_values(
 ) -> None:
     env = live(wp8_root)
     baseline_id, identity = sdxl_identity(env)
-    body: dict[str, object] = {
-        "schema_version": BASELINE_IMPORT_SCHEMA,
-        "run_id": env.run.run_id,
-        "profile_id": SDXL_PROFILE,
-        "identity_sha256": identity,
-        "first_step_seconds": 2.0,
-        "max_step_seconds": 1.0,
-        "tail_seconds": 1.5,
-        "total_steps": 4,
-        "source_report_sha256": "b" * 64,
-    }
+    body = baseline_import_document(env, first_step_seconds=2.0)
     for change, message in (
         ({"identity_sha256": "c" * 64}, "another route timing identity"),
         ({"run_id": "other"}, "another schema or run"),
         ({"source_report_sha256": "x"}, "source report digest"),
-        ({"tail_seconds": 0.0}, "tail_seconds must be positive"),
-        ({"total_steps": True}, "total_steps must be a positive integer"),
+        ({"source_report_path": "runs/missing.json"}, "missing or outside"),
+        ({"source_report_sha256": "1" * 64}, "digest differs"),
         ({"extra": 1}, "fields differ"),
     ):
         with pytest.raises(WP8EvaluationError, match=message):

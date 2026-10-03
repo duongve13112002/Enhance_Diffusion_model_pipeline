@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -83,7 +84,7 @@ def test_step_reporting_forwards_validates_and_refuses_nesting() -> None:
         with pytest.raises(ValueError, match="positive integer"):
             report_denoise_step(0, 3)
         with pytest.raises(ValueError, match="positive integer"):
-            report_denoise_step(True, 3)  # type: ignore[arg-type]
+            report_denoise_step(True, 3)
         with pytest.raises(ValueError, match="total"):
             report_denoise_step(1, 0)
         with (
@@ -124,6 +125,7 @@ def test_progress_payload_round_trips_and_parser_refuses_drift() -> None:
         ({"total_steps": 4.0}, 2),
     ]
     for override, previous in invalid:
+        assert isinstance(override, dict)
         tampered = {**payload, **override}
         with pytest.raises(EditorWorkerProtocolError):
             parse_progress(tampered, 5, previous_steps=previous)
@@ -263,10 +265,10 @@ def test_step_clock_phases_and_intervals() -> None:
     clock.completed = True
     finishing = clock.snapshot(2, 112.5)
     assert finishing.phase == "finishing" and finishing.tail_seconds == 4.0
-    assert finishing.completed and finishing.seconds_since_start == 12.5
+    assert finishing.completed and finishing.seconds_since_start == 12.0
     clock.active = False
     stopped = clock.snapshot(2, 120.0)
-    assert stopped.phase == "idle" and stopped.seconds_since_start is None
+    assert stopped.phase == "idle" and stopped.seconds_since_start == finishing.seconds_since_start
     assert stopped.max_step_seconds == 2.0 and stopped.tail_seconds == 4.0
 
 
@@ -426,7 +428,8 @@ def test_flux_finite_callback_reports_after_the_finite_check(
         cuda=SimpleNamespace(empty_cache=lambda: None),
     )
     backend = Flux2KleinNativeMaskBackend(
-        flux_backend_config(project_tmp), pipeline_loader=lambda _config: (pipeline, torch)
+        flux_backend_config(project_tmp),
+        pipeline_loader=lambda _config: (pipeline, cast(Any, torch)),
     )
     request = make_request(
         "flux-1",
@@ -450,7 +453,8 @@ def test_flux_non_finite_latents_are_never_reported_as_a_step(project_tmp: Path)
         cuda=SimpleNamespace(empty_cache=lambda: None),
     )
     backend = Flux2KleinNativeMaskBackend(
-        flux_backend_config(project_tmp), pipeline_loader=lambda _config: (pipeline, torch)
+        flux_backend_config(project_tmp),
+        pipeline_loader=lambda _config: (pipeline, cast(Any, torch)),
     )
     item = Flux2RawInferenceItem(
         prompt="change the masked region",

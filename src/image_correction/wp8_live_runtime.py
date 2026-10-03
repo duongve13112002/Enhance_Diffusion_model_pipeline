@@ -69,10 +69,9 @@ from image_correction.wp8_live_io import (
 
 # Protocol-bound record schemas owned by this module.
 BASELINE_CLAIM_SCHEMA = "r2-wp8-step-baseline-claim-v1"
-BASELINE_IMPORT_SCHEMA = "r2-wp8-step-baseline-import-v1"
+BASELINE_IMPORT_SCHEMA = "r2-wp8-step-baseline-import-v2"
 BASELINE_IDENTITY_SCHEMA = "r2-wp8-step-baseline-identity-v1"
 _MIB = 1_048_576
-_ACTIVE_PHASES = frozenset({"starting", "loaded", "denoising", "decoding"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,12 +164,10 @@ class GenerationWatchdog:
             return WatchdogDecision("trigger", "telemetry_unavailable")
         if worker.total_steps is not None and worker.steps_completed > worker.total_steps:
             return WatchdogDecision("trigger", "telemetry_unavailable")
-        if worker.phase in _ACTIVE_PHASES and worker.seconds_since_start is None:
+        if worker.seconds_since_start is None:
             return WatchdogDecision("trigger", "telemetry_unavailable")
         self._watched = advanced[0]
         self.last = worker
-        if worker.phase in {"finishing", "idle"}:
-            return WatchdogDecision("done")
         assert worker.seconds_since_start is not None
         if worker.seconds_since_start > self._timeout:
             return WatchdogDecision("trigger", "generation_deadline")
@@ -180,7 +177,42 @@ class GenerationWatchdog:
             and worker.seconds_since_start >= self._cancel_after
         ):
             return WatchdogDecision("trigger", "cancel_probe")
-        return self._compare(worker)
+        comparison = self._compare(worker)
+        if comparison.action == "trigger":
+            return comparison
+        if worker.phase in {"finishing", "idle"}:
+            return self._final_history(worker)
+        return comparison
+
+    def finalize(
+        self, snapshot: TelemetrySnapshot | None, elapsed_seconds: float
+    ) -> WatchdogDecision:
+        """A durable stable state cannot bypass the same completed-history checks."""
+
+        decision = self.observe(snapshot, elapsed_seconds)
+        if decision.action == "trigger":
+            return decision
+        if self.last is None:
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        return self._final_history(self.last)
+
+    def _final_history(self, worker: WorkerTelemetry) -> WatchdogDecision:
+        if (
+            not worker.completed
+            or worker.total_steps is None
+            or worker.steps_completed != worker.total_steps
+            or any(
+                value is None
+                for value in (
+                    worker.seconds_since_start,
+                    worker.first_step_seconds,
+                    worker.max_step_seconds,
+                    worker.tail_seconds,
+                )
+            )
+        ):
+            return WatchdogDecision("trigger", "telemetry_unavailable")
+        return WatchdogDecision("done")
 
     def _compare(self, worker: WorkerTelemetry) -> WatchdogDecision:
         baseline = self._baseline
@@ -198,15 +230,14 @@ class GenerationWatchdog:
             and worker.first_step_seconds > factor * baseline.first_step_seconds
         ):
             return WatchdogDecision("trigger", "first_step_stall")
-        if worker.phase == "denoising" and (
-            in_phase > factor * baseline.max_step_seconds
-            or (
-                worker.max_step_seconds is not None
-                and worker.max_step_seconds > factor * baseline.max_step_seconds
-            )
+        if (worker.phase == "denoising" and in_phase > factor * baseline.max_step_seconds) or (
+            worker.max_step_seconds is not None
+            and worker.max_step_seconds > factor * baseline.max_step_seconds
         ):
             return WatchdogDecision("trigger", "step_stall")
-        if worker.phase == "decoding" and in_phase > factor * baseline.tail_seconds:
+        if (worker.phase == "decoding" and in_phase > factor * baseline.tail_seconds) or (
+            worker.tail_seconds is not None and worker.tail_seconds > factor * baseline.tail_seconds
+        ):
             return WatchdogDecision("trigger", "tail_stall")
         return WatchdogDecision("continue")
 
@@ -228,6 +259,7 @@ class GenerationWatchdog:
         return {
             "generation_deadline_seconds": self._timeout,
             "elapsed_seconds": max(0.0, elapsed_seconds),
+            "generation_seconds": None if worker is None else worker.seconds_since_start,
             "triggered": trigger is not None,
             "trigger_reason": trigger,
             "baseline_status": "frozen" if self._baseline is not None else "calibrating",
@@ -373,6 +405,8 @@ def write_baseline_result(
     job_id: str | None,
     import_sha256: str | None,
     now: datetime,
+    source_report_path: str | None = None,
+    source_report_sha256: str | None = None,
 ) -> StoredFile:
     """Create the baseline result once: frozen only with complete positive timing.
 
@@ -430,6 +464,8 @@ def write_baseline_result(
             "job_id": job_id,
             "telemetry_generation": None if worker is None else worker.generation,
             "import_sha256": import_sha256,
+            "source_report_path": source_report_path,
+            "source_report_sha256": source_report_sha256,
             "created_at": utc_text(now),
         },
     )

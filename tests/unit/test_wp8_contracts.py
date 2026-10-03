@@ -7,12 +7,12 @@ import hashlib
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
 
-from image_correction.evaluation_cases import load_evaluation_suite
+from image_correction.evaluation_cases import EvaluationSuite, load_evaluation_suite
 from image_correction.wp8_contracts import (
     C2_BLOCKED_REASON,
     NO_VERIFICATION_REPLAY_SEAM,
@@ -41,6 +41,7 @@ from image_correction.wp8_contracts import (
     ThinkingArm,
     WatchdogEvidence,
     WP8ContractError,
+    WP8Settings,
     build_call_sheet,
     canonical_json,
     expand_linked_strata,
@@ -61,7 +62,7 @@ RUBRIC = ROOT / "configs/evaluation/wp8-rubric.yaml"
 RUNNABLE = {EditorFamily.FLUX2_KLEIN: True}
 
 
-class _NoAliasDumper(yaml.SafeDumper):
+class _NoAliasDumper(yaml.SafeDumper):  # type: ignore[misc]  # PyYAML is untyped
     def ignore_aliases(self, data: Any) -> bool:
         return True
 
@@ -73,10 +74,12 @@ def raw_example() -> dict[str, Any]:
 
 
 def encode(raw: dict[str, Any]) -> bytes:
-    return yaml.dump(raw, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True).encode()
+    return cast(
+        str, yaml.dump(raw, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True)
+    ).encode()
 
 
-def settings_with(mutate: Callable[[dict[str, Any]], None] | None = None):
+def settings_with(mutate: Callable[[dict[str, Any]], None] | None = None) -> WP8Settings:
     raw = raw_example()
     if mutate is not None:
         mutate(raw)
@@ -92,7 +95,7 @@ def _block_c2(raw: dict[str, Any]) -> None:
 
 
 @pytest.fixture(scope="module")
-def suite():
+def suite() -> EvaluationSuite:
     return load_evaluation_suite(ROOT)
 
 
@@ -118,7 +121,7 @@ def test_example_profile_binds_the_tracked_fixture_rubric_and_supplement() -> No
     ]
 
 
-def test_main_matrix_has_32_active_and_16_stale_qwen_placeholders(suite) -> None:
+def test_main_matrix_has_32_active_and_16_stale_qwen_placeholders(suite: EvaluationSuite) -> None:
     settings = settings_with()
     slots = expand_main_matrix(settings, suite, reference_runnable=RUNNABLE)
     assert len(slots) == 48
@@ -160,7 +163,9 @@ def test_main_matrix_has_32_active_and_16_stale_qwen_placeholders(suite) -> None
     }
 
 
-def test_flux_reference_row_is_stale_without_a_runnable_reference_profile(suite) -> None:
+def test_flux_reference_row_is_stale_without_a_runnable_reference_profile(
+    suite: EvaluationSuite,
+) -> None:
     settings = settings_with(_block_c2)
     slots = expand_main_matrix(settings, suite, reference_runnable={})
     flux_w = next(
@@ -183,7 +188,7 @@ def test_flux_reference_row_is_stale_without_a_runnable_reference_profile(suite)
     assert sheet.total == 42
 
 
-def test_linked_strata_and_blocked_call_sheet(suite) -> None:
+def test_linked_strata_and_blocked_call_sheet(suite: EvaluationSuite) -> None:
     settings = settings_with(_block_c2)
     main = expand_main_matrix(settings, suite, reference_runnable=RUNNABLE)
     strata = expand_linked_strata(
@@ -234,7 +239,7 @@ def test_linked_strata_and_blocked_call_sheet(suite) -> None:
     }
 
 
-def test_accepted_c2_reserves_continuation_generations(suite) -> None:
+def test_accepted_c2_reserves_continuation_generations(suite: EvaluationSuite) -> None:
     def accept(raw: dict[str, Any]) -> None:
         raw["c2"] = {
             "disposition": "accepted",
@@ -258,7 +263,7 @@ def test_accepted_c2_reserves_continuation_generations(suite) -> None:
     assert build_call_sheet(settings, slots).total == 48
 
 
-def test_unmeasured_thinking_stage_is_explicit_not_run(suite) -> None:
+def test_unmeasured_thinking_stage_is_explicit_not_run(suite: EvaluationSuite) -> None:
     settings = settings_with(lambda raw: raw["thinking"].update(measured_stages=["planner"]))
     strata = expand_linked_strata(
         settings, suite, settings.suite.supplement_case_ids, reference_runnable=RUNNABLE
@@ -298,7 +303,9 @@ def _include_qwen(raw: dict[str, Any]) -> None:
     raw["budget"]["max_generation_invocations"] = 80
 
 
-def test_dormant_include_mode_expands_qwen_through_configuration_only(suite) -> None:
+def test_dormant_include_mode_expands_qwen_through_configuration_only(
+    suite: EvaluationSuite,
+) -> None:
     settings = settings_with(_include_qwen)
     slots = expand_main_matrix(settings, suite, reference_runnable=RUNNABLE)
     qwen = {item.key.slug: item for item in slots if item.family is EditorFamily.QWEN_IMAGE_2_1}
@@ -366,7 +373,7 @@ def test_local_http_timeout_is_consumed_and_bounded() -> None:
         settings_with(_set("resources.local_http_timeout_seconds", 0.0))
 
 
-def test_non_default_dilation_and_budget_overrides_change_the_sheet(suite) -> None:
+def test_non_default_dilation_and_budget_overrides_change_the_sheet(suite: EvaluationSuite) -> None:
     def tighter(raw: dict[str, Any]) -> None:
         _block_c2(raw)
         raw["dilation"]["max_case_variants_per_editor"] = 2
@@ -394,7 +401,9 @@ def test_non_default_dilation_and_budget_overrides_change_the_sheet(suite) -> No
     ],
     ids=["sdxl-initial-cap", "flux-cancel-cap", "total-one-under"],
 )
-def test_caps_that_cannot_admit_the_frozen_sheet_refuse(suite, mutate, message: str) -> None:
+def test_caps_that_cannot_admit_the_frozen_sheet_refuse(
+    suite: EvaluationSuite, mutate: Callable[[dict[str, Any]], None], message: str
+) -> None:
     settings = settings_with(mutate)
     slots = expand_main_matrix(settings, suite, reference_runnable=RUNNABLE) + expand_linked_strata(
         settings, suite, settings.suite.supplement_case_ids, reference_runnable=RUNNABLE
@@ -418,6 +427,11 @@ def test_caps_that_cannot_admit_the_frozen_sheet_refuse(suite, mutate, message: 
 def test_strict_yaml_refuses_malformed_input(payload: bytes) -> None:
     with pytest.raises(WP8ContractError):
         load_strict_yaml(payload, max_bytes=262_144)
+
+
+def _include_under_125(raw: dict[str, Any]) -> None:
+    _include_qwen(raw)
+    _set("authority.qwen_selection_decision", "125")(raw)
 
 
 def _set(path: str, value: Any) -> Callable[[dict[str, Any]], None]:
@@ -511,7 +525,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("approved-initial-placement", _set("c2.initial_placement_policy", "approved_scope")),
     (
         "include-mode-under-125",
-        lambda raw: (_include_qwen(raw), _set("authority.qwen_selection_decision", "125")(raw)),
+        _include_under_125,
     ),
     (
         "defer-mode-qwen-caps",
@@ -558,13 +572,15 @@ def test_invalid_profile_values_refuse(mutate: Callable[[dict[str, Any]], None])
     ],
     ids=["order", "missing-w", "extra-w", "review-probe", "rejected-reference-probe"],
 )
-def test_case_selection_must_match_fixture_intent(suite, mutate, message: str) -> None:
+def test_case_selection_must_match_fixture_intent(
+    suite: EvaluationSuite, mutate: Callable[[dict[str, Any]], None], message: str
+) -> None:
     settings = settings_with(mutate)
     with pytest.raises(WP8ContractError, match=message):
         validate_suite_selection(settings, suite)
 
 
-def test_case_subset_keeps_fixture_order_and_derives_w_variants(suite) -> None:
+def test_case_subset_keeps_fixture_order_and_derives_w_variants(suite: EvaluationSuite) -> None:
     def subset(raw: dict[str, Any]) -> None:
         raw["suite"]["case_ids"] = ["C03", "C08", "C13"]
         raw["suite"]["reference_variant_case_ids"] = ["C13"]
@@ -577,7 +593,7 @@ def test_case_subset_keeps_fixture_order_and_derives_w_variants(suite) -> None:
     assert {item.seed for item in slots if item.key.case_id == "C03" and item.seed} == {7}
 
 
-def test_each_configured_seed_reaches_only_its_own_case_rows(suite) -> None:
+def test_each_configured_seed_reaches_only_its_own_case_rows(suite: EvaluationSuite) -> None:
     # Distinct per-key values prove each seed key is read for its own case and
     # never for another one; uniform overrides cannot detect a swapped lookup.
     example = settings_with()
@@ -604,7 +620,9 @@ def test_each_configured_seed_reaches_only_its_own_case_rows(suite) -> None:
     assert {item.key.case_id for item in seeded} == set(expected)
 
 
-def test_non_default_native_cancel_probe_case_selects_the_probe_rows(suite) -> None:
+def test_non_default_native_cancel_probe_case_selects_the_probe_rows(
+    suite: EvaluationSuite,
+) -> None:
     settings = settings_with(_set("cancel_probe.native_case_id", "C04"))
     validate_suite_selection(settings, suite)
     probes = {
@@ -723,7 +741,7 @@ def row(**update: Any) -> dict[str, Any]:
     return base
 
 
-PLAN = {
+PLAN: dict[str, Any] = {
     "job_state": "awaiting_plan_review",
     "reason_code": None,
     "bundle_sha256": "a" * 64,
@@ -837,7 +855,7 @@ def score(**update: Any) -> dict[str, Any]:
         },
         "review_label": "agent review under user delegation",
         "scored_at": "2026-10-03T10:00:00+00:00",
-        "inspection_scale": "canonical",
+        "inspection_scale": "canonical_and_final_display",
         "viewed": True,
         "semantic": 3,
         "preservation": 3,
@@ -928,7 +946,7 @@ def test_canonical_json_is_sorted_compact_and_finite() -> None:
         canonical_json({"a": float("nan")})
 
 
-def test_row_keys_round_trip_and_matrix_hash_binds_order(suite) -> None:
+def test_row_keys_round_trip_and_matrix_hash_binds_order(suite: EvaluationSuite) -> None:
     assert RowKey.from_json(KEY.as_json()) == KEY
     with pytest.raises(WP8ContractError):
         RowKey.from_json({**KEY.as_json(), "case_id": "../x"})

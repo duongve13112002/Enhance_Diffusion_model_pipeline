@@ -250,7 +250,7 @@ def test_watchdog_continues_within_bounds_and_finishes_once() -> None:
     )
     decoding = tw(phase="decoding", steps=4, call=4, in_phase=4.4)
     assert dog.observe(snap(decoding, idle(1)), 5.0).action == "continue"
-    done = tw(phase="finishing", steps=4, call=4, since=None, tail=1.4, completed=True)
+    done = tw(phase="finishing", steps=4, call=4, since=10.0, tail=1.4, completed=True)
     assert dog.observe(snap(done, idle(1)), 6.0).action == "done"
     assert dog.last == done
     stopped = dataclasses.replace(done, phase="idle")

@@ -13,11 +13,11 @@ import hashlib
 import json
 import shutil
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -58,6 +58,7 @@ from image_correction.wp8_evaluation import (
     QWEN_PLANNING_IDENTITY_DIFFERS,
     QWEN_PROFILE_INVALID,
     UNMAPPED_JOB_STATE,
+    ForkRecord,
     FrozenRun,
     ProfileRole,
     RunStore,
@@ -67,6 +68,7 @@ from image_correction.wp8_evaluation import (
     admit_qwen,
     all_slots,
     append_receipt,
+    bind_comparison,
     case_unit_request,
     decision_expectation,
     final_outcome,
@@ -132,13 +134,15 @@ def test_suite_imports_this_worktree_source() -> None:
     assert Path(image_correction.__file__).resolve().is_relative_to(WORKTREE / "src")
 
 
-class _NoAliasDumper(yaml.SafeDumper):
+class _NoAliasDumper(yaml.SafeDumper):  # type: ignore[misc]  # PyYAML is untyped
     def ignore_aliases(self, data: Any) -> bool:
         return True
 
 
 def _dump(value: object) -> bytes:
-    return yaml.dump(value, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True).encode()
+    return cast(
+        str, yaml.dump(value, Dumper=_NoAliasDumper, sort_keys=False, allow_unicode=True)
+    ).encode()
 
 
 def dev_payload(root: Path) -> dict[str, Any]:
@@ -416,16 +420,18 @@ def packet_payload(
         "planner_model_id": model,
         "reviewer_id": "test-reviewer",
         "reviewed_at": "2026-10-03T12:05:00+00:00",
-        "reviewed_plan": {"test": "owned"},
+        "reviewed_plan": {
+            "edits": [{"id": "edit-test", "reference_ids": [], "preserve_content": ["Keep scene."]}]
+        },
     }
 
 
 def decision_payload(
-    expectation: dict[str, object],
+    expectation: Mapping[str, object],
     *,
     global_regions: tuple[str, ...] = (),
     references: tuple[str, ...] = (),
-) -> dict[str, object]:
+) -> dict[str, Any]:
     return {
         "schema_version": "correction-operator-review-v2",
         "reviewed_plan_confirmed": True,
@@ -465,6 +471,60 @@ def decision_payload(
             for item in references
         ],
     }
+
+
+def freeze_test_comparison(run: FrozenRun, slot: MatrixSlot) -> None:
+    """Labelled typed operator/decision inputs; real create-only comparison binding."""
+    suite = load_evaluation_suite(run.store.project_root)
+    case = suite.case(slot.key.case_id)
+    unit = load_unit_plan(run, unit_id_for(slot))
+    assert unit is not None
+    expectation = fork_expectation(
+        run,
+        slot,
+        unit,
+        case=case,
+        capability_id=CAPABILITY,
+        qwen_provider_id=QWEN_PROVIDER,
+        qwen_model_id=QWEN_MODEL,
+    )
+    data = json.dumps(packet_payload(expectation)).encode()
+    packet = parse_fork_packet(data, max_bytes=65_536)
+    run.store.create_bytes(f"review/{slot.key.slug}.fork.json", data)
+    fork = ForkRecord(
+        schema_version="r2-wp8-fork-v1",
+        run_id=run.run_id,
+        row_slug=slot.key.slug,
+        unit_id=unit.unit_id,
+        profile_id=row_profile_id(slot, run.settings),
+        parent_job_id=unit.job_id,
+        child_job_id=row_job_id(run.run_id, slot.key.slug),
+        child_etag=DIGEST,
+        child_state="awaiting_plan_review",
+        review_bundle_sha256=DIGEST,
+        plan_sha256=DIGEST,
+        semantic_content_sha256=DIGEST,
+        lineage_sha256=DIGEST,
+        plan_source=packet.plan_source,
+        planner_model_id=packet.planner_model_id,
+        reviewer_id=packet.reviewer_id,
+        packet_sha256=hashlib.sha256(data).hexdigest(),
+        created_at=NOW.isoformat(),
+    )
+    write_fork_record(run, fork)
+    expected = decision_expectation(run, slot, fork, case=case, capability_id=CAPABILITY)
+    path = f"review/{slot.key.slug}.decision.json"
+    body = (
+        json.loads(run.store.read_bytes(path, max_bytes=65_536))
+        if run.store.exists(path)
+        else decision_payload(expected)
+    )
+    body["support_evidence"]["source_image_id"] = case.source.asset_id
+    body["support_evidence"]["source_sha256"] = case.source.sha256
+    # Construct the test-owned review input before freezing any evidence.
+    run.store.path(path).write_bytes(json.dumps(body).encode())
+    decision = parse_plan_decision(json.dumps(body).encode(), max_bytes=65_536)
+    bind_comparison(run, slot, fork, decision, case=case)
 
 
 def test_prepare_freezes_profiles_units_and_zero_call_receipts(wp8_root: Path) -> None:
@@ -832,7 +892,12 @@ def test_qwen_admission_refuses_an_invalid_or_divergent_profile(
     run = prepare(wp8_root)
     seal_editor_families(run, now=NOW)
     calls: list[str] = []
-    admission = admit_qwen(run, evidence_checker=lambda path: calls.append(path) or {}, now=NOW)
+
+    def checker(path: str) -> dict[str, object]:
+        calls.append(path)
+        return {}
+
+    admission = admit_qwen(run, evidence_checker=checker, now=NOW)
     assert (admission["status"], admission["reason_code"]) == ("refused", reason)
     assert calls == []
     [closed] = receipts(run, slug("C03", QWEN_ROUTE))
@@ -1107,8 +1172,10 @@ def test_owned_editor_origin_must_match_the_profile_listener(wp8_root: Path) -> 
 def test_owned_listener_follows_the_editor_serve_selection(wp8_root: Path) -> None:
     resolved = load_runtime_settings(ROUTE_PROFILES[SDXL], wp8_root)
     editor = resolved.settings.editor
-    assert owned_listener(resolved, "sdxl-editor").service.port == 8100
-    assert owned_listener(resolved, "flux2-klein-editor").service.port == 8101
+    sdxl_service = owned_listener(resolved, "sdxl-editor").service
+    flux_service = owned_listener(resolved, "flux2-klein-editor").service
+    assert sdxl_service is not None and sdxl_service.port == 8100
+    assert flux_service is not None and flux_service.port == 8101
     with pytest.raises(WP8EvaluationError, match="no named listener"):
         owned_listener(resolved, "missing-editor")
     duplicated = SimpleNamespace(
@@ -1619,9 +1686,7 @@ def test_fork_and_decision_files_bind_to_the_frozen_row(wp8_root: Path) -> None:
     )
     validate_plan_decision(decision, expected)
     widened = decision_payload(expected)
-    widened["support_evidence"]["config_sha256"] = run.profile(  # type: ignore[index]
-        f"{FLUX}-dilation-2px"
-    ).config_sha256
+    widened["support_evidence"]["config_sha256"] = run.profile(f"{FLUX}-dilation-2px").config_sha256
     with pytest.raises(WP8EvaluationError, match="another profile configuration"):
         validate_plan_decision(
             parse_plan_decision(json.dumps(widened).encode(), max_bytes=65_536), expected
@@ -1647,10 +1712,11 @@ def _executed(
     scored: bool = True,
     global_regions: tuple[str, ...] = (),
     raw_sha: str | None = None,
+    variant: str = "N",
 ) -> str:
     """Record one debited 0-px baseline row with its candidates and primary scores."""
 
-    slot = run.slot(slug(case_id, route))
+    slot = run.slot(slug(case_id, route, variant=variant))
     unit_id = unit_id_for(slot)
     record = load_unit_plan(run, unit_id) or plan_unit(run, unit_id)
     append_receipt(run, plan_receipt(run, slot, record, case=None))
@@ -1686,6 +1752,7 @@ def _executed(
         role: hashlib.sha256(f"{slot.key.slug}-{role}".encode()).hexdigest()
         for role in ("raw", "final")
     }
+    freeze_test_comparison(run, slot)
     artifacts = [
         {
             "kind": kind,
@@ -1718,7 +1785,7 @@ def _executed(
         for role in ("raw", "final"):
             candidate = digests[role] if raw_sha is None or role == "final" else raw_sha
             run.store.create_json(
-                score_path(run, scorer.scorer_id, slot.key.slug, role),  # type: ignore[arg-type]
+                score_path(run, scorer.scorer_id, slot.key.slug, role),
                 {
                     "schema_version": "r2-wp8-score-v1",
                     "run_id": run.run_id,
@@ -1729,14 +1796,21 @@ def _executed(
                     "scorer": scorer.model_dump(mode="json"),
                     "review_label": "agent review under user delegation",
                     "scored_at": "2026-10-03T13:00:00+00:00",
-                    "inspection_scale": "canonical",
+                    "inspection_scale": "canonical_and_final_display",
                     "viewed": True,
                     "semantic": 3,
                     "preservation": 3,
                     "naturalness": 3,
                     "defect_severity": severity if role == "raw" else 0,
                     "requirement_verdicts": [],
-                    "preservation_verdicts": [],
+                    "preservation_verdicts": [
+                        {
+                            "goal_id": "preserve-"
+                            + hashlib.sha256(b"Keep scene.").hexdigest()[:24],
+                            "verdict": "preserved",
+                            "rationale": "test-owned",
+                        }
+                    ],
                     "rationale": "test-owned score",
                 },
             )
@@ -1769,7 +1843,7 @@ def test_dilation_selection_freezes_a_ranked_subset_after_the_baseline(wp8_root:
     assert reasons[slug("C12", SDXL)] == "no_generation"
     assert (flux["status"], flux["reason"]) == ("not_run", "no_eligible_defect")
     flux_reasons = {item["baseline_slug"]: item["reason"] for item in flux["excluded"]}
-    assert flux_reasons[slug("C01", FLUX, variant="W")] == "reference_variant_excluded"
+    assert flux_reasons[slug("C01", FLUX, variant="W")] == "no_generation"
     rows = [item for item in all_slots(run) if item.key.experiment_stratum is Stratum.DILATION]
     assert [item.key.slug for item in rows] == [
         slug("C03", SDXL, stratum="dilation", px=2),
@@ -1846,11 +1920,12 @@ def test_seal_lists_every_row_and_validation_detects_later_changes(wp8_root: Pat
     assert [item["path"] for item in manifest["sealed_files"]["phases"]] == ["phases/001-plan.json"]
     report = validate_run(wp8_root, run.run_root_relative)
     assert report["status"] == "valid" and report["rows"] == len(run.slots)
-    for write in (
+    writers: tuple[Callable[[], object], ...] = (
         lambda: seal_run(run, now=NOW),
         lambda: record_phase(run, "late", {}),
         lambda: select_dilation(run, now=NOW),
-    ):
+    )
+    for write in writers:
         with pytest.raises(WP8EvaluationError, match="sealed"):
             write()
     # Writes that bypass the store API are still detected by validation.
