@@ -3278,3 +3278,10 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Astra closed F1-F7. Its checks: 635 focused cases, 8/8 mutants killed, lint and mypy clean, manifest of 85 entries with `bad 0`.
   - The PM committed it on the branch as `653c6f3`. A trial merge into main `7e33ab9`, running the 7 changed test files on the root `.venv`, gave 445 passed; the merge was then aborted.
   - **Round 2 is the last round.** A fresh Sol 6.1 (PID 27108) and Gemini (agy job `wp8r2-1`) are reviewing it.
+- 2026-10-03 PM: **WP8 round 2: Gemini READY, Sol 6.1 FAIL (one P2, class F5).**
+  - **The finding:** rows still waiting for a plan decision (stored `PLAN_READY`, mapped to `not_run: plan_review_decision_absent` at seal) escape the pending check at `wp8_report.py:867`. Sol reproduced this for 14 native, 1 reference and 3 cancel-probe rows. Each reports run accounting and the gallery as complete, and a local delivery receipt then marks the comparison complete.
+  - It is a success-shaped completeness claim, not wrong authorization. All other classes are closed.
+  - **PM decision (decision 130, after the last round):** the F5 accounting class goes back for a redesign as attempt 3, with a stated invariant: a row counts as processed only through an explicit terminal allowlist computed from the receipt state before remapping; one accounting verdict is shared by gallery, accounting and delivery; delivery never upgrades it.
+  - Astra runs attempt 3 (PID 26848; Astra budget 2 of 3 for WP8). Its review will be a fresh Sol 6.1 plus Gemini on the delta, then the single Opus final review.
+  - **Recorded residual:** Sol's non-blocking review miss in unchanged code. Debit recovery at `wp8_live.py:1605`-`1665` keeps recovered rows lifecycle-incomplete; recovered timing is never claimed as measured.
+  - Sol's scratch was deleted by the PM: 20.8 MB. Its probe evidence was copied to `.tmp/wp8h/` for Astra.
