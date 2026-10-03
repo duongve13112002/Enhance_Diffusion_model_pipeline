@@ -3285,3 +3285,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Astra runs attempt 3 (PID 26848; Astra budget 2 of 3 for WP8). Its review will be a fresh Sol 6.1 plus Gemini on the delta, then the single Opus final review.
   - **Recorded residual:** Sol's non-blocking review miss in unchanged code. Debit recovery at `wp8_live.py:1605`-`1665` keeps recovered rows lifecycle-incomplete; recovered timing is never claimed as measured.
   - Sol's scratch was deleted by the PM: 20.8 MB. Its probe evidence was copied to `.tmp/wp8h/` for Astra.
+- 2026-10-03 PM: **WP8 attempt 3 (Astra) accepted on the delta.**
+  - The F5 redesign classifies completeness from the stored receipt and phase state through explicit terminal allowlists, before remapping. One verdict serves gallery, accounting and delivery.
+  - Astra's checks: 200 focused cases, a 2,000-example property, 5/5 mutants killed, lint and mypy clean, manifest of 122 entries with `bad 0`. Committed on the branch as `59b196c`.
+  - A PM trial merge ran `test_wp8_report.py` and `test_wp8_review_classes.py` on the root `.venv`: 177 passed.
+  - **Delta reviews:** Sol 6.1 READY (28 tests, Sol's own repro now fails closed, 3/3 mutants killed, 2,000 explore examples) and Gemini READY.
+  - **Next:** Sol writes the docs at acceptance, then the single Opus final review, then the merge.
