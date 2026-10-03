@@ -1,5 +1,22 @@
 # R2 P7: WP8 harness implementation (code only, no GPU)
 
+## Acceptance
+
+Attempt 3 is **accepted in CPU/source scope**, pending the single final Opus review. Documentation is updated once under decision 113; historical attempt records below retain their original status/evidence.
+
+| Review file (plain name) | Verdict |
+|---|---|
+| WP8_REVIEW_SOL61.md | FAIL, F1-F7 |
+| WP8_REVIEW_GEMINI38.md | READY |
+| WP8R2_REVIEW_SOL61.md | FAIL, F5 only |
+| WP8R2_REVIEW_GEMINI38.md | READY, bounded F4/F6 |
+| WP8R3_REVIEW_SOL61.md | READY for F5 CPU/source delta |
+| WP8R3_REVIEW_GEMINI38.md | READY for attempt-3 delta |
+
+Residuals: verification replay is `not_run: no_verification_replay_seam`; stage thinking gates stay off without matched per-stage measurements; reference-plus-width dilation is unsupported. Recovered rows stay lifecycle-incomplete and recovered timing is never measured evidence. Conservative raw `PLAN_READY` remains unprocessed until reviewed execution. The PM readiness fix `12852d9` is included. No GPU, quality, performance or release acceptance follows from these reviews.
+
+GPU live: `not_run`; Linux live: `not_run`; CI: `not_run`; final Opus review: pending (`not_run`). Private publication and upstream enhancement/generation: `not_run`. Do not repeat closed repairs or unchanged mutant runs. Next: final Opus review, PM integration checks and the separately authorized final GPU batch. See [architecture](../docs/architecture.md#wp8-matched-editor-evaluation-harness-r2-p7), [operator commands](../tests/CPU_GPU_TEST_PLAN.md#wp8-editor-comparison-operator-run) and [decisions/configuration audit](../implementation-notes.md#2026-10-03-r2-wp8-harness). No configuration changes in this documentation delta; existing audits below remain applicable.
+
 ## Attempt 3 (tier 4, Astra budget 2 of 3)
 
 ### Task brief (AGENT_TASK_TEMPLATE)

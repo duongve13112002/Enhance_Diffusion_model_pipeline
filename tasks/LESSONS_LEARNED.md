@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-10-03 WP8: presentation outcomes hid pending work
+
+- **Symptom:** planned generation rows awaiting a review decision escaped the completeness check, allowing a complete gallery and delivery claim.
+- **Root cause:** completeness classified presentation-mapped outcomes, so a stored pending state looked like a terminal `not_run` result.
+- **Prevention:** classify stored receipt outcome, reason and stage through an explicit terminal allowlist before remapping. Missing receipts and unknown/pending meanings stay incomplete. Use one verdict for every consumer, and require delivery to preserve accounting, scoring and lifecycle gates. Test both each allowlist component and the combined verdict so another failing gate cannot mask an unsafe classification. See [WP8 acceptance](R2_P7_WP8_HARNESS_TASK.md#acceptance) and [regressions](../tests/unit/test_wp8_review_classes.py).
+
 ## 2026-10-01: Follow the runtime mapper before overriding an adapter setting
 
 - **Symptom:** D2's first CPU fixture used the dev profile's three transport attempts, which the no-retry harness refused. A repair placed `max_safe_transport_attempts` under `editor.gemini`, and strict configuration rejected the extra field.

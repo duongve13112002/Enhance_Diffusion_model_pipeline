@@ -1,5 +1,72 @@
 # CPU-Bounded Testing and GPU Smoke Plan
 
+## WP8 editor comparison operator run
+
+The [CLI](../scripts/wp8_editor_comparison.py) implements the commands below. **Every command below is `not_run` against a live WP8 run in this documentation acceptance.** GPU live, Linux live, quality/performance, CI and private publication are not established by CPU/source acceptance. Prepare approved project-local fixtures and current qualified single-route profiles before using an ignored copy of [wp8.example.yaml](../configs/evaluation/wp8.example.yaml); numeric budgets remain PM proposals. The CLI requires `--project-root` to equal its checkout and imports from that checkout's `src`. Use the canonical project interpreter read-only in a worktree; set `PYTHONPATH` to its `src`, disable user-site/bytecode writes and redirect temp/cache paths inside the checkout. On Linux select the corresponding approved project interpreter and use the same CLI arguments.
+
+PowerShell setup (also `not_run` for live evaluation):
+
+```powershell
+$wp8Root = (Get-Location).Path
+$wp8Python = 'D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe'
+$env:PYTHONPATH = Join-Path $wp8Root 'src'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$wp8Temp = Join-Path $wp8Root '.tmp/wp8-operator'
+New-Item -ItemType Directory -Force -Path $wp8Temp | Out-Null
+$env:TMP = $wp8Temp
+$env:TEMP = $wp8Temp
+$env:TMPDIR = $wp8Temp
+$env:XDG_CACHE_HOME = Join-Path $wp8Temp 'cache'
+$env:HF_HOME = Join-Path $wp8Temp 'huggingface'
+$env:TORCH_HOME = Join-Path $wp8Temp 'torch'
+$wp8Run = 'runs/r2-editor-comparison/wp8-final'
+```
+
+Run one command at a time and inspect its receipt; this is not an unattended batch script. `prepare` refuses an existing run root and checks fixture bytes and generated-profile evidence/composition. `run-phase` requires `--confirm-live`; only `execute` accepts `--family` (`sdxl`, `flux2_klein`, `qwen_image_2_1`). Reviewer-authored fork packets and plan/candidate decisions must be supplied through the frozen run's review requests before advancing; the harness does not manufacture approvals. All four live phases below are **`not_run` live**.
+
+```powershell
+& $wp8Python scripts/wp8_editor_comparison.py prepare --project-root $wp8Root --evaluation-profile configs/evaluation/wp8.local.yaml --run-id wp8-final
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase plan --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase fork --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase execute --family sdxl --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase execute --family flux2_klein --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase candidate-review --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py ground --project-root $wp8Root --run-root $wp8Run
+```
+
+If `step_baseline_policy` is `imported_only`, import a verified source calibration report before execute using the baseline-import v2 envelope; its source path/digest and complete current identity must resolve, and timings are derived from that source. Import primary scores before `select-dilation`, then handle the new widths' reviewed forks, execute and candidate review using the same live commands. Widths 2/4 are new generations, never same-raw feather variants. Eligible W rows close as `reference_dilation_unsupported`; native selection remains independent. All these steps are **`not_run` live**:
+
+```powershell
+& $wp8Python scripts/wp8_editor_comparison.py import-baseline --project-root $wp8Root --run-root $wp8Run --baseline-file runs/wp8-inputs/baseline-import.json
+& $wp8Python scripts/wp8_editor_comparison.py import-scores --project-root $wp8Root --run-root $wp8Run --score-file runs/wp8-inputs/primary-scores.json
+& $wp8Python scripts/wp8_editor_comparison.py select-dilation --project-root $wp8Root --run-root $wp8Run
+& $wp8Python scripts/wp8_editor_comparison.py seal-families --project-root $wp8Root --run-root $wp8Run
+```
+
+Default `defer_stale` executes no Qwen editor calls. Only an independently approved decision-131 include profile permits the following after the base-family seal. Admission checks fresh exact qualification and matching planning identity; refusal closes its rows `not_run` without changing SDXL/FLUX. These optional commands are **`not_run` live**:
+
+```powershell
+& $wp8Python scripts/wp8_editor_comparison.py admit-qwen --project-root $wp8Root --run-root $wp8Run
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase fork --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase execute --family qwen_image_2_1 --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase candidate-review --confirm-live
+```
+
+Seal and validate the run, import any remaining primary scores, freeze the PM sample, import bound PM scores/adjudications and render a new report version. Scoring every emitted raw/final candidate, exact preservation coverage and required inspection scales are independent of receipt accounting. Verification replay is `not_run: no_verification_replay_seam`; planner/audit thinking gates stay off without matched per-stage measurements. Recovered rows stay lifecycle-incomplete and their timings cannot be called measured. The commands below, including seal/report/delivery, are **`not_run` on a live run**:
+
+```powershell
+& $wp8Python scripts/wp8_editor_comparison.py seal --project-root $wp8Root --run-root $wp8Run
+& $wp8Python scripts/wp8_editor_comparison.py validate --project-root $wp8Root --run-root $wp8Run
+& $wp8Python scripts/wp8_editor_comparison.py import-scores --project-root $wp8Root --run-root $wp8Run --score-file runs/wp8-inputs/remaining-primary-scores.json
+& $wp8Python scripts/wp8_editor_comparison.py select-pm-sample --project-root $wp8Root --run-root $wp8Run
+& $wp8Python scripts/wp8_editor_comparison.py import-scores --project-root $wp8Root --run-root $wp8Run --score-file runs/wp8-inputs/pm-scores-and-adjudications.json
+& $wp8Python scripts/wp8_editor_comparison.py report --project-root $wp8Root --run-root $wp8Run
+& $wp8Python scripts/wp8_editor_comparison.py record-delivery --project-root $wp8Root --run-root $wp8Run --version v001 --artifact-url 'https://claude.ai/artifact/REPLACE_WITH_ACTUAL_PRIVATE_ARTIFACT_ID'
+```
+
+Use the actual version returned by `report` and record delivery only after the PM privately publishes and verifies the exact local packet. The CLI rechecks packet hashes; it does not publish. No publication means delivery `not_run`. `run_accounting`, `scoring`, `lifecycle` and `delivery` remain separate gates; recording delivery cannot upgrade the first three. Commands emit one JSON line: exit 0 means command success, 1 a refusal/stopped phase, 2 usage/origin/root error. Neither exit 0 nor a sealed report proves comparison completeness or visual acceptance. See the [acceptance record](../tasks/R2_P7_WP8_HARNESS_TASK.md#acceptance) for CPU tests; runtime tests were not rerun for this docs-only update.
+
 ## Default test environment
 
 The coding agent runs implementation/tests in an isolated project virtualenv and assumes CPU-only hardware unless explicitly detected and authorized otherwise. Default tests must be small, deterministic where appropriate, timeout-bounded and independent of paid services or large downloads.

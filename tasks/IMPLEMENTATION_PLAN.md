@@ -1,5 +1,11 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-03 R2 WP8 code accepted (CPU scope)
+
+Attempt 3 code is accepted in CPU/source scope after Sol and Gemini READY delta reviews, pending the single final Opus review. See [acceptance and residuals](R2_P7_WP8_HARNESS_TASK.md#acceptance). Under decision 113 the documentation update is made once here; no runtime/test/config changes or new configuration impact are introduced.
+
+Next steps: final Opus review, PM integration checks, then the pending WP8 GPU live run in the final batch using the [operator sequence](../tests/CPU_GPU_TEST_PLAN.md#wp8-editor-comparison-operator-run). GPU live, Linux live and CI are `not_run`; quality/performance and private publication remain unestablished. Retain F4 verification/per-stage measurement, F6 reference-width and recovered lifecycle/timing residuals. Do not repeat closed F1-F7 repairs or unchanged mutation tests; do not treat a sealed/delivered report as complete without all four receipt-derived gates.
+
 ## 2026-10-03 R2 C2R accepted
 
 PM accepted Attempt 6 after Sol 6.1 and Gemini returned READY; central documentation is updated once under decision 113, with residuals and integration handoff in [C2R Acceptance](R2_C2R_RESIDUALS_TASK.md#acceptance).
