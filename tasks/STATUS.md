@@ -1,10 +1,10 @@
-﻿# Implementation Status
+# Implementation Status
 
 ## 2026-10-04 F4 acceptance documentation
 
-REVIEWING final integration on `f4-20261003`, HEAD `6283edd`. Attempt 1 code is accepted in CPU/source scope after Sol 6.1 READY and Gemini READY under decision 138, pending the single final Opus review. PM fix refuses F4 decisions in the WP8 parser and preserves a disabled profile roundtrip. Decision 113 acceptance docs updated once; no runtime/test/config edits or commit/push. See [acceptance and audit](R2_F4_REVIEWED_PLACEMENT_TASK.md#acceptance).
+F4 was merged into main as `eb2c0e4` (2026-10-04) after Sol 6.1 READY, Gemini READY and the single final Opus review READY (decision 138; its P3 notes are recorded as residuals in the task acceptance). PM fix refuses F4 decisions in the WP8 parser and preserves a disabled profile roundtrip. Decision 113 acceptance docs updated once; no runtime/test/config edits or commit/push. See [acceptance and audit](R2_F4_REVIEWED_PLACEMENT_TASK.md#acceptance).
 
-Residuals: hypernym/synonym negation (138b), visual-count truth, permanent placement job-graph retention, inherited typing debt and prior blocked scratch cleanup. All seven top evidence scopes requalify in the final GPU batch; no stale evidence rebind. GPU live, Linux live, CI, quality/performance and final Opus review remain `not_run`/pending. The docs-only validation results are recorded in the task acceptance section.
+Residuals: hypernym/synonym negation (138b), visual-count truth, permanent placement job-graph retention, inherited typing debt and prior blocked scratch cleanup. All seven top evidence scopes requalify in the final GPU batch; no stale evidence rebind. GPU live, Linux live, CI and quality/performance remain `not_run`. The docs-only validation results are recorded in the task acceptance section.
 
 ## 2026-10-02 R2 pre-P4b residuals Attempt 2
 
