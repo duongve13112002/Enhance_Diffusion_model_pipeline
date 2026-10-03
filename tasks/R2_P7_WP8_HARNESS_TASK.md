@@ -1,5 +1,181 @@
 # R2 P7: WP8 harness implementation (code only, no GPU)
 
+## Attempt 3 (tier 4, Astra budget 2 of 3)
+
+### Task brief (AGENT_TASK_TEMPLATE)
+
+- **Task name:** F5 completeness accounting redesign after the final review round.
+- **Responsible role:** implementer, Codex; user-assigned GPT-6 Astra.
+- **Task difficulty and assigned model:** high-risk accounting, tier 4; no delegated review round.
+- **Reasoning effort and reason:** inherited session setting; receipt/phase provenance and fail-closed completeness.
+- **Preloaded skills:** repository task template; no applicable installed audit/handoff skill.
+- **Objective:** count processed rows only from explicit terminal receipt/phase combinations before display mapping; delivery cannot upgrade accounting.
+- **Current status:** REVIEWING (PM disposition, no new review round); F5 implementation and CPU verification complete. Branch `wp8h-20261003`, base HEAD `653c6f3e3f4d4e9898ebf7d2b7700a56a2f4114d`, initially clean; three tracked files changed, uncommitted.
+- **What was already done:** read Attempt 2, Sol's F5 reproduction and logs, sealed receipt/report/delivery callers, contracts, plan and relevant tests.
+- **Scope and affected files:** `wp8_report.py`, tracked focused regressions, this intermediate task record (decision 113).
+- **Expected output:** uncommitted CPU candidate, checks, 3-5 focused mutants, frozen manifest and cleaned scratch.
+- **Acceptance criteria:** receipt allowlist invariant; native/reference/cancel regressions; generated mixed-row property; positive controls; sibling sweep; static checks on both type platforms; manifest `bad 0`.
+- **Constraints and security cautions:** canonical read-only venv; no secrets, junctions, GPU/models/network/providers/install, full suite, commit or push. Only owned scratch/process cleanup.
+- **What must not be repeated:** closed F1-F4/F6/F7 repairs, unchanged mutants, further review rounds or historical evidence rebinding.
+
+### Configuration impact
+
+No deployment setting changes: model/provider/artifact/endpoint/device/topology/dtype/memory/workers/concurrency/batch/geometry/inference/seed/retry/deadline/cache/temp/output/lifecycle configuration is unchanged. Existing `WP8Settings` and `configs/evaluation/wp8.example.yaml` still select the frozen row dispositions and required phases. The new terminal outcome/reason/stage allowlist is **safety-bound**: unknown or unfinished work must never acquire a complete comparison label. It is not operator-configurable. The report and delivery share the same named completeness gates; no material default is introduced. Tests use labelled synthetic receipts and local synthetic delivery records only.
+
+### Implementation plan and invariant
+
+1. Classify the latest validated sealed receipt together with its frozen phase disposition, before constructing presentation-mapped rows. A missing receipt or an unknown outcome/reason/stage combination is unprocessed. PLAN_READY and candidate-pending receipts are unprocessed, including mapped `plan_review_decision_absent`.
+2. Compute one run accounting verdict, requiring every frozen row to be accounted for plus grounding and dilation-selection records. Reuse it in the gallery/report/packet and named delivery gates. Delivery changes only its own gate.
+3. Track Sol's three real sealed-run siblings, terminal positive controls and a generated mixed-row iff property; record optional-phase and NOT_RUN siblings explicitly.
+4. Run serial focused tests, static checks, 3-5 isolated changed-line mutants; self-review, remove owned scratch, preserve reports and freeze/verify the manifest last.
+
+### Completion report
+
+F5 now has one `_accounting_verdict` over the latest sealed receipts and frozen slots, calculated before `_RowView` presentation mapping. All rows, including excluded rows, need explicit receipt evidence. `run_accounting` persists that verdict; HTML, private-packet HTML and report JSON use the same named accounting/scoring/lifecycle gates. `record_delivery` copies those gates unchanged and sets only delivery. Missing gates or non-boolean truthy values cannot complete a comparison. No F1-F4/F6/F7 runtime path was changed.
+
+### Terminal allowlist and reasons
+
+All entries below are **safety-bound**, not operator settings. Outcomes and stage names themselves are existing protocol identifiers. Unknown pairs, absent receipts, `PLAN_READY` (including planner-only rows), candidate-pending states and any unlisted NOT_RUN reason are unprocessed. There is no blanket exemption for a terminal-looking outcome.
+
+| Receipt outcome / reason | Required context | Why it is processed |
+|---|---|---|
+| COMPLETED / `candidate_accepted_by_review` | review stage, one generation | Recorded completed candidate review |
+| COMPLETED / `candidate_accepted_automatically` | execute stage, one generation | Existing durable automatic acceptance is a completed execution |
+| REVIEW / `evaluation_candidate_not_production_eligible` | review stage, one generation | Reviewer accepted the evaluation-only candidate; this is not production eligibility |
+| REJECTED / `candidate_rejected_by_review` | review stage, one generation | Explicit final reviewer rejection |
+| REJECTED / `candidate_rejected_by_gate` | execute stage, one generation | Terminal quality gate rejection |
+| REJECTED / `evaluation_candidate_not_production_eligible` | execute stage, one generation | Existing durable outcome mapping records this refusal; it is not success |
+| NO_OP / `planning_no_op` | plan stage | Completed source-only no-op; no manufactured generation |
+| REVIEW / `placement_review_required` | plan/execute/review receipt | Recorded placement permission stop required by the plan |
+| REVIEW / `planning_requires_review` | plan/execute/review receipt | Recorded terminal planning review stop; sealed without a later fork, per `row_is_open` contract |
+| REVIEW / `plan_ready_not_authorized_for_frozen_disposition` | plan/execute/review receipt | Explicit refusal to authorize an edit for the frozen non-edit disposition |
+| REVIEW / `candidate_routes_exhausted` | plan/execute/review receipt | Recorded route exhaustion stop, no pending candidate review |
+| UNSUPPORTED / `candidate_route_unsupported` | plan/execute/review receipt | Runtime has explicitly refused the route capability |
+| FAILED / `watchdog_triggered` | plan/execute/review receipt | Recorded watchdog failure is a result, not missing work; lifecycle remains separate |
+| FAILED / `watchdog_escalated` | plan/execute/review receipt | Recorded watchdog escalation; cannot bypass lifecycle evidence |
+| FAILED / `candidate_artifact_invalid` | plan/execute/review receipt | Recorded candidate evidence failure |
+| FAILED / `plan_review_dispatch_refused` | plan/execute/review receipt | Explicit dispatch refusal, unlike ambiguous/unresolved dispatch |
+| FAILED / `candidate_support_probe_failed` | plan/execute/review receipt | Explicit failed support preparation |
+| TIMED_OUT / `job_deadline_exceeded` | plan/execute/review receipt | Recorded terminal job deadline |
+| TIMED_OUT / `candidate_deadline_exceeded` | plan/execute/review receipt | Recorded terminal candidate deadline |
+| CANCELLED / `cancellation_acknowledged` | plan/execute/review receipt | Recorded acknowledged cancellation, not merely requested cancellation |
+| NOT_RUN / `stale_evidence_decision_121` | zero-call prepare; exact frozen outcome and reason | Plan-selected stale Qwen exclusion |
+| NOT_RUN / `qwen_main_cases_only_decision_131` | same | Non-main Qwen work is excluded by decision 131 |
+| NOT_RUN / `reference_evidence_stale` | same | Reference route lacks the required qualification |
+| NOT_RUN / `c2_blocked_no_continuation` | same, or exact recorded grounding continuation reason on a placement row | Plan excludes continuation while C2 is blocked |
+| NOT_RUN / `no_verification_replay_seam` | zero-call prepare; exact frozen outcome and reason | Explicitly unavailable verification experiment |
+| NOT_RUN / `thinking_stage_not_measured` | same | Explicit profile exclusion of that thinking stage |
+| UNSUPPORTED / `references_unsupported` | same | Frozen reference capability refusal |
+| UNSUPPORTED / `references_not_qualified` | same | Frozen reference capability has not been qualified |
+| REVIEW / `reference_applicability_wrong_version` | same | Frozen fixture's explicit applicability rejection |
+| NOT_RUN / `c2_grounding_gate_not_passed` | zero-call prepare, placement row, exact recorded grounding continuation reason | Recorded grounding gate refuses continuation |
+| NOT_RUN / `continuation_requires_separate_freeze` | same | Plan requires a separately authorized future run |
+| NOT_RUN / `requalification_failed` | zero-call prepare, Qwen main row, exact refused admission reason | Recorded Qwen admission refusal |
+| NOT_RUN / `qwen_profile_invalid` | same | Explicit invalid-profile admission refusal |
+| NOT_RUN / `qwen_planning_identity_differs` | same | Explicit incompatible-planning admission refusal |
+
+`phase_not_reached` is **not** allowlisted: the current frozen plan expresses optional work through the named exclusions above, and grants no row a generic unreached-phase exemption. A missing receipt cannot impersonate an intentional skip. `plan_review_decision_absent`, `qwen_admission_not_reached`, `step_baseline_missing`, unknown reasons and raw PLAN_READY all remain incomplete. Newly introduced terminal reasons need a justified allowlist change rather than automatic acceptance. This conservative accounting does not change row execution, reopening rules or presentation outcomes.
+
+Source evidence: `wp8_contracts.outcome_for_state`, `expand_main_matrix`/`expand_linked_strata`, `wp8_evaluation.plan_outcome`/`row_is_open`/`admit_qwen`, `wp8_live._candidate_outcome`/`_review_outcome`/`run_ground_phase`, and `candidate_coordinator`/`correction_runtime` receipt writers. No external library API or dependency was added.
+
+### Sibling sweep
+
+| Sibling | Evidence and expected result |
+|---|---|
+| Zero receipts | Existing `test_prepare_seal_report_does_not_claim_measured_or_complete`; generated missing receipts; even excluded slots need their receipt |
+| Native / reference / cancellation plan siblings | Tracked `test_f5_plans_without_decisions_cannot_complete`: exact 14 / 1 / 3 mapped absent decisions; accounting, both HTML forms, report and local delivery remain incomplete |
+| Unreached include-mode Qwen | `test_f5_missing_work_cannot_complete[qwen]`; real family seal, no admission, no receipt-based completion |
+| Pending candidate | Same test `[candidate]`; no completed reviewed execution |
+| Missing grounding / selection | Same test `[ground]` / `[selection]`; each mandatory phase independently blocks accounting |
+| Unmatched begin / owned cleanup / resource release | `test_f5_terminal_rows_do_not_hide_unfinished_lifecycle`; accounting may be complete but lifecycle, gallery and delivered comparison stay incomplete |
+| Mapped `plan_review_decision_absent` | Three stored PLAN_READY siblings plus pure allowlist and mixed-row property; no display-string dependency |
+| Other NOT_RUN reasons | `test_f5_not_run_needs_explicit_frozen_exclusion` covers every frozen NOT_RUN reason, generic phase-not-reached, unreached Qwen, missing baseline and unknown; `test_f5_phase_stop_requires_matching_phase_and_receipt` covers all six grounding/admission reasons |
+| Frozen refusals / optional thinking | `test_f5_frozen_terminal_refusal_requires_matching_disposition`; planner-only PLAN_READY explicitly remains unprocessed |
+| Positive controls | All-terminal review-stop run and a fully accounted run containing a scored, sampled reviewed execution both complete; local delivery changes only its own gate |
+| Generated states and reasons | `test_f5_accounting_iff_allowlisted_and_delivery_cannot_upgrade`: independent labelled cases, mixed row sets, unknown reasons across outcomes, missing receipts and phase records; iff allowlisted and required phases recorded |
+| Partial/malformed delivery gates | Each named gate must be boolean true; missing, false, integer 1 and text `true` do not pass |
+
+### Configuration audit (Attempt 3 delta)
+
+No service/backend/model/provider/device/resource/inference/directory/lifecycle setting changed; those inventory rows are not applicable for the concrete reason given in Configuration impact. Existing deployment profiles remain untouched.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Terminal outcome/reason/stage allowlist | `_row_processed`, `_TERMINAL_STOPS`; validated sealed `RowRecord` | Exact known combinations; missing/unknown/nonterminal fails | Existing frozen WP8 receipts, no operator knob | Every terminal pair in `test_f5_terminal_receipt_allowlist`; generated unknown reasons | safety-bound |
+| Optional frozen exclusions | `_FROZEN_STOPS`; `MatrixSlot.disposition/reason_code` from `WP8Settings` | Exact prepare receipt, zero calls, frozen disposition/reason equality | `configs/evaluation/wp8.example.yaml`, unchanged | All frozen skip/refusal reasons, mismatched active disposition, zero receipt | safety-bound |
+| Grounding continuation closures | `_GROUND_STOPS`; recorded ground phase | Placement row plus exact recorded reason and prepare receipt | Existing C2 profile and grounding record | All three reasons, missing/mismatched phase evidence | safety-bound |
+| Qwen admission closures | `_ADMISSION_STOPS`; recorded Qwen admission | Qwen main row, refused admission, exact reason and prepare receipt | Existing include-mode profile and admission schema | All three refusals; unreached include mode; missing/mismatched phase evidence | safety-bound |
+| Accounting conjunction | `_Accounting.complete` | Every row processed and both mandatory phase records present | Frozen run | Mixed-row iff property, missing ground/selection and both positive controls | safety-bound |
+| Shared gallery/comparison gates | `_WORK_GATES`, `_work_complete`, `_comparison_complete` | Named accounting/scoring/lifecycle gates, plus delivery for comparison; literal True only | Existing report schema | Missing/false/non-boolean gate cases; real report/packet HTML parity | safety-bound |
+| Delivery-only transition | `record_delivery` persisted completeness | Copy work gates unchanged; set delivery only | Existing private delivery profile unchanged | Three Sol siblings after local delivery; terminal positive controls | safety-bound |
+| Stage/outcome/reason/gate field spellings | Existing row/report wire identifiers | Existing schemas plus classifier allowlist | Existing generated records | Tracked receipt parsing and named-gate cases | protocol-bound |
+| Synthetic jobs, cases, phase records, PNGs and private URL | Test fixtures only | Strict typed receipts; local writes only | Test-owned roots | Focused CPU tests; no provider or publication | test-only |
+
+No retained literal is unclassified or classified `defect`. No hidden material default or new user-controlled value exists.
+
+### Residuals and not_run
+
+- Unchanged-code review miss at `wp8_live.py:1605`-`1665`: **recovered rows stay lifecycle-incomplete; recovered timing is never claimed as measured**. Debit recovery without final watchdog/release evidence is not redesigned here; the whole-run lifecycle gate remains fail-closed.
+- All raw PLAN_READY receipts remain unprocessed under the requested invariant, including planning-only rows. No receipt is rewritten into a new terminal status to make accounting pass.
+- Unknown future terminal reasons stay unprocessed until explicitly classified. Completion is accounting of real results, not a claim that the run succeeded visually or that all rows generated images.
+- GPU/models/providers/network/install, full suite, CI, Linux execution, live quality/performance, actual private publication, commit/push: `not_run` by scope. Linux mypy is static only. No fresh review round or subagent was invoked.
+- Previous F4 stage-measurement and F6 reference-width residuals remain unchanged. Integration and release acceptance belong to the PM.
+
+### Checks and handoff
+
+Environment: canonical read-only `D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe`, Python 3.12.10 on Windows. Interpreter, pip ownership and `image_correction` import origin are asserted by [a3_checks.py](../.tmp/wp8h/reports/a3_checks.py); [a3_pytest.py](../.tmp/wp8h/reports/a3_pytest.py) asserts every child source origin. `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src`; `TMP`, `TEMP`, `TMPDIR`, `HYPOTHESIS_STORAGE_DIRECTORY`, Ruff and mypy caches are all under `.tmp/wp8h/scratch`. The pytest plugin resets Hypothesis storage after the repository conftest's default override. Existing `wp8_root` fixtures remove their own `.tmp/tests` roots. Tests ran serially, without xdist, with `-p no:cacheprovider` and a unique basetemp per run/mutant.
+
+| Check | Actual result / cited evidence |
+|---|---|
+| Focused report/class/CLI compatibility run | 180 passed, 8 failed from the new test helper's missing `max_bytes` argument; all eight corrected cases pass below. [a3-focused.log](../.tmp/wp8h/reports/a3-focused.log), matching XML |
+| Final F5 regression run | **76 passed**, 52 unrelated cases deselected, no failure/skip; includes the 14/1/3 siblings, complete review stops, processed reviewed execution, missing phases and lifecycle siblings. [a3-f5-final.log](../.tmp/wp8h/reports/a3-f5-final.log), matching XML |
+| Final strengthened Hypothesis property | **2,000 passing examples**, 0 failing, 193 discarded invalid draws, max_examples reached; one passing pytest case. [a3-property.log](../.tmp/wp8h/reports/a3-property.log), matching XML |
+| Latest distinct focused results | **200 passed, 0 failed, 0 skipped** across the compatibility run and explicit deltas; not a claim that the first run passed. [a3-check-summary.json](../.tmp/wp8h/reports/a3-check-summary.json), generated by [a3_summary.py](../.tmp/wp8h/reports/a3_summary.py) |
+| Ruff / format / Flake8 | Clean on `wp8_report.py` and `test_wp8_review_classes.py`; [a3-ruff.log](../.tmp/wp8h/reports/a3-ruff.log), [a3-format.log](../.tmp/wp8h/reports/a3-format.log), [a3-flake8.log](../.tmp/wp8h/reports/a3-flake8.log) |
+| Mypy win32 / linux | Both clean on both changed Python files, after final property strengthening. [a3-mypy-win32.log](../.tmp/wp8h/reports/a3-mypy-win32.log), [a3-mypy-linux.log](../.tmp/wp8h/reports/a3-mypy-linux.log); [a3-static.json](../.tmp/wp8h/reports/a3-static.json) retains commands/status |
+| Targeted mutation | **5/5 killed**, exact changed-line mutations; copied-source import asserted. [a3-mutations.json](../.tmp/wp8h/reports/a3-mutations.json), [a3_mutations.py](../.tmp/wp8h/reports/a3_mutations.py), `a3-mutant-M1.log` through `a3-mutant-M5.log` |
+| Diff/rules/security | `git diff --check` clean; AGENTS.md and CLAUDE.md unchanged and byte-identical; only report runtime, focused tests and this task file changed. No credentials/models/private images included |
+| Cleanup | **207,392,551 logical bytes**, 1,117 files removed; scratch absent, no links traversed, no Python process remains from these runs. Twelve pre-existing `.tmp/tests` trees and earlier reports/reviewer evidence preserved. [a3-cleanup.json](../.tmp/wp8h/reports/a3-cleanup.json), [a3_cleanup.ps1](../.tmp/wp8h/reports/a3_cleanup.ps1) |
+| Manifest | Re-frozen after the task record and reports; every changed tracked file plus cited reports included, incoming manifest preserved as `a2-manifest-before-a3.json`. [candidate-manifest.json](../.tmp/wp8h/reports/candidate-manifest.json), [a3_freeze.py](../.tmp/wp8h/reports/a3_freeze.py). Required verifier's final `bad 0` output is reported in chat |
+
+The canonical interpreter ran these exact command forms (full expanded commands in the logs):
+
+```text
+python .tmp/wp8h/reports/a3_pytest.py -q -p no:cacheprovider --basetemp=<scratch>/a3-focused --junitxml=<reports>/a3-focused.xml tests/unit/test_wp8_report.py tests/unit/test_wp8_review_classes.py tests/unit/test_wp8_editor_comparison_script.py
+python .tmp/wp8h/reports/a3_pytest.py -q -p no:cacheprovider --basetemp=<scratch>/a3-f5-final --junitxml=<reports>/a3-f5-final.xml tests/unit/test_wp8_review_classes.py -k f5 --hypothesis-profile=explore
+python .tmp/wp8h/reports/a3_pytest.py -q -p no:cacheprovider --basetemp=<scratch>/a3-property --junitxml=<reports>/a3-property.xml tests/unit/test_wp8_review_classes.py::test_f5_accounting_iff_allowlisted_and_delivery_cannot_upgrade --hypothesis-profile=explore --hypothesis-show-statistics
+python -m ruff check src/image_correction/wp8_report.py tests/unit/test_wp8_review_classes.py
+python -m ruff format --check src/image_correction/wp8_report.py tests/unit/test_wp8_review_classes.py
+python -m flake8 src/image_correction/wp8_report.py tests/unit/test_wp8_review_classes.py
+python -m mypy --platform <win32|linux> --explicit-package-bases --follow-imports=silent src/image_correction/wp8_report.py tests/unit/test_wp8_review_classes.py
+python .tmp/wp8h/reports/a3_mutations.py
+python .tmp/wp8h/reports/a3_freeze.py
+D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\pm-scripts\verify_any.py <worktree> .tmp/wp8h/reports/candidate-manifest.json
+```
+
+`<scratch>` is `<worktree>/.tmp/wp8h/scratch`; `<reports>` is `<worktree>/.tmp/wp8h/reports`. Mypy also sets `MYPYPATH=<worktree>/src;<worktree>/tests/unit`. The two pytest assertion-rewrite warnings concern the driver's already imported Hypothesis modules; they are retained, not suppressed. No assertion is disabled.
+
+| Mutant | Defect injected into new code | Killing test |
+|---|---|---|
+| M1 | Accept unknown/nonterminal fallthrough instead of the reason allowlist | Strengthened mixed-row property, with independent per-row assertions |
+| M2 | Count stored PLAN_READY as processed | Native 14-row sealed/run/delivery regression |
+| M3 | Ignore frozen disposition and reason equality for an optional exclusion | Frozen NOT_RUN tests (six active-row false-completion assertions) |
+| M4 | Ignore pending rows in the accounting conjunction | Mixed-row property with mandatory phases present |
+| M5 | Set run_accounting true while recording delivery | Reference-row local-delivery regression |
+
+Development evidence is kept separately: `a3-f5-dev.log/.xml` (37 passed, 9 helper failures: nonexistent packet field/sample function), `a3-mypy-*-dev.log` (test annotations and bounded-read signature), `a3-format-dev.log`/`a3-format-write.log` (final formatting invocation). Initial interpreter probing hit PowerShell quote stripping; the file-based driver then asserted the actual interpreter/pip/source. Its first root calculation was one parent too high and failed before creating a directory; corrected to the worktree. No outside write or runtime workaround occurred.
+
+Mutation lesson: initial M1 **survived** a 100-example aggregate-only property because another incomplete row or absent phase could mask its erroneous terminal classification. This was a test weakness, not a waived mutant. The property now asserts each generated row against the independent oracle and also checks accounting with all required phases present, before testing missing phases/delivery. The strengthened property passed 2,000 examples and killed M1; all five final mutants are killed. Preserve [a3-mutant-M1-survived-dev.log](../.tmp/wp8h/reports/a3-mutant-M1-survived-dev.log), [a3-mutations-dev.json](../.tmp/wp8h/reports/a3-mutations-dev.json) and `a3-property-dev.log/.xml` as separate development evidence. Prevention: test conjunction components independently so another failure cannot mask an unsafe acceptance. No source/runtime correction was required by this mutant. Broad or unchanged historical mutation replays remain `not_run`.
+
+Self-review: inspected the complete three-file diff, each acceptance criterion and audit row, actual receipt writers versus allowed reasons, sealed-before-display classification, named gallery/report/delivery parity, unknown/missing state behavior, optional-row exclusions, phase evidence, terminal positive controls, unchanged lifecycle gates, copied-source origin and mutation kills, no new authorization/settings/dependencies, and cleanup. Full commands and actual earlier failures remain distinct from final passes. Intermediate documentation stays in this task file under decision 113.
+
+### Handoff
+
+- **Current status:** F5 redesign is complete and CPU-verified; READY for the PM's disposition, not live/release acceptance. Branch `wp8h-20261003`, HEAD `653c6f3e3f4d4e9898ebf7d2b7700a56a2f4114d`; three tracked files modified, no commit/push.
+- **What was already done:** receipt/phase terminal allowlist, authoritative accounting shared by all completion consumers, three Sol regressions, positive controls, sibling sweep, strengthened 2,000-example property, latest 200 passing focused cases, five killed mutants, clean static checks, audit and scratch cleanup.
+- **What the next agent must do:** PM verifies the manifest and makes the decision-130 accept/redesign disposition without starting another review round; handle integration documentation/checks and separately authorized live evaluation later. Retain the recovery/timing and conservative PLAN_READY residuals.
+- **What must not be repeated:** closed-class edits, unchanged mutants/full-suite replay, another review round, forbidden GPU/network/provider/install/junction/secret work, historical evidence relabelling, commit or push under this assignment.
+
 ## Attempt 2 (tier 4, Astra 1)
 
 ### Task brief (AGENT_TASK_TEMPLATE)

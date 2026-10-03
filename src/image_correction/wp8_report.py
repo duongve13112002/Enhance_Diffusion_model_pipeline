@@ -94,7 +94,6 @@ from image_correction.wp8_evaluation import (
     WP8EvaluationError,
     all_slots,
     candidate_artifacts,
-    is_zero_call,
     load_qwen_admission,
     load_receipts,
     load_score,
@@ -644,6 +643,158 @@ class _RowView:
         return "no_image" if image is None else image.verdict
 
 
+# Safety-bound allowlists: only these receipt meanings close accounting. New runtime
+# reasons require an explicit accounting decision; unknowns never inherit terminality.
+_FROZEN_STOPS = {
+    Outcome.NOT_RUN: frozenset(
+        {
+            "stale_evidence_decision_121",
+            "qwen_main_cases_only_decision_131",
+            "reference_evidence_stale",
+            "c2_blocked_no_continuation",
+            "no_verification_replay_seam",
+            "thinking_stage_not_measured",
+        }
+    ),
+    Outcome.UNSUPPORTED: frozenset({"references_unsupported", "references_not_qualified"}),
+    Outcome.REVIEW: frozenset({"reference_applicability_wrong_version"}),
+}
+_TERMINAL_STOPS = {
+    Outcome.REVIEW: frozenset(
+        {
+            "placement_review_required",
+            "planning_requires_review",
+            "plan_ready_not_authorized_for_frozen_disposition",
+            "candidate_routes_exhausted",
+        }
+    ),
+    Outcome.UNSUPPORTED: frozenset({"candidate_route_unsupported"}),
+    Outcome.FAILED: frozenset(
+        {
+            "watchdog_triggered",
+            "watchdog_escalated",
+            "candidate_artifact_invalid",
+            "plan_review_dispatch_refused",
+            "candidate_support_probe_failed",
+        }
+    ),
+    Outcome.TIMED_OUT: frozenset({"job_deadline_exceeded", "candidate_deadline_exceeded"}),
+    Outcome.CANCELLED: frozenset({"cancellation_acknowledged"}),
+}
+_GROUND_STOPS = frozenset(
+    {
+        "c2_blocked_no_continuation",
+        "c2_grounding_gate_not_passed",
+        "continuation_requires_separate_freeze",
+    }
+)
+_ADMISSION_STOPS = frozenset(
+    {"requalification_failed", "qwen_profile_invalid", "qwen_planning_identity_differs"}
+)
+# All four gates are mandatory even when loading an older or incomplete report receipt.
+_WORK_GATES = ("run_accounting", "scoring", "lifecycle")
+
+
+def _row_processed(
+    slot: MatrixSlot,
+    record: RowRecord | None,
+    *,
+    ground: Mapping[str, Any] | None,
+    admission: Mapping[str, Any] | None,
+) -> bool:
+    """Classify a sealed receipt, never its remapped presentation outcome.
+
+    The current plan expresses optional work with named frozen exclusions. It gives
+    no active row a generic phase_not_reached exemption, including planning-only rows.
+    """
+
+    if record is None:
+        return False
+    outcome, reason = record.outcome, record.reason_code
+    if record.stage == "prepare" and record.generation_calls == 0:
+        if (
+            slot.disposition.value == outcome.value
+            and reason == slot.reason_code
+            and reason in _FROZEN_STOPS.get(outcome, frozenset())
+        ):
+            return True
+        if outcome is Outcome.NOT_RUN:
+            if slot.key.experiment_stratum is Stratum.PLACEMENT:
+                return (
+                    ground is not None
+                    and reason in _GROUND_STOPS
+                    and reason == ground.get("continuation_reason")
+                )
+            return (
+                slot.family is EditorFamily.QWEN_IMAGE_2_1
+                and slot.key.experiment_stratum is Stratum.MAIN
+                and admission is not None
+                and admission.get("status") == "refused"
+                and reason in _ADMISSION_STOPS
+                and reason == admission.get("reason_code")
+            )
+        return False
+    if record.stage not in {"plan", "execute", "review"}:
+        return False
+    # A plan is still pending even if sealing displays it as NOT_RUN. Likewise,
+    # producing a candidate does not discharge the required candidate review.
+    if outcome is Outcome.NO_OP:
+        return record.stage == "plan" and reason == "planning_no_op"
+    if outcome is Outcome.COMPLETED:
+        return record.generation_calls == 1 and (
+            (record.stage == "review" and reason == "candidate_accepted_by_review")
+            or (record.stage == "execute" and reason == "candidate_accepted_automatically")
+        )
+    if outcome is Outcome.REVIEW and reason == EVALUATION_ACCEPTED_REASON:
+        return record.stage == "review" and record.generation_calls == 1
+    if outcome is Outcome.REJECTED:
+        return record.generation_calls == 1 and (
+            (record.stage == "review" and reason == "candidate_rejected_by_review")
+            or (
+                record.stage == "execute"
+                and reason in {"candidate_rejected_by_gate", EVALUATION_ACCEPTED_REASON}
+            )
+        )
+    return reason in _TERMINAL_STOPS.get(outcome, frozenset())
+
+
+@dataclass(frozen=True, slots=True)
+class _Accounting:
+    pending: tuple[str, ...]
+    ground_processed: bool
+    selection_processed: bool
+
+    @property
+    def complete(self) -> bool:
+        return not self.pending and self.ground_processed and self.selection_processed
+
+
+def _accounting_verdict(
+    receipts: Sequence[tuple[MatrixSlot, RowRecord | None]],
+    *,
+    ground: Mapping[str, Any] | None,
+    selection: Mapping[str, Any] | None,
+    admission: Mapping[str, Any] | None,
+) -> _Accounting:
+    return _Accounting(
+        tuple(
+            slot.key.slug
+            for slot, record in receipts
+            if not _row_processed(slot, record, ground=ground, admission=admission)
+        ),
+        ground is not None,
+        selection is not None,
+    )
+
+
+def _work_complete(completeness: Mapping[str, object]) -> bool:
+    return all(completeness.get(key) is True for key in _WORK_GATES)
+
+
+def _comparison_complete(completeness: Mapping[str, object]) -> bool:
+    return _work_complete(completeness) and completeness.get("delivery") is True
+
+
 class _Assets:
     """Image assets the gallery shows, each read once and bound to its digest."""
 
@@ -761,11 +912,23 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
     sample = load_pm_sample(run)
     scoring = settings.scoring
     slots = _slots(run)
+    ground = load_ground_record(run)
+    admission = load_qwen_admission(run)
+    selection = None
+    if run.store.exists(DILATION_SELECTION_NAME):
+        selection, _ = run.store.read_json(DILATION_SELECTION_NAME)
+    chains = {slug: load_receipts(run.store, slug) for slug in slots}
+    accounting = _accounting_verdict(
+        [(slot, chains[slug][-1][2] if chains[slug] else None) for slug, slot in slots.items()],
+        ground=ground,
+        selection=selection,
+        admission=admission,
+    )
     rows: dict[str, _RowView] = {}
     for entry in manifest["rows"]:
         slug = str(entry["slug"])
         slot = slots[slug]
-        chain = load_receipts(run.store, slug)
+        chain = chains[slug]
         record = chain[-1][2] if chain else None
         artifacts = candidate_artifacts(chain)
         views: list[_ImageView] = []
@@ -832,7 +995,6 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
     }
     if sample is not None and any(emitted.get(key) != digest for key, digest in sample.items()):
         raise WP8EvaluationError("the PM sample names an image this run did not emit")
-    ground = load_ground_record(run)
     if ground is not None and ground.get("approved_scope_enabled") is not False:
         # Decision 127 / plan section 7: the harness never enables approved_scope.
         raise WP8EvaluationError("the grounding gate record enables approved_scope")
@@ -853,24 +1015,9 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
     disputed = sum(1 for image in images if image.verdict == "disputed")
     if disputed:
         blocking.append(f"{disputed} primary/PM disagreements await adjudication")
-    selection = None
-    if run.store.exists(DILATION_SELECTION_NAME):
-        selection, _ = run.store.read_json(DILATION_SELECTION_NAME)
     scoring_complete = not blocking
-    pending = [
-        slug
-        for slug, row in rows.items()
-        if not is_zero_call(row.slot)
-        and (
-            row.record is None
-            or row.outcome is Outcome.CANDIDATE_PENDING_REVIEW
-            or (row.outcome is Outcome.PLAN_READY and row.slot.generation_phase is not None)
-            or (row.outcome is Outcome.NOT_RUN and row.reason == "phase_not_reached")
-        )
-    ]
-    accounting_complete = not pending and ground is not None and selection is not None
-    if pending:
-        blocking.append(f"{len(pending)} active rows are unprocessed")
+    if accounting.pending:
+        blocking.append(f"{len(accounting.pending)} rows are unprocessed")
     if ground is None:
         blocking.append("grounding phase is unprocessed")
     if selection is None:
@@ -902,7 +1049,7 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
     if not lifecycle_complete:
         blocking.append("lifecycle evidence is incomplete")
     completeness = {
-        "run_accounting": accounting_complete,
+        "run_accounting": accounting.complete,
         "scoring": scoring_complete,
         "lifecycle": lifecycle_complete,
         # A rendered packet has not yet been delivered; record_delivery owns that receipt.
@@ -920,7 +1067,7 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
         references,
         sample,
         ground,
-        load_qwen_admission(run),
+        admission,
         selection,
         completeness,
         tuple(blocking),
@@ -1659,7 +1806,7 @@ def _header(model: _Model) -> str:
     )
     completeness = (
         f"Gallery complete; PM sample: {sample_status}."
-        if not model.blocking
+        if _work_complete(model.completeness)
         else "Gallery INCOMPLETE: " + "; ".join(model.blocking) + f"; PM sample: {sample_status}"
     )
     completeness += "; " + ", ".join(
@@ -1819,9 +1966,9 @@ def render_report(run: FrozenRun, *, now: datetime) -> dict[str, object]:
             "rubric_sha256": settings.scoring.rubric_sha256,
             "delivery_label": model.manifest["delivery_label"],
             "qwen_phase_status": model.manifest["qwen_phase_status"],
-            "gallery_complete": not model.blocking,
+            "gallery_complete": _work_complete(model.completeness),
             "completeness": dict(model.completeness),
-            "comparison_complete": all(model.completeness.values()),
+            "comparison_complete": _comparison_complete(model.completeness),
             "blocking": list(model.blocking),
             "gallery": {"path": gallery.relative_path, "sha256": gallery.sha256},
             "packet": {"path": packet_receipt.relative_path, "sha256": packet_receipt.sha256},
@@ -1837,9 +1984,9 @@ def render_report(run: FrozenRun, *, now: datetime) -> dict[str, object]:
         "gallery": run.store.project_relative(gallery.relative_path),
         "packet": run.store.project_relative(packet_receipt.relative_path),
         "receipt_sha256": receipt.sha256,
-        "gallery_complete": not model.blocking,
+        "gallery_complete": _work_complete(model.completeness),
         "completeness": dict(model.completeness),
-        "comparison_complete": all(model.completeness.values()),
+        "comparison_complete": _comparison_complete(model.completeness),
         "blocking": list(model.blocking),
         "delivery_label": model.manifest["delivery_label"],
     }
@@ -1880,6 +2027,7 @@ def record_delivery(
     packet_value, packet_sha = run.store.read_json(str(packet["path"]))
     if packet_sha != packet.get("sha256") or not isinstance(packet_value, dict):
         raise WP8EvaluationError(f"report {version} packet changed after rendering")
+    completeness = {**receipt.get("completeness", {}), "delivery": True}
     # The PM publishes exactly these bytes: every packet file must still match its digest.
     packet_dir = posixpath.dirname(str(packet["path"]))
     listed = [packet_value.get("html"), *list(packet_value.get("assets") or [])]
@@ -1899,11 +2047,8 @@ def record_delivery(
             "artifact_url": _artifact_url(artifact_url),
             "visibility": "private",
             "pm_verified_matches_local": True,
-            "completeness": {**receipt.get("completeness", {}), "delivery": True},
-            "comparison_complete": all(
-                value for key, value in receipt.get("completeness", {}).items() if key != "delivery"
-            )
-            and bool(receipt.get("completeness")),
+            "completeness": completeness,
+            "comparison_complete": _comparison_complete(completeness),
             "recorded_at": utc_text(now),
         },
     )
