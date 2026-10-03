@@ -3329,3 +3329,6 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Consequence:** the trial-merge test run found no `MERGE_HEAD`, so no changed tests ran. It is `not_run` and will be rerun.
   - **One result did come out:** mypy on the merged tree reports 1 error. `wp8_evaluation.py:2381` returns `ReviewedForkPacketFile | PlacementAcceptancePacket` where `ReviewedForkPacketFile` is expected. F4 widened the operator packet loader, and Astra's mypy covered only its 30 files, not every caller in `src`.
   - **Gemini F4 review: READY**, no blocking findings; its P3 notes concern retention pruning and the scratch.
+- 2026-10-04 PM: **F4 trial merge on the root `.venv`:** 15 changed test files gave 4,147 passed, **1 failed** and 1 skipped.
+  - **The failure:** `test_missing_object_placement.py::test_round_trip_covers_a_disabled_profile_and_dev` expects `linux-h200` to keep `placement_planning: null`, but F4 enabled it there. Together with the mypy error at `wp8_evaluation.py:2381`, these are two CI-breaking defects for the F4 fix list.
+  - **Also:** the PM's first, broken trial had passed no test files, so pytest started the whole suite. The PM stopped those processes, which it had started itself. The trial scratch was deleted: 203 MB.
