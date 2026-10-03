@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.17. Updated: 2026-10-03.
+Documentation release: 0.18. Updated: 2026-10-03.
 
 AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identical. Update and validate both in one change set. Neither file is a pointer to the other. Also apply the parent-workspace instructions, and reconcile them rather than overwrite another repository's rules.
 
@@ -255,6 +255,16 @@ AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identica
   - In tier 2, Sol 6.1 goes first by default: it balances usage, and the Codex sandbox denies `.secrets`. Sonnet goes first when the task needs Claude Code tools or the tier-1 failure points to the Codex environment.
   - In tier 4, Astra goes first for code, web or execution work, and Fable for reasoning or design. The first model uses its whole budget before the other starts.
 - Both hosts have web, shell, file, browser and subagent tools. Claude web fetches may summarize, so quote exact upstream source only from a raw file read.
+
+### Third family: Gemini through Antigravity `agy` (user decision 133, 2026-10-03)
+
+- **Role.** Gemini writes pre-mortem attack catalogues and adds a review for high-risk work. It never implements and is not on the ladder. The default model is `gemini-3.8-flash-high`.
+- **Safe invocation only** (PM safety trial, 2026-10-03, dummy canaries):
+  - Run `agy -p` headless with `--output-format json` and a `--print-timeout`, using the **default permission policy**.
+  - Under the default policy, reads inside the working directory are allowed. Reads outside it, writes and shell commands are auto-denied and reported in `denied_actions`.
+  - **Never pass `--dangerously-skip-permissions`.** With it, even `--sandbox` let the agent write outside the workspace and print a file outside it.
+- **Workspace.** The working directory is a PM-built snapshot under `.tmp/` that holds only the brief, the diff and the relevant files. It never contains `.secrets/`. Gemini returns findings in its JSON response, and the PM saves them.
+- **Lifecycle.** A trial `agy` process outlived its run and could not be stopped without elevation. The PM checks for leftover `agy` processes after each run and reports any it cannot stop.
 
 ### Independent review
 
