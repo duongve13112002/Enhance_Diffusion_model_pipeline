@@ -563,8 +563,13 @@ class QwenClient:
         repair_renderer: VlmPromptRenderer | None = None,
         expected_schema: Mapping[str, Any] | None = None,
         extra_call_budget: int = 0,
+        timeout_seconds: float | None = None,
     ) -> QwenValidatedResult[T]:
-        """Run a stage and optionally spend one shared call on structural repair."""
+        """Run a stage and optionally spend one shared call on structural repair.
+
+        ``timeout_seconds`` caps each call of this stage, including its repair, below
+        the client timeout; it can never extend the configured client timeout.
+        """
 
         if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
             raise ValueError("owner_run_id must be a bounded non-empty identifier")
@@ -572,11 +577,22 @@ class QwenClient:
             raise ValueError("extra_call_budget must be an integer")
         if extra_call_budget < 0:
             raise ValueError("extra_call_budget cannot be negative")
+        call_timeout = self._config.timeout_seconds
+        if timeout_seconds is not None:
+            if (
+                isinstance(timeout_seconds, bool)
+                or not isinstance(timeout_seconds, (int, float))
+                or not math.isfinite(timeout_seconds)
+                or timeout_seconds <= 0
+            ):
+                raise ValueError("timeout_seconds must be finite and positive")
+            call_timeout = min(float(timeout_seconds), call_timeout)
         raw = self._request(
             prompt=prompt,
             images=images,
             owner_run_id=owner_run_id,
             response_schema=expected_schema,
+            timeout_seconds=call_timeout,
         )
         try:
             value = validator(
@@ -621,6 +637,7 @@ class QwenClient:
                     images=(),
                     owner_run_id=owner_run_id,
                     response_schema=_SCHEMA_REPAIR_ENVELOPE_SCHEMA,
+                    timeout_seconds=call_timeout,
                 )
             except QwenClientError as repair_request_error:
                 raise QwenClientError(
@@ -708,13 +725,14 @@ class QwenClient:
         images: Sequence[LocalImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any] | None,
+        timeout_seconds: float,
     ) -> OwnedRawResponse:
         messages = self._messages(prompt, images)
         try:
             response = self._transport.create_completion(
                 messages=messages,
                 model=self._config.expected_model,
-                timeout_seconds=self._config.timeout_seconds,
+                timeout_seconds=timeout_seconds,
                 max_output_tokens=self._config.max_output_tokens,
                 response_schema=response_schema,
             )

@@ -4434,6 +4434,10 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         ),
     }
 )
+# Sections a standalone profile may declare but need not; absence keeps the feature off.
+STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {"correction": frozenset({"placement_planning"})}
+)
 
 
 # Protocol-bound: the default port of each outbound URL scheme.
@@ -4541,6 +4545,60 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     return destinations
 
 
+class PlacementPlanningSettings(FrozenConfigModel):
+    """Bounded Qwen placement of an object that a requirement adds (user decision 123).
+
+    The upper bound of ``max_added_instances`` is the protocol limit ``MAX_ADDED_INSTANCES``
+    in ``observation_audit``, and ``max_placements_per_audit`` is pinned to the safety
+    invariant ``MAX_AUTONOMOUS_PLACEMENT_GROUPS``; a unit test keeps both equal. Every
+    setting must be declared explicitly.
+    """
+
+    enabled: StrictBool
+    # Objects to add that one audit may place; one Qwen call (plus repair) each. Autonomous
+    # placement is single-object in this release (safety invariant I1: no pairwise proof
+    # that two texts name different objects), so 1 is the only accepted value and any
+    # larger one fails at load. Two or more objects in a plan go to review.
+    max_placements_per_audit: StrictInt = Field(ge=1, le=1)
+    # Instances of one object that a single placement may add (count requirements).
+    max_added_instances: StrictInt = Field(ge=1, le=8)
+    # Footprint area of one added instance, as a fraction of the image area.
+    min_box_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
+    max_box_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
+    # Largest fraction of a non-protected object that a new footprint may cover.
+    max_occlusion_fraction: StrictFloat = Field(ge=0.0, le=1.0)
+    # Smallest fraction of a footprint that must lie on its host for "on" and "in":
+    # planning applies it to the host box Qwen reports, support assembly to the host
+    # mask SAM finds. The lower bound is the safety floor
+    # ``observation_audit.MIN_HOST_SUPPORT_FRACTION`` (a unit test keeps them equal):
+    # less contact only grazes the host.
+    min_host_contact_fraction: StrictFloat = Field(ge=0.1, le=1.0)
+    # Largest gap, as a fraction of the image side, that still counts as "next to".
+    max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
+    # Largest area ratio between a new instance and the mean visible instance.
+    max_instance_scale_ratio: StrictFloat = Field(ge=1.0, le=100.0)
+    # Schema repairs per placement call; the request policy may lower it further.
+    max_schema_repairs: StrictInt = Field(ge=0, le=1)
+    # Cap for each placement call and its repair, never above the vision timeout.
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value)
+        if missing:
+            raise ValueError("placement planning profile must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def area_bounds_are_ordered(self) -> PlacementPlanningSettings:
+        if self.min_box_area_fraction >= self.max_box_area_fraction:
+            raise ValueError("placement minimum box area must be below the maximum")
+        return self
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -4555,6 +4613,12 @@ class RuntimeSettings(FrozenConfigModel):
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
     requirement_planner: RequirementPlannerSettings | None = None
+    # C2: absent means disabled, so an added object routes to review with
+    # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
+    # settings hash of every profile that does not declare it unchanged.
+    placement_planning: PlacementPlanningSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     knowledge: KnowledgeSettings | None = None
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings()
@@ -4646,6 +4710,36 @@ class RuntimeSettings(FrozenConfigModel):
                     )
         return self
 
+    @model_validator(mode="after")
+    def validate_placement_planning(self) -> RuntimeSettings:
+        placement = self.placement_planning
+        if placement is None or not placement.enabled:
+            return self
+        planner = self.requirement_planner
+        if planner is None or planner.audit_protocol != "observation_first_v1":
+            raise ValueError("placement planning requires the observation-first Qwen audit")
+        if (
+            self.vision is not None
+            and placement.request_timeout_seconds > self.vision.request_timeout_seconds
+        ):
+            raise ValueError("placement call timeout cannot exceed the vision request timeout")
+        correction = self.correction
+        if correction is not None:
+            # Worst case: every object to add spends its call and its repair at the full
+            # per-call timeout, all inside the correction planning stage. The object count is
+            # the validated ``max_placements_per_audit``, which is always 1 in this release.
+            worst_case = (
+                placement.max_placements_per_audit
+                * (1 + placement.max_schema_repairs)
+                * placement.request_timeout_seconds
+            )
+            if worst_case > correction.service.planning_timeout_seconds:
+                raise ValueError(
+                    "placement worst-case call time cannot exceed the correction planning "
+                    "stage deadline"
+                )
+        return self
+
     @model_validator(mode="before")
     @classmethod
     def restrict_standalone_sections(cls, value: object) -> object:
@@ -4659,7 +4753,11 @@ class RuntimeSettings(FrozenConfigModel):
         # so a dumped standalone profile validates again without carrying other roles.
         unrelated = {
             key
-            for key in set(value).difference(STANDALONE_COMMON_SECTIONS | sections)
+            for key in set(value).difference(
+                STANDALONE_COMMON_SECTIONS
+                | sections
+                | STANDALONE_OPTIONAL_SECTIONS.get(kind, frozenset())
+            )
             if not cls._is_unset_section(key, value[key])
         }
         if unrelated:
@@ -5174,19 +5272,50 @@ class ResolvedRuntimeSettings:
     service_credential_root: Path | None = None
 
 
+def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:
+    """The configured host contact that support assembly applies to a SAM host mask.
+
+    None when placement planning is absent or disabled: a hosted placement then routes
+    to review in support assembly.
+    """
+
+    placement = settings.placement_planning
+    if placement is None or not placement.enabled:
+        return None
+    return placement.min_host_contact_fraction
+
+
+def runtime_settings_profile_payload(
+    settings: RuntimeSettings, *, mode: Literal["json", "python"] = "json"
+) -> dict[str, object]:
+    """Serialize settings as a profile mapping that ``load_runtime_settings`` accepts.
+
+    ``model_dump`` is the settings-hash serialization and omits a null placement block
+    so that older profiles keep their hash. A profile file must still declare that key,
+    so this serializer restores the explicit null. It also keeps omitted stage-override
+    fields omitted, as their validators require.
+    """
+
+    if not isinstance(settings, RuntimeSettings):
+        raise ConfigurationError("runtime settings are invalid")
+    raw = settings.model_dump(mode=mode)
+    if settings.vision is not None:
+        raw["vision"]["stage_overrides"] = settings.vision.stage_overrides.model_dump(
+            mode=mode, exclude_unset=True
+        )
+    if settings.placement_planning is None and settings.service_profile in {None, "correction"}:
+        raw["placement_planning"] = None
+    return raw
+
+
 def _revalidate_runtime_settings(settings: RuntimeSettings) -> RuntimeSettings:
     """Recheck even constructed nested values before deriving credential authority."""
 
     if not isinstance(settings, RuntimeSettings):
         raise ConfigurationError("service credential profile is invalid")
-    raw = settings.model_dump(mode="python")
     # Stage override validators require omitted fields to stay omitted. Pydantic's
     # full dump expands their optional fields to null, unlike the source profile.
-    if settings.vision is not None:
-        raw["vision"]["stage_overrides"] = settings.vision.stage_overrides.model_dump(
-            mode="python", exclude_unset=True
-        )
-    return RuntimeSettings.model_validate(raw)
+    return RuntimeSettings.model_validate(runtime_settings_profile_payload(settings, mode="python"))
 
 
 def project_service_secret_loader(resolved: ResolvedRuntimeSettings) -> SecretLoader:
@@ -5667,6 +5796,13 @@ def load_runtime_settings(
     # development or production profile can switch it on.
     if "vlm_diagnostic" not in raw:
         raise ConfigurationError("configuration must declare vlm_diagnostic explicitly")
+    # C2: every correction profile states whether added-object placement is configured;
+    # an explicit null disables it and such additions route to review.
+    if raw.get("service_profile") in {None, "correction"} and "placement_planning" not in raw:
+        raise ConfigurationError(
+            "configuration must declare placement_planning explicitly "
+            "(placement_planning: null disables it)"
+        )
     diagnostic_profile = raw.get("vlm_diagnostic")
     if isinstance(diagnostic_profile, dict) and diagnostic_profile.get("enabled") is True:
         relative_config = resolved_config.relative_to(project_paths.root)

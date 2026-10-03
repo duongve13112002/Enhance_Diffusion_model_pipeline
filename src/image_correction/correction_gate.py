@@ -47,6 +47,8 @@ from image_correction.support_assembly import SupportAssemblyRequest, policy_sha
 # Same character set and bound as RegistryId, so a detail code can never invalidate
 # the outcome it explains.
 _REASON_DETAIL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+# Protocol-bound: the maximum length of ``PreEditorOutcome.reason_codes``.
+_MAX_REASON_CODES = 32
 
 
 class GateModel(BaseModel):
@@ -91,7 +93,9 @@ class PreEditorOutcome(GateModel):
     """Typed result returned before any support or editor object is created."""
 
     status: PreEditorStatus
-    reason_codes: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=32)]
+    reason_codes: Annotated[
+        tuple[RegistryId, ...], Field(min_length=1, max_length=_MAX_REASON_CODES)
+    ]
     request_id: RegistryId
     ledger_sha256: Sha256Digest | None = None
     ledger: SkipValidation[RequirementLedger] | None = None
@@ -250,9 +254,18 @@ class RequirementAuditCoordinator:
             reconciliation.outcome is not ReconciliationOutcome.EDIT
             or not reconciliation.edit_authorized
         ):
+            # Placement codes say which check stopped an added object; they are fixed
+            # application identifiers, filtered again so no other text can pass.
+            placement_codes = tuple(
+                code
+                for code in getattr(execution, "review_reason_codes", ())
+                if isinstance(code, str) and _REASON_DETAIL.fullmatch(code)
+            )
             return _blocked(
                 invocation.request.request_id,
-                *reconciliation.reason_codes,
+                *tuple(dict.fromkeys((*reconciliation.reason_codes, *placement_codes)))[
+                    :_MAX_REASON_CODES
+                ],
                 ledger=ledger,
                 audit_plan_sha256=plan_sha256,
             )

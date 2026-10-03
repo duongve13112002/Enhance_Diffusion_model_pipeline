@@ -135,5 +135,22 @@ requirement_planner:
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+# C2 (user decision 123): Qwen proposes a footprint for an object a requirement
+# adds; the application validates it before any edit. Placement edits still need
+# policy.placement_approval approved_scope, so review_required keeps them in review.
+# Autonomous placement is single-object in this release (safety invariant I1), so
+# max_placements_per_audit accepts only 1; two or more objects go to review.
+placement_planning:
+  enabled: true
+  max_placements_per_audit: 1
+  max_added_instances: 2
+  min_box_area_fraction: 0.002
+  max_box_area_fraction: 0.25
+  max_occlusion_fraction: 0.3
+  min_host_contact_fraction: 0.2
+  max_adjacency_gap_fraction: 0.05
+  max_instance_scale_ratio: 3.0
+  max_schema_repairs: 1
+  request_timeout_seconds: 120.0
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

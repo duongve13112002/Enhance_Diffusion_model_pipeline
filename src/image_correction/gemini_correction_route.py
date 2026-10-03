@@ -12,7 +12,10 @@ from datetime import UTC, datetime
 
 from image_correction.candidate_coordinator import CandidateExecutionContext
 from image_correction.composite_transport import is_planned_sent_source
-from image_correction.config import ResolvedRuntimeSettings
+from image_correction.config import (
+    ResolvedRuntimeSettings,
+    placement_host_contact_fraction,
+)
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -371,6 +374,7 @@ class GeminiCorrectionRouteExecutor:
                     else None
                 ),
                 sam_executor=adapt_external_sam_executor(sam.segment),
+                min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
             )
             support = replace(
                 authorization.support_request,

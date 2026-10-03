@@ -407,8 +407,11 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
             return result
 
     class Composer:
-        def __init__(self, *, route_resolver, sam_executor):  # type: ignore[no-untyped-def]
+        def __init__(  # type: ignore[no-untyped-def]
+            self, *, route_resolver, sam_executor, min_host_contact_fraction
+        ):
             self.route_resolver = route_resolver
+            contacts.append(min_host_contact_fraction)
 
         def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
             route = self.route_resolver(capabilities)
@@ -434,6 +437,13 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
 
     monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
+    # The route hands support assembly its configured placement host contact.
+    contacts: list[object] = []
+    monkeypatch.setattr(
+        route_module,
+        "placement_host_contact_fraction",
+        lambda settings: 0.37 if settings is executor._resolved.settings else None,
+    )
     monkeypatch.setattr(
         route_module,
         "visual_pipeline_verifier_from_settings",
@@ -441,6 +451,7 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
     )
     monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
     assert executor.execute(context).job_id == "job-1"
+    assert contacts == [0.37]
     assert seen == [gemini_logical_edit_id("job-1", "gemini-c06", 2)]
     assert registry.validations == 4
     assert closed == ["visual"]
@@ -559,7 +570,9 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             return result
 
     class Composer:
-        def __init__(self, *, route_resolver, sam_executor):  # type: ignore[no-untyped-def]
+        def __init__(  # type: ignore[no-untyped-def]
+            self, *, route_resolver, sam_executor, min_host_contact_fraction
+        ):
             self.route_resolver = route_resolver
 
         def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
@@ -645,7 +658,9 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
             closed.set()
 
     class Composer:
-        def __init__(self, *, route_resolver, sam_executor):  # type: ignore[no-untyped-def]
+        def __init__(  # type: ignore[no-untyped-def]
+            self, *, route_resolver, sam_executor, min_host_contact_fraction
+        ):
             self.route_resolver = route_resolver
 
         def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]

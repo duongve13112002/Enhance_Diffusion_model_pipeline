@@ -20,8 +20,13 @@ Write runtime instructions and ordinary generated explanations in English. Origi
 | `REQUIREMENT_LEDGER_V11` | Exact spans and reply-local entity bindings (wire `requirement-planner-wire-v4`, payload v3) | Code: `requirement_planner.py`, `planner_wire_schema.py`; [guidance](vlm/requirement-planner.md) | Every planner call for a segment the application cannot type itself. |
 | `OBSERVATION_AUDIT_V01` | Per-requirement observations, then edit proposals for violated items | Code: `observation_audit.py` | When `requirement_planner.audit_protocol: observation_first_v1`. |
 | `OBSERVATION_VERIFY_V02` | Kind-bound per-requirement, per-preservation and damage observations of CANDIDATE | Code: `observation_verify.py` | When `vision.verification_protocol: observation_first_v1`. |
+| `PLACEMENT_REFINE_V08` | Integer footprints, trusted total, anchor, kept-object boxes, other salient scene objects and visible instances for an object a requirement adds | Code: `observation_audit.py` | After an `add_missing_object` proposal, when `placement_planning.enabled` and the policy approves placement scope. The application validates every box. |
 
-Optional query, resolve, placement and schema-repair calls share `max_extra_vlm_calls`. A per-stage upper bound does not add another independent budget. Audit and normal verify are separate ordinary calls.
+`PLACEMENT_REFINE_V06` above documents the full-audit sub-stage and is not used by the observation-first audit.
+
+Optional query, resolve, V06 placement and schema-repair calls share `max_extra_vlm_calls`. A V08 placement call is instead bounded by `placement_planning.max_placements_per_audit`, which accepts only 1 for autonomous single-group placement (a trusted total may require multiple footprints in that group); only its schema repairs use the shared budget, further capped by `placement_planning.max_schema_repairs`. A per-stage upper bound does not add another independent budget. Audit and normal verify are separate ordinary calls.
+
+The application merges placement requirements only on a whole-sentence slot match: nominal with exact modifiers, owner, sentence frame, predicate and place (including anchor or holder identity). Plural equivalence applies only to the head noun. Count leads use a complete allowlist of identity-free forms, with retained owner/demonstrative determiners bound separately; holder/place count leads refuse. Raw and NFKC ledger text must pass the closed ASCII letter/digit/space alphabet with at most a final period; only recognized NEGATIVE contractions allow an apostrophe. Owners must be certified determiners and agree across target, counts and grouped requirements. The model cannot repair or override these authorization rules. See [the placement rules](../docs/architecture.md#logical-flow) and [accepted residuals](../tasks/R2_C2R_RESIDUALS_TASK.md#acceptance).
 
 ## Code-owned protocol prompts
 

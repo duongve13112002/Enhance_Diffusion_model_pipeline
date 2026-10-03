@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.16. Updated: 2026-10-03.
+Documentation release: 0.20. Updated: 2026-10-03.
 
 AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identical. Update and validate both in one change set. Neither file is a pointer to the other. Also apply the parent-workspace instructions, and reconcile them rather than overwrite another repository's rules.
 
@@ -241,20 +241,55 @@ AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identica
 |---|---|
 | Claude | Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
 | Codex | GPT-6 Luna (`gpt-6-luna`), GPT-6.1 Sol (`gpt-6.1-sol`), GPT-6 Astra (`gpt-6-astra`) |
+| Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
 | Tier | Starting difficulty | With Codex (default) | Claude only |
 |---|---|---|---|
-| 1 | Easy or medium | Luna, at most 2 attempts | Not used; start at tier 2 |
-| 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 and Sonnet 5.5, at most 4 attempts (2 by one model, then 2 by the other) | Sonnet 5.5, at most 3 attempts |
+| 1 | Easy or medium | Luna or Gemini, at most 2 attempts in total | Not used; start at tier 2 |
+| 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 (or Gemini, on work that is not high-risk) and Sonnet 5.5, at most 4 attempts (2 by one model, then 2 by the other) | Sonnet 5.5, at most 3 attempts |
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 attempts | Opus 5.5, at most 4 attempts |
-| 4 | Only after tier 3 failed (costly) | Astra and Fable, 1 attempt each | Fable 5.1, at most 2 attempts |
+| 4 | Only after tier 3 failed (costly) | Astra, at most 3 attempts, and Fable, at most 2 attempts (user decision 128, 2026-10-03) | Fable 5.1, at most 2 attempts |
 
 - **Mode.** "With Codex" is the default; "Claude only" applies when Codex is unavailable.
 - **Escalation.** Escalate only after the attempt budget is used, or after a recorded concrete blocker. Difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user.
 - **Who goes first.**
   - In tier 2, Sol 6.1 goes first by default: it balances usage, and the Codex sandbox denies `.secrets`. Sonnet goes first when the task needs Claude Code tools or the tier-1 failure points to the Codex environment.
-  - In tier 4, Astra goes first for code, web or execution work, and Fable for reasoning or design.
+  - Gemini (user decision 134, 2026-10-03) shares the Luna slot in tier 1 and may take the Sol 6.1 slot in tier 2, but only on work that is not high-risk. The budgets do not grow. The PM alternates Gemini with Luna or Sol to balance usage, and picks Codex when the task needs Codex-only tools.
+  - In tier 4, Astra goes first for code, web or execution work, and Fable for reasoning or design. The first model uses its whole budget before the other starts.
 - Both hosts have web, shell, file, browser and subagent tools. Claude web fetches may summarize, so quote exact upstream source only from a raw file read.
+
+### Third family: Gemini through Antigravity `agy` (user decisions 133 and 134, 2026-10-03)
+
+- **Role.** Gemini writes pre-mortem attack catalogues and adds a review for high-risk work (decision 133). Under decision 134 it also implements easy and medium work at tiers 1-2, never high-risk work. The default model is `gemini-3.8-flash-high`.
+- **Implementation runs only as the restricted Windows account `agy-runner`.**
+  - The user set up this local standard account with Windows folder permissions:
+    - no access to `.secrets/`, the user profile, other projects or the other user folders on the data drive;
+    - read-only access to the project;
+    - write access only to `.tmp/agy-work/`.
+  - The PM writes `.tmp/agy-jobs/job.json` and a prompt file there; `agy-runner` can only read that folder. The PM then starts the `AgyRunner` scheduled task.
+  - The task runs a read-only wrapper and agy copy under `C:\Tools\agy`. Gemini edits and runs tests itself in `.tmp/agy-work/<workspace>`, and the results land in `.tmp/agy-work/_results/`.
+  - A PM probe (2026-10-03) confirmed that `agy-runner` cannot list `.secrets/` or the user's tool folders and cannot write outside the workspace.
+  - The PM never handles the account password and never changes the account. The user owns setup, sign-in and undo.
+  - The PM copies the workspace result into a worktree only after the required review.
+  - Setup, use and limits for other operators and agents: [N053](docs/note/N053-agy-runner-restricted-account.md) and `scripts/agy-runner/`.
+- **Review-only runs under the user account** keep the safe invocation below.
+- **Safe invocation for review-only runs** (PM safety trial, 2026-10-03, dummy canaries):
+  - Run `agy -p` headless with `--output-format json` and a `--print-timeout`, using the **default permission policy**.
+  - Under the default policy, reads inside the working directory are allowed. Reads outside it, writes and shell commands are auto-denied and reported in `denied_actions`.
+  - **Never pass `--dangerously-skip-permissions`.** With it, even `--sandbox` let the agent write outside the workspace and print a file outside it.
+- **Workspace.** The working directory is a PM-built snapshot under `.tmp/` that holds only the brief, the diff and the relevant files. It never contains `.secrets/`. Gemini returns findings in its JSON response, and the PM saves them.
+- **Lifecycle.** A trial `agy` process outlived its run and could not be stopped without elevation. The PM checks for leftover `agy` processes after each run and reports any it cannot stop.
+
+### Claude-scarce mode (user decision 135, 2026-10-03)
+
+While the user reports that Claude's weekly quota is low, Claude subagents run only when truly necessary. Claude usage is reserved for the PM.
+- **Reviews:**
+  - Ordinary work: Gemini reviews Codex work, and Sol 6.1 reviews Gemini work.
+  - High-risk work: a fresh Sol 6.1 plus Gemini review it. Opus 5.5 reviews only once, on the final integration candidate.
+- **Implementation:** Codex and Gemini. A task that would go to a Claude rung moves to the next Codex rung. For example, C2R Attempt 6 went to Astra instead of the remaining Opus tier-3 attempts. Fable stays unused.
+- **Running Claude agents:** they finish their current task. WP8's Opus implementation continues, and its reviews use Sol 6.1 plus Gemini.
+- **PM quota:** when the PM's own quota runs low, the PM writes a full resume point in `tasks/STATUS.md` and stops. It does not hand the PM role to another model.
+- **End:** this mode ends when the user says the quota has reset.
 
 ### Independent review
 
@@ -263,6 +298,7 @@ Every delegated change is reviewed by fresh agents that did not write it. A revi
 | Implementer | Required review |
 |---|---|
 | Luna (easy or medium) | Sonnet 5.5 (cross-family) |
+| Gemini (easy or medium, never high-risk) | Sonnet 5.5 (cross-family); Opus 5.5 when the task is moderately hard |
 | Sol 6.1 | Sonnet 5.5 (cross-family); for high-risk work, a fresh Sol 6.1 and Opus 5.5 |
 | Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family), plus a fresh Opus 5.5 for high-risk work |
 | Astra or Fable | As for the implementer's family |
@@ -299,6 +335,15 @@ Each check runs once for the same bytes. A repeat must be able to find something
 4. **The PM triages before any fix.** It merges both reviews into one deduplicated list, rejects unproven or style-only items, confirms the severity, and the implementer fixes the whole list in one attempt.
 5. **A re-review covers only the delta:** each listed finding is fixed, and the changed lines add no regression. An issue in unchanged code that the first review could have found fails the attempt only if it is P0 or P1, logged as a review miss. Otherwise it is a residual or a separate task.
 6. **Missed findings do not count against the implementer.** An attempt that fails only on them does not consume ladder budget.
+
+### Bug-class discipline (user decision 130, 2026-10-03)
+
+C2 took nine attempts because each review reported, and each fix closed, one more instance of the same bug class. The rules below replace instance-by-instance loops.
+
+- **Pre-mortem before code.** For high-risk work, a fresh agent from the other family writes an attack catalogue before implementation starts. It is grouped by class: Unicode and spelling, negation and quantity, identity and binding, concurrency and lifecycle, protocol and platform, and failure paths. The implementer designs to a stated fail-closed invariant (an allowlist, not a denylist) and turns the catalogue into a tracked test table in attempt 1.
+- **Findings are classes, not instances.** Every reviewer finding names the bug class, its root cause, and a sibling sweep showing which related forms were probed. The implementer fixes the class and records its own sibling sweep. A fix that closes only the reported instance fails self-review.
+- **Generated adversarial tests.** Grammars, parsers, binding and validation logic get Hypothesis property tests of their invariant (`hypothesis` in `requirements-dev.txt`). The default `ci` profile is derandomized. Reviewers hunt with `--hypothesis-profile=explore`. A property failure is a reproduced finding.
+- **At most two review rounds per attempt chain.** After the second round the PM decides: accept, with every remaining issue proven fail-closed (review, refusal or unsupported) and recorded as a residual; or return the task for a redesign as a new attempt with a stated invariant. Remaining wrong-authorization or data-loss defects always block.
 
 ### Lean delivery (user decision 113, 2026-10-01)
 

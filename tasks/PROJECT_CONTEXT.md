@@ -1,5 +1,9 @@
 # Project Context Snapshot
 
+## 2026-10-03 C2R integrated
+
+C2R (Astra Attempt 6) is merged into main after Sol 6.1 and Gemini returned READY and the one final Opus 5.5 integration review returned READY. The residuals are in [the task acceptance section](R2_C2R_RESIDUALS_TASK.md#acceptance); N1-residual is a PM decision pending user review, and Sol F4 needs a user decision after R2. Remaining R2 work: the WP8 harness (Opus implementation running, then Sol 6.1 plus Gemini review), code freeze, the final GPU batch, then one push and one CI run.
+
 ## 2026-10-03 START HERE: code phase before the final GPU batch (paused for a machine restart)
 
 - **State:** IMPLEMENTING and REVIEWING. Main is local only; **do not push**. Decision 124 holds code pushes until the end of Plan R2, then one push and one Windows plus Ubuntu CI run. Docs-only pushes are allowed, but main now holds unpushed code commits, so any push triggers CI.

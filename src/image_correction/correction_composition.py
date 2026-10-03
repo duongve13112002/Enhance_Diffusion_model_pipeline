@@ -382,11 +382,17 @@ class ReviewedCorrectionComposer:
         *,
         route_resolver: EditorRouteResolver,
         sam_executor: SamSupportExecutor | None = None,
+        min_host_contact_fraction: float | None = None,
     ) -> None:
+        """``min_host_contact_fraction`` is the configured placement host contact
+        (``placement_host_contact_fraction``); None routes hosted placements to review.
+        """
+
         if not callable(route_resolver):
             raise TypeError("editor route resolver must be callable")
         self._resolve_route = route_resolver
         self._sam_executor = sam_executor
+        self._min_host_contact_fraction = min_host_contact_fraction
 
     def compose(
         self,
@@ -421,6 +427,7 @@ class ReviewedCorrectionComposer:
             preservation_strategy=strategy,
             sam_executor=self._sam_executor,
             cancel_requested=cancel_requested,
+            min_host_contact_fraction=self._min_host_contact_fraction,
         )
         edit_request = work.edit_request
         if edit_request is None:

@@ -551,3 +551,6 @@ correction:
     retry_ambiguous_outcomes: false
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
+# C2: added-object placement is not configured here; null routes every object a
+# requirement adds to review (placement_not_configured).
+placement_planning: null
