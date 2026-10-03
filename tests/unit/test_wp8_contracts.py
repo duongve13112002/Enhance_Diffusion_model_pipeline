@@ -476,6 +476,12 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("thinking-regressions-1", _set("thinking.max_regressions", 1)),
     ("qwen-profile-in-defer", _set("routes.2.runtime_profile", "configs/evaluation/q.local.yaml")),
     ("route-id-mismatch", _set("routes.0.route_id", "flux2-klein-images-edit")),
+    ("route-profile-outside-configs", _set("routes.0.runtime_profile", "runs/wp8-sdxl.yaml")),
+    ("route-profile-not-yaml", _set("routes.0.runtime_profile", "configs/evaluation/sdxl.json")),
+    (
+        "unsupported-reference-profile",
+        _set("routes.0.reference_profile", "configs/evaluation/wp8-sdxl-reference.local.yaml"),
+    ),
     ("inactive-sdxl", lambda raw: raw["routes"][0].update(runtime_profile=None, owned_services=[])),
     ("include-without-qwen-profile", _set("qwen_mode", "include_after_requalification")),
     (
@@ -569,6 +575,49 @@ def test_case_subset_keeps_fixture_order_and_derives_w_variants(suite) -> None:
     slots = expand_main_matrix(settings, suite, reference_runnable=RUNNABLE)
     assert len(slots) == 12
     assert {item.seed for item in slots if item.key.case_id == "C03" and item.seed} == {7}
+
+
+def test_each_configured_seed_reaches_only_its_own_case_rows(suite) -> None:
+    # Distinct per-key values prove each seed key is read for its own case and
+    # never for another one; uniform overrides cannot detect a swapped lookup.
+    example = settings_with()
+    case_seeds = {case_id: 1000 + index for index, case_id in enumerate(example.suite.case_ids)}
+    supplement_seeds = {
+        case_id: 2000 + index for index, case_id in enumerate(example.suite.supplement_case_ids)
+    }
+
+    def distinct(raw: dict[str, Any]) -> None:
+        raw["generation"]["case_seeds"] = case_seeds
+        raw["generation"]["supplement_seeds"] = supplement_seeds
+
+    settings = settings_with(distinct)
+    slots = [
+        *expand_main_matrix(settings, suite, reference_runnable=RUNNABLE),
+        *expand_linked_strata(
+            settings, suite, settings.suite.supplement_case_ids, reference_runnable=RUNNABLE
+        ),
+    ]
+    expected = {**case_seeds, **supplement_seeds}
+    seeded = [item for item in slots if item.seed is not None]
+    assert all(item.seed == expected[item.key.case_id] for item in seeded)
+    # Every included case and diagnostic case owns at least one seeded row.
+    assert {item.key.case_id for item in seeded} == set(expected)
+
+
+def test_non_default_native_cancel_probe_case_selects_the_probe_rows(suite) -> None:
+    settings = settings_with(_set("cancel_probe.native_case_id", "C04"))
+    validate_suite_selection(settings, suite)
+    probes = {
+        (item.key.case_id, item.key.reference_variant.value, item.seed)
+        for item in expand_linked_strata(
+            settings, suite, settings.suite.supplement_case_ids, reference_runnable=RUNNABLE
+        )
+        # The deferred Qwen route keeps a not-run probe row with no generation phase.
+        if item.key.experiment_stratum is Stratum.CANCEL_PROBE
+        and item.generation_phase is GenerationPhase.CANCEL_PROBE
+    }
+    seeds = settings.generation.case_seeds
+    assert probes == {("C04", "N", seeds["C04"]), ("C01", "W", seeds["C01"])}
 
 
 def _sheet(total: int = 3) -> CallSheet:
@@ -817,6 +866,20 @@ def test_score_record_acceptance_uses_frozen_thresholds() -> None:
     assert not ScoreRecord.model_validate(score(requirement_verdicts=[])).visually_acceptable(
         rubric
     )
+
+
+@pytest.mark.parametrize("field", ["semantic", "preservation", "naturalness"])
+def test_non_default_rubric_thresholds_apply(field: str) -> None:
+    raw = yaml.safe_load(RUBRIC.read_text(encoding="utf-8"))
+
+    def rubric_with(threshold: int) -> Any:
+        raw[f"{field}_threshold"] = threshold
+        return parse_wp8_rubric(yaml.safe_dump(raw, sort_keys=False).encode("utf-8"))
+
+    lower = ScoreRecord.model_validate(score(**{field: 2}))
+    assert not lower.visually_acceptable(rubric_with(3))
+    assert lower.visually_acceptable(rubric_with(2))
+    assert not ScoreRecord.model_validate(score()).visually_acceptable(rubric_with(4))
 
 
 @pytest.mark.parametrize(

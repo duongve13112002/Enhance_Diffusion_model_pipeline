@@ -730,6 +730,30 @@ def test_score_import_envelope_is_strict(
         wp8_report.import_scores(run, payload)
 
 
+def test_non_default_scorer_identity_binds_the_imported_scores(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    def astra(raw: dict[str, Any]) -> None:
+        raw["scoring"]["primary_scorer"].update(
+            scorer_id="wp8-primary-astra", model_id="gpt-6-astra"
+        )
+
+    write_settings(wp8_root, astra)
+    run, row = _sealed_with_scores(wp8_root)
+    example = {
+        "scorer_id": "wp8-primary-sol",
+        "host": "codex",
+        "model_id": "gpt-6.1-sol",
+        "role": "primary",
+    }
+    with pytest.raises(WP8EvaluationError, match="unconfigured scorer"):
+        wp8_report.import_scores(
+            run, import_doc(run, [score_doc(run, row, "raw") | {"scorer": example}])
+        )
+    wp8_report.import_scores(run, import_doc(run, [score_doc(run, row, "raw")]))
+    assert run.store.list("scores/wp8-primary-astra") == (f"{row}--raw.json",)
+
+
 def with_limits(run: FrozenRun, **changes: int) -> FrozenRun:
     limits = run.settings.limits.model_copy(update=changes)
     return dataclasses.replace(run, settings=run.settings.model_copy(update={"limits": limits}))

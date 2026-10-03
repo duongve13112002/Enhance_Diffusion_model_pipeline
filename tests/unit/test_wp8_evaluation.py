@@ -222,8 +222,10 @@ def write_settings(
 ) -> None:
     """Write the run profile from the tracked example.
 
-    This worktree predates the merged C2 code, so the default fixture runs the
-    configured BLOCKED branch; accepted-C2 freezes have their own tests.
+    The tracked example binds the merged, accepted C2 (V08). The default fixture still
+    configures the BLOCKED branch, which the contract keeps as a fail-closed choice, so
+    most phase tests use the 44-row sheet; ``blocked_c2=False`` runs the example's
+    accepted branch, which has its own freeze, grounding and continuation tests.
     """
 
     raw = yaml.safe_load((root / "configs/evaluation/wp8.example.yaml").read_text(encoding="utf-8"))
@@ -336,17 +338,24 @@ def plan_unit(
     bundle: bytes | None = b'{"bundle":"test-owned"}',
     audit_plan: str | None = DIGEST,
     reason_codes: tuple[str, ...] = (),
+    evidence_bytes: bytes | None = None,
 ) -> UnitPlanRecord:
-    """A settled shared planning job as the live phase records it (typed input)."""
+    """A settled shared planning job as the live phase records it (typed input).
+
+    ``evidence_bytes`` copies a real gate outcome as the job's planning evidence;
+    otherwise a test-owned stand-in carries ``reason_codes`` only.
+    """
 
     unit = run.unit(unit_id)
     bundle_path = bundle_sha = None
     if bundle is not None:
         stored = run.store.create_bytes(f"plan/{unit_id}.bundle.json", bundle)
         bundle_path, bundle_sha = stored.relative_path, stored.sha256
-    # A test-owned stand-in for the job's planning_evidence artifact (reason codes only).
-    evidence = run.store.create_json(
-        f"plan/{unit_id}.evidence.json", {"reason_codes": list(reason_codes)}
+    evidence_path = f"plan/{unit_id}.evidence.json"
+    evidence = (
+        run.store.create_json(evidence_path, {"reason_codes": list(reason_codes)})
+        if evidence_bytes is None
+        else run.store.create_bytes(evidence_path, evidence_bytes)
     )
     record = UnitPlanRecord(
         schema_version="r2-wp8-unit-plan-v1",
@@ -573,12 +582,13 @@ def test_accepted_c2_freeze_binds_the_running_placement_revision(
     wp8_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_settings(wp8_root, blocked_c2=False)
-    # Labelled test double: this worktree predates the merged C2 module, so the running
-    # revision is substituted; tests marked main_c2 run the real one after the merge.
-    monkeypatch.setattr(wp8_grounding, "c2_code_revision", lambda: None)
-    with pytest.raises(WP8EvaluationError, match="accepted C2 revision"):
-        prepare(wp8_root)
-    assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
+    # Labelled test double: a missing or different running revision must refuse the
+    # freeze; the real merged revision is bound by the next test without a double.
+    for running in (None, "PLACEMENT_REFINE_V07"):
+        monkeypatch.setattr(wp8_grounding, "c2_code_revision", lambda value=running: value)
+        with pytest.raises(WP8EvaluationError, match="accepted C2 revision"):
+            prepare(wp8_root)
+        assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
     monkeypatch.setattr(wp8_grounding, "c2_code_revision", lambda: "PLACEMENT_REFINE_V08")
     run = prepare(wp8_root)
     assert run.freeze["c2_code_revision"] == "PLACEMENT_REFINE_V08"
@@ -592,13 +602,10 @@ def test_accepted_c2_freeze_binds_the_running_placement_revision(
     assert receipts(run, continuation.key.slug) == []
 
 
-@pytest.mark.skipif(
-    wp8_grounding.c2_code_revision() is None,
-    reason="needs the merged accepted C2 code (main c817263); the PM runs it after the merge",
-)
 def test_main_accepted_c2_example_freezes_without_a_double(wp8_root: Path) -> None:
     write_settings(wp8_root, blocked_c2=False)
     run = prepare(wp8_root)
+    assert run.settings.c2.accepted_revision == "PLACEMENT_REFINE_V08"
     assert run.freeze["c2_code_revision"] == run.settings.c2.accepted_revision
     assert run.sheet.total == 48
 
@@ -876,16 +883,123 @@ def test_defer_mode_has_no_family_seal_or_admission(wp8_root: Path) -> None:
     assert qwen_phase_status(run) == "excluded"
 
 
+def _placement_off(raw: dict[str, Any]) -> None:
+    raw["placement_planning"] = None
+
+
+def _placement_disabled(raw: dict[str, Any]) -> None:
+    raw["placement_planning"]["enabled"] = False
+
+
+def _placement_occlusion(raw: dict[str, Any]) -> None:
+    raw["placement_planning"]["max_occlusion_fraction"] = 0.1
+
+
+def _another_vision_alias(raw: dict[str, Any]) -> None:
+    raw["vision"]["model_alias"] = "another-qwen"
+
+
+@pytest.mark.parametrize(
+    "mutate", [_another_vision_alias, _placement_off, _placement_disabled, _placement_occlusion]
+)
 def test_prepare_refuses_another_planner_identity_before_creating_the_run(
-    wp8_root: Path,
+    wp8_root: Path, mutate: Callable[[dict[str, Any]], None]
 ) -> None:
     path = wp8_root / ROUTE_PROFILES[FLUX]
     payload = yaml.safe_load(path.read_text(encoding="utf-8"))
-    payload["vision"]["model_alias"] = "another-qwen"
+    # C2 placement settings decide the shared audit's placement codes, so a route whose
+    # placement block differs cannot share planning with the others.
+    mutate(payload)
     path.write_bytes(_dump(payload))
     with pytest.raises(WP8EvaluationError, match="planning identity"):
         prepare(wp8_root)
     assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
+
+
+@pytest.mark.parametrize(
+    ("section", "source", "message"),
+    [
+        ("suite", "configs/evaluation/sprint4-cases.yaml", "Sprint 4 fixture digest differs"),
+        (
+            "supplement",
+            "configs/evaluation/wp9-diagnostic-cases.yaml",
+            "diagnostic supplement digest differs",
+        ),
+    ],
+)
+def test_prepare_binds_the_configured_fixture_files_and_refuses_another(
+    wp8_root: Path, section: str, source: str, message: str
+) -> None:
+    alternate = source.replace(".yaml", "-alternate.yaml")
+    data = (wp8_root / source).read_bytes() + b"# alternate copy\n"
+    (wp8_root / alternate).write_bytes(data)
+
+    def fixture(digest: str | None) -> Callable[[dict[str, Any]], None]:
+        def mutate(settings: dict[str, Any]) -> None:
+            settings["suite"][f"{section}_path"] = alternate
+            if digest is not None:
+                settings["suite"][f"{section}_sha256"] = digest
+
+        return mutate
+
+    write_settings(wp8_root, fixture(None))
+    with pytest.raises(WP8EvaluationError, match=message):
+        prepare(wp8_root)
+    assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
+    write_settings(wp8_root, fixture(hashlib.sha256(data).hexdigest()))
+    run = prepare(wp8_root)
+    assert getattr(run.settings.suite, f"{section}_path") == alternate
+
+
+def test_non_default_supplement_case_list_selects_the_diagnostic_units(wp8_root: Path) -> None:
+    def supplement(order: list[str]) -> Callable[[dict[str, Any]], None]:
+        def mutate(raw: dict[str, Any]) -> None:
+            raw["suite"]["supplement_case_ids"] = order
+            raw["generation"]["supplement_seeds"] = dict.fromkeys(order, 5)
+
+        return mutate
+
+    write_settings(wp8_root, supplement(["zh-mug", "vi-mug"]))
+    with pytest.raises(WP8EvaluationError, match="file order"):
+        prepare(wp8_root)
+    write_settings(wp8_root, supplement(["vi-mug", "zh-mug"]))
+    run = prepare(wp8_root)
+    diagnostic = [unit.case_id for unit in run.units if unit.suite_id == "wp9-diagnostic"]
+    assert diagnostic and set(diagnostic) == {"vi-mug", "zh-mug"}
+
+
+def test_prepare_binds_the_configured_rubric_file_and_refuses_another(wp8_root: Path) -> None:
+    raw = yaml.safe_load((wp8_root / "configs/evaluation/wp8-rubric.yaml").read_bytes())
+    raw["naturalness_threshold"] = 2
+    alternate = _dump(raw)
+    invalid = _dump({**raw, "requirement_verdicts": ["met", "failed"]})
+    paths = {
+        "alternate": "configs/evaluation/wp8-rubric-alternate.yaml",
+        "invalid": "configs/evaluation/wp8-rubric-invalid.yaml",
+    }
+    (wp8_root / paths["alternate"]).write_bytes(alternate)
+    (wp8_root / paths["invalid"]).write_bytes(invalid)
+
+    def scoring(path: str, data: bytes | None) -> Callable[[dict[str, Any]], None]:
+        def mutate(settings: dict[str, Any]) -> None:
+            settings["scoring"]["rubric_path"] = path
+            if data is not None:
+                settings["scoring"]["rubric_sha256"] = hashlib.sha256(data).hexdigest()
+
+        return mutate
+
+    for mutate, message in (
+        (scoring(paths["alternate"], None), "rubric digest differs"),
+        (scoring(paths["invalid"], invalid), "rubric is invalid"),
+    ):
+        write_settings(wp8_root, mutate)
+        with pytest.raises(WP8EvaluationError, match=message):
+            prepare(wp8_root)
+        assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
+    write_settings(wp8_root, scoring(paths["alternate"], alternate))
+    run = prepare(wp8_root)
+    assert run.settings.scoring.rubric_path == paths["alternate"]
+    assert run.settings.scoring.rubric_sha256 == hashlib.sha256(alternate).hexdigest()
 
 
 def _mutated_profile(root: Path, mutate: Callable[[dict[str, Any]], None]) -> Any:

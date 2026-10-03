@@ -888,6 +888,13 @@ def planning_identity(resolved: ResolvedRuntimeSettings, *, include_store: bool)
                 else settings.segmentation.model_dump(mode="json")
             ),
             "requirement_planner": settings.requirement_planner.model_dump(mode="json"),
+            # C2 placement settings decide the audit's placement call and its reason
+            # codes (placement_not_configured versus placement_not_permitted).
+            "placement_planning": (
+                None
+                if settings.placement_planning is None
+                else settings.placement_planning.model_dump(mode="json")
+            ),
             "development_actor_id": correction.service.development_actor_id,
             "store": correction.store.model_dump(mode="json") if include_store else None,
             "policy": settings.policy.model_dump(mode="json"),
@@ -1493,7 +1500,7 @@ def prepare_run(
     }
     if len(source_identities) != 1:
         raise WP8EvaluationError(
-            "route profiles must share one planning identity (VLM, SAM, planner, actor)"
+            "route profiles must share one planning identity (VLM, SAM, planner, placement, actor)"
         )
 
     try:
@@ -1607,7 +1614,8 @@ def prepare_run(
     }
     if len(identities) != 1:
         raise WP8EvaluationError(
-            "route profiles must share one planning identity (VLM, SAM, planner, actor, store)"
+            "route profiles must share one planning identity (VLM, SAM, planner, "
+            "placement, actor, store)"
         )
     actors = {item.development_actor_id for item in profiles}
     if len(actors) != 1:
