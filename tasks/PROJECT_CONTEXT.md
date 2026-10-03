@@ -1,5 +1,13 @@
 # Project Context Snapshot
 
+## 2026-10-03 N1 integrated; WP8 attempt 2 running; F4 plan accepted
+
+- **N1 (decision 137a):** merged into main as `11f80c6`; the final Opus review returned READY.
+  - Placement modifiers are certified only for the head-independent `coherent`, `intact` and `lakeside`. Every other modifier on a missing object goes to human review.
+- **WP8 harness:** round 1 found 7 P2 findings, all accepted. Astra runs attempt 2 in `wp8h-20261003`; this is a PM decision pending user review, under decision 135. Round 2 (Sol 6.1 plus Gemini) is the last; then one Opus final review.
+- **F4 (decision 137b/c):** the plan `tasks/R2_F4_REVIEWED_PLACEMENT_PLAN.md` in `f4-20261003` is accepted (Sol READY). Code starts after the WP8 merge, through the WP8 W2 reviewed-plan fork; the reviewer may only accept or reject the exact proposal.
+- **Then:** code freeze with the local full suite, the final GPU batch, one push and one CI run.
+
 ## 2026-10-03 C2R integrated
 
 C2R (Astra Attempt 6) is merged into main after Sol 6.1 and Gemini returned READY and the one final Opus 5.5 integration review returned READY. The residuals are in [the task acceptance section](R2_C2R_RESIDUALS_TASK.md#acceptance); N1-residual is a PM decision pending user review, and Sol F4 needs a user decision after R2. Remaining R2 work: the WP8 harness (Opus implementation running, then Sol 6.1 plus Gemini review), code freeze, the final GPU batch, then one push and one CI run.
