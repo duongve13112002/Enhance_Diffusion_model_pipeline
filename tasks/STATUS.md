@@ -3345,3 +3345,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **On the trial merge:** ruff, format and flake8 clean; mypy clean on 167 files; `test_missing_object_placement.py` plus `test_wp8_evaluation.py` gave 3,658 passed.
   - **Next:** Sol writes the docs at acceptance (PID 35816), then the single Opus final review covers the whole candidate, the PM fix included. Then the merge.
   - **Locked scratch for the user's takeown:** `.tmp/worktrees/f4-20261003/.tmp/review/f4-SOL61` (24 MB) and `.tmp/worktrees/f4-20261003/.tmp/f4/scratch/authority` (about 1 GB).
+- 2026-10-04 PM: **F4 merged into main (decision 137b).**
+  - **Final Opus 5.5 review: READY**, with no blocking findings; 137 placement tests passed and 3/3 mutants were killed. Its 8 P3 notes are recorded in the F4 task acceptance as fail-closed residuals:
+    - the Gemini route always refuses an accepted placement;
+    - an unrunnable route is refused only after the claim;
+    - the restart label;
+    - a stranded accept after a crash between decision and claim;
+    - a service restart during a fork;
+    - one default 1 MiB bound.
+  - The PM fixed the wording about the Gemini route and `automatic` review mode.
+  - **On the merge:** ruff, format and flake8 clean; mypy clean on 167 files. The tests were already run on the identical code, in the trial merge plus the PM-fix run; under decision 111 they were not repeated.
+  - Reviews are archived in `.tmp/pm-archive/f4/`.
+  - **All R2 code work items are now integrated** (C2R, N1, WP8, F4). **Next: code freeze.** Run the local full suite once, then the final GPU batch.
