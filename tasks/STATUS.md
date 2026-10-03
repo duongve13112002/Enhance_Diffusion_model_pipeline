@@ -3274,3 +3274,7 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     4. The proposal needs a typed artifact kind, so that stopped-planning failure evidence can never be accepted as a proposal.
     5. Negative requirements are checked against the proposed target before dispatch. The hypernym case, such as `no animals` against a kitten, goes to review.
   - The workspace and result files are deleted.
+- 2026-10-03 PM: **WP8 attempt 2 (Astra) is delivered.**
+  - Astra closed F1-F7. Its checks: 635 focused cases, 8/8 mutants killed, lint and mypy clean, manifest of 85 entries with `bad 0`.
+  - The PM committed it on the branch as `653c6f3`. A trial merge into main `7e33ab9`, running the 7 changed test files on the root `.venv`, gave 445 passed; the merge was then aborted.
+  - **Round 2 is the last round.** A fresh Sol 6.1 (PID 27108) and Gemini (agy job `wp8r2-1`) are reviewing it.
