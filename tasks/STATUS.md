@@ -3376,3 +3376,11 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Agent tests: 28 dev-profile files, 1,543 passed, 5 skipped. Teardown proven: 0 MiB VRAM, ports free.
   - Details: `tasks/R2_FINAL_GPU_REQUAL_TASK.md` Attempt 1.
   - **Next:** phase B (D2, WP10, B3 live), then phase C (WP8).
+- 2026-10-04 PM: **Final GPU batch phase B, attempt 1** (`sonnet-implementer-medium`; details in `tasks/R2_FINAL_GPU_PHASE_B_TASK.md`):
+  - **D2 live: passed.** 2 Gemini calls (D2 used 3 of 6; R2 Gemini total stays well under 50). The slot-2 influence comparison passed with margin 1.0. The report `runs/d2-reference/diagonal-two/gemini-reference-influence.json` (`3a0a17ec…`) is not bound, and `reference_support` stays 0, per the runbook.
+  - **B3 live: failed on a code defect; no service booted.** D-B3-2 (P1, Windows only): `restrict_file_permissions` in `b3_cluster_smoke.py` acts only on POSIX, so the dummy keys inherit the broad `.tmp` ACL and the Windows `SecretLoader` refuses them. D-B3-1 (P3): the documented `poll_milliseconds: 40` is below the qualifier's 50 ms bound. Every launcher report proves teardown.
+  - **WP10: failed at planning.** Three fresh jobs ended `planner_incomplete`. Qwen3.5-2B emits `depends_on` on a non-dependent requirement kind, which the decision 106.3 binding validator (`3510eb4`, 2026-10-02) refuses as `planner_binding_kind`. The repair attempt returned identical bytes. The binding change was never live-qualified with the real model; it is a live regression on the core planner, and it would also fail WP8 phase C. D-WP10-1 (P3): the config schema allows `job_timeout_seconds` up to 86,400, but `CorrectionApiLimits` refuses above 3,600 at serve start (fail-closed, not ignored).
+  - **PM decision pending user review:** after code freeze, fix the two blocking defects before phase C, as two Codex tasks in separate worktrees:
+    - `tasks/R2_PLANNER_BINDING_LIVE_FIX_TASK.md` (Sol 6.1; review by Gemini under decision 135);
+    - `tasks/R2_B3_WINDOWS_ACL_FIX_TASK.md` (Sol 6.1; credentials are high-risk, so review by a fresh Sol 6.1 plus Gemini).
+    - Then rerun B3 live and WP10, then phase C. The phase A reports are reused unless a fix touches their hash scopes.

@@ -120,3 +120,72 @@ Report:
 - **Current status**, **What was already done**, **What the next agent must do** and **What must not be repeated**.
 
 Append it as "Attempt 1" to this file, and write a one-page copy to `.tmp/final-gpu-b-final.md`.
+
+## Completion report
+
+### Attempt 1 (Claude Code, `sonnet-implementer-medium`, 2026-10-04)
+
+Base: `main` 3fe5964 (`src`, `scripts`, `configs` clean vs HEAD before every live step). No source, test, contract, tracked-profile, install, download, commit or push. Interpreter: project `.venv`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, project-local TMP/TEMP. Bash tool was unusable (ENAMETOOLONG), so everything ran through PowerShell and Write-tool patch scripts. Baseline before each part: 0/8151 MiB, no compute process, project ports free, about 19.5 GB free RAM.
+
+#### Results
+
+| Part | Result | Evidence |
+|---|---|---|
+| D2 live | **passed** (numeric metric), 2 Gemini calls, `reference_support` 0, `qualifies_route=false`, visual review: agent only | `runs/d2-reference/diagonal-two/gemini-reference-influence.json` SHA-256 `3a0a17ec4c956e4bb43d75edd564378494505b9a1a5a3060d4ace064b081baa9` |
+| B3 live | **failed (code defect, Windows)**; no cluster boundary observed | final report `.tmp/b3l/reports/final-b-live-20261003T225603Z.json` SHA-256 `95258ecc5fce55d665e1f4df5e6d1e2e7935eda70bcd0621983877c60c780301` |
+| WP10 | **failed at planning**; no job reached `awaiting_plan_review`; nothing for the PM to register | jobs `r2-wp10-final-20261004-a/-b/-c` (see below) |
+
+**D2 detail.** Ledger before: instance `9181797ece45449f9fbe7c4296862881`, 1 completed `reference_evidence` row (D2 total 6, so 5 free); other roles unchanged (image_edit 4, planner 4 completed + 8 failed); R2 spend per STATUS was 1 of 50 for D2. `placement_planning: null` and the required `knowledge.api.curation_limits` block were added to the ignored `d2-reference.local.yaml`. Steps: `--host-check` (0 provider calls, codecs jpeg 8.0, pillow 12.3.0), `--provision-ledger` (reported the same instance), then the spending command with `--max-calls 2 --color-distance 0.08 --minimum-fraction 0.6 --minimum-ab-margin 0.4 --allow-cloud`: `passed=True, count=0, calls=2`. Ledger after: rows 1-3 `completed`, attempt count 1 each; used before 1, after 3; witnesses `call-2.json`, `call-3.json` plus `binding.json` under `.tmp/gemini-reference-diagonal-two-v1/`. Slot 2 comparison passed (margin 1.0). Agent visual review: the baseline candidate has yellow top-left and black bottom-right; after replacing reference 2 the bottom-right is red; the other quadrants are gray. This is consistent with reading the reference, not a general quality claim. Raw candidates retained: `candidate-baseline.jpg` (2d07c417...), `candidate-slot-2.jpg` (42527872...). No retry, no third call, nothing bound.
+
+**B3 detail** (six launcher attempts; the report files are create-only, each is kept):
+1. `20261003T223224Z`: `gpu_not_returned` before any child. The example profiles pin a four-GPU host (VLM `CUDA2`, embedding `CUDA3`, editor GPU 1); this host has GPU 0 only. Fix (local only): ignored single-GPU copies `configs/evaluation/b3-final-{vlm,embedding,editor-sdxl}.local.yaml` (index 0) and the editor copy rebinds phase A SDXL base evidence (the example binds pre-freeze evidence).
+2. `223349Z` and `223823Z`: SDXL service concurrency evidence regenerated and passed (`runs/r2-final-b/<stamp>/b3/service/sdxl-editor-service-concurrency.json`), then `unexpected_exception`. Cause (traceback via a diagnostic wrapper): `qualification.poll_milliseconds: 40`, the documented example, is outside the qualifier's bound 50..5000. **Defect D-B3-1:** `QualificationSettings` accepts 10..1000 and `scripts/README.md` gives 40, but `images_edit_qualification.MIN_POLL_MILLISECONDS = 50` (line 209) refuses it. Fix (local): 100.
+3. `224539Z`, `225112Z`, `225603Z`: the owned `editor-serve` exited at start-up with an empty log (`images-edit-failure.json`: `error_reason "the owned editor-serve exited"`). Diagnostic start of the identical command: `ManagedServiceServerError: inbound API key is unavailable` (`runs/r2-final-b/diagnostics/b3-trace.txt`, `editor-serve-diag.txt`). Root cause: `SecretLoader._validate_permissions` on Windows requires a restricted ACL; the launcher's `restrict_file_permissions` (`b3_cluster_smoke.py:213`) only acts on POSIX (`os.name == "posix"`), so its generated dummy keys inherit the `.tmp` ACL (`AU`, `BU` and other allow ACEs, verified with `Get-Acl .tmp`). **Defect D-B3-2 (P1 for the Windows live launcher):** reproduced; minimal fix is a Windows adapter that sets a restricted DACL (owner, SYSTEM, Administrators) on every generated key, with a test that runs the real `SecretLoader` on a key the launcher wrote.
+   I stopped here as the brief requires; no ACL or system setting was changed and no scratch ACL hook was run.
+Teardown per report: every child reaped, ports free, `gpu_returned: passed`, scratch removed (about 0.46 GB reclaimed per run). The launcher retains empty `runs/b3-*` and `data/b3-*` trees by design (six each), not deleted. `host_lease_cross_check: not_available_read_only_api` (documented). The per-service boundary, concurrency and lease results are `not_run` (no service started).
+
+**WP10 detail.** Ignored profile `configs/evaluation/wp10-final.local.yaml` (SHA-256 `8c57641a0aa3c51b8c1858f5fec95078152f8d85612a43ad27105c2ac5a366d7`) = current `dev.yaml` with `placement_planning: null`, `correction.store.{database_path,artifact_root}` and `vision.reasoning_evidence.output_directory` under `runs/wp10-final/`, `candidate_policy.ordered_service_ids: [sdxl-images-edit]` (SDXL route, to avoid the FLUX 512-token refusal; `check_evidence_composition.py`: 8 OK, 0 failures), `job_timeout_seconds: 3600.0`. **Defect D-WP10-1 (P3):** the schema allows `job_timeout_seconds` up to 86400, but `correction_api_limits_from_runtime` builds `CorrectionApiLimits(max_deadline_seconds=...)` which refuses above 3600 (`correction_api.py:73`), so `correction-serve` fails with `correction_service_setup` for 21600; the plan-review window is therefore at most 1 h, not 6 h. Services started and healthy (editor SDXL 8100, SAM 8090, correction 8070). Fresh jobs `-a`, `-b` (this profile) and `-c` (unmodified dev planner block via `wp10-final-pl.local.yaml`, SHA-256 `faad4dd209b17174deb1a8bbff13030461befdaaf0609254caa2b906b236f914`) all ended `needs_review / planning_requires_review`: the planner made two Qwen3.5-2B calls (normal and repair, response SHA-256 `0fd844de116b44d54e20ae1000b47491b68261c39d927e06f9ecec33190a4240` in all six, 581 bytes, `finish_reason stop`), both `schema_failure`, `payload_validation`, code `binding_kind`; ledger `status needs_review`, `reason_codes [planner_incomplete]`, `requirements []`, no audit, no review bundle. The failure is deterministic and independent of my profile edits. The same tags-mug prompt reached a four-row plan on 2026-09-28 (job `-f`), so this is a planner/schema regression after that date or a code-freeze effect, not a runner problem. I did not rewrite the prompt or retry beyond the three diagnostic jobs. No plan-review, no authorization, no editor call, no candidate, no `stages`, `qwen-concurrency-smoke` or `manifest`: all `not_run`.
+
+#### Checks
+
+| Check | Result |
+|---|---|
+| `verify_evidence_bindings.py` on `b3-final-editor-sdxl.local.yaml` | 4 OK, 0 failures |
+| `check_evidence_composition.py` on `wp10-final.local.yaml` | 8 OK, 0 failures |
+| B3 dry run (`b3l/reports/final-b-dry-run.json`) | `dry_run_validated` |
+| D2 host-check, provision, 2-call run | passed (above) |
+| End state | no process started by me running; ports 8070/8080/8090/8100 and 18xxx free; GPU 0/8151 MiB; scratch removed |
+| not_run | B3 boundary/concurrency/lease/jobs, WP10 plan review, candidate, stages, concurrency smoke, manifest, any pytest/ruff/mypy (no source change) |
+
+#### Configuration audit (ignored local files only)
+
+| Value | Path | Validation | Profile | Evidence | Class |
+|---|---|---|---|---|---|
+| `placement_planning: null` | `d2-reference.local.yaml`, `wp10-final.local.yaml` | loader requires the key | both | profile loaded; D2 and jobs ran | configurable |
+| `knowledge.api.curation_limits` block (dev values) | `d2-reference.local.yaml` | required by schema | D2 profile | profile loaded | configurable |
+| SDXL base/concurrency evidence path and digest (phase A) | `b3-final-editor-sdxl.local.yaml` | `verify_evidence_bindings.py` | editor copy | 4 OK; B3 consumed it | artifact-bound |
+| GPU index 0 (VLM `server_device`/`server_gpu_devices`, embedding `device_ids`, editor `gpu_ids`) | `b3-final-{vlm,embedding,editor-sdxl}.local.yaml` | launcher GPU snapshot | copies | run 1 failed on index 1-3 absent, runs 2-6 passed baseline | configurable |
+| `qualification.poll_milliseconds` 100, source, prompt, seed 7, strength 0.8, rounds 2, output dirs | `.tmp/final-gpu-b/b3-live.json` (copy kept in `runs/r2-final-b/diagnostics/`) | qualifier bounds (50..5000 refused 40) | launcher settings | real refusal observed | configurable |
+| `correction.store.*`, `vision.reasoning_evidence.output_directory` | `wp10-final*.local.yaml` | project-root containment | both | jobs wrote under `runs/wp10-final*` | configurable |
+| `candidate_policy.ordered_service_ids: [sdxl-images-edit]` | `wp10-final.local.yaml` | composition check | local | 8 OK | configurable |
+| `correction.service.job_timeout_seconds` 3600 | `wp10-final*.local.yaml` | runtime cap 3600; 21600 refused | local | real startup refusal | configurable |
+
+#### Current status
+REVIEWING (D2 passed; B3 and WP10 failed on proven defects, host clean).
+
+#### What was already done
+D2 live is complete (ledger 3 of 6 for D2). B3 and WP10 evidence and diagnostics are under `runs/r2-final-b/` and `runs/wp10-final*`. Local profiles are ignored files.
+
+#### What the next agent must do
+1. Fix D-B3-2 (Windows ACL on launcher dummy keys), D-B3-1 (poll bound/README 40) and decide D-WP10-1 (schema `le=86400` vs 3600 runtime cap); then rerun B3 live with the single-GPU local profiles (adapt `profile_paths` and `poll_milliseconds >= 50`).
+2. Triage the WP10 planner regression: Qwen3.5-2B returns the same 581-byte response for normal and repair attempts and fails `binding_kind` on the tags-mug prompt with the current `dev.yaml`; inspect `planner_schema_diagnostics.py` and the 2026-09-28 four-row plan for what changed. Then create a fresh job (the three jobs here are terminal) and a packet.
+3. WP10 needs a new job id; the old authorizations do not apply (none were registered).
+
+#### What must not be repeated
+Do not respend D2 Gemini calls (3 of 6 used; never bind this report). Do not reuse job ids `-a/-b/-c`. Do not run B3 with the example four-GPU profiles or `poll_milliseconds: 40`. Do not set `job_timeout_seconds` above 3600.
+
+#### Lessons learned
+- The documented launcher example (`poll_milliseconds: 40`, four-GPU example profiles) does not run on this host: rehearse a real launcher run against the example before treating it as documented.
+- A Windows-only secret ACL check is invisible to POSIX-shaped permission helpers: a file helper that is a no-op on `nt` needs a Windows test that loads the file through the real loader.
+- A schema that accepts a value the runtime refuses (`job_timeout_seconds` 86400 vs 3600) surfaces only at service start; test the schema maximum through the real composition.
+- Child processes with stdout on DEVNULL hide the refusal reason; capture stdout in diagnostics.
