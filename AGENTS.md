@@ -247,13 +247,13 @@ AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identica
 | 1 | Easy or medium | Luna, at most 2 attempts | Not used; start at tier 2 |
 | 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 and Sonnet 5.5, at most 4 attempts (2 by one model, then 2 by the other) | Sonnet 5.5, at most 3 attempts |
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 attempts | Opus 5.5, at most 4 attempts |
-| 4 | Only after tier 3 failed (costly) | Astra and Fable, 1 attempt each | Fable 5.1, at most 2 attempts |
+| 4 | Only after tier 3 failed (costly) | Astra, at most 3 attempts, and Fable, at most 2 attempts (user decision 128, 2026-10-03) | Fable 5.1, at most 2 attempts |
 
 - **Mode.** "With Codex" is the default; "Claude only" applies when Codex is unavailable.
 - **Escalation.** Escalate only after the attempt budget is used, or after a recorded concrete blocker. Difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user.
 - **Who goes first.**
   - In tier 2, Sol 6.1 goes first by default: it balances usage, and the Codex sandbox denies `.secrets`. Sonnet goes first when the task needs Claude Code tools or the tier-1 failure points to the Codex environment.
-  - In tier 4, Astra goes first for code, web or execution work, and Fable for reasoning or design.
+  - In tier 4, Astra goes first for code, web or execution work, and Fable for reasoning or design. The first model uses its whole budget before the other starts.
 - Both hosts have web, shell, file, browser and subagent tools. Claude web fetches may summarize, so quote exact upstream source only from a raw file read.
 
 ### Independent review
