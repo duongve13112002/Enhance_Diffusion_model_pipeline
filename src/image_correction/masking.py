@@ -85,6 +85,7 @@ class EditSupportResult:
         "ambiguous_visible_candidates",
         "untrusted_placement",
         "empty_host_intersection",
+        "insufficient_host_contact",
         "protected_overlap",
     ]
 

@@ -16,6 +16,7 @@ from typing import Literal, Protocol
 
 from .audit_plan import (
     AuditPlan,
+    EditOperationKind,
     Recommendation,
     RegionKind,
     RegionProposal,
@@ -57,10 +58,12 @@ from .masking import (
     ValidatedMask,
     build_edit_support,
     combine_masks,
+    intersect_masks,
     masks_overlap,
     select_candidate_masks,
     validate_mask_png,
 )
+from .observation_audit import MIN_HOST_SUPPORT_FRACTION
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
 from .sam3_contracts import (
     NormalizedBox,
@@ -242,16 +245,30 @@ def assemble_correction_pipeline_input(
     sam_executor: SamSupportExecutor | None = None,
     cancel_requested: Callable[[], bool] = lambda: False,
     monotonic: Callable[[], float] = time.monotonic,
+    min_host_contact_fraction: float | None = None,
 ) -> CorrectionPipelineInput:
     """Create one pipeline input, stopping conservatively on missing support.
 
     ``preservation_strategy`` is the selected route's explicit strategy. Under
     ``deterministic_composite`` the editor is asked for semantic preservation and the
     policy's pixel-exact requirement is enforced later on the verified composite final.
+
+    ``min_host_contact_fraction`` is the configured
+    ``placement_planning.min_host_contact_fraction`` (see
+    ``placement_host_contact_fraction``). An added object located on a visible host
+    needs that share of its footprint on the host mask SAM found. None means placement
+    is not configured, so such an object routes to review instead of being checked
+    against an assumed threshold.
     """
 
     if not isinstance(preservation_strategy, PreservationStrategy):
         raise TypeError("support assembly requires an explicit preservation strategy")
+    if min_host_contact_fraction is not None and (
+        isinstance(min_host_contact_fraction, bool)
+        or not isinstance(min_host_contact_fraction, (int, float))
+        or not MIN_HOST_SUPPORT_FRACTION <= min_host_contact_fraction <= 1.0
+    ):
+        raise ValueError("support assembly host contact fraction is invalid")
     strategy = preservation_strategy
     plan = request.reviewed_plan.plan
     if hashlib.sha256(request.source_bytes).hexdigest() != (
@@ -326,6 +343,7 @@ def assemble_correction_pipeline_input(
         sam_executor,
         cancel_requested=cancel_requested,
         monotonic=monotonic,
+        min_host_contact_fraction=min_host_contact_fraction,
     )
     if isinstance(region_masks, _SupportFailure):
         return _pipeline_input(
@@ -444,10 +462,22 @@ def _resolve_regions(
     *,
     cancel_requested: Callable[[], bool],
     monotonic: Callable[[], float],
+    min_host_contact_fraction: float | None,
 ) -> dict[str, ValidatedMask] | _SupportFailure:
     plan = request.reviewed_plan.plan
     size = source.descriptor.size
     assert request.evidence is not None
+    region_by_id = {item.id: item for item in plan.regions}
+    hosted_placements = {
+        region_id
+        for edit in plan.edits
+        for region_id in edit.region_ids
+        if _is_hosted_placement(region_by_id, region_by_id[region_id], edit.operation)
+    }
+    # Checked before any SAM call: without the configured contact fraction a hosted
+    # placement cannot be verified, and no fixed threshold stands in for it.
+    if hosted_placements and min_host_contact_fraction is None:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_host_contact_unconfigured")
     try:
         protected = _protected_mask(request.evidence.protected_masks, size)
     except ValueError:
@@ -541,7 +571,6 @@ def _resolve_regions(
             except ValueError:
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
 
-    region_by_id = {item.id: item for item in plan.regions}
     resolved: dict[str, ValidatedMask] = {}
 
     def resolve(region_id: str) -> EditSupportResult:
@@ -579,6 +608,27 @@ def _resolve_regions(
                 height=size.height,
                 placement=PlacementGuide(_normalized_box(region.box_xyxy_norm), True),
             )
+            if region_id in hosted_placements and result.status == "ready":
+                assert region.parent_region_id is not None and result.mask is not None
+                host = resolve(region.parent_region_id)
+                if host.status != "ready":
+                    return host
+                assert host.mask is not None
+                # The added object must rest on the host that SAM found, not float near
+                # it or graze it: the configured share of its footprint lies on the
+                # host mask. The outcome surfaces as a ``support_`` reason code.
+                assert min_host_contact_fraction is not None
+                contact = intersect_masks(
+                    (result.mask.png, host.mask.png), width=size.width, height=size.height
+                )
+                if contact is None:
+                    return EditSupportResult(
+                        "review_required", None, "placement", "empty_host_intersection"
+                    )
+                if contact.area_pixels < min_host_contact_fraction * result.mask.area_pixels:
+                    return EditSupportResult(
+                        "review_required", None, "placement", "insufficient_host_contact"
+                    )
         else:
             result = build_edit_support(
                 CandidateMaskSelection("review_required", None, (), "no_candidates"),
@@ -921,15 +971,33 @@ def _effective_region_ids(plan: AuditPlan) -> tuple[str, ...]:
     region_by_id = {region.id: region for region in plan.regions}
     effective: list[str] = []
     for edit in plan.edits:
+        # A host sub-region narrows its parent, and the visible host of an added object
+        # only locates it: neither parent is edit support for that edit.
         parent_ids = {
             region_by_id[region_id].parent_region_id
             for region_id in edit.region_ids
             if region_by_id[region_id].kind is RegionKind.HOST_SUBREGION
+            or _is_hosted_placement(region_by_id, region_by_id[region_id], edit.operation)
         }
         for region_id in edit.region_ids:
             if region_id not in parent_ids and region_id not in effective:
                 effective.append(region_id)
     return tuple(effective)
+
+
+def _is_hosted_placement(
+    region_by_id: Mapping[str, RegionProposal],
+    region: RegionProposal,
+    operation: EditOperationKind,
+) -> bool:
+    """Whether ``region`` is an added object's footprint located on a visible host."""
+
+    return (
+        operation is EditOperationKind.ADD
+        and region.kind is RegionKind.PLACEMENT
+        and region.parent_region_id is not None
+        and region_by_id[region.parent_region_id].kind is RegionKind.EXISTING
+    )
 
 
 def policy_sha256(policy: CorrectionPolicy) -> str:

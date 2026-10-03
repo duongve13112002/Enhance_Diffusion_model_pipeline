@@ -7,6 +7,7 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
@@ -20,12 +21,23 @@ from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Dige
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
 from image_correction.observation_audit import (
+    EditProposal,
     ObservationAuditError,
+    ObservationVerdict,
+    PlacementCode,
+    PlacementDecision,
+    PlacementLimits,
+    PlacementOutcome,
     assemble_audit_plan,
+    finalize_placements,
     parse_edit_proposals,
     parse_observations,
+    parse_placement_reply,
+    placement_groups,
     render_edit_prompt,
     render_observation_prompt,
+    render_placement_prompt,
+    validate_placement,
     violated_indices,
 )
 from image_correction.orchestration import (
@@ -186,6 +198,21 @@ class AuditExecution:
     repaired: bool
     reconciliation: ObservationReconciliation | None = None
     qwen_live_receipt: QwenAuditExecutionReceipt | None = None
+    # Non-sensitive placement reason codes that explain a REVIEW plan to the gate.
+    review_reason_codes: tuple[str, ...] = ()
+
+
+# Qwen client failures that judge the reply rather than the endpoint. A placement reply
+# that fails them routes the object to review; transport failures still fail the audit.
+_PLACEMENT_REPLY_FAILURES = frozenset(
+    {
+        "response_validation_failed",
+        "repair_validation_failed",
+        "repair_prompt_failed",
+        "unrepairable_response",
+        "invalid_repair_response",
+    }
+)
 
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
@@ -205,10 +232,16 @@ class QwenAuditService:
         protocol: AuditProtocol,
         service_context: ServiceContextFactory | None = None,
         artifact_registry: ArtifactRegistry | None = None,
+        placement: PlacementLimits | None = None,
     ) -> None:
         if protocol not in {"observation_first_v1", "full_audit_plan_v06"}:
             raise ValueError("Qwen audit protocol is unsupported")
+        if placement is not None and (
+            protocol != "observation_first_v1" or not isinstance(placement, PlacementLimits)
+        ):
+            raise ValueError("placement planning requires the observation-first protocol")
         self._protocol = protocol
+        self._placement = placement
         self._paths = paths
         self._renderer = renderer
         self._client_context = client_context
@@ -345,6 +378,17 @@ class QwenAuditService:
                         )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
+                        placements, prompt = self._place_missing_objects(
+                            client,
+                            invocation,
+                            ledger=ledger,
+                            verdicts=verdicts,
+                            proposals=proposals,
+                            responses=responses,
+                            prompt=prompt,
+                        )
+                    else:
+                        placements = None
                 finally:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
@@ -353,6 +397,7 @@ class QwenAuditService:
                     ledger=ledger,
                     verdicts=verdicts,
                     proposals=proposals,
+                    placements=placements,
                 ),
                 context=context,
             )
@@ -370,7 +415,68 @@ class QwenAuditService:
             prompt=prompt,
             raw_responses=tuple(responses),
             repaired=False,
+            review_reason_codes=(() if placements is None else placements.review_reason_codes()),
         )
+
+    def _place_missing_objects(
+        self,
+        client: QwenClient,
+        invocation: AuditInvocation,
+        *,
+        ledger: RequirementLedger,
+        verdicts: tuple[ObservationVerdict, ...],
+        proposals: Mapping[int, EditProposal],
+        responses: list[OwnedRawResponse],
+        prompt: RenderedVlmPrompt,
+    ) -> tuple[PlacementOutcome, RenderedVlmPrompt]:
+        """Spend one call, plus at most the configured repair, per object to add."""
+
+        request = invocation.request
+        limits = self._placement
+        plan = placement_groups(
+            ledger=ledger,
+            verdicts=verdicts,
+            proposals=proposals,
+            policy=request.policy,
+            limits=limits,
+        )
+        decisions: list[PlacementDecision] = []
+        # Repairs share the request's extra-call budget across every placement call.
+        remaining_extra_calls = request.policy.max_extra_vlm_calls
+        for group in plan.groups:
+            assert limits is not None
+            prompt, schema = render_placement_prompt(
+                ledger=ledger,
+                verdicts=verdicts,
+                proposals=proposals,
+                group=group,
+                limits=limits,
+                original_prompt=request.original_prompt,
+                source=invocation.source_image.manifest,
+            )
+            try:
+                placed = client.request_validated(
+                    prompt=prompt,
+                    images=(invocation.source_image,),
+                    owner_run_id=request.request_id,
+                    validator=partial(parse_placement_reply, ledger, group, limits),
+                    repair_renderer=self._renderer,
+                    expected_schema=schema,
+                    # The request policy may lower, never raise, the configured repairs.
+                    extra_call_budget=min(limits.max_schema_repairs, remaining_extra_calls),
+                    timeout_seconds=limits.request_timeout_seconds,
+                )
+            except QwenClientError as error:
+                if error.code not in _PLACEMENT_REPLY_FAILURES:
+                    raise
+                responses.extend(error.raw_responses)
+                remaining_extra_calls -= max(0, len(error.raw_responses) - 1)
+                decisions.append(PlacementDecision(group, PlacementCode.RESPONSE_INVALID))
+                continue
+            responses.extend(placed.raw_responses)
+            remaining_extra_calls -= len(placed.raw_responses) - 1
+            decisions.append(validate_placement(ledger, group, placed.value, limits))
+        return finalize_placements(plan, tuple(decisions), limits), prompt
 
     def _finish(
         self,
@@ -380,6 +486,7 @@ class QwenAuditService:
         prompt: RenderedVlmPrompt,
         raw_responses: tuple[OwnedRawResponse, ...],
         repaired: bool,
+        review_reason_codes: tuple[str, ...] = (),
     ) -> AuditExecution:
         artifacts = self._persist_raw_responses_redacted(invocation.request, raw_responses)
         if not artifacts or len(artifacts) != len(raw_responses):
@@ -418,6 +525,7 @@ class QwenAuditService:
             repaired=repaired,
             reconciliation=reconciliation,
             qwen_live_receipt=receipt,
+            review_reason_codes=review_reason_codes,
         )
 
     def cancel(self, request_id: str) -> None:

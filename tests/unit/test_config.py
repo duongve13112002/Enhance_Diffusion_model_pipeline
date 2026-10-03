@@ -837,6 +837,8 @@ def test_enabled_qwen_planner_rejects_implicit_vision_profile(project_tmp: Path)
     payload = _profile_payload("configs/external-editor.example.yaml")
     assert payload["requirement_planner"]["qwen_provider"] == "configured_vision"
     del payload["vision"]
+    # A dump omits a null placement block; a profile file must still declare it.
+    payload["placement_planning"] = None
     profile_root = project_tmp / "implicit-vision-profile"
     config_dir = profile_root / "configs"
     config_dir.mkdir(parents=True)
@@ -1520,6 +1522,9 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
     }
     payload = _profile_payload("configs/dev.yaml")
     payload["requirement_planner"][field] = overrides[field]
+    if field == "audit_protocol":
+        # Placement planning needs the observation-first audit, so it is disabled.
+        payload["placement_planning"] = None
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
     assert getattr(configured.requirement_planner, field) == overrides[field]

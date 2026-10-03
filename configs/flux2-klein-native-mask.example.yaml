@@ -309,6 +309,9 @@ editor:
       resource_domain: gpu-0-editors
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
+# C2: added-object placement is not configured here; null routes every object a
+# requirement adds to review (placement_not_configured).
+placement_planning: null
 
 # D3 safetensors examples: merge ONE override below into editor.local.
 # Supply a separately reviewed ArtifactManifest and matching .artifact-manifest.json
