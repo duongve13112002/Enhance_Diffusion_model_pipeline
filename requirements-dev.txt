@@ -10,6 +10,8 @@ numpy==2.5.3
 # transitively through google-auth; declared so the tests never depend on that).
 cryptography==50.0.1
 flake8==7.3.0
+# Property-based tests that generate adversarial inputs (user decision 130).
+hypothesis==6.168.3
 mypy==2.3.1
 pytest==9.1.1
 pytest-asyncio==1.4.0
@@ -18,3 +20,4 @@ pytest-cov==7.1.0
 # development laptop stay serial unless the PM chooses at most two workers.
 pytest-xdist==3.8.0
 ruff==0.16.7
+sortedcontainers==2.4.0

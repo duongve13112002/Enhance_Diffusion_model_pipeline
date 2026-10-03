@@ -11,7 +11,20 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import hypothesis.configuration
 import pytest
+from hypothesis import settings
+
+# Property-based tests (user decision 130). Hypothesis storage stays under the
+# project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
+# database, so CI and local runs see the same examples. Reviewers hunting for bugs
+# select the wider `explore` profile with `--hypothesis-profile=explore`.
+hypothesis.configuration.set_hypothesis_home_dir(
+    Path(__file__).resolve().parents[1] / ".tmp" / "hypothesis"
+)
+settings.register_profile("ci", derandomize=True, database=None, deadline=None)
+settings.register_profile("explore", max_examples=2000, database=None, deadline=None)
+settings.load_profile("ci")
 
 # Modules that start real owned child processes under short lifecycle deadlines. CI runs
 # them on one worker after the parallel phase, because two xdist workers on a 2-core

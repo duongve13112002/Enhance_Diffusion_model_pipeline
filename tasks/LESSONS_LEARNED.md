@@ -1118,3 +1118,10 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - A live acceptance check must not assert a counter that depends on thread ordering. It must accept every outcome that is correct for the behavior under test, or force the ordering.
   - Failure records name the failing check with a non-sensitive code.
   - Before rerunning a failing live job, reproduce the suspected race on CPU against the real component; a CPU probe is cheaper than a GPU rerun.
+
+## Instance-by-instance review loops (C2, 2026-10-03)
+
+- **Symptom:** C2 failed eight attempts. Each review found one more spelling of the same defect: apostrophes, contractions, Roman numerals, plurals.
+- **Root cause:** the first design was a denylist. Reviewers reported instances, implementers closed only those, and the PM triaged instance lists instead of demanding a fail-closed invariant.
+- **Prevention:** follow AGENTS.md 'Bug-class discipline' (decision 130): a pre-mortem attack catalogue, class-level findings with sibling sweeps, Hypothesis property tests of the invariant, and at most two review rounds before an accept-or-redesign decision.
+

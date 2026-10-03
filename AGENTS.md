@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.16. Updated: 2026-10-03.
+Documentation release: 0.17. Updated: 2026-10-03.
 
 AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identical. Update and validate both in one change set. Neither file is a pointer to the other. Also apply the parent-workspace instructions, and reconcile them rather than overwrite another repository's rules.
 
@@ -299,6 +299,15 @@ Each check runs once for the same bytes. A repeat must be able to find something
 4. **The PM triages before any fix.** It merges both reviews into one deduplicated list, rejects unproven or style-only items, confirms the severity, and the implementer fixes the whole list in one attempt.
 5. **A re-review covers only the delta:** each listed finding is fixed, and the changed lines add no regression. An issue in unchanged code that the first review could have found fails the attempt only if it is P0 or P1, logged as a review miss. Otherwise it is a residual or a separate task.
 6. **Missed findings do not count against the implementer.** An attempt that fails only on them does not consume ladder budget.
+
+### Bug-class discipline (user decision 130, 2026-10-03)
+
+C2 took nine attempts because each review reported, and each fix closed, one more instance of the same bug class. The rules below replace instance-by-instance loops.
+
+- **Pre-mortem before code.** For high-risk work, a fresh agent from the other family writes an attack catalogue before implementation starts. It is grouped by class: Unicode and spelling, negation and quantity, identity and binding, concurrency and lifecycle, protocol and platform, and failure paths. The implementer designs to a stated fail-closed invariant (an allowlist, not a denylist) and turns the catalogue into a tracked test table in attempt 1.
+- **Findings are classes, not instances.** Every reviewer finding names the bug class, its root cause, and a sibling sweep showing which related forms were probed. The implementer fixes the class and records its own sibling sweep. A fix that closes only the reported instance fails self-review.
+- **Generated adversarial tests.** Grammars, parsers, binding and validation logic get Hypothesis property tests of their invariant (`hypothesis` in `requirements-dev.txt`). The default `ci` profile is derandomized. Reviewers hunt with `--hypothesis-profile=explore`. A property failure is a reproduced finding.
+- **At most two review rounds per attempt chain.** After the second round the PM decides: accept, with every remaining issue proven fail-closed (review, refusal or unsupported) and recorded as a residual; or return the task for a redesign as a new attempt with a stated invariant. Remaining wrong-authorization or data-loss defects always block.
 
 ### Lean delivery (user decision 113, 2026-10-01)
 
