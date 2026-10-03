@@ -3263,3 +3263,5 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Branch commit `1ee88aa` was merged into main as `11f80c6`. On main: ruff, format and flake8 clean; mypy clean on 155 files; 3,607 delta tests passed.
   - Review reports are archived in `.tmp/pm-archive/c2n1/`.
   - **N1-residual is closed.** Modifier-bearing missing objects outside `coherent`, `intact` and `lakeside` now go to review; F4 will execute approved ones.
+- 2026-10-03 PM: **F4 pre-mortem started early.** The Gemini job `f4pm-1` runs through agy-runner, review-only, on the accepted plan and the current W2 shape, while Astra runs WP8 attempt 2.
+  - **PM decision pending user review:** the attack catalogue is class-level, so it does not need the merged W2 code. F4 code still waits for the WP8 merge (decision 137c). The implementer re-checks the catalogue against merged W2.
