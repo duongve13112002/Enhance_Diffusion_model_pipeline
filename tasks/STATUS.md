@@ -3291,3 +3291,12 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - A PM trial merge ran `test_wp8_report.py` and `test_wp8_review_classes.py` on the root `.venv`: 177 passed.
   - **Delta reviews:** Sol 6.1 READY (28 tests, Sol's own repro now fails closed, 3/3 mutants killed, 2,000 explore examples) and Gemini READY.
   - **Next:** Sol writes the docs at acceptance, then the single Opus final review, then the merge.
+- 2026-10-03 PM: **WP8 harness merged into main as `9ba5d14`.**
+  - **Final Opus 5.5 review:** FAIL on one P2 integration finding (F-OP1). `wp8_grounding.PLACEMENT_WIRE_CODES` lacked N1's `placement_modifier_uncertified`, which N1 added without a revision bump. It would turn a tracked test red, and would latently stop the ground phase on that code. Everything else was clean: authorization, lifecycle, F5, all 118 configuration fields and the docs.
+  - **PM fix in the merge commit:** the wire code is added, with a comment. Wording fixes:
+    - the `wp8_report.py` gate comment;
+    - the operator interpreter path in `tests/CPU_GPU_TEST_PLAN.md` is now root-relative;
+    - the "pending Opus" lines.
+  - **On the merged main:** ruff, format and flake8 clean; mypy clean on 165 files; the 17 WP8-changed test files plus `test_wp8_grounding.py` on the root `.venv`: 4,413 passed.
+  - Reviews are archived in `.tmp/pm-archive/wp8h/`. The PM trial scratch was deleted: 181 MB.
+  - **Next:** F4 code (decision 137c), on the merged W2.
