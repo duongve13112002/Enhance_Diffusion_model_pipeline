@@ -3369,3 +3369,10 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - `.tmp/worktrees/f4-20261003/.tmp/f4/scratch/authority/` (about 1 GB);
     - `.tmp/worktrees/f4-20261003/.tmp/review/f4-SOL61` (about 24 MB).
   - **Next:** final GPU batch phase A (`tasks/R2_FINAL_GPU_REQUAL_TASK.md`) with `sonnet-implementer-medium`.
+- 2026-10-04 PM: **Final GPU batch phase A started** on `3d28681` with `sonnet-implementer-medium` (Claude Code; PM decision pending user review under decision 135, because live GPU teardown needs host process tools). The brief is `tasks/R2_FINAL_GPU_REQUAL_TASK.md`. It requalifies the 13 dev editor reports into `runs/r2-final/` and rebinds `configs/dev.yaml`.
+  - **Note for phase B:** config loading now requires `placement_planning` in every correction profile. All older ignored `configs/evaluation/*.local.yaml` files lack it. A phase B agent that reuses one adds `placement_planning: null` (disabled) to that ignored file and records it.
+- 2026-10-04 PM: **Final GPU batch phase A accepted.** All 13 dev editor reports were regenerated on `3d28681`, each passing on its first run (GPU live), in `runs/r2-final/20261003-191432/`. SDXL F1 did not recur.
+  - `configs/dev.yaml` is rebound. The PM confirmed the diff touches only evidence path, digest and `output_directory` keys. Both checkers exit 0 (PM rerun).
+  - Agent tests: 28 dev-profile files, 1,543 passed, 5 skipped. Teardown proven: 0 MiB VRAM, ports free.
+  - Details: `tasks/R2_FINAL_GPU_REQUAL_TASK.md` Attempt 1.
+  - **Next:** phase B (D2, WP10, B3 live), then phase C (WP8).
