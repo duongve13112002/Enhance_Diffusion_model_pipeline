@@ -3121,4 +3121,17 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **G3:** a requirement that may name the same object is neither bound nor proven distinct. This covers `dice`/`die`, `cacti`/`cactus`, `exwives`/`exwife`, and a contaminated unbound COUNT. Decision 130 overrides the brief's residual allowance (Sol F2, Opus R-1).
   - **G4:** P3 test-row gaps (Opus N1).
 - Attempt 2 (Sol, the last Sol attempt) started on branch `c2r-20261003`, fast-forwarded to `1011380`. It requires an invariant and a tracked Hypothesis property per class. This is review round 2 of 2. If it fails, decision 132 applies: escalate to Sonnet, then Opus, then Astra, never Fable.
+- 2026-10-03 PM: **C2R Attempt 2 failed review round 2** (Opus FAIL F1/F2, Sol FAIL G3; both found no new authorization against base). Findings:
+  - Opus F1: the owner is written after the noun or absent;
+  - Opus F2: ASCII control characters;
+  - Sol G3: lossy head extraction (`two c?ps`);
+  - R-1: lexical identity, such as `dogs`/`animal`;
+  - the manifest reported `bad 1`, because the report was rewritten after the freeze.
+  The root cause is that spelling-level analysis cannot prove object identity. **PM decision under decisions 130 and 132:** redesign as a new attempt rather than accept, and move up the ladder to Sonnet 5.5 (Attempt 3, `sonnet-implementer-high`). The new invariants are plan-level allowlists:
+  - I1: a single ADD group;
+  - I2: a closed character alphabet;
+  - I3: no unbound quantity;
+  - I4: positive owner binding;
+  - I5: certified source nouns, never fragments.
+  The PM compiled the attack catalogue from the four cross-family reviews and used it as the pre-mortem. The PM deleted 201 MB of scratch and 4 finished Codex sessions; two ACL-locked basetemps are left for the user.
 
