@@ -256,6 +256,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
             ),
         )
     )
+    resolved_settings = resolved
     store = object()
     runtime_settings = SimpleNamespace(config_sha256="c" * 64)
     requirement_runtime = object()
@@ -264,9 +265,13 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     captured_app: dict[str, object] = {}
 
     class FakeRegistry:
-        def __init__(self, actual_store, *, config_sha256):  # type: ignore[no-untyped-def]
+        def __init__(  # type: ignore[no-untyped-def]
+            self, actual_store, *, config_sha256, resolved
+        ):
             assert actual_store is store
             assert config_sha256 == "c" * 64
+            # F4: the registry receives the loaded settings to resolve placement authority.
+            assert resolved is resolved_settings
 
         def resolve(self, authorization_id, *, actor_id):  # type: ignore[no-untyped-def]
             if authorization_id == "missing":
@@ -276,6 +281,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
 
     class FakeRuntime:
         def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+            # F4: the runtime publishes review-required placement proposals.
+            assert callable(kwargs.pop("placement_publisher"))
             assert kwargs == {
                 "store": store,
                 "requirement_runtime": requirement_runtime,

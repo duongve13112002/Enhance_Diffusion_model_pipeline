@@ -3357,3 +3357,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **On the merge:** ruff, format and flake8 clean; mypy clean on 167 files. The tests were already run on the identical code, in the trial merge plus the PM-fix run; under decision 111 they were not repeated.
   - Reviews are archived in `.tmp/pm-archive/f4/`.
   - **All R2 code work items are now integrated** (C2R, N1, WP8, F4). **Next: code freeze.** Run the local full suite once, then the final GPU batch.
+- 2026-10-04 PM: **Code-freeze full suite.**
+  - The local serial full suite ran once on `84532d0` (decision 124): 11,773 passed, 4 failed, 49 skipped, coverage 88.71%, about 44 minutes.
+  - All 4 failures were stale test doubles or skip lists that did not follow F4 and WP8. No runtime code changed:
+    - `test_correction_production.py`: the fake registry now accepts the loaded settings, and the fake runtime accepts the F4 placement publisher;
+    - `test_openai_images_data_boundary.py`: the recording runtime store answers `placement_for_child` with no frozen proposal;
+    - `test_vlm_diagnostic_config.py`: `wp8-rubric.yaml` and `wp8.example.yaml` are WP8 harness files, not runtime profiles, so they join the skip set.
+  - The three files now pass (128 passed); ruff, format and flake8 are clean. Under decision 111 the full suite was not rerun; the end-of-R2 CI run is the canonical gate.
+  - **Locked scratch** left by Codex sandbox ACLs, waiting for the user's elevated takeown (decision 117):
+    - `.tmp/worktrees/c2n1-20261003/.tmp/review/n1r2-SOL61/basetemps`;
+    - `.tmp/worktrees/f4-20261003/.tmp/f4/scratch/authority/` (about 1 GB);
+    - `.tmp/worktrees/f4-20261003/.tmp/review/f4-SOL61` (about 24 MB).
+  - **Next:** final GPU batch phase A (`tasks/R2_FINAL_GPU_REQUAL_TASK.md`) with `sonnet-implementer-medium`.

@@ -73,7 +73,14 @@ def test_dev_profile_declares_a_disabled_block_and_production_declares_null() ->
 
 
 def test_every_tracked_runtime_profile_declares_the_key() -> None:
-    skipped = {"sprint4-cases.yaml", "wp9-diagnostic-cases.yaml", "gpu-host.example.yaml"}
+    # Evaluation case lists and the WP8 harness settings and rubric are not runtime profiles.
+    skipped = {
+        "sprint4-cases.yaml",
+        "wp9-diagnostic-cases.yaml",
+        "wp8-rubric.yaml",
+        "wp8.example.yaml",
+        "gpu-host.example.yaml",
+    }
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
