@@ -3134,4 +3134,14 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - I4: positive owner binding;
   - I5: certified source nouns, never fragments.
   The PM compiled the attack catalogue from the four cross-family reviews and used it as the pre-mortem. The PM deleted 201 MB of scratch and 4 finished Codex sessions; two ACL-locked basetemps are left for the user.
+- 2026-10-03 PM: **C2R Attempt 3 (Sonnet, redesign I1-I5) failed first review** (Opus FAIL F1/F2, Sol FAIL F1-F4). Both reviews found 0 new authorizations against base (21,039 and 2,000 ledgers) and 63 of 63 earlier reproductions refused; C02 and C05 hold. C01, C10 and C11 need no placement, so WP8 is unaffected. Triage:
+  - **H1:** run-matching instead of whole-requirement certification (`a stack of cups`, `a drawing of a cup`, `owned by Alice`, merge by model target);
+  - **H2:** `max_placements_per_audit` is partly ignored;
+  - **H3:** the measure carve-out is open;
+  - **H4:** the alphabet check runs after quantity detection;
+  - **H5:** owner-elsewhere test rows are missing.
+  Attempt 4 (Sonnet 2 of 2) resumed with this list.
+  **PM decisions pending user review:**
+  - (a) autonomous placement under `approved_scope` is single-object in this release. `max_placements_per_audit` is narrowed to exactly 1 (schema `le=1`), and the two example profiles move from 2 to 1.
+  - (b) Sol F4 is recorded as a known limitation, not a C2R defect: a REVIEW placement plan cannot be approved into executable placements, which is identical on base for `review_required`. So production (`review_required`) never executes missing-object placement, even after human review. This is a product gap that needs a user decision after R2.
 
