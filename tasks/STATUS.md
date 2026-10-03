@@ -3207,3 +3207,17 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - **Bare-noun capability cost.**
   - Review reports are archived in `.tmp/pm-archive/c2r/`.
   - Next: lint and mypy, then the delta tests on main; WP8 reviews when its Opus implementation finishes; code freeze; the final GPU batch.
+- 2026-10-03 PM: **User decision 137 (the user is back).**
+  - (a) Fix N1-residual before the final GPU batch. Negating or plural-meaning open-slot modifiers (`a missing cup`, `stacked cups`) must not authorize. This is the C2R chain, Astra attempt 2 of 3. Bug-class discipline applies: Gemini writes the pre-mortem first, then Sol 6.1 plus Gemini review, then Opus reviews once, the final candidate. C02 and C05 must keep authorizing.
+  - (b) Sol F4 is in R2: a missing-object placement that a human reviewer approves is executed. The reviewer may only **accept or reject** the exact hash-bound proposal (placement, host and count), with no edits. Execution goes through the **WP8 reviewed-plan fork** (W2), with no parallel approval mechanism. It is high-risk, so it gets a plan, a pre-mortem and reviews.
+  - (c) Order: N1 starts now, in parallel with WP8. The F4 plan is written now; F4 code starts after WP8 merges. The final GPU batch waits for N1, WP8 and F4.
+  - (d) WP8: Opus finishes its attempt. The PM messaged it that C2/C2R are merged into main (`e5d7119`), so it merges main into its branch, finishes the accepted-C2 W4 tests, then runs its final gates once.
+- 2026-10-03 PM: **F4 plan written (Astra), and N1 attempt started.**
+  - **F4 plan:** `tasks/R2_F4_REVIEWED_PLACEMENT_PLAN.md` in worktree `f4-20261003`, 213 lines. Each approval is bound to one immutable proposal; the reviewer may only accept or reject it, through a versioned extension of WP8 W2; atomic claims enforce single use; execution revalidates, and any drift refuses.
+  - **F4 plan review (PM decision pending user review):** one fresh Sol 6.1 review of the plan. Gemini will instead write the pre-mortem before F4 code, after WP8 merges. Opus reviews once, on the final F4 code candidate.
+  - **N1:** the Gemini pre-mortem is done (an allowlist of modifier classes, about 60 attack rows), saved as `.tmp/c2n1/N1_PREMORTEM_GEMINI38.md` in worktree `c2n1-20261003`. Astra attempt 2 of 3 is running.
+  - **agy notes:**
+    - A review-only `agy -p` under the user account had `read_file` denied, so the pre-mortem ran through agy-runner.
+    - The wrapper breaks prompts that contain double quotes on PowerShell 5.1; a chip task was raised to fix it and to auto-delete agy-runner conversations.
+    - Finished user-account agy conversations were deleted (78 items, 23 MB) at the user's request.
+- 2026-10-03 PM: **F4 plan review: Sol 6.1 READY**, no P0-P2 findings. The PM fixed its one P3 (the C05 positive control needs an explicit test-profile cap of three, plus a row showing the default cap refuses) in the plan, test row T05. F4 code waits for the WP8 merge and a Gemini pre-mortem.
