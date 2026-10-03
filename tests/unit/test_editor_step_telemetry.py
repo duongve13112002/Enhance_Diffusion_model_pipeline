@@ -176,15 +176,16 @@ def test_read_generation_frames_reports_ready_steps_then_returns_the_result() ->
 def test_read_generation_frames_returns_a_non_ready_first_frame_unread() -> None:
     events: list[object] = []
     early_progress = progress_payload(4, steps_completed=1, call_step=1, total_steps=None)
-    terminal = read_generation_frames(
-        _stream(early_progress),
-        generation=4,
-        limit=LIMIT,
-        on_ready=lambda: events.append("ready"),
-        on_progress=lambda *values: events.append(values),
-    )
-    # Progress before readiness is never accepted; the caller's checks reject it.
-    assert terminal == early_progress and events == []
+    # Progress before readiness is never accepted: it raises at once with its own cause.
+    with pytest.raises(EditorWorkerProtocolError, match="progress before readiness"):
+        read_generation_frames(
+            _stream(early_progress),
+            generation=4,
+            limit=LIMIT,
+            on_ready=lambda: events.append("ready"),
+            on_progress=lambda *values: events.append(values),
+        )
+    assert events == []
     error = envelope(4, "error", code="out_of_memory")
     assert (
         read_generation_frames(

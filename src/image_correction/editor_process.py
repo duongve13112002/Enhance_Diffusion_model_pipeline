@@ -276,10 +276,13 @@ def read_generation_frames(
 
     A first frame other than ``ready`` (an early error, or a result without readiness)
     is returned unread so the caller applies its own checks. Progress before readiness
-    is never accepted: it is returned as the terminal frame and fails its envelope check.
+    is never accepted and raises a protocol error at once, before any trailing frame
+    can mask the cause.
     """
 
     first = read_frame(stream, limit)
+    if first.get("kind") == "progress":
+        raise EditorWorkerProtocolError("editor worker sent progress before readiness")
     if first.get("kind") != "ready":
         return first
     check_envelope(first, generation, "ready", set())
@@ -694,6 +697,10 @@ class EditorProcessAdapter:
                         )
                 completed.wait()
                 if failures:
+                    # A protocol error from the IPC thread keeps its precise cause; any
+                    # other failure (I/O, decoding) is wrapped as a generic IPC failure.
+                    if isinstance(failures[0], EditorWorkerProtocolError):
+                        raise failures[0]
                     raise EditorWorkerProtocolError("editor worker IPC failed") from failures[0]
                 payload = received[0]
                 if payload.get("kind") == "error":
