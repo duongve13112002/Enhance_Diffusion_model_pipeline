@@ -3384,3 +3384,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - `tasks/R2_PLANNER_BINDING_LIVE_FIX_TASK.md` (Sol 6.1; review by Gemini under decision 135);
     - `tasks/R2_B3_WINDOWS_ACL_FIX_TASK.md` (Sol 6.1; credentials are high-risk, so review by a fresh Sol 6.1 plus Gemini).
     - Then rerun B3 live and WP10, then phase C. The phase A reports are reused unless a fix touches their hash scopes.
+- 2026-10-04 **User decision 139** (answers while briefly back):
+  - (a) Fix both phase B blockers after code freeze (planner binding, B3 Windows ACL), then rerun B3 live and WP10, then phase C.
+  - (b) If a fix touches a phase A editor hash scope, requalify the affected phase A reports again (about 3 GPU hours, allowed while away).
+  - (c) D-WP10-1: lower the config schema bound of `correction.job_timeout_seconds` to 3,600, matching the API's safety limit, so a larger value fails at profile load.
+  - (d) Claude-scarce mode (decision 135) stays in force.
+  - **(c) revised the same day:** Sol found that `configs/linux-h200.yaml` sets `job_timeout_seconds: 4800`. The user chose to keep that value: the schema ceiling stays 86,400, and the correction API cap now follows configuration, with a default of 3,600. This supersedes 139(c).
