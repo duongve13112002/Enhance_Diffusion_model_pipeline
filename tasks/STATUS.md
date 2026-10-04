@@ -3444,3 +3444,11 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **`qwen-concurrency-smoke`:** passed, 4.20 s of overlap.
   - **Manifest:** `runs/wp10-final3/evidence-manifest.json` (`c30f9e9f…`), 42 files.
   - **Residuals:** SDXL fails this small recolor edit; the verifier gives false negatives on preserved global requirements. WP8 measures editor quality across cases.
+- 2026-10-05 PM: **B3 qualifier-child credential fix integrated** (branch `b3key-20261004`). Sol 6.1 made two attempts.
+  - **Root cause:** the qualifier child's scrubbed `PATH` lacked Windows PowerShell, so the ACL check failed.
+  - **Fix:** one OS-derived PowerShell resolver (System32 from the OS, with no environment, `PATH` or working-directory fallback) for both the reader and the provisioner. The setup and credential start-up phases are reported truthfully, with redacted child diagnostics for all six services and the qualifier. Owned VLM descendant start-up failures now write a fixed event, and the log names are bound in one place.
+  - **Round 1:** Sol FAIL on an executable-trust class (a sweep the implementer missed); Opus READY with P3 notes. The PM merged both into one list, T1-T6.
+  - **Round 2:** Sol and Opus passed T1-T5, and both FAILed T6 (fixture cleanup). The PM reverted T6 after round 2 (decision 130, pending user review).
+  - **PM integration checks:** 375 delta tests passed; ruff, format and flake8 clean; mypy clean on 170 files.
+  - **Stale evidence:** 9 dev reports must be requalified: the 6 top reports, plus 2 Qwen base reports and 1 Qwen service report.
+  - Reviews archived in `.tmp/pm-archive/b3key/`.
