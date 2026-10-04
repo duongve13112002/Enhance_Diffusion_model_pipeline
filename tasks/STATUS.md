@@ -3426,3 +3426,7 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Phase A partial requalification: passed.** The 6 stale reports were regenerated in `runs/r2-final/20261004-000830/` and rebound. PM rerun: both checkers exit 0, and the diff touches only bound keys.
   - **B3 live: BLOCKED** on a new defect. The owned Images Edit qualification child (`editor-serve`) exits with "inbound API key is unavailable"; it likely does not receive the generated loopback key or credential context. Its output goes to DEVNULL. Evidence: `runs/r2-final-b2/diagnostics/`. Next: a Codex fix task, then one B3 live rerun.
   - **WP10:** job `r2-wp10-final-20261004-0231-b2` planned successfully (the planner fix works) and is at `awaiting_plan_review`. The packet is `runs/wp10-final2/packet/`, and the deadline is **2026-10-04T08:31:33Z**. Next: PM review, `decision.reviewed.json`, registration, then resume the phase B agent before the deadline. If the deadline passes, create a fresh job.
+- 2026-10-04 **User decision 140:** the Claude weekly quota has reset, so Claude-scarce mode (decision 135) ends. The normal model ladder and review table in AGENTS.md section 13 apply again.
+  - The user asked the PM to restart the agents at once.
+  - The WP10 job `r2-wp10-final-20261004-0231-b2` expired at 08:31:33Z before review. A fresh job and packet are needed.
+  - The B3 qualifier-child credential defect goes to `tasks/R2_B3_QUALIFIER_CHILD_KEY_FIX_TASK.md`: Sol 6.1, then a fresh Sol 6.1 plus Opus 5.5 review.
