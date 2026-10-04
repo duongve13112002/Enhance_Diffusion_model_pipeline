@@ -47,6 +47,8 @@ from .correction_jobs_api import CorrectionJobReceipt, CorrectionJobSubmissionEn
 from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
 from .images_edit_endpoint import IMAGES_EDIT_PATH
 from .images_edit_qualification import (
+    MAX_POLL_MILLISECONDS,
+    MIN_POLL_MILLISECONDS,
     _boundary_transport,
     _checked_json,
     _owned_https_transport,
@@ -64,6 +66,7 @@ from .paths import ProjectPaths
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQuery, SamRequest, SamResponse
 from .sam3_process_ownership import WindowsJob
+from .secrets import _WINDOWS_ACL_PROBE_TIMEOUT_SECONDS, SecretLoader
 
 # Protocol identities and fixed startup order, not deployment defaults.
 SERVICES: tuple[ServiceProfileKind, ...] = (
@@ -101,6 +104,7 @@ RAW_KEY_SERVICES = frozenset({"sam3", "editor"})
 BEARER_ROUTES = frozenset({("editor", IMAGES_EDIT_PATH)})
 Reason = Literal[
     "setup_refused",
+    "credential_permissions_refused",
     "live_confirmation_required",
     "editor_evidence_required",
     "startup_timeout",
@@ -142,7 +146,7 @@ class QualificationSettings(StrictModel):
     seed: StrictInt = Field(ge=0, le=2_147_483_647)
     strength: float = Field(gt=0, lt=1)
     rounds: StrictInt = Field(ge=1, le=8)
-    poll_milliseconds: StrictInt = Field(ge=10, le=1000)
+    poll_milliseconds: StrictInt = Field(ge=MIN_POLL_MILLISECONDS, le=MAX_POLL_MILLISECONDS)
 
 
 class JobInput(StrictModel):
@@ -211,9 +215,44 @@ class LauncherSettings(StrictModel):
 
 
 def restrict_file_permissions(path: Path) -> None:
-    """Platform adapter for private launcher artifacts."""
-    if os.name == "posix":
-        path.chmod(0o600)
+    """Restrict generated artifacts, then verify with the loader's own policy."""
+    try:
+        if os.name == "nt":
+            _restrict_windows_file_permissions(path)
+        elif os.name == "posix":
+            path.chmod(0o600)  # Safety-bound: current user read/write only.
+        else:
+            raise ValueError("Unsupported permission platform.")
+        SecretLoader._validate_permissions(path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise LauncherError("credential_permissions_refused") from None
+
+
+def _restrict_windows_file_permissions(path: Path) -> None:
+    """Replace the DACL with current-user access; never retain inherited grants."""
+    executable = shutil.which("pwsh.exe") or shutil.which("powershell.exe")
+    if executable is None:
+        raise ValueError("Windows ACL adapter is unavailable.")
+    # Safety-bound access set: the current SID is accepted by SecretLoader. A fresh
+    # DACL also removes arbitrary explicit trustees, not just known broad groups.
+    script = (
+        "& { $ErrorActionPreference='Stop'; $p=[Console]::In.ReadLine(); "
+        "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; "
+        "$acl=[Security.AccessControl.FileSecurity]::new(); "
+        "$acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); "
+        "$rule=[Security.AccessControl.FileSystemAccessRule]::new("
+        "$sid,[Security.AccessControl.FileSystemRights]::FullControl,"
+        "[Security.AccessControl.AccessControlType]::Allow); "
+        "$acl.AddAccessRule($rule); Set-Acl -LiteralPath $p -AclObject $acl }"
+    )
+    subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-Command", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
+        input=str(path) + "\n",
+    )
 
 
 class ServiceCheck(StrictModel):

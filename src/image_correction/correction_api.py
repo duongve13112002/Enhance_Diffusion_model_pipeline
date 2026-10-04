@@ -28,6 +28,7 @@ from pydantic import (
 )
 from starlette.responses import JSONResponse
 
+from image_correction.config import MAX_CORRECTION_JOB_TIMEOUT_SECONDS
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.correction_pipeline import (
     CorrectionPipelineInput,
@@ -70,7 +71,7 @@ class CorrectionApiLimits:
             raise ValueError("correction API limits must be positive integers")
         if self.max_total_body_bytes < self.max_metadata_bytes + self.max_image_bytes:
             raise ValueError("correction API body limit cannot hold metadata and one image")
-        if not 0 < self.max_deadline_seconds <= 3_600:
+        if not 0 < self.max_deadline_seconds <= MAX_CORRECTION_JOB_TIMEOUT_SECONDS:
             raise ValueError("correction API deadline limit is invalid")
         if not 0 < self.cleanup_timeout_seconds <= 30:
             raise ValueError("correction API cleanup timeout is invalid")
