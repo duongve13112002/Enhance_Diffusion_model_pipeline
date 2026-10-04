@@ -3435,3 +3435,12 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - (b) Run Qwen-Image in WP8 after the SDXL and FLUX families are sealed (decision 131 include mode), with the freshly qualified evidence.
   - (c) After WP8, the PM may push once to `origin/main`, run one Windows plus Ubuntu CI, run the P8 Astra audit and publish the private comparison artifact while the user is away. If CI fails, fix or revert on main before any further push.
 - 2026-10-04 PM: WP10 fresh job `r2-wp10-final-20261004-1650-c` reviewed by the PM (agent-reviewed under user delegation, decisions 98 and 141). The plan is correct and the SAM mask covers the handle only. Authorization `auth-r2-wp10-final-20261004-1650-c` is registered. The phase B agent is resumed for the candidate, `stages`, `qwen-concurrency-smoke` and `manifest`. The phase C brief is `tasks/R2_FINAL_GPU_PHASE_C_TASK.md`.
+- 2026-10-04 PM: **WP10 requalification complete** (GPU live; details in `tasks/R2_FINAL_GPU_PHASE_B_TASK.md`, Attempt 2c).
+  - Job `r2-wp10-final-20261004-1650-c` ran plan review, SDXL candidate and verifier end to end.
+  - **Candidate outcome:** `not_completed` (`mandatory_visual_failure`, `mandatory_requirement_failed`, `mandatory_preservation_failed`). The PM viewed `runs/wp10-final3/verifier/final.png`: the handle stays white, with faint seam outlines. The rejection is truthful.
+  - **Composite:** zero pixel mismatch outside the 34,186-pixel mask. The raw SDXL output regenerated about 98.9% of the canvas.
+  - **Verifier false negatives:** Qwen marked the preserved `wooden table` and `soft window light` as violated. This is a VLM quality residual. No candidate-review was called.
+  - **`stages`** (`tags-mug-final3`): planner, audit and verifier passed, with 4 VLM completions and a 2,340 MiB peak.
+  - **`qwen-concurrency-smoke`:** passed, 4.20 s of overlap.
+  - **Manifest:** `runs/wp10-final3/evidence-manifest.json` (`c30f9e9f…`), 42 files.
+  - **Residuals:** SDXL fails this small recolor edit; the verifier gives false negatives on preserved global requirements. WP8 measures editor quality across cases.
