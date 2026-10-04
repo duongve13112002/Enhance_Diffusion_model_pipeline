@@ -114,6 +114,8 @@ from image_correction.service_boundary import (
 from image_correction.support_assembly import SupportAssemblyRequest
 from image_correction.vlm_prompts import ImageManifestEntry
 
+from .owned_service_events import run_listener
+
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
 # Protocol-bound: the editor route protocols durable correction can execute.
@@ -697,7 +699,8 @@ def serve_correction_jobs(
         resolved,
         trusted_gateway_authorizer=trusted_gateway_authorizer,
     )
-    run_server(
+    run_listener(
+        run_server,
         wrap_inbound_app(
             composition.app,
             security,

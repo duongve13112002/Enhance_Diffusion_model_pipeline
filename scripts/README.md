@@ -24,6 +24,10 @@ Direct `.tmp/b3-*` run roots own credentials. Unbound overlays/tool scratch use 
 
 CPU regressions: `tests/unit/test_b3_cluster_smoke.py`. Serial mutants: `python scripts/b3_launcher_mutations.py` (copied origins asserted, scratch removed). GPU/model/provider/quality, native Linux and independent reviews remain separate gates.
 
+Owned startup diagnostics are retained under `runs/<run-id>/{vlm,sam3,editor,embedding,knowledge,correction}.log`. The keyed Images Edit qualifier uses `editor-serve.log` in its configured qualification output directory, for both micro-batch and capacity-one modes. Logs contain only complete fixed events; arbitrary stdout/stderr, including encoded credentials, is discarded. `startup_phase_configuration`, `startup_phase_identity`, `startup_phase_credentials`, `startup_phase_bind` and `startup_phase_model_load` identify failures at known boundaries. Unknown setup failures stay generic. The VLM gateway also retains `descendant_startup_<phase>_refused` when its owned llama backend refuses startup; this does not claim inference success or terminate an otherwise live gateway.
+
+`owned_child_credentials_refused` means credential/context/key/TLS/CA preflight refused. `owned_child_setup_refused` means configuration, identity or another service startup step refused. Both propagate from the qualifier to the B3 report. The report remains `b3-cluster-smoke-v1`: these are additive values in the existing reason field, with no structural or successful-outcome contract change. Older strict consumers must update their reason allowlist; historical reports are unchanged. After source changes, regenerate implementation-bound qualification evidence before a live rerun.
+
 The installed `image-correction` console entrypoint and `python -m image_correction` provide bounded project-local commands:
 
 - `doctor --project-root . --config configs/dev.yaml` validates the project environment/configured paths without reading credentials or loading models.

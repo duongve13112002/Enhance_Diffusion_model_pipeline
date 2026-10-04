@@ -30,7 +30,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 import httpx
 import yaml
@@ -49,6 +49,7 @@ from .images_edit_endpoint import IMAGES_EDIT_PATH
 from .images_edit_qualification import (
     MAX_POLL_MILLISECONDS,
     MIN_POLL_MILLISECONDS,
+    ImagesEditQualificationError,
     _boundary_transport,
     _checked_json,
     _owned_https_transport,
@@ -62,11 +63,18 @@ from .linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from .managed_service_server import managed_runtime_environment
 from .openai_embeddings import OpenAIEmbeddingClient, OpenAIEmbeddingConfig
 from .outbound_tls import client_verify
+from .owned_service_diagnostics import (
+    CREDENTIALS_REFUSED,
+    SETUP_REFUSED,
+    run_with_diagnostics,
+    startup_failure,
+)
 from .paths import ProjectPaths
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQuery, SamRequest, SamResponse
 from .sam3_process_ownership import WindowsJob
 from .secrets import _WINDOWS_ACL_PROBE_TIMEOUT_SECONDS, SecretLoader
+from .windows_acl_adapter import trusted_powershell
 
 # Protocol identities and fixed startup order, not deployment defaults.
 SERVICES: tuple[ServiceProfileKind, ...] = (
@@ -105,6 +113,8 @@ BEARER_ROUTES = frozenset({("editor", IMAGES_EDIT_PATH)})
 Reason = Literal[
     "setup_refused",
     "credential_permissions_refused",
+    "owned_child_credentials_refused",
+    "owned_child_setup_refused",
     "live_confirmation_required",
     "editor_evidence_required",
     "startup_timeout",
@@ -230,9 +240,7 @@ def restrict_file_permissions(path: Path) -> None:
 
 def _restrict_windows_file_permissions(path: Path) -> None:
     """Replace the DACL with current-user access; never retain inherited grants."""
-    executable = shutil.which("pwsh.exe") or shutil.which("powershell.exe")
-    if executable is None:
-        raise ValueError("Windows ACL adapter is unavailable.")
+    executable = str(trusted_powershell())
     # Safety-bound access set: the current SID is accepted by SecretLoader. A fresh
     # DACL also removes arbitrary explicit trustees, not just known broad groups.
     script = (
@@ -707,6 +715,7 @@ class Child:
     stop_file: Path
     job: WindowsJob | None = None
     cleanup_check: ChildCheck | None = None
+    log_path: Path | None = None
 
     def tree_reaped(self) -> bool:
         if self.job is not None:
@@ -802,7 +811,13 @@ class SystemRuntime:
                     owned.unverified_launch = True
                     raise
                 raise
-            return Child(overlay.service, process, stop, job)
+            return Child(
+                overlay.service,
+                process,
+                stop,
+                job,
+                log_path=(owned_child_log(owned.root, owned.run.name, overlay.service)),
+            )
         try:
             linux = LinuxOwnedProcess.spawn(
                 argv=argv,
@@ -822,7 +837,12 @@ class SystemRuntime:
                 owned.failed_children.append(child)
                 owned.child_owners[id(child)] = (child.process, child.process.pid)
             raise LauncherError("setup_refused") from None
-        return Child(overlay.service, linux, stop)
+        return Child(
+            overlay.service,
+            linux,
+            stop,
+            log_path=(owned_child_log(owned.root, owned.run.name, overlay.service)),
+        )
 
     def request(
         self,
@@ -973,10 +993,15 @@ class SystemRuntime:
             concurrent_rounds=qualification.rounds,
             poll_milliseconds=qualification.poll_milliseconds,
         )
-        with managed_runtime_environment(overlay.resolved, local.service.service_id):
-            summary = run_images_edit_qualification(
-                overlay.resolved, plan, config_path=overlay.path
-            )
+        try:
+            with managed_runtime_environment(overlay.resolved, local.service.service_id):
+                summary = run_images_edit_qualification(
+                    overlay.resolved, plan, config_path=overlay.path
+                )
+        except ImagesEditQualificationError as error:
+            if str(error) in {CREDENTIALS_REFUSED, SETUP_REFUSED}:
+                raise LauncherError(cast(Reason, str(error))) from None
+            raise
         evidence = ProjectPaths(owned.root).resolve(
             summary["evidence"], approved_directories={"runs"}, require_exists=True
         )
@@ -1159,6 +1184,10 @@ def wait_ready(
     document: dict[str, Any] = {}
     while time.monotonic() < deadline:
         if child.process.poll() is not None:
+            if child.log_path is not None:
+                reason = startup_failure(child.log_path)
+                if reason is not None:
+                    raise LauncherError(reason)
             raise LauncherError("child_crashed")
         remaining = min(settings.request_seconds, deadline - time.monotonic())
         if remaining <= 0:
@@ -1823,10 +1852,15 @@ def run_cluster(
     return report
 
 
+def owned_child_log(root: Path, run_name: str, service: str) -> Path:
+    """One artifact-bound identity shared by the producer and launcher consumer."""
+    if service not in SERVICES or Path(run_name).name != run_name:
+        raise LauncherError("setup_refused")
+    return root / "runs" / run_name / f"{service}.log"
+
+
 def serve_child(service: str, root: Path, config: Path, stop: Path, interval: float) -> int:
     """Invoke the existing serve CLI in-process, with a portable graceful SIGINT mailbox."""
-    from .cli import main as serve_main
-
     source = Path(__file__).resolve().parents[1]
     if Path(os.environ["PYTHONPATH"]).resolve() != source:
         raise LauncherError("setup_refused")
@@ -1841,11 +1875,29 @@ def serve_child(service: str, root: Path, config: Path, stop: Path, interval: fl
 
     watcher = threading.Thread(target=watch, name="b3-owned-stop", daemon=True)
     watcher.start()
-    args = [COMMANDS[service], "--project-root", str(root), "--config", str(config)]
-    if service == "editor":
-        args += ["--service-id", "sdxl"]
-    try:
+
+    def invoke() -> int:
+        from .cli import main as serve_main
+
+        args = [COMMANDS[service], "--project-root", str(root), "--config", str(config)]
+        if service == "editor":
+            resolved = load_service_settings(config, root, "editor")
+            local = resolved.settings.editor.local
+            if local is None or local.service is None:
+                raise LauncherError("setup_refused")
+            args += ["--service-id", local.service.service_id]
         return serve_main(args)
+
+    try:
+        return run_with_diagnostics(
+            root,
+            config,
+            KINDS[service],
+            None,
+            owned_child_log(root, stop.parent.name, service),
+            invoke,
+            require_test_security=True,
+        )
     finally:
         ended.set()
         watcher.join()

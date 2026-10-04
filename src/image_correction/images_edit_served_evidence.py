@@ -184,7 +184,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # R2 WP12-B2d: the rest of the import closure (the package init and every project
     # module these files import).
     "__init__.py",
-    "__main__.py",
+    "owned_service_diagnostics.py",
+    "owned_service_events.py",
+    "windows_acl_adapter.py",
     "candidate_coordinator.py",
     "cli.py",
     "composite_transport.py",

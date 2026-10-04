@@ -22,6 +22,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 from image_correction.gpu_lease import GpuLease, GpuLeaseManager, gpu_lease_manager_from_settings
 from image_correction.paths import ProjectPaths
 
+from .owned_service_events import emit_failure
+
 
 class QwenServiceError(RuntimeError):
     """A redacted lifecycle error that never exposes local paths or output."""
@@ -352,11 +354,24 @@ class QwenServerSupervisor:
             if self.running:
                 return
             if cancel_event is not None and cancel_event.is_set():
+                emit_failure("model_load", descendant=True)
                 raise QwenServiceError("Qwen service startup was cancelled")
             if self._process is not None:
-                self._stop_locked(deadline=shutdown_deadline)
-            self._require_available_port()
-            environment = self._runtime_environment()
+                try:
+                    self._stop_locked(deadline=shutdown_deadline)
+                except BaseException:
+                    emit_failure("model_load", descendant=True)
+                    raise
+            try:
+                self._require_available_port()
+            except BaseException:
+                emit_failure("bind", descendant=True)
+                raise
+            try:
+                environment = self._runtime_environment()
+            except BaseException:
+                emit_failure("configuration", descendant=True)
+                raise
             try:
                 self._acquire_gpu_lease(deadline)
                 self._process = self._process_factory(
@@ -388,6 +403,7 @@ class QwenServerSupervisor:
                         self._wait(min(self._config.poll_interval_seconds, remaining))
                 raise QwenServiceError("Qwen service did not become ready before its deadline")
             except BaseException:
+                emit_failure("model_load", descendant=True)
                 self._stop_locked(deadline=shutdown_deadline)
                 raise
 

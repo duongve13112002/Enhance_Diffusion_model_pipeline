@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .paths import ProjectPathError, ProjectPaths
+from .windows_acl_adapter import trusted_powershell
 
 _SDDL_ACE_PATTERN = re.compile(
     r"\((?P<type>[^;]+);[^;]*;(?P<rights>[^;]*);[^;]*;[^;]*;"
@@ -131,32 +132,23 @@ class SecretLoader:
             "$identity=[Security.Principal.WindowsIdentity]::GetCurrent(); "
             "(Get-Acl -LiteralPath $p).Sddl; $identity.User.Value }"
         )
-        for executable in ("pwsh.exe", "powershell.exe"):
-            try:
-                completed = subprocess.run(
-                    [
-                        executable,
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        script,
-                    ],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
-                    input=str(path) + "\n",
-                )
-            except (OSError, subprocess.SubprocessError):
-                continue
-            lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
-            if (
-                completed.returncode == 0
-                and len(lines) == 2
-                and "D:" in lines[0]
-                and lines[1].startswith("S-1-")
-            ):
-                return lines[0], lines[1]
+        executable = trusted_powershell()
+        completed = subprocess.run(
+            [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
+            input=str(path) + "\n",
+        )
+        lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+        if (
+            completed.returncode == 0
+            and len(lines) == 2
+            and "D:" in lines[0]
+            and lines[1].startswith("S-1-")
+        ):
+            return lines[0], lines[1]
         raise ValueError("Secret ACL could not be verified.")
 
     @staticmethod
