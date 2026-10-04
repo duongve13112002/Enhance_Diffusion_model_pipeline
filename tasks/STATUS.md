@@ -3390,3 +3390,10 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - (c) D-WP10-1: lower the config schema bound of `correction.job_timeout_seconds` to 3,600, matching the API's safety limit, so a larger value fails at profile load.
   - (d) Claude-scarce mode (decision 135) stays in force.
   - **(c) revised the same day:** Sol found that `configs/linux-h200.yaml` sets `job_timeout_seconds: 4800`. The user chose to keep that value: the schema ceiling stays 86,400, and the correction API cap now follows configuration, with a default of 3,600. This supersedes 139(c).
+- 2026-10-04 PM: **Planner binding live fix integrated** (merge `3e97678`, branch commit `c2427de`).
+  - **Fix:** the planner's structured-output schema is now kind-discriminated, so `depends_on` is admissible only on dependent kinds; the Gemini projection matches. The V11 prompt states the rule. The bounded repair attempt now carries the fixed `planner_binding_*` validation codes. The validator is unchanged and fail-closed.
+  - **Author checks:** 519 delta tests; 6/6 mutants killed; a Hypothesis property test; llama.cpp b10883 grammar conversion checked offline.
+  - **Review:** Gemini 3.8 Flash high returned READY with two P3 notes: a test-helper `KeyError` on open schemas, and review packaging.
+  - **PM integration:** ruff, format and flake8 clean; mypy clean on 167 files. The code is identical to the author's tested base, so tests were not rerun (decision 111).
+  - **Stale evidence:** the 4 Images Edit capability reports and the FLUX and Qwen HTTP reports. They are requalified after the B3 ACL fix lands (decision 139b).
+  - Review archived in `.tmp/pm-archive/pbfix/`.
