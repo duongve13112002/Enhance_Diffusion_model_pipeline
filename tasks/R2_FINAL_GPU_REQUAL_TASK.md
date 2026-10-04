@@ -140,3 +140,42 @@ Scratch `.tmp/final-gpu-a/` (0.862 GiB) and the 283 `.tmp/tests` directories cre
 - **What was already done:** 13 GPU live reports, `configs/dev.yaml` rebound (28 lines), both checkers exit 0, 1,543 dev-profile tests pass, GPU and ports at baseline, scratch removed.
 - **What the next agent must do:** the PM reviews and integrates `configs/dev.yaml` and the evidence directory (no `src` change, so no hash-scope staleness); then phases B and C (D2, WP10, B3 live, WP8) may start against these bindings.
 - **What must not be repeated:** do not regenerate these 13 reports unless a hash-scoped source file changes; do not rebind older P4b reports; do not retry Qwen 1536 at N = 3; do not call `qwen21-bootstrap --profile configs/dev.yaml`.
+
+## Attempt 2 (partial phase A requalification, decision 139b; Claude Code, `sonnet-implementer-medium`, 2026-10-04 UTC)
+
+Scope: regenerate exactly the six reports whose implementation-file hash scopes went stale after the PM fixes (`3e97678`, `b089714`), at main `7af8432` (HEAD later moved to a docs-only `a062f30`; `git diff --quiet HEAD -- src scripts` exits 0, `src/`, `scripts/`, `tests/` and `contracts/` are unchanged). The seven still-valid reports of the first run `runs/r2-final/20261003-191432/` were kept and never rebound.
+
+#### Results (GPU live, new root `runs/r2-final/20261004-000830/`)
+
+| Step | Report | SHA-256 | Wall s | Peak board MiB | Peak tree RSS GB | VRAM after |
+|---|---|---|---|---|---|---|
+| 03 | `sdxl-images-edit/images-edit-capability.json` | `b1058de38d46a7f97ea0f977128dbe5c4810c7921917a901e9f4354e1a0b41b1` | 404.1 | 7254 | 9.7 | 0 |
+| 06 | `flux-http/flux2-http-qualification.json` | `41e15cb135117c82dee49b0e5a3de049fd8f16325829737d235aa1f38962a4f4` | 137.9 | 6110 | 2.8 | 0 |
+| 07 | `flux-images-edit/images-edit-capability.json` | `321383d9cad8de8e6a7cf296ea5498cec4875082ea78d879ecb17028fbfd2d05` | 471.7 | 6110 | 3.5 | 0 |
+| 10 | `qwen-http/qwen21-http-qualification.json` | `e391cd4fb0bc7f9b526baa40feb396b4166aa3bdd24c2825160aae329dbd744c` | 940.2 | 5562 | 5.0 | 0 |
+| 11 | `qwen-images-edit/images-edit-capability.json` (N = 2, decision 114) | `c7ec3cff5da4015b8888638ee6cd426e3f0598014413725948296ab971b780ce` | 1580.4 | 5268 | 5.0 | 0 |
+| 13 | `qwen-2048-images-edit/images-edit-capability.json` | `6fa9e6cfb45a2484a75aafae66d7b71e8717e3916f83240e6a339a889d2cdee1` | 635.0 | 5838 | 4.8 | 0 |
+
+- Commands: the P4b procedure of Attempt 1, run through a sequential PowerShell chain that stops on the first failure (`.tmp/final-gpu-b2/chain.ps1`, deleted; logs and per-step JSON in `runs/r2-final/20261004-000830/logs/`). Each run used one GPU job at a time with a 300 s cool-down. FLUX and Qwen HTTP `output_directory` was pre-edited to the new root before each run (it must not exist). `configs/dev.yaml` was rebound after each success by whole-value path+SHA-256 pairs: 14 insertions, 14 deletions, only the four `capability_evidence_*` pairs and the two `http_evidence_*` pairs with their `output_directory`.
+- `verify_evidence_bindings.py configs/dev.yaml`: failures 0, exit 0. `check_evidence_composition.py configs/dev.yaml`: 4 listeners and 4 routes OK, failures 0, exit 0 (`checks/bindings.txt`, `checks/composition.txt`).
+- Dev-profile test files (28 files from `runs/r2-final/20261003-191432/tools/run_tests.ps1`), serial, `--no-cov -p no:cacheprovider`, project-local TEMP/TMP, no `CUDA_VISIBLE_DEVICES`: **1548 passed, 5 skipped** in 640 s, exit 0 (`checks/pytest.txt`). The 5 skips are host skips (Linux procfs, symlink privilege `WinError 1314`); they are `not_run` on this host, not inferred from another platform.
+- Teardown: no process of mine remained, ports free, board 0 MiB after each run.
+
+#### Configuration audit
+
+Config impact: tracked `configs/dev.yaml` only, six evidence bindings (`editor.services.<id>.http_evidence_*`, `editor.openai_images_routes.<id>.capability_evidence_*`, HTTP `output_directory`). Validation: `verify_evidence_bindings.py` and `check_evidence_composition.py` (both exit 0). No source, test or contract change, so no new literal. Non-default override tests are the existing dev-profile tests above (passed). Literal class: not applicable (no code literal changed); the bound values are `artifact-bound`.
+
+#### Current status
+`TESTING` (part 1 complete; part 2 and 3 are in `tasks/R2_FINAL_GPU_PHASE_B_TASK.md` Attempt 2).
+
+#### What was already done
+The six stale bindings are regenerated and rebound; both checkers and the 28 test files pass. Seven first-run reports are still valid and bound.
+
+#### What the next agent must do
+Commit `configs/dev.yaml` with the new reports under `runs/r2-final/20261004-000830/` cited (PM owns Git). Reference the new root in the P4b record.
+
+#### What must not be repeated
+Do not rebind or regenerate the seven valid first-run reports. Do not reuse the old six reports: their hash scopes are stale after `3e97678` and `b089714`.
+
+#### Lessons learned
+None new for this part: the chain had no failure and no retry.

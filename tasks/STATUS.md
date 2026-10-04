@@ -3422,3 +3422,7 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     4. One push to `origin/main`, then one Windows plus Ubuntu CI run, the P8 Astra audit, and the Vietnamese final report.
     5. Cleanup: the worktrees c2r, c2n1, wp8h, f4, pbfix-20261004 and b3acl-20261004. The locked scratch waits for the user's takeown (command given in chat).
   - **Decisions in force:** 135 (Claude-scarce), 137, 138, and 139 (including 139c as revised). The user is away: never ask follow-up questions.
+- 2026-10-04 PM: **Phase B2 result** (details in the phase B and phase A task files, Attempt 2):
+  - **Phase A partial requalification: passed.** The 6 stale reports were regenerated in `runs/r2-final/20261004-000830/` and rebound. PM rerun: both checkers exit 0, and the diff touches only bound keys.
+  - **B3 live: BLOCKED** on a new defect. The owned Images Edit qualification child (`editor-serve`) exits with "inbound API key is unavailable"; it likely does not receive the generated loopback key or credential context. Its output goes to DEVNULL. Evidence: `runs/r2-final-b2/diagnostics/`. Next: a Codex fix task, then one B3 live rerun.
+  - **WP10:** job `r2-wp10-final-20261004-0231-b2` planned successfully (the planner fix works) and is at `awaiting_plan_review`. The packet is `runs/wp10-final2/packet/`, and the deadline is **2026-10-04T08:31:33Z**. Next: PM review, `decision.reviewed.json`, registration, then resume the phase B agent before the deadline. If the deadline passes, create a fresh job.

@@ -189,3 +189,46 @@ Do not respend D2 Gemini calls (3 of 6 used; never bind this report). Do not reu
 - A Windows-only secret ACL check is invisible to POSIX-shaped permission helpers: a file helper that is a no-op on `nt` needs a Windows test that loads the file through the real loader.
 - A schema that accepts a value the runtime refuses (`job_timeout_seconds` 86400 vs 3600) surfaces only at service start; test the schema maximum through the real composition.
 - Child processes with stdout on DEVNULL hide the refusal reason; capture stdout in diagnostics.
+
+### Attempt 2 (phase B2, Claude Code, `sonnet-implementer-medium`, 2026-10-04 UTC)
+
+Main at start `7af8432a2e08b08dddf75aca7f596878df64e279`; HEAD at the end `a062f30` (docs-only; `git diff --quiet HEAD -- src scripts` exit 0). The only tracked edit is the `configs/dev.yaml` rebind of the six stale keys (see `tasks/R2_FINAL_GPU_REQUAL_TASK.md` Attempt 2), 14 insertions and 14 deletions; `git diff HEAD -- configs` shows nothing else.
+
+#### Part 1 (partial phase A requalification)
+Done: six reports regenerated into `runs/r2-final/20261004-000830/`, `dev.yaml` rebound, both checkers exit 0, 28 dev-profile test files **1548 passed, 5 skipped** (host skips), serial, `--no-cov`. Details and digests are in the phase A record.
+
+#### Part 2 (B3 live rerun): FAILED, `unexpected_exception`, a code defect outside this task's scope
+- Setup: single-GPU profile copies; editor copy `b3-final-editor-sdxl.local.yaml` binds the valid first-run SDXL base (`ee567e3f...f6858a`) and service (`53a7d5c0...0f22`) evidence, identical to what `dev.yaml` still binds. Settings per round-1 with `poll_milliseconds` 100, two jobs, fresh output roots `runs/r2-final-b2/<stamp>/b3/` and create-only reports `.tmp/b3l/reports/final-b2-*.json` (copied to `runs/r2-final-b2/diagnostics/`).
+- Dry run `final-b2-dry-20261004T015902Z.json`: `dry_run_validated`, exit 0, ports free.
+- Live with `--confirm-live --qualify-editor`, five runs (1 unmodified, 4 with diagnostic wrappers, three of which perturbed the spawn path, see below): all `failed` / `unexpected_exception`; `gpu_returned` passed, ports free, `scratch_removed` true, board 0 MiB after each, no leftover process after the last.
+- Observed progress: the launcher reaches and passes the **SDXL editor service concurrency stage** (it wrote `sdxl-editor-service-concurrency.json` plus three candidate PNGs, peak board 7256 MiB, about 190 s wall; this stage is the first GPU use). It then fails in the **owned Images Edit qualification** (`run_images_edit_qualification`, `--qualify-editor`): `images-edit-failure.json` reports `failed_check: execution`, `error_reason: "the owned editor-serve exited"`, `endpoint_probe_attempts 1`, `endpoint_last_probe: refused`, `gpu_peak_used_mib {"0": 0}`, process reaped. The qualification child's stderr log (`http/editor-serve.log`) is 0 bytes.
+- Reproduction of the child's start-up (`runs/r2-final-b2/diagnostics/editor-serve-diag.txt`, wrapper `b3_traced.py`, run `20261004T020419Z`): started with the identical argv and `project_editor_environment(process_config)`, the child exits 2 with `ManagedServiceServerError: inbound API key is unavailable` raised from `_inbound_security` (`managed_service_server.py:158`, via `load_inbound_security`). This is the same message as round 1. Likely class: the qualification-spawned `editor-serve` does not receive the generated loopback inbound key or the credential context that the launcher-started services get, or the key file is not readable under that child (the Windows ACL fix covered the launcher children, not this qualification child). Not verified further; not fixed (out of scope: no source edits).
+- Three diagnostic runs that redirected an owned child's stdout to a file changed behaviour (`...021126Z`: the service concurrency stage failed with callers not draining; `...021626Z` and `...022206Z`: `ValueError`, process not reaped by the harness, later killed by me). Those three reports are perturbed and must not be read as product behaviour. Only `...015902Z` (unmodified launcher) and `...020419Z` (a separate start-up probe run before the unmodified call) show the defect, both with `error_reason: the owned editor-serve exited`.
+- Report SHA-256: `final-b2-live-20261004T015902Z.json` `d92d87c27535409207801d80d360563bf19f2a903834f714e2171431cee93a76`; `...T020419Z` `7fc40fb852e7d7ae6e17471c08cca7b2c114a63830773a9c176af286f63b23ca`; dry run `91533b1dc42698630f47e4cf59ac43260f5cde64db2fe1a36fdafa26388134bd`. Per-service boundary, concurrency, lease and children fields in the reports are `not_run` (the launcher aborts before the boundary stage); nothing beyond the SDXL editor service concurrency run is claimed.
+- Proposed fix (for the PM, not applied): make the keyed qualification child receive the same generated credentials as the launcher children (check `listener_process_config` / `project_editor_environment` in `images_edit_qualification.py` against the launcher's secret provisioning in `b3_cluster_smoke.py` around line 977, and the `credential_context` path in `_inbound_security`), and add a Windows regression test that starts the qualification child with restricted-ACL dummy keys. Also make the child's stdout (the CLI prints `{"status":"failed","reason":"editor_service_setup"}` there) visible in `editor-serve.log`; today a start-up failure leaves an empty log.
+
+#### Part 3 (WP10 fresh job): awaiting_plan_review, packet written
+- Profile: `configs/evaluation/wp10-final2.local.yaml` rebuilt from the new `dev.yaml` (SHA-256 `97f6972e166c7e31a81e0b1da64ea6dae63c7bce3796673013528f5ddd00aa33`): `placement_planning: null`, job-local roots under `runs/wp10-final2/`, `ordered_service_ids: [sdxl-images-edit]`, `job_timeout_seconds 21600.0`. Both evidence checkers exit 0 on it. The older `wp10-final*.local.yaml` files stay for reference (their bindings are stale).
+- Services started with `Start-Process` (SDXL `editor-serve` 8100, `sam3-serve` 8090, `correction-serve` 8070 owning managed Qwen), all healthy; job `r2-wp10-final-20261004-0231-b2` submitted at 02:31:33Z (202), planning took 22 s, state `awaiting_plan_review`, reason `reviewed_replay_required`, ETag `a90d3738a811b8cd7c9a9f93938b44d291222f80925684004de1742f1a897840`. **The planner binding fix works** (no `binding_kind` failure).
+- **Deadline: 2026-10-04T08:31:33Z (15:31:33 Asia/Saigon).**
+- Packet: `runs/wp10-final2/packet/` (README.md with exact commands, plan.json, support.json, decision.draft.json unconfirmed with reviewer `PENDING`, source.png, two overlays). SAM returned one candidate (score 0.9609375, 34186 px, the handle). Capability bound by the draft: `sdxl-qualified-0aad935ad9710dcda84905e8`. Nothing was registered, confirmed, approved or POSTed.
+- Services stopped after the packet: all three PIDs (22472, 10556, 23548) killed with their trees, no `image_correction`/llama process, ports 8070/8080/8090/8100 free, board 0 MiB. The job and its store persist in `runs/wp10-final2/store/`; restart with the same profile to continue.
+
+#### Configuration audit
+Config impact: ignored local profiles only (`wp10-final2.local.yaml`, `b3-final-*.local.yaml` single-GPU copies) and the tracked `dev.yaml` rebinds. No source edits, so no new literal. Settings varied vs tracked defaults: B3 `poll_milliseconds` 100 (bound 50-5000 fixed upstream), WP10 `job_timeout_seconds` 21600.0 (allowed after the cap change), `ordered_service_ids [sdxl-images-edit]`, `placement_planning null`. Override tests: existing tracked tests (the PM's fixes carry their own); live evidence only for the SDXL route.
+
+#### Current status
+`BLOCKED` for B3 (code defect in the keyed qualification child); WP10 is `awaiting PM review`.
+
+#### What was already done
+Part 1 complete; B3 dry run valid; B3 live fails at the owned Images Edit qualification; WP10 job and packet ready; no service running.
+
+#### What the next agent must do
+PM: review the packet, write `decision.reviewed.json`, register, then `SendMessage` this agent (or a fresh one) to restart the three services, POST `plan-review` with the current ETag before 08:31:33Z, poll to the candidate outcome, run `stages`, `qwen-concurrency-smoke`, `manifest`. Fix the B3 qualification-child credential defect, then rerun B3 live once.
+
+#### What must not be repeated
+Do not rerun B3 live before the qualification-child fix (five failures; each costs about 3-4 minutes of GPU and a cool-down). Do not use `poll_milliseconds` below 50. Do not stop the services once started without recording PIDs.
+
+#### Lessons learned
+- Symptom: `images-edit-failure.json` says only "the owned editor-serve exited" with an empty log. Root cause: the keyed qualification child's start-up error goes to stdout, which the harness sends to DEVNULL, and stderr stays empty. Prevention: capture both streams of an owned child in its log.
+- Symptom: a diagnostic that redirects a child's stdout changed the run (`ValueError`). Prevention: diagnose by reproducing the child's start-up command separately (as `editor-serve-diag.txt` does), not by patching the spawn path.
