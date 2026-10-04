@@ -3397,3 +3397,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **PM integration:** ruff, format and flake8 clean; mypy clean on 167 files. The code is identical to the author's tested base, so tests were not rerun (decision 111).
   - **Stale evidence:** the 4 Images Edit capability reports and the FLUX and Qwen HTTP reports. They are requalified after the B3 ACL fix lands (decision 139b).
   - Review archived in `.tmp/pm-archive/pbfix/`.
+- 2026-10-04 PM: **B3 Windows ACL fix integrated** (merge `b089714`, branch commit `511b1b4`).
+  - **Fix:** launcher-generated credentials and TLS files get a protected current-user DACL and pass the real `SecretLoader` check before any child starts. A failure refuses with `credential_permissions_refused` and runs teardown.
+  - The qualifier poll bound is documented as 50-5,000 ms, with an example of 100.
+  - **Timeout direction:** decision 139(c) as revised. The `job_timeout_seconds` ceiling stays 86,400, and the API cap follows configuration (default 3,600; linux-h200 keeps 4,800).
+  - **Reviews:** a fresh Sol 6.1 returned READY (339 delta tests under `explore`, plus 12 probes). Gemini returned READY with 4 P3 notes, recorded in the task file.
+  - **PM integration checks:** ruff, format and flake8 on `src` and `tests`, mypy (167 files), and the combined delta of both fixes: 442 passed, 2 skipped.
+  - Reviews are archived in `.tmp/pm-archive/b3acl/`.
+  - **Next:** phase B2.
+    - Requalify the 6 stale phase A reports and rebind `configs/dev.yaml`.
+    - Rerun B3 live.
+    - Run WP10 up to its review packet.
+    - The phase B agent is resumed for this (PM decision pending user review).
