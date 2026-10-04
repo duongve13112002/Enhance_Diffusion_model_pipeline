@@ -3430,3 +3430,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - The user asked the PM to restart the agents at once.
   - The WP10 job `r2-wp10-final-20261004-0231-b2` expired at 08:31:33Z before review. A fresh job and packet are needed.
   - The B3 qualifier-child credential defect goes to `tasks/R2_B3_QUALIFIER_CHILD_KEY_FIX_TASK.md`: Sol 6.1, then a fresh Sol 6.1 plus Opus 5.5 review.
+- 2026-10-04 **User decision 141** (answered before going away; treat the user as away from now on):
+  - (a) The PM reviews every WP8 gate (plan, fork packets, candidate review and the V08 grounding annotations), recorded as agent-reviewed under user delegation (decision 98).
+  - (b) Run Qwen-Image in WP8 after the SDXL and FLUX families are sealed (decision 131 include mode), with the freshly qualified evidence.
+  - (c) After WP8, the PM may push once to `origin/main`, run one Windows plus Ubuntu CI, run the P8 Astra audit and publish the private comparison artifact while the user is away. If CI fails, fix or revert on main before any further push.
+- 2026-10-04 PM: WP10 fresh job `r2-wp10-final-20261004-1650-c` reviewed by the PM (agent-reviewed under user delegation, decisions 98 and 141). The plan is correct and the SAM mask covers the handle only. Authorization `auth-r2-wp10-final-20261004-1650-c` is registered. The phase B agent is resumed for the candidate, `stages`, `qwen-concurrency-smoke` and `manifest`. The phase C brief is `tasks/R2_FINAL_GPU_PHASE_C_TASK.md`.
