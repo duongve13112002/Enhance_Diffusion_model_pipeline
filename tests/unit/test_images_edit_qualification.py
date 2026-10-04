@@ -2062,7 +2062,7 @@ def test_weellm_process_config_runs_the_route_preflight(dev, monkeypatch) -> Non
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_live_runner_records_a_failure_when_the_owned_server_dies(
-    dev, tmp_path: Path, monkeypatch
+    dev, tmp_path: Path, monkeypatch, offline_runner_ports
 ) -> None:
     resolved, plan, _job = _runner_plan(dev, tmp_path, monkeypatch, serve=False)
     with pytest.raises(ImagesEditQualificationError, match="qualification failed"):
@@ -2074,6 +2074,42 @@ def test_live_runner_records_a_failure_when_the_owned_server_dies(
     assert failure["endpoint_gone"] is True and failure["resource_returned"] is True
     assert set(failure["host_cpu"]) == {"samples", "mean_percent", "max_percent", "note"}
     assert not (plan.output_directory / "images-edit-qualification.json").exists()
+
+
+@pytest.mark.parametrize("reason", ["owned_child_credentials_refused", "owned_child_setup_refused"])
+@pytest.mark.parametrize("keyed", [False, True])
+def test_owned_runner_records_fixed_credential_refusal_and_safe_spawn(
+    dev, tmp_path: Path, monkeypatch, keyed: bool, offline_runner_ports, reason: str
+) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    monkeypatch.setattr(driver, "sys", SimpleNamespace(platform="win32"))
+    resolved, plan, job = _runner_plan(dev, tmp_path, monkeypatch, serve=False)
+    if keyed:
+        # Labelled transport-plan double; the native ACL test loads actual generated context.
+        monkeypatch.setattr(driver, "_require_plan_security", lambda *_a: {"test": True})
+    original = job.spawn_project_python
+
+    def spawn(self, **kwargs):
+        argv = kwargs["argv"]
+        assert argv[2] == "image_correction.owned_service_diagnostics"
+        assert ("--require-test-security" in argv) is keyed
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+        assert (
+            Path(kwargs["env"]["PYTHONPATH"]).resolve()
+            == Path(driver.__file__).resolve().parents[1]
+        )
+        assert kwargs["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+        log_path = Path(argv[argv.index("--log") + 1])
+        log_path.write_bytes((reason + "\n").encode("ascii"))
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(job, "spawn_project_python", spawn)
+    with pytest.raises(ImagesEditQualificationError, match="^" + reason + "$"):
+        run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    failure = json.loads((plan.output_directory / "images-edit-failure.json").read_text())
+    assert failure["error_reason"] == reason
+    assert failure["process_reaped"] and failure["endpoint_gone"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
@@ -2643,7 +2679,7 @@ def test_verify_served_exercise_binds_the_listener_backend(dev, tmp_path: Path) 
 
 
 def test_runner_refuses_a_listener_mode_it_does_not_exercise(
-    dev, tmp_path: Path, monkeypatch
+    dev, tmp_path: Path, monkeypatch, offline_runner_ports
 ) -> None:
     from image_correction.images_edit_capacity_one_qualification import CAPACITY_ONE_MODE
 
@@ -2654,3 +2690,19 @@ def test_runner_refuses_a_listener_mode_it_does_not_exercise(
             dev, plan, config_path=Path("configs/dev.yaml"), mode=CAPACITY_ONE_MODE
         )
     assert not (tmp_path / "out").exists()
+
+
+@pytest.fixture
+def offline_runner_ports(monkeypatch):
+    """Dead-child/mode-refusal cases need port observations, not real socket probes."""
+    import image_correction.images_edit_qualification as driver
+
+    monkeypatch.setattr(sys.modules[__name__], "free_port", lambda: 19443)
+    monkeypatch.setattr(driver, "port_is_free", lambda *_a, **_kw: True)
+    monkeypatch.setattr(driver, "wait_for_port_release", lambda *_a, **_kw: (True, 1, "refused"))
+
+    def refuse_socket(*_args, **_kwargs):
+        raise AssertionError("offline qualification control attempted a network operation")
+
+    for name in ("bind", "connect", "connect_ex"):
+        monkeypatch.setattr(socket.socket, name, refuse_socket)

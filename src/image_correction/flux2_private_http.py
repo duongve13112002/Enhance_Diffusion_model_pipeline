@@ -229,6 +229,8 @@ IMPLEMENTATION_FILES = (
     "runtime_pins.py",
     "sam3_contracts.py",
     "secrets.py",
+    "owned_service_events.py",
+    "windows_acl_adapter.py",
     "service_boundary.py",
     # R2 WP12-B2e (Opus QA P2-1, option A): the correction service's intake, planning,
     # reference binding, verification, gate and VLM request modules, which WP12-B2d had

@@ -174,6 +174,7 @@ from .openai_images_editor import (
 )
 from .openai_transport_safety import reject_ambient_openai_configuration
 from .outbound_tls import client_verify, resolve_ca_bundle
+from .owned_service_diagnostics import CREDENTIALS_REFUSED, SETUP_REFUSED, startup_failure
 from .qwen_client import validate_base_url
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .r1_cli_manifests import runtime_settings_sha256
@@ -3555,7 +3556,6 @@ def run_images_edit_qualification(
     job: WindowsJob | None = None
     process: WindowsOwnedProcess | None = None
     sampler: _Sampler | None = None
-    log = None
     # Filled case by case, so a failing run still records what it measured (QA P3-2).
     exercise = ExerciseResult()
     exercised = False
@@ -3563,11 +3563,13 @@ def run_images_edit_qualification(
     reaped = tree_reaped = endpoint_gone = False
     try:
         job = WindowsJob()
-        log = (output / SERVER_LOG_NAME).open("xb")
         argv = [
             str(project_editor_python(paths.root)),
             "-m",
-            "image_correction",
+            "image_correction.owned_service_diagnostics",
+            "--log",
+            str(output / SERVER_LOG_NAME),
+            *(["--require-test-security"] if security_report is not None else []),
             "editor-serve",
             "--project-root",
             str(paths.root),
@@ -3580,10 +3582,14 @@ def run_images_edit_qualification(
             project_root=paths.root,
             argv=argv,
             cwd=paths.root,
-            env=project_editor_environment(process_config),
+            env={
+                **project_editor_environment(process_config),
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=log,
+            stderr=subprocess.DEVNULL,
             creationflags=_creation_flags(),
             cleanup_timeout_seconds=plan.teardown_timeout_seconds,
         )
@@ -3596,6 +3602,9 @@ def run_images_edit_qualification(
 
         def check_alive() -> None:
             if owned_process.poll() is not None:
+                reason = startup_failure(output / SERVER_LOG_NAME)
+                if reason is not None:
+                    raise ImagesEditQualificationError(reason)
                 raise ImagesEditQualificationError("the owned editor-serve exited")
 
         def fetch() -> dict[str, Any]:
@@ -3654,8 +3663,6 @@ def run_images_edit_qualification(
                 job.close()
             except BaseException as error:
                 failure = failure or error
-        if log is not None:
-            log.close()
     endpoint_gone, endpoint_attempts, endpoint_last = wait_for_port_release(
         plan.port,
         plan.teardown_timeout_seconds,
@@ -3715,7 +3722,15 @@ def run_images_edit_qualification(
                 _probe_secrets(plan.probe),
             ),
         )
-        raise ImagesEditQualificationError("Images Edit qualification failed") from failure
+        reason = (
+            str(failure)
+            if (
+                isinstance(failure, ImagesEditQualificationError)
+                and str(failure) in {CREDENTIALS_REFUSED, SETUP_REFUSED}
+            )
+            else "Images Edit qualification failed"
+        )
+        raise ImagesEditQualificationError(reason) from failure
     assert sampler is not None
     assert local.batch_window_milliseconds is not None
     before_info = exercise.service_info_before

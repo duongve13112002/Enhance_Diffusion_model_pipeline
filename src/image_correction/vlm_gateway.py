@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse, Response
 from .concurrency import ServiceBusyError
 from .gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS, GpuLeaseConflictError
 from .image_headers import read_encoded_image_header
+from .owned_service_events import run_listener
 from .qwen_service import QwenServiceError, QwenSupervisorPool, managed_qwen_supervisor_pool
 from .service_boundary import (
     ServiceBoundaryError,
@@ -575,7 +576,8 @@ def serve_vlm_gateway(
     pool = pool_factory(resolved)
     try:
         app = create_vlm_gateway_app(pool, service, policy=gateway_request_policy(vision))
-        run_server(
+        run_listener(
+            run_server,
             wrap_inbound_app(app, security, bearer=True),
             host=service.bind_host,
             port=service.port,

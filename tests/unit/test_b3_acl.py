@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -80,7 +81,7 @@ def test_windows_adapter_uses_stdin_and_bounded_checked_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "dummy ' ü"
-    monkeypatch.setattr(shutil, "which", lambda _name: "test-powershell")
+    monkeypatch.setattr(driver, "trusted_powershell", lambda: Path("native-test-double"))
 
     def run(command: list[str], **kwargs: Any) -> None:
         assert str(path) not in command
@@ -94,7 +95,10 @@ def test_windows_adapter_uses_stdin_and_bounded_checked_command(
 
 
 def test_windows_adapter_refuses_missing_executable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    def unavailable() -> Path:
+        raise ValueError("Windows ACL adapter is unavailable.")
+
+    monkeypatch.setattr(driver, "trusted_powershell", unavailable)
     with pytest.raises(ValueError, match="unavailable"):
         driver._restrict_windows_file_permissions(Path("test-owned"))
 
@@ -135,3 +139,130 @@ def test_generated_material_restricts_every_sibling(
         assert set(seen) == expected and len(seen) == 26
     finally:
         owned.remove()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Real Windows child ACL credential preflight")
+def test_qualifier_scrubbed_environment_loads_run_credentials(
+    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real Python/PowerShell/ACL; no listener, model or network is started."""
+    import json
+
+    from image_correction.editor_process import project_editor_environment
+
+    for directory in ("configs/services", "scripts"):
+        (tmp_path / directory).mkdir(parents=True)
+    for name in ("vlm", "sam3", "editor-sdxl", "embedding", "knowledge", "correction"):
+        shutil.copyfile(
+            project_root / "configs/services" / f"{name}.example.yaml",
+            tmp_path / "configs/services" / f"{name}.example.yaml",
+        )
+    settings = driver.LauncherSettings.model_validate(
+        json.loads((project_root / "scripts/b3-launcher.example.json").read_text())
+    )
+    owned = driver.OwnedScratch.create(tmp_path)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlay = driver.build_overlays(settings, owned)["editor"]
+        monkeypatch.setattr(
+            "image_correction.editor_process.project_editor_python",
+            lambda _root: Path(sys.executable),
+        )
+        environment = project_editor_environment(
+            SimpleNamespace(
+                project_root=tmp_path, backend=SimpleNamespace(device="cpu"), cpu_threads=1
+            )
+        )
+        environment.update(
+            PYTHONPATH=str(Path(driver.__file__).resolve().parents[1]), PYTHONDONTWRITEBYTECODE="1"
+        )
+        program = """
+import dataclasses, pathlib, sys, image_correction
+from image_correction.config import load_service_settings
+from image_correction.service_boundary import load_inbound_security, ServiceBoundaryError
+assert pathlib.Path(image_correction.__file__).resolve().parent == pathlib.Path(sys.argv[3])
+resolved = load_service_settings(sys.argv[2], sys.argv[1], 'editor')
+api = resolved.settings.editor.local.service
+security = load_inbound_security(
+    resolved.project_paths, inbound_api_key_file=api.inbound_api_key_file,
+    tls=api.tls, credential_context=resolved)
+assert security.api_key is not None
+try:
+    missing = dataclasses.replace(resolved, service_credential_root=None)
+    load_inbound_security(resolved.project_paths, inbound_api_key_file=api.inbound_api_key_file,
+                         tls=api.tls, credential_context=missing)
+except ServiceBoundaryError:
+    print('missing_context_refused')
+else:
+    raise AssertionError('missing context accepted')
+print('run_credentials_loaded')
+import image_correction.cli as cli
+from image_correction.owned_service_diagnostics import main
+root = pathlib.Path(sys.argv[1])
+config = sys.argv[2]
+expected = ['editor-serve', '--project-root', str(root), '--config', config,
+            '--service-id', api.service_id]
+def serve(argv):
+    assert argv == expected
+    return 0  # Labelled serve boundary double: no model, bind or network.
+cli.main = serve
+sys.argv = ['owned-wrapper', '--log', str(root/'runs/wrapper.log'),
+            '--require-test-security', *expected]
+assert main() == 0
+assert (root/'runs/wrapper.log').read_text(encoding='ascii').splitlines() == ['child_started']
+print('wrapper_started')
+"""
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                program,
+                str(tmp_path),
+                str(overlay.path),
+                str(Path(driver.__file__).resolve().parent),
+            ],
+            env=environment,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.splitlines() == [
+            "missing_context_refused",
+            "run_credentials_loaded",
+            "wrapper_started",
+        ]
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_provisioner_shares_os_authority_and_never_searches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    import image_correction.windows_acl_adapter as adapter
+
+    system = tmp_path / "native-system"
+    native = system / "WindowsPowerShell/v1.0/powershell.exe"
+    native.parent.mkdir(parents=True)
+    if not missing:
+        native.write_bytes(b"labelled-native-double")
+    monkeypatch.setattr(adapter, "_system_directory", lambda: system)
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "powershell.exe").write_bytes(b"must-not-execute")
+    (tmp_path / "pwsh.exe").write_bytes(b"must-not-execute")
+    calls = []
+
+    def run(argv: list[str], **kwargs: Any) -> None:
+        calls.append(argv[0])
+        assert argv[0] == str(native)
+        assert kwargs["check"] is True
+        raise subprocess.CalledProcessError(2, argv[0])
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        driver._restrict_windows_file_permissions(tmp_path / "public-dummy")
+    assert calls == ([] if missing else [str(native)])

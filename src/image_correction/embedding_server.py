@@ -41,6 +41,8 @@ from image_correction.service_boundary import (
     wrap_inbound_app,
 )
 
+from .owned_service_events import run_listener
+
 _EMBEDDINGS_ROUTE: Literal["/v1/embeddings"] = "/v1/embeddings"
 _INPUT_KIND_HEADER = "X-Image-Correction-Input-Kind"
 _QUERY_KIND = "query-v1"
@@ -413,7 +415,8 @@ def serve_managed_embedding_service(
         raise KnowledgeRuntimeConfigurationError(str(error)) from error
     composition = compose_managed_embedding_service(resolved)
     api = composition.api_settings
-    run_server(
+    run_listener(
+        run_server,
         composition.app,
         host=_required(api.bind_host),
         port=_required(api.port),

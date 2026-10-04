@@ -1,5 +1,17 @@
 # Lessons Learned
 
+## 2026-10-05 B3: absolute executable syntax is not trusted authority
+
+- **Symptom:** the first PATH repair accepted a writable environment-derived OS root and left sibling provisioning search paths; a forged program supplied an acceptable ACL result.
+- **Root cause:** executable spelling was checked without choosing a trusted authority, and the reader/provisioner class was reviewed separately.
+- **Prevention:** one OS-derived resolver for every credential-permission subprocess; refuse relative/missing/redirected native tooling before execution; no environment/PATH/cwd fallbacks. Test both consumers and kill the absolute-guard/log-name reviewer mutants. See B3 child-key task Attempt 2.
+
+## 2026-10-05 B3: prove cleanup and startup phases at their actual boundaries
+
+- **Symptom:** a completed task left ten fixture-owned dummy-token trees, and generic setup/descendant failures were silent or labeled credentials. A supplemental mutant classifier mistook captured ERROR-level logs for collection errors.
+- **Root cause:** fixture creation had no finally teardown; the handoff only measured an assumed scratch root; phase authority came from a broad catch or collapsed status; the mutant classifier searched for an unanchored ERROR substring.
+- **Prevention:** a shared-fixture teardown that deletes is a destructive change. It must bind its owned directory identity before yielding, tolerate open handles on Windows, and get its own review; the T6 attempt failed both and was reverted. Otherwise, report exact remaining roots without inspecting credential directories. Observe only fixed events at typed failure boundaries, restore event/logging state and retain cleanup even if logging fails. Check expected failed test nodes and exception outcomes, not incidental logger text. Installed uvicorn can reset handlers and conflate bind/lifespan exits; verify its selected source, keep a scoped record factory, and test logging reset.
+
 ## 2026-10-04 F4: type-check unchanged callers after a public signature change
 
 - **Symptom:** changed-file mypy missed `wp8_evaluation.parse_fork_packet`, whose unchanged caller assumed the public fork parser returned only a W2 packet after F4 widened its return type.

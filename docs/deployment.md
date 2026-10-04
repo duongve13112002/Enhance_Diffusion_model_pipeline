@@ -562,6 +562,10 @@ mailbox bound owned teardown. CPU evidence uses labelled doubles, dummy TLS and
 a tiny owned Windows child. GPU live, native Linux, image quality and independent
 review remain separate gates.
 
+B3 owned startup logs are retained at `runs/<run-id>/vlm.log`, `sam3.log`, `editor.log`, `embedding.log`, `knowledge.log` and `correction.log`. The keyed qualifier keeps `editor-serve.log` under its configured output directory (micro-batch and capacity-one modes). These event-only logs discard arbitrary stdout and stderr. Known failures emit `startup_phase_<phase>`, where phase is `configuration`, `identity`, `credentials`, `bind` or `model_load`; unclassified setup failures remain generic. VLM descendant refusal emits `descendant_startup_<phase>_refused` through the same process-local safe channel even when the gateway catches the error and returns 503. The descendant's raw streams stay discarded and its supervisor retains cleanup ownership.
+
+The launcher reports `owned_child_credentials_refused` only for credential/context/key/TLS/CA preflight failures, and `owned_child_setup_refused` for other owned startup failures. Report version `b3-cluster-smoke-v1` is retained because only refusal values are added to the existing reason field; no structure or success semantics change. Strict downstream reason allowlists must be upgraded. Windows ACL read/provision steps share one OS-derived native PowerShell resolver; missing, relative or redirected tooling refuses without environment, PATH or working-directory fallbacks. These CPU controls do not qualify a live endpoint or model.
+
 ## 11. Troubleshooting
 
 | Symptom | Real cause | Status / error code | Where to look |

@@ -45,6 +45,8 @@ from image_correction.service_boundary import (
     wrap_inbound_app,
 )
 
+from .owned_service_events import run_listener
+
 
 class KnowledgeServerRunner(Protocol):
     """Injected blocking ASGI runner used by the CLI and isolated unit tests."""
@@ -227,7 +229,8 @@ def serve_curator_service(
             raise KnowledgeRuntimeConfigurationError(str(error)) from error
     composition = compose_curator_service(resolved, authorizer=authorizer)
     api = composition.api_settings
-    run_server(
+    run_listener(
+        run_server,
         composition.app,
         host=api.bind_host,
         port=api.port,

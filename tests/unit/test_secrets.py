@@ -14,6 +14,136 @@ from image_correction.secrets import SecretLoader, SecretLoadError
 _READ_WINDOWS_SECURITY = SecretLoader._read_windows_security
 
 
+@pytest.mark.parametrize("length", [0, 32768, 32769])
+@pytest.mark.skipif(os.name != "nt", reason="Windows ctypes API adapter contract")
+def test_native_system_directory_api_refuses_invalid_result(
+    monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    import image_correction.windows_acl_adapter as adapter
+
+    def query(buffer: object, capacity: int) -> int:
+        assert capacity == 32768
+        return length
+
+    monkeypatch.setattr(
+        adapter.ctypes, "WinDLL", lambda *a, **kw: SimpleNamespace(GetSystemDirectoryW=query)
+    )
+    with pytest.raises(ValueError, match="unavailable"):
+        adapter._system_directory()
+
+
+@pytest.mark.parametrize("redirect", ["resolved", "link", "junction"])
+def test_native_acl_adapter_refuses_redirected_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, redirect: str
+) -> None:
+    import image_correction.windows_acl_adapter as adapter
+
+    native = tmp_path / "WindowsPowerShell/v1.0/powershell.exe"
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"native-double")
+    monkeypatch.setattr(adapter, "_system_directory", lambda: tmp_path)
+    if redirect == "resolved":
+        monkeypatch.setattr(Path, "resolve", lambda _p, **kw: tmp_path / "redirected.exe")
+    elif redirect == "link":
+        monkeypatch.setattr(Path, "is_symlink", lambda p: p == native.parent)
+    else:
+        monkeypatch.setattr(Path, "is_junction", lambda p: p == native.parent)
+    with pytest.raises(ValueError):
+        adapter.trusted_powershell()
+
+
+@pytest.mark.parametrize("ambient", [None, "relative-root", "spoofed-absolute"])
+def test_acl_probe_resolves_native_powershell_independently_of_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ambient: str | None
+) -> None:
+    import image_correction.windows_acl_adapter as adapter
+
+    system = tmp_path / "native-system"
+    native = system / "WindowsPowerShell/v1.0/powershell.exe"
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"labelled-native-double")
+    planted = tmp_path / "powershell.exe"
+    planted.write_bytes(b"must-not-run")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for key in ("SYSTEMROOT", "SystemRoot"):
+        if ambient is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(
+                key, str(tmp_path / ambient) if ambient == "spoofed-absolute" else ambient
+            )
+    monkeypatch.setattr(adapter, "_system_directory", lambda: system)
+    observed = []
+
+    def run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        observed.append(argv[0])
+        return SimpleNamespace(returncode=0, stdout="O:SYG:SYD:(A;;FA;;;SY)\nS-1-5-21-1000\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert _READ_WINDOWS_SECURITY(tmp_path / "dummy-key") == (
+        "O:SYG:SYD:(A;;FA;;;SY)",
+        "S-1-5-21-1000",
+    )
+    assert observed == [str(native)]
+
+
+@pytest.mark.parametrize("outcome", ["missing", "relative", "native_error", "malformed", "nonzero"])
+def test_acl_adapter_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
+) -> None:
+    import image_correction.windows_acl_adapter as adapter
+
+    system = tmp_path / "native-system"
+    native = system / "WindowsPowerShell/v1.0/powershell.exe"
+    native.parent.mkdir(parents=True)
+    if outcome != "missing":
+        native.write_bytes(b"labelled-native-double")
+    monkeypatch.setattr(
+        adapter, "_system_directory", lambda: Path("relative") if outcome == "relative" else system
+    )
+    if outcome == "relative":
+        monkeypatch.setattr(
+            Path, "is_file", lambda _p: pytest.fail("relative OS result reached filesystem")
+        )
+    calls = []
+
+    def run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        calls.append(argv[0])
+        assert argv[0] == str(native)
+        if outcome == "native_error":
+            raise OSError("dummy-native-error")
+        return SimpleNamespace(returncode=2 if outcome == "nonzero" else 0, stdout="invalid")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises((ValueError, OSError)):
+        _READ_WINDOWS_SECURITY(tmp_path / "public-dummy")
+    assert len(calls) == (0 if outcome in {"missing", "relative"} else 1)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows OS authority")
+def test_native_acl_ignores_spoofed_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import image_correction.windows_acl_adapter as adapter
+
+    expected = adapter.trusted_powershell()
+    public = tmp_path / "public-dummy"
+    public.write_bytes(b"public-dummy")
+    for key in ("SYSTEMROOT", "SystemRoot"):
+        monkeypatch.setenv(key, str(tmp_path / "attacker"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "powershell.exe").write_bytes(b"unexecutable-planted-dummy")
+    (tmp_path / "pwsh.exe").write_bytes(b"unexecutable-planted-dummy")
+    assert adapter.trusted_powershell() == expected
+    try:
+        sddl, sid = _READ_WINDOWS_SECURITY(public)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return  # Native failure is allowed to refuse, never search for the planted tool.
+    assert "D:" in sddl and sid.startswith("S-1-")
+
+
 @pytest.fixture(autouse=True)
 def use_test_owned_windows_acl_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     """Avoid inspecting the host ACL while unit tests exercise dummy secrets."""
@@ -122,6 +252,9 @@ def test_windows_acl_probe_passes_only_the_path_through_stdin(
         )
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        "image_correction.secrets.trusted_powershell", lambda: Path("native-test-double")
+    )
 
     assert _READ_WINDOWS_SECURITY(path) == (
         f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})",

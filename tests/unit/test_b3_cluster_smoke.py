@@ -25,6 +25,9 @@ from typing import Any, Literal, cast
 import httpx
 import pytest
 import yaml
+from hypothesis import example, given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -1008,7 +1011,10 @@ def test_system_spawn_platform_adapters_propagate_bounds_and_isolation(
         owned.remove()
 
 
-def test_serve_child_uses_existing_cli_and_graceful_mailbox(root: Any, monkeypatch: Any) -> None:
+@pytest.mark.parametrize("service_id", ["sdxl-editor", "custom-listener"])
+def test_serve_child_uses_existing_cli_and_graceful_mailbox(
+    root: Any, settings: Any, monkeypatch: Any, service_id: str
+) -> None:
     import image_correction.cli as cli
 
     source = str(Path(driver.__file__).resolve().parents[1])
@@ -1026,8 +1032,30 @@ def test_serve_child_uses_existing_cli_and_graceful_mailbox(root: Any, monkeypat
         return 0
 
     monkeypatch.setattr(cli, "main", serve)
-    assert driver.serve_child("editor", root, root / "configs/editor.yaml", stop, 0.005) == 0
-    assert calls[0][0] == "editor-serve" and calls[0][-2:] == ["--service-id", "sdxl"]
+    # This mailbox test owns no profile/credentials; credential preflight is tested below.
+    monkeypatch.setattr(
+        driver, "run_with_diagnostics", lambda _r, _c, _k, _s, _l, invoke, **_kw: invoke()
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlay = driver.build_overlays(settings, owned)["editor"]
+        overlay.raw["editor"]["local"]["service"]["service_id"] = service_id
+        overlay.raw["editor"]["local_services"]["sdxl"]["service"]["service_id"] = service_id
+        overlay.path.write_text(yaml.safe_dump(overlay.raw), encoding="utf-8")
+        logs = []
+
+        def capture(_r, _c, _k, _s, log, invoke, **_kw):
+            logs.append(log)
+            return invoke()
+
+        monkeypatch.setattr(driver, "run_with_diagnostics", capture)
+        assert driver.serve_child("editor", root, overlay.path, stop, 0.005) == 0
+        assert logs == [driver.owned_child_log(root, stop.parent.name, "editor")]
+        assert calls[0][0] == "editor-serve"
+        assert calls[0][-2:] == ["--service-id", service_id]
+    finally:
+        owned.remove()
 
 
 @pytest.mark.serial_lifecycle
@@ -1096,8 +1124,9 @@ def test_native_owned_process_reaped_without_foreign_signals(
         owned.remove()
 
 
+@pytest.mark.parametrize("refusal", [False, True])
 def test_explicit_qualification_calls_service_then_keyed_qualifier(
-    root: Any, settings: Any, monkeypatch: Any
+    root: Any, settings: Any, monkeypatch: Any, refusal: bool
 ) -> None:
     """Qualification API doubles test wiring only; no GPU report is minted as live evidence."""
     owned = driver.OwnedScratch.create(root)
@@ -1145,6 +1174,8 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
 
         def http_qualifier(resolved: Any, plan: Any, **kwargs: Any) -> Any:
             calls.append("keyed")
+            if refusal:
+                raise driver.ImagesEditQualificationError("owned_child_credentials_refused")
             plan.output_directory.mkdir(parents=True)
             evidence = plan.output_directory / "evidence.json"
             evidence.write_text("{}")
@@ -1153,6 +1184,11 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
         monkeypatch.setattr(driver, "run_sdxl_editor_service_concurrency_smoke", service_qualifier)
         monkeypatch.setattr(driver, "plan_images_edit_qualification", plan)
         monkeypatch.setattr(driver, "run_images_edit_qualification", http_qualifier)
+        if refusal:
+            with pytest.raises(driver.LauncherError, match=r"^owned_child_credentials_refused$"):
+                driver.SystemRuntime(current, owned).qualify(overlays, owned, current)
+            assert calls == ["service", "keyed"]
+            return
         driver.SystemRuntime(current, owned).qualify(overlays, owned, current)
         assert calls == ["service", "keyed"]
         bound = overlays["correction"].resolved.settings.editor.openai_images_routes[
@@ -1162,6 +1198,198 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
         assert bound.capability_evidence_path == "runs/cpu/http/evidence.json"
     finally:
         owned.remove()
+
+
+@pytest.mark.parametrize("service", driver.SERVICES)
+def test_owned_child_preflight_uses_run_context_and_refuses_missing_context(
+    root: Any, settings: Any, monkeypatch: Any, service: Any
+) -> None:
+    from image_correction.config import ConfigurationError
+    from image_correction.owned_service_diagnostics import preflight_credentials
+    from image_correction.service_boundary import ServiceBoundaryError
+
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        overlay = overlays[service]
+        service_id = (
+            overlay.resolved.settings.editor.local.service.service_id
+            if service == "editor"
+            else None
+        )
+        preflight_credentials(root, overlay.path, service, service_id, require_test_security=True)
+        import image_correction.owned_service_diagnostics as diagnostics
+        from image_correction.secrets import SecretLoadError
+
+        if service in {"editor", "knowledge", "correction"}:
+            original_load = SecretLoader.load
+
+            def refuse_outbound(loader: Any, configured: Any) -> Any:
+                if str(configured).endswith("-outbound.api-key"):
+                    raise SecretLoadError()
+                return original_load(loader, configured)
+
+            with monkeypatch.context() as control:
+                control.setattr(SecretLoader, "load", refuse_outbound)
+                with pytest.raises(SecretLoadError):
+                    preflight_credentials(
+                        root, overlay.path, service, service_id, require_test_security=True
+                    )
+            from image_correction.outbound_tls import OutboundTlsError
+
+            ca_path = owned.run / "ca.pem"  # Public, generated test-owned trust material.
+            original_ca = ca_path.read_bytes()
+            try:
+                ca_path.write_bytes(b"invalid-test-owned-ca")
+                with pytest.raises(OutboundTlsError):
+                    preflight_credentials(
+                        root, overlay.path, service, service_id, require_test_security=True
+                    )
+            finally:
+                ca_path.write_bytes(original_ca)
+        # A missing context cannot authorize canonical credentials, even when no keys exist there.
+        import dataclasses
+
+        monkeypatch.setattr(
+            diagnostics,
+            "load_service_settings",
+            lambda *_a: dataclasses.replace(overlay.resolved, service_credential_root=None),
+        )
+        with pytest.raises((ConfigurationError, ServiceBoundaryError)):
+            preflight_credentials(
+                root, overlay.path, service, service_id, require_test_security=True
+            )
+        without_mode = dataclasses.replace(
+            overlay.resolved,
+            settings=overlay.resolved.settings.model_copy(update={"loopback_test_security": None}),
+            service_credential_root=None,
+        )
+        monkeypatch.setattr(diagnostics, "load_service_settings", lambda *_a: without_mode)
+        with pytest.raises(ServiceBoundaryError, match="requires credential context"):
+            preflight_credentials(
+                root, overlay.path, service, service_id, require_test_security=True
+            )
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize("reason", ["owned_child_credentials_refused", "owned_child_setup_refused"])
+@pytest.mark.parametrize("during_qualification", [False, True])
+def test_child_credential_refusal_reaches_cluster_report(
+    root: Any, settings: Any, monkeypatch: Any, during_qualification: bool, reason: str
+) -> None:
+    original_spawn = RuntimeDouble.spawn
+
+    def spawn(instance: Any, overlay: Any, owned: Any, current: Any) -> Any:
+        child = original_spawn(instance, overlay, owned, current)
+        child.log_path = root / "runs" / owned.run.name / f"{overlay.service}.log"
+        child.log_path.write_bytes((reason + "\n").encode("ascii"))
+        child.process.crashed = True
+        child.process.returncode = 2
+        child.process.cleanup_verified = True
+        return child
+
+    def qualify(*_args: Any) -> None:
+        raise driver.LauncherError(reason)
+
+    if during_qualification:
+        monkeypatch.setattr(RuntimeDouble, "qualify", qualify)
+    else:
+        monkeypatch.setattr(RuntimeDouble, "spawn", spawn)
+    report, runtime = run_double(root, job_inputs(root, settings))
+    assert report.reason == reason and report.outcome == "failed"
+    assert report.scratch_removed
+    assert all(child.process.closed for child in runtime.children)
+
+
+@pytest.mark.parametrize("refusal", [False, True])
+def test_native_child_log_redacts_both_streams_and_encoded_keys(
+    tmp_path: Path, project_root: Path, refusal: bool
+) -> None:
+    log_path = tmp_path / "runs/child.log"
+    program = """
+import base64, os, pathlib, sys, urllib.parse, image_correction
+import image_correction.owned_service_diagnostics as diagnostics
+assert pathlib.Path(image_correction.__file__).resolve().parent == pathlib.Path(sys.argv[3])
+def preflight(*args, **kwargs):
+    if sys.argv[2] == 'refuse':
+        raise ValueError('dummy-private-refusal')
+diagnostics.load_service_settings = lambda *a: object()
+diagnostics.select_listener = lambda *a: object()
+diagnostics.preflight_credentials = preflight
+def invoke():
+    token = 'dummy-owned-key/secret+'
+    print(token, flush=True)
+    os.write(2, base64.b64encode(token.encode()) + b'\\n')
+    os.write(1, urllib.parse.quote(token).encode() + b'\\n')
+    return 2
+raise SystemExit(diagnostics.run_with_diagnostics(
+    pathlib.Path(sys.argv[1]), pathlib.Path('configs/dummy.yaml'), 'editor', 'dummy',
+    pathlib.Path(sys.argv[1])/'runs/child.log', invoke, require_test_security=True))
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            program,
+            str(tmp_path),
+            "refuse" if refusal else "run",
+            str(Path(driver.__file__).resolve().parent),
+        ],
+        env=dict(os.environ),
+        capture_output=True,
+        timeout=20,
+    )
+    assert result.returncode == 2 and result.stdout == result.stderr == b""
+    lines = log_path.read_text(encoding="ascii").splitlines()
+    assert set(lines) == (
+        {"owned_child_credentials_refused", "startup_phase_credentials"}
+        if refusal
+        else {"child_started", "child_output_redacted", "owned_child_setup_refused"}
+    )
+
+
+@hypothesis_settings(max_examples=40, derandomize=True)
+@given(payload=st.binary(max_size=100))
+@example(payload=b"xowned_child_credentials_refused\n")
+@example(payload=b"owned_child_credentials_refused")
+@example(payload=b"child_started\nowned_child_credentials_refused\n")
+def test_owned_credential_log_requires_an_exact_complete_event(payload: bytes) -> None:
+    from image_correction.owned_service_diagnostics import credential_failure
+
+    class Log:
+        def open(self, _mode: str) -> io.BytesIO:
+            return io.BytesIO(payload)
+
+    expected = b"owned_child_credentials_refused" in payload.split(b"\n")[:-1]
+    assert credential_failure(cast(Any, Log())) is expected
+
+
+@pytest.mark.parametrize("name", [".tmp/child.log", "../child.log", "runs/existing.log"])
+def test_owned_log_refuses_escape_and_overwrite_before_invocation(
+    tmp_path: Path, name: str
+) -> None:
+    from image_correction.owned_service_diagnostics import run_with_diagnostics
+
+    existing = tmp_path / "runs/existing.log"
+    existing.parent.mkdir()
+    existing.write_bytes(b"original-evidence")
+
+    def invoke() -> int:
+        raise AssertionError("invalid log path invoked a service")
+
+    with pytest.raises((ValueError, FileExistsError)):
+        run_with_diagnostics(
+            tmp_path,
+            tmp_path / "configs/dummy.yaml",
+            "editor",
+            "dummy",
+            Path(name),
+            invoke,
+            require_test_security=True,
+        )
+    assert existing.read_bytes() == b"original-evidence"
 
 
 def test_startup_deadline_override_is_applied_after_owned_spawn(
@@ -2054,3 +2282,343 @@ def test_late_worker_failure_starts_teardown_promptly(
         release.set()
     assert report.reason == reason and report.scratch_removed
     assert 0 <= stop_at[0] - failure_at[0] < current.request_seconds
+
+
+@pytest.mark.parametrize(
+    "phase", ["configuration", "identity", "credentials", "bind", "model_load"]
+)
+def test_owned_startup_phase_is_truthful(
+    root: Any, settings: Any, monkeypatch: Any, phase: str
+) -> None:
+    import contextlib
+    import errno
+
+    import image_correction.owned_service_diagnostics as diagnostics
+    from image_correction.owned_service_events import emit_failure, run_listener
+
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlay = driver.build_overlays(settings, owned)["editor"]
+        config = overlay.path
+        service_id = overlay.resolved.settings.editor.local.service.service_id
+        if phase == "configuration":
+            config.write_text("malformed: [", encoding="utf-8")
+        if phase == "identity":
+            service_id = "wrong-listener"
+        if phase == "credentials":
+
+            def refuse(*args, **kwargs):
+                raise ValueError("private-dummy")
+
+            monkeypatch.setattr(diagnostics, "preflight_credentials", refuse)
+
+        @contextlib.contextmanager
+        def capture(log):
+            yield lambda code: (log.write((code + "\n").encode("ascii")), log.flush())
+
+        monkeypatch.setattr(diagnostics, "_capture", capture)
+        invoked = []
+
+        def invoke():
+            invoked.append(True)
+            if phase == "bind":
+
+                def bind():
+                    raise OSError(errno.EADDRINUSE, "private-bind-detail")
+
+                run_listener(bind)
+            emit_failure("model_load")
+            raise RuntimeError("private-model-detail")
+
+        log = root / "runs" / owned.run.name / (phase + ".log")
+        assert (
+            diagnostics.run_with_diagnostics(
+                root, config, "editor", service_id, log, invoke, require_test_security=True
+            )
+            == 2
+        )
+        lines = set(log.read_text(encoding="ascii").splitlines())
+        reason = (
+            "owned_child_credentials_refused"
+            if phase == "credentials"
+            else "owned_child_setup_refused"
+        )
+        assert "startup_phase_" + phase in lines
+        assert reason in lines and diagnostics.startup_failure(log) == reason
+        assert diagnostics.credential_failure(log) is (phase == "credentials")
+        assert invoked == ([] if phase in {"configuration", "identity", "credentials"} else [True])
+        assert all("private" not in line for line in lines)
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize("service", driver.SERVICES)
+def test_owned_log_producer_matches_launcher_consumer(
+    root: Any, settings: Any, monkeypatch: Any, service: str
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlay = driver.build_overlays(settings, owned)[service]
+        python = root / ".venv/Scripts/python.exe"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b"spawn-double-only")
+        monkeypatch.setattr(
+            driver, "sys", SimpleNamespace(prefix=str(root / ".venv"), platform="win32")
+        )
+
+        class Job:
+            def spawn_project_python(self, **kwargs):
+                stop = Path(kwargs["argv"][-2])
+                return ProcessDouble(9876, stop, crashed=True)
+
+        monkeypatch.setattr(driver, "WindowsJob", Job)
+        child = driver.SystemRuntime(settings, owned).spawn(overlay, owned, settings)
+        emitted = []
+
+        def diagnose(_r, _c, _k, _s, log, _invoke, **kwargs):
+            emitted.append(log)
+            log.write_bytes(b"owned_child_credentials_refused\n")
+            return 2
+
+        monkeypatch.setattr(driver, "run_with_diagnostics", diagnose)
+        monkeypatch.setenv("PYTHONPATH", str(Path(driver.__file__).resolve().parents[1]))
+        assert driver.serve_child(service, root, overlay.path, child.stop_file, 0.1) == 2
+        assert emitted == [child.log_path]
+        assert child.log_path.name == service + ".log"
+        with pytest.raises(driver.LauncherError, match=r"^owned_child_credentials_refused$"):
+            driver.wait_ready(RuntimeDouble(settings, owned), child, settings, ())
+    finally:
+        owned.remove()
+
+
+def test_descendant_failure_survives_gateway_catch_and_thread(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import contextlib
+
+    import image_correction.owned_service_diagnostics as diagnostics
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_service import QwenServerSupervisor, QwenServiceError
+
+    config = SimpleNamespace(
+        validate=lambda _p: config,
+        startup_timeout_seconds=1.0,
+        shutdown_timeout_seconds=1.0,
+        command=lambda: ["labelled-child"],
+    )
+    children = []
+
+    def factory(_argv, **kwargs):
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+        code = (
+            "import image_correction,pathlib,sys; "
+            "origin = pathlib.Path(image_correction.__file__).resolve().parent; "
+            "assert origin == pathlib.Path(sys.argv[1]); "
+            "print('public-dummy-descendant', file=sys.stderr); sys.exit(2)"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-c", code, str(Path(driver.__file__).resolve().parent)], **kwargs
+        )
+        process.wait(timeout=10)
+        children.append(process)
+        return process
+
+    supervisor = QwenServerSupervisor(ProjectPaths(tmp_path), config, process_factory=factory)
+    monkeypatch.setattr(supervisor, "_require_available_port", lambda: None)
+    monkeypatch.setattr(supervisor, "_runtime_environment", lambda: dict(os.environ))
+    monkeypatch.setattr(diagnostics, "load_service_settings", lambda *a: object())
+    monkeypatch.setattr(diagnostics, "select_listener", lambda *a: object())
+    monkeypatch.setattr(diagnostics, "preflight_credentials", lambda *a, **kw: None)
+
+    @contextlib.contextmanager
+    def capture(log):
+        yield lambda code: (log.write((code + "\n").encode("ascii")), log.flush())
+
+    monkeypatch.setattr(diagnostics, "_capture", capture)
+    caught = []
+
+    def gateway():
+        try:
+            supervisor.start()
+        except QwenServiceError:
+            caught.append("503-upstream_unavailable-double")
+
+    def invoke():
+        thread = threading.Thread(target=gateway)
+        thread.start()
+        thread.join(15)
+        assert not thread.is_alive()
+        return 0
+
+    log = tmp_path / "runs/vlm.log"
+    assert (
+        diagnostics.run_with_diagnostics(
+            tmp_path,
+            Path("configs/double.yaml"),
+            "vlm",
+            None,
+            log,
+            invoke,
+            require_test_security=True,
+        )
+        == 0
+    )
+    assert caught == ["503-upstream_unavailable-double"]
+    assert set(log.read_text(encoding="ascii").splitlines()) == {
+        "child_started",
+        "startup_phase_model_load",
+        "descendant_startup_model_load_refused",
+    }
+    assert diagnostics.startup_failure(log) is None
+    assert children[0].poll() == 2 and supervisor.owned_pid is None
+    from image_correction.owned_service_events import emit_failure
+
+    before = log.read_bytes()
+    emit_failure("model_load", descendant=True)
+    assert log.read_bytes() == before  # No sink remains after wrapper teardown.
+
+
+@pytest.mark.parametrize("stage", ["cancelled", "prior_cleanup", "bind", "environment", "disk"])
+def test_descendant_startup_refusal_keeps_phase_and_cleanup(
+    tmp_path: Path, monkeypatch: Any, stage: str
+) -> None:
+    from image_correction.owned_service_events import event_sink
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_service import QwenServerSupervisor, QwenServiceError
+
+    config = SimpleNamespace(
+        validate=lambda _p: config,
+        startup_timeout_seconds=1.0,
+        shutdown_timeout_seconds=1.0,
+        command=lambda: ["labelled-no-spawn"],
+    )
+
+    def refuse(*args, **kwargs):
+        raise OSError("public-dummy-refusal")
+
+    supervisor = QwenServerSupervisor(ProjectPaths(tmp_path), config, process_factory=refuse)
+    monkeypatch.setattr(
+        supervisor, "_require_available_port", refuse if stage == "bind" else lambda: None
+    )
+    monkeypatch.setattr(
+        supervisor, "_runtime_environment", refuse if stage == "environment" else lambda: {}
+    )
+    events = []
+    stops = []
+    if stage == "prior_cleanup":
+        supervisor._process = SimpleNamespace(poll=lambda: 2)
+
+    def stop(**kwargs):
+        stops.append(True)
+        if stage == "prior_cleanup":
+            refuse()
+
+    monkeypatch.setattr(supervisor, "_stop_locked", stop)
+    cancel = threading.Event()
+    if stage == "cancelled":
+        cancel.set()
+
+    def sink(code):
+        if stage == "disk":
+            raise OSError("public-disk-failure")
+        events.append(code)
+
+    with event_sink(sink), pytest.raises((OSError, QwenServiceError)):
+        supervisor.start(cancel_event=cancel)
+    if stage == "disk":
+        assert stops == [True]
+    else:
+        phase = (
+            "bind"
+            if stage == "bind"
+            else ("configuration" if stage == "environment" else "model_load")
+        )
+        assert events == ["startup_phase_" + phase, "descendant_startup_" + phase + "_refused"]
+        assert stops == ([True] if stage == "prior_cleanup" else [])
+
+
+@pytest.mark.parametrize("error", ["typed_bind", "typed_bind_after_reset", "text", "lifespan"])
+def test_listener_collapsed_exit_has_only_proven_phase(error: str) -> None:
+    import errno
+    import logging
+
+    from image_correction.owned_service_events import event_sink, run_listener
+
+    logger = logging.getLogger("uvicorn.error")
+    before = tuple(logger.handlers)
+    factory_before = logging.getLogRecordFactory()
+    events = []
+
+    def runner():
+        if error.startswith("typed_bind"):
+            try:
+                if error == "typed_bind_after_reset":
+                    logger.handlers.clear()  # Uvicorn logging setup removes prior handlers.
+                logger.error(OSError(errno.EADDRINUSE, "public-dummy"))
+            finally:
+                logger.handlers[:] = before
+        elif error == "text":
+            logger.error("startup_phase_bind owned_child_credentials_refused dummy-key")
+        raise SystemExit(3)  # The installed uvicorn collapses bind and lifespan alike.
+
+    with event_sink(events.append), pytest.raises(SystemExit):
+        run_listener(runner)
+    assert events == (
+        ["startup_phase_bind", "owned_child_setup_refused"]
+        if error.startswith("typed_bind")
+        else []
+    )
+    assert tuple(logger.handlers) == before
+    assert logging.getLogRecordFactory() is factory_before
+
+
+@pytest.mark.parametrize("case", ["wrong_kind", "missing_profile", "missing_listener"])
+def test_owned_setup_inputs_never_become_credential_refusal(
+    root: Any, settings: Any, monkeypatch: Any, case: str
+) -> None:
+    import contextlib
+
+    import image_correction.owned_service_diagnostics as diagnostics
+
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlay = driver.build_overlays(settings, owned)["editor"]
+        config = overlay.path
+        if case == "wrong_kind":
+            overlay.raw["service_profile"] = "vlm"
+            config.write_text(yaml.safe_dump(overlay.raw), encoding="utf-8")
+        elif case == "missing_profile":
+            config = root / "configs/missing.yaml"
+        else:
+            resolved = SimpleNamespace(
+                settings=SimpleNamespace(editor=SimpleNamespace(local_services={}, local=None))
+            )
+            monkeypatch.setattr(diagnostics, "load_service_settings", lambda *a: resolved)
+
+        @contextlib.contextmanager
+        def capture(log):
+            yield lambda code: (log.write((code + "\n").encode("ascii")), log.flush())
+
+        monkeypatch.setattr(diagnostics, "_capture", capture)
+
+        def unexpected():
+            pytest.fail("invalid setup invoked service")
+
+        log = root / "runs" / owned.run.name / "setup.log"
+        assert (
+            diagnostics.run_with_diagnostics(
+                root, config, "editor", None, log, unexpected, require_test_security=True
+            )
+            == 2
+        )
+        phase = "identity" if case == "missing_listener" else "configuration"
+        assert set(log.read_text(encoding="ascii").splitlines()) == {
+            "startup_phase_" + phase,
+            "owned_child_setup_refused",
+        }
+        assert not diagnostics.credential_failure(log)
+    finally:
+        owned.remove()

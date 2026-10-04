@@ -21,6 +21,7 @@ from .editor_service import (
 )
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import slot_gpu_leases_from_settings
+from .owned_service_events import run_listener
 from .private_flux_evaluation import (
     FluxRouteError,
     flux_service_from_settings,
@@ -404,7 +405,8 @@ def _run_composition(
         )
         raise ManagedServiceServerError("managed service listener security is not loaded")
     try:
-        run_server(
+        run_listener(
+            run_server,
             composition.app,
             host=_required_attr(api, "bind_host"),
             port=_required_attr(api, "port"),

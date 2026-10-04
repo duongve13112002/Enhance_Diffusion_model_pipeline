@@ -303,6 +303,8 @@ IMPLEMENTATION_FILES = (
     "sam3_worker.py",
     "sam3_worker_protocol.py",
     "secrets.py",
+    "owned_service_events.py",
+    "windows_acl_adapter.py",
     "service_boundary.py",
     "service_contracts.py",
     "support_assembly.py",
