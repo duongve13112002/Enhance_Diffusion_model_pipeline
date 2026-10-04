@@ -3409,3 +3409,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - Rerun B3 live.
     - Run WP10 up to its review packet.
     - The phase B agent is resumed for this (PM decision pending user review).
+- 2026-10-04 PM **RESUME POINT** (Claude quota at about 1%; the PM stops under decision 135):
+  - **Main:** `7af8432` (local; `origin/main` is still `05aa1d8`, nothing pushed). Integrated: C2R, N1, WP8, F4, the planner binding fix (`3e97678`), the B3 ACL fix (`b089714`).
+  - **Running:** the phase B2 agent (Claude `sonnet-implementer-medium`, the resumed phase B agent).
+    - Done by the agent: the 6 stale phase A reports were regenerated and `configs/dev.yaml` rebound (uncommitted).
+    - Running: B3 live. Then: WP10 up to the review packet.
+    - Its records go to `tasks/R2_FINAL_GPU_PHASE_B_TASK.md` "Attempt 2 (phase B2)", to `tasks/R2_FINAL_GPU_REQUAL_TASK.md`, and to `.tmp/final-gpu-b-final.md`.
+  - **Next PM steps:**
+    1. Read the B2 handoff. Rerun both evidence checkers on `configs/dev.yaml`, confirm the diff touches only bound keys, then commit.
+    2. Review the WP10 packet and register the authorization (agent-reviewed under user delegation, decision 98). Resume the agent for the candidate, `stages`, `qwen-concurrency-smoke` and `manifest`.
+    3. Phase C: WP8 end-to-end (SDXL, FLUX and the 14 Qwen cases, with the V08 grounding check). Set `approved_scope` in dev only if the check passes. Then `comparison.html`.
+    4. One push to `origin/main`, then one Windows plus Ubuntu CI run, the P8 Astra audit, and the Vietnamese final report.
+    5. Cleanup: the worktrees c2r, c2n1, wp8h, f4, pbfix-20261004 and b3acl-20261004. The locked scratch waits for the user's takeown (command given in chat).
+  - **Decisions in force:** 135 (Claude-scarce), 137, 138, and 139 (including 139c as revised). The user is away: never ask follow-up questions.
