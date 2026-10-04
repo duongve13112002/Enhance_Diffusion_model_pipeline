@@ -179,3 +179,30 @@ Do not rebind or regenerate the seven valid first-run reports. Do not reuse the 
 
 #### Lessons learned
 None new for this part: the chain had no failure and no retry.
+
+## Attempt 3 (phase B3)
+
+Agent: Claude Code, `sonnet-implementer-medium`. Partial phase A requalification (decision 139b), user away.
+
+- **Code SHA:** `a6b0bdcfcadda9a2c7d1454715f72fa01d5f4b46` (merge `3c20b22`). `git diff --quiet HEAD -- src scripts` exit 0 (no source or script change). `configs/` differs only by the `configs/dev.yaml` rebinds (20 insertions, 20 deletions).
+- **Stale before:** `verify_evidence_bindings.py` listed nine stale bindings (as expected): sdxl-images-edit, flux-images-edit, qwen-images-edit, qwen-2048-images-edit capability reports; flux-http; qwen-http; qwen-base-1536x1024; qwen-service-1536x1024; qwen-base-2048.
+- **Regenerated** into `runs/r2-final/20261004-191554/` in P4b order, plain CLI, 5 minute cool-down, RAM admission. All nine exit 0, VRAM after each step 0. Qwen 1536x1024 stays at N = 2 references (decision 114).
+- **Rebound only those nine keys** (whole-value path+SHA pairs, HTTP `output_directory` pre-edited to the new directory). The first-run sdxl-base, sdxl-service, flux-base and flux-service reports under `runs/r2-final/20261003-191432/` stay bound (still valid).
+- **Checkers:** `verify_evidence_bindings.py configs/dev.yaml` exit 0 (failures 0); `check_evidence_composition.py` exit 0 (failures 0). Dev-profile test files rerun serially with `--no-cov`: 1552 passed, 5 skipped.
+
+| Report (under runs/r2-final/20261004-191554/) | Wall s | Peak board MiB | SHA-256 |
+|---|---|---|---|
+| sdxl-images-edit/images-edit-capability.json | 399.1 | 7254 | fdcef04d9b4655257014e7e6d62fd103013dd868a8c6f4fa6e64967a3c4699d8 |
+| flux-http/flux2-http-qualification.json | 138.5 | 6098 | 0ff5fec30890d8f517972b3a981a04b236b37828531b65a4b754f8226ea81286 |
+| flux-images-edit/images-edit-capability.json | 472.0 | 6110 | a558e972e5e2a70e9f3c7977dc08a60512afda6a686503baa94a4422d0d713c0 |
+| qwen-base-1536x1024/qwen21-qualification.json | 734.9 | 5562 | f32f91fa9f1fa12a44d207e9ebe261dfd6c7c94c36560ff8bd97627cafc76e59 |
+| qwen-service-1536x1024/qwen21-service-concurrency.json | 473.2 | 5408 | e263b1b0bfd3f09e6325e97d8d292f7cd64fe69922457c876d8c9e265b87065f |
+| qwen-http/qwen21-http-qualification.json | 934.2 | 5562 | f3ccdf0d5802fcc82a619d0661ba89fe9d3fa146929f4baa6c30e137595fe40d |
+| qwen-images-edit/images-edit-capability.json | 1587.5 | 5564 | 9a590ec0d9173de036a213de465ae9df1195e9de0b3ab0ae244a39bc3ef6d065 |
+| qwen-base-2048/qwen21-qualification.json | 623.8 | 5366 | bbb722be1a5c9c681b30344510f4d31d3914f66f29273acd07e272cb852438b3 |
+| qwen-2048-images-edit/images-edit-capability.json | 635.5 | 5204 | ef9b2babc6ac22258e0498e57537a36989d86039bfdcf7bbcdcefd16054e91ac |
+
+Configuration audit: no runtime value changed; only evidence path+hash bindings in `configs/dev.yaml` (literal class: artifact-bound), validated by both checkers.
+not_run: full suite (CI owns it); mutation testing (no source change).
+Labels: Current status: phase A bindings valid at `a6b0bdc`. Done: nine regenerated and rebound. Next: none for phase A unless a hash scope file changes again. Do not repeat: regenerating the still-valid first-run reports.
+Lessons: name scratch scripts distinctively (an `inspect.py` shadowed the stdlib).

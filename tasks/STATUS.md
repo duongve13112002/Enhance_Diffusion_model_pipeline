@@ -3452,3 +3452,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **PM integration checks:** 375 delta tests passed; ruff, format and flake8 clean; mypy clean on 170 files.
   - **Stale evidence:** 9 dev reports must be requalified: the 6 top reports, plus 2 Qwen base reports and 1 Qwen service report.
   - Reviews archived in `.tmp/pm-archive/b3key/`.
+- 2026-10-05 PM: **Phase B3 result** (details in the phase B and phase A task files, Attempt 3).
+  - **Requalification: passed.** The 9 stale reports were regenerated in `runs/r2-final/20261004-191554/` and rebound. PM rerun: both checkers exit 0, and only bound keys changed. Agent tests: 1,552 passed.
+  - **B3 live: failed once,** on the correction child only, with `owned_child_setup_refused`.
+    - The SDXL service concurrency stage and the owned Images Edit qualification passed.
+    - The editor, SAM 3, VLM, embedding and knowledge children passed every boundary check: correct key, TLS verified, plaintext refused, wrong key refused.
+    - The correction setup reason is not visible, because the redacted log records only the phase.
+    - Teardown proven. Evidence: `runs/r2-final-b3/diagnostics/`.
+  - **Next:**
+    - A CPU diagnosis of the correction child's setup refusal in the B3 overlay. Sol 6.1 handles it, and must stop before editing any hash-scoped or WP8-closure file.
+    - In parallel, WP8 phase C starts on the new bindings.
