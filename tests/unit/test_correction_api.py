@@ -844,3 +844,12 @@ async def test_json_validation_endpoint_redacts_pydantic_input_values() -> None:
         response = await client.post("/v1/reviewed-corrections/validate", json=payload)
     assert response.status_code == 422
     assert marker not in response.text and "credential" not in response.text
+
+
+@pytest.mark.parametrize("seconds", [0.0, 4800.0, 86400.0, 86400.1, float("nan"), float("inf")])
+def test_correction_api_deadline_ceiling(seconds: float) -> None:
+    if seconds in (4800.0, 86400.0):
+        assert CorrectionApiLimits(max_deadline_seconds=seconds).max_deadline_seconds == seconds
+    else:
+        with pytest.raises(ValueError, match="deadline limit"):
+            CorrectionApiLimits(max_deadline_seconds=seconds)

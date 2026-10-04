@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import copy
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 import image_correction.config as config_module
 from image_correction.config import (
@@ -23,6 +26,7 @@ from image_correction.config import (
     RuntimeSettings,
     VisionSettings,
     load_runtime_settings,
+    load_service_settings,
     minimum_worker_frame_bytes,
     minimum_worker_response_bytes,
     resolve_runtime_settings,
@@ -31,7 +35,7 @@ from image_correction.local_editor import SDXL_MODEL_ID
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
 from tests.config_factories import managed_segmentation_settings, managed_vision_payload
-from tests.support.tracked_profiles import is_noncomposable
+from tests.support.tracked_profiles import NONCOMPOSABLE_TRACKED_PROFILES, is_noncomposable
 
 
 def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None:
@@ -1439,6 +1443,23 @@ def test_correction_request_timeout_is_explicit_and_bounded() -> None:
         RuntimeSettings.model_validate(payload)
 
 
+@pytest.mark.parametrize("seconds", [4800.0, 86400.0, 86400.1])
+def test_correction_job_timeout_matches_api_ceiling(seconds: float) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    correction = payload["correction"]
+    assert isinstance(correction, dict)
+    service = correction["service"]
+    assert isinstance(service, dict)
+    service["job_timeout_seconds"] = seconds
+    if seconds <= 86400.0:
+        settings = RuntimeSettings.model_validate(payload)
+        assert settings.correction is not None
+        assert settings.correction.service.job_timeout_seconds == seconds
+    else:
+        with pytest.raises(ValueError, match="job_timeout_seconds"):
+            RuntimeSettings.model_validate(payload)
+
+
 def test_correction_profile_rejects_unknown_route_and_undercut_admission() -> None:
     payload = _profile_payload("configs/dev.yaml")
     correction = payload["correction"]
@@ -1651,3 +1672,45 @@ def test_correction_candidate_stage_must_cover_a_cold_editor_start() -> None:
     service["candidate_timeout_seconds"] = service["support_timeout_seconds"] + 400.0
     with pytest.raises(ValueError, match="candidate stage must cover support"):
         RuntimeSettings.model_validate(payload)
+
+
+@settings(max_examples=20)
+@given(seconds=st.floats(min_value=2400.0, max_value=90000.0, allow_nan=False))
+def test_correction_job_timeout_ceiling_property(seconds: float) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    correction = payload["correction"]
+    assert isinstance(correction, dict)
+    service = correction["service"]
+    assert isinstance(service, dict)
+    service["job_timeout_seconds"] = seconds
+    if seconds <= 86400.0:
+        validated = RuntimeSettings.model_validate(payload)
+        assert validated.correction is not None
+        assert validated.correction.service.job_timeout_seconds == seconds
+    else:
+        with pytest.raises(ValueError, match="job_timeout_seconds"):
+            RuntimeSettings.model_validate(payload)
+
+
+def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> None:
+    profiles = subprocess.check_output(
+        ["git", "ls-files", "--", "configs/*.yaml"], cwd=project_root, text=True
+    ).splitlines()
+    checked = []
+    for name in profiles:
+        raw = yaml.safe_load((project_root / name).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("schema_version") != "0.5" or "profile" not in raw:
+            continue  # Separate case/rubric/WP8/host schemas, not runtime profiles.
+        if name in NONCOMPOSABLE_TRACKED_PROFILES:
+            with pytest.raises(ValueError, match=NONCOMPOSABLE_TRACKED_PROFILES[name]):
+                RuntimeSettings.model_validate(raw)
+            with pytest.raises(ConfigurationError):
+                load_runtime_settings(name, project_root)
+        elif raw.get("service_profile") is not None:
+            load_service_settings(name, project_root, raw["service_profile"])
+        else:
+            load_runtime_settings(name, project_root)
+        checked.append(name)
+    assert "configs/dev.yaml" in checked and "configs/linux-h200.yaml" in checked
+    assert len([name for name in checked if name.startswith("configs/services/")]) == 6
+    print(f"Runtime profile sweep: {len(checked)} checked, including registered refusal")

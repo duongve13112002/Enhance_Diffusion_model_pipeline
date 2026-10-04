@@ -73,6 +73,9 @@ from .vlm_runtime import (
 )
 
 MAX_CONFIG_BYTES = 262_144
+# Safety-bound maximum for configured correction execution deadlines. Keep the
+# existing profile ceiling and share it with the API; defaults remain profile-owned.
+MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
 # Safety-bound: the only (Git-ignored) profile location that may enable the paid
 # VLM diagnostic arm (R2 WP9).
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
@@ -4105,7 +4108,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     max_concurrent_jobs: StrictInt = Field(ge=2, le=1_024)
     max_queue_jobs: StrictInt = Field(ge=0, le=65_535)
-    job_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
+    job_timeout_seconds: StrictFloat = Field(gt=0.0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS)
     planning_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     reference_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     support_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)

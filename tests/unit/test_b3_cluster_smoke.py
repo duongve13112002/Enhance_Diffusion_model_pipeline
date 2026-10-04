@@ -38,7 +38,24 @@ from image_correction.images_edit_endpoint import (
 )
 from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from image_correction.sam3_process_ownership import WindowsJob, WindowsOwnedProcess
+from image_correction.secrets import SecretLoader
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
+
+
+@pytest.fixture(autouse=True)
+def labelled_windows_acl_double(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Keep process doubles bounded; real Windows ACL coverage lives in test_b3_acl."""
+    if os.name == "nt" and request.node.name != (
+        "test_real_owned_loopback_tls_keys_plaintext_and_port_release"
+    ):
+        monkeypatch.setattr(driver, "_restrict_windows_file_permissions", lambda _path: None)
+        monkeypatch.setattr(
+            SecretLoader,
+            "_read_windows_security",
+            staticmethod(lambda _path: ("O:SYG:SYD:(A;;FA;;;SY)", "S-1-5-21-1000")),
+        )
 
 
 @pytest.fixture
@@ -871,12 +888,31 @@ def test_qualification_settings_overrides_and_invalid_strength() -> None:
         "seed": 7,
         "strength": 0.8,
         "rounds": 2,
-        "poll_milliseconds": 40,
+        "poll_milliseconds": 100,
     }
     settings = driver.QualificationSettings.model_validate(raw)
-    assert settings.seed == 7 and settings.rounds == 2 and settings.poll_milliseconds == 40
+    assert settings.seed == 7 and settings.rounds == 2 and settings.poll_milliseconds == 100
     with pytest.raises(ValidationError):
         driver.QualificationSettings.model_validate(raw | {"strength": 1.0})
+    for poll in (50, 5000):
+        assert driver.QualificationSettings.model_validate(raw | {"poll_milliseconds": poll})
+    for poll in (49, 5001):
+        with pytest.raises(ValidationError, match="poll_milliseconds"):
+            driver.QualificationSettings.model_validate(raw | {"poll_milliseconds": poll})
+
+
+def test_credential_permission_failure_precedes_children_and_tears_down(
+    root: Any, settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_path: Path) -> None:
+        raise driver.LauncherError("credential_permissions_refused")
+
+    monkeypatch.setattr(driver, "restrict_file_permissions", fail)
+    report, runtime = run_double(root, settings)
+    assert report.outcome == "failed" and report.reason == "credential_permissions_refused"
+    assert report.scratch_removed and report.reclaimed_bytes > 0 and report.ports_free
+    assert not runtime.children and runtime.qualifications == 0
+    assert not list((root / ".tmp").glob("b3-*"))
 
 
 def test_private_material_never_written_to_report(root: Any, settings: Any) -> None:
@@ -1082,7 +1118,7 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
             seed=7,
             strength=0.8,
             rounds=2,
-            poll_milliseconds=40,
+            poll_milliseconds=100,
         )
         current = driver.LauncherSettings.model_validate(
             settings.model_dump() | {"qualification": qualification.model_dump()}
@@ -1104,7 +1140,7 @@ def test_explicit_qualification_calls_service_then_keyed_qualifier(
             local = resolved.settings.editor.local
             assert local.service.concurrency_evidence_sha256 == hashlib.sha256(b"{}").hexdigest()
             assert kwargs["seed"] == 7 and kwargs["strength"] == 0.8
-            assert kwargs["concurrent_rounds"] == 2 and kwargs["poll_milliseconds"] == 40
+            assert kwargs["concurrent_rounds"] == 2 and kwargs["poll_milliseconds"] == 100
             return SimpleNamespace(output_directory=root / qualification.output_directory)
 
         def http_qualifier(resolved: Any, plan: Any, **kwargs: Any) -> Any:
