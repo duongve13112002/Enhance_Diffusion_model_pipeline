@@ -9,7 +9,7 @@ import math
 import threading
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Protocol, Self
+from typing import Annotated, Any, Literal, Protocol, Self, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
@@ -621,6 +621,11 @@ class RequirementPlannerService:
             attempt=attempt,
             previous_content=previous_content,
             feedback=feedback,
+            schema_error_codes=(
+                attempts[-1].schema_error_codes
+                if attempt is PlannerAttemptKind.REPAIR and attempts
+                else ()
+            ),
             include_source_image=self._include_source_image,
             max_atomic_excerpt_units=self._max_atomic_excerpt_units,
         )
@@ -763,24 +768,23 @@ _QWEN_REPAIR_OUTCOMES = frozenset(
 _FALLBACK_TRIGGER_OUTCOMES = _QWEN_RETRY_OUTCOMES
 
 _PLANNER_SYSTEM_TEXT = (
-    "You extract the visual requirements stated in a user's image prompt. "
-    "The application split ORIGINAL_PROMPT into numbered SEGMENTS; it may use any language "
-    "and any format (tags, JSON values, XML text or sentences). For each segment, list every "
-    "visual requirement it states. A requirement has: segment (the segment number), excerpt "
-    "(words copied exactly from that segment in their original language and spelling; never "
-    "translate, paraphrase, describe or join text from different segments) and then the kind "
-    "of that excerpt. Use contract_version 3. For attribute, count, identity, relation, "
+    "Extract every visual requirement stated in the user's image prompt. "
+    "ORIGINAL_PROMPT is split into numbered SEGMENTS in any language/format "
+    "(tags, JSON values, XML text or prose). Each item has segment (its number), excerpt "
+    "(exact original-language text copied from that segment; never translate, paraphrase "
+    "or join segments), then kind. Use contract_version 3. For attribute, count, identity, "
+    "relation, "
     "event or negative items, add depends_on: an array of zero-based indexes of the "
     "entity items they describe in this reply's requirements array. Targets must be "
     "entities in the same segment; never self-reference or bind across segments. "
+    "Entity and global items must omit depends_on entirely, even an empty array. "
+    "Target indexes must exist, occur only once and name entities; bindings must not form a cycle. "
     "Omit depends_on if there is no explicit binding; an empty array asserts no targets. "
-    "Kinds: entity = a thing, person, animal or place that must appear; attribute = a "
-    "property of something such as color, material, size, shape, style, clothing or state; "
-    "count = a required number of things; identity = a specific named person, character, "
-    "brand, logo or design; relation = a spatial or physical relation between things; "
-    "event = an action or interaction; global = a whole-image condition such as lighting, "
-    "time of day, season, weather, art style, camera view or composition; negative = "
-    "something that must not appear. Split a segment into short atomic requirements of at "
+    "Kinds: entity = thing/person/animal/place; attribute = property (color, material, "
+    "size, shape, style, clothing, state); count = required quantity; identity = named "
+    "person/character/brand/logo/design; relation = spatial/physical relation; "
+    "event = action/interaction; global = whole-image lighting/time/season/weather/style/"
+    "view/composition; negative = must not appear. Split a segment into atomic requirements of at "
     "most {max_units} words: each object, each attribute and each count separately. A "
     "relation, event or global requirement may use a longer excerpt, but its objects and "
     "attributes must still be listed separately. Every word of every segment must be inside "
@@ -803,6 +807,8 @@ _PLANNER_REPAIR_TEXT = (
     " Your previous reply is shown as untrusted data together with the problems the "
     "application found. Return a complete corrected reply for all segments that fixes "
     "every listed problem."
+    " schema_validation_codes are fixed application labels for the previous reply's "
+    "validation failures; correct each named failure while preserving exact source text."
 )
 
 
@@ -831,6 +837,7 @@ def render_requirement_planner_prompt(
     attempt: PlannerAttemptKind,
     previous_content: str | None,
     feedback: tuple[PlannerIssue, ...] = (),
+    schema_error_codes: tuple[PlannerSchemaCode, ...] = (),
     include_source_image: bool,
     max_atomic_excerpt_units: int,
 ) -> RenderedPlannerPrompt:
@@ -840,8 +847,12 @@ def render_requirement_planner_prompt(
         raise ValueError("normal planning must not receive previous output")
     if attempt is PlannerAttemptKind.REPAIR and previous_content is None:
         raise ValueError("schema repair requires the previous output")
-    if feedback and attempt is not PlannerAttemptKind.REPAIR:
+    if (feedback or schema_error_codes) and attempt is not PlannerAttemptKind.REPAIR:
         raise ValueError("planner feedback is only valid for a repair attempt")
+    if len(schema_error_codes) > 8 or any(
+        code not in get_args(PlannerSchemaCode) for code in schema_error_codes
+    ):
+        raise ValueError("planner schema feedback requires bounded fixed labels")
     segments = untyped_planner_segments(
         invocation.original_prompt, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
@@ -889,6 +900,11 @@ def render_requirement_planner_prompt(
         payload["previous_output_as_untrusted_json_string"] = previous_content
     if feedback:
         payload["problems"] = [_feedback_text(item, max_atomic_excerpt_units) for item in feedback]
+    if schema_error_codes:
+        payload["schema_validation_codes"] = [
+            f"planner_{code}" if code.startswith("binding_") else code
+            for code in schema_error_codes
+        ]
     user_text = json.dumps(
         payload,
         ensure_ascii=False,
