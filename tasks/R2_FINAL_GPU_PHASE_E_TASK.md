@@ -171,3 +171,189 @@ Redirected PowerShell output files are UTF-16; read them with `encoding='utf-16'
   - C04: no decision (`envelope_area_fraction_exceeded` at 0.4285 > 0.4, a truthful refusal).
 - **Drafts.** An Opus 5.5 agent drafted 24 v3 decisions. It validated them against the real chain on a scratch store copy; all 24 reached READY with the real store unchanged (`.tmp/wp8-operator/decision-drafts-e/DECISION_SHEET.md`). The PM confirmed the C10 IDs in the drafts and filed all 24 byte for byte into `review/`.
 - **Next.** `execute --family sdxl`, then `--family flux2_klein`, each wrapped in `sample_resources.ps1`. Then the operator stops at candidate review.
+
+## Attempt 1 (round 3: execute; SDXL stopped at vi-mug, FLUX complete; at the candidate-review gate)
+
+Host and model as before. HEAD `a574192`; `git diff --quiet HEAD -- src scripts configs` clean before and after. 24 PM decisions present in `review/`. Run `wp8-final-e`.
+
+### Result
+
+| Step | Result |
+|---|---|
+| Preflight | VRAM 0 MiB, free RAM 19.1 GB, no listeners, last GPU use 00:45 (8 min before) |
+| `execute --family sdxl` | **exit 1, `status: refused`, `InfrastructureStopError: watchdog_triggered: watchdog telemetry_unavailable`** (00:53-01:42 local). 7 rows reached a receipt; `phases/125-phase-stop.json` records `stopped_phase: execute`, `reason_code: watchdog_triggered` |
+| Cool-down | 01:42:33 to 01:48:09 (5 min 36 s), free RAM 19.4 GB, then FLUX started |
+| `execute --family flux2_klein` | exit 0, `invalid` empty, `recovered` empty (01:48-03:14 local, about 86 minutes) |
+| Teardown | VRAM 0 MiB, no listener, no operator process, samplers stopped |
+
+Caveat on my sequencing: my runner script went on to FLUX after the SDXL non-zero exit instead of stopping. The harness accepted it (a phase stop in one family does not block the other); FLUX completed normally. Say so if you would rather it had waited.
+
+SDXL stop detail: the stopping row is `diagnostic--vi-mug--N--sdxl-images-edit` (7th SDXL row): outcome `failed`, `watchdog_triggered`, baseline `frozen`, `trigger_reason: telemetry_unavailable`, 0 steps, `total_steps` null, generation 8.4 s, board delta 0 MiB, `resources_returned` true, terminal state `needs_review`, no raw candidate. Cause is not determined (service logs under `.tmp/wp8-wp8-final-e/logs/execute-20261005T175342435284Z/` are 255 bytes each); I did not investigate or rerun. The remaining SDXL rows have no execute receipt: cancel_probe C03, json-lake, tags-mug, xml-umbrella, zh-mug, and C04 (also `decision_absent`). Only the PM can decide whether to rerun them (the harness has a phase-stop receipt for execute); I did not try.
+
+### Per-row execute table (candidate path under `runs/r2-editor-comparison/wp8-final-e/candidates/<row>/`; verification = machine final-report status, not an approved result)
+
+Row slug abbreviated; "S" = sdxl-images-edit, "F" = flux2-klein-images-edit, all `--N--<route>--off--initial--0px`. Wall time = job active seconds; gen = watchdog generation seconds.
+
+| Row | State | Verification outcome (reason codes) | Wall s | Gen s | Refusal code |
+|---|---|---|---|---|---|
+| main C01 S | candidate_pending_review | needs_review (uncertain_new_issue) | 134.3 | 38.1 | candidate_review_required |
+| main C03 S | candidate_pending_review | not_completed (mandatory_visual_failure, requirement_failed, preservation_failed) | 113.5 | 33.9 | candidate_review_required |
+| main C06 S | candidate_pending_review | not_completed (same three) | 133.3 | 36.7 | candidate_review_required |
+| main C07 S | candidate_pending_review | not_completed (same three) | 149.1 | 33.7 | candidate_review_required |
+| main C10 S | candidate_pending_review | not_completed (visual, requirement) | 114.2 | 33.2 | candidate_review_required |
+| main C12 S | candidate_pending_review | needs_review (uncertain_new_issue) | 109.0 | 33.4 | candidate_review_required |
+| diag vi-mug S | **failed** | none (no candidate) | 69.3 | 8.4 | watchdog_triggered (telemetry_unavailable) |
+| main C01 F | candidate_pending_review | needs_review (uncertain_new_issue) | 151.9 | 68.0 | candidate_review_required |
+| main C03 F | candidate_pending_review | not_completed (visual, requirement) | 130.9 | 60.5 | candidate_review_required |
+| main C06 F | candidate_pending_review | needs_review (uncertain_new_issue) | 150.9 | 63.5 | candidate_review_required |
+| main C07 F | candidate_pending_review | needs_review (uncertain_new_issue) | 132.0 | 57.6 | candidate_review_required |
+| main C10 F | candidate_pending_review | not_completed (visual, requirement, preservation) | 132.0 | 56.0 | candidate_review_required |
+| main C12 F | candidate_pending_review | needs_review (uncertain_new_issue) | 126.9 | 55.9 | candidate_review_required |
+| main C04 F | decision_absent (as expected; no receipt, no generation) | n/a | n/a | n/a | decision_absent |
+| diag vi-mug F | candidate_pending_review | needs_review (uncertain_new_issue) | 128.2 | 56.8 | candidate_review_required |
+| diag json-lake F | candidate_pending_review | not_completed (visual, requirement, preservation) | 133.1 | 56.8 | candidate_review_required |
+| diag zh-mug F | candidate_pending_review | not_completed (visual, requirement) | 126.3 | 56.0 | candidate_review_required |
+| diag xml-umbrella F | candidate_pending_review | not_completed (visual, requirement) | 125.6 | 56.3 | candidate_review_required |
+| diag tags-mug F | candidate_pending_review | not_completed (visual, requirement, preservation) | 125.7 | 56.5 | candidate_review_required |
+| cancel_probe C03 F | cancelled | n/a | 84.8 | 26.7 (1 of 4 steps) | cancellation_acknowledged |
+
+Not run (no receipt): SDXL cancel_probe C03, json-lake, tags-mug, xml-umbrella, zh-mug and C04 (stop at vi-mug); FLUX C04 executed as `decision_absent`. Full per-row JSON (timings, watchdog, release, peaks): `.tmp/wp8-operator/exec-e.json`.
+
+### Peaks per family (board VRAM from nvidia-smi, python RSS)
+
+| Family | Peak board VRAM | Peak python RSS (sum of ALL python processes) | Samples |
+|---|---|---|---|
+| sdxl | 6416 MiB (constant across the 6 generating rows) | 10391 MB (C06); per-row 5574-10391 MB | 511 (CSV `.tmp/wp8-operator/sdxl-resources-e.csv`) |
+| flux2_klein | 3562 MiB | 4365 MB (C01); per-row 3620-4365 MB | 907 (`flux-resources-e.csv`) |
+
+Caution: `sample_resources.ps1` sums every python.exe, including other agents' pytest, mypy and stdin-exec processes that ran during this round. RSS is therefore an upper bound that includes foreign processes and cannot be attributed to the editor service alone (SDXL idle floor 136 MB). VRAM was 0 MiB at both families' start and after each. The SDXL vi-mug window shows 0 MiB VRAM because the stop came before generation.
+
+### Pending candidate-review requests (17 rows)
+
+Requests: `runs/r2-editor-comparison/wp8-final-e/review-requests/<row_slug>.candidate.json` (`r2-wp8-review-request-v1`, stage `candidate`; job ETags match the store). Review table and extraction index: `.tmp/wp8-operator/candidates-e.json`. Deadlines (job `deadline_at`, all 2026-10-06 UTC): C01 S 17:28:23, F 17:28:31; C03 S 17:28:39, F 17:28:46; C06 S 17:29:04, F 17:29:10; C07 S 17:29:16, F 17:29:23; C10 S 17:29:30, F 17:29:36; C12 S 17:29:41, F 17:29:47; vi-mug F 17:30:01; json-lake F 17:30:16; zh-mug F 17:30:32; xml-umbrella F 17:30:45; tags-mug F 17:30:59. The decision file is written by the reviewer to `review/<row_slug>.candidate.json` per the harness `candidate-review` contract (check `tests/CPU_GPU_TEST_PLAN.md`). Consuming command: `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-e --phase candidate-review --confirm-live` (not run yet).
+
+Images for visual review, source alongside, hash-verified against the request: `.tmp/wp8-operator/candidates-e/<row_slug>/{source,raw_candidate,composite_candidate,support_mask}.png` (17 folders; C06 has no mask because it is a global edit).
+
+### Configuration audit
+
+No configuration value changed this round. No source, test or contract change. Scratch helpers only (`summarize_exec_e.py`, `extract_candidates_e.py`, `run-exec-e.ps1`).
+
+### not_run
+
+SDXL rows listed above, `candidate-review`, `ground`, dilation, `seal-families`, `admit-qwen` and Qwen phases, scoring, `seal`, `validate`, `select-pm-sample`, `report`, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING (at the candidate-review gate), with an open defect: SDXL execute stopped at vi-mug with `watchdog_triggered` / `telemetry_unavailable`.
+- **What was already done:** SDXL 6 rows generated plus 1 failed; FLUX 11 candidates, 1 cancel probe, C04 decision_absent; candidates and sources extracted; teardown clean.
+- **What the next agent must do:** the PM decides whether the SDXL stop needs RCA and a rerun of the 6 unexecuted SDXL rows (and whether the phase-stop receipt allows it), reviews the 17 candidates, then `candidate-review`, `ground`, dilation, `seal-families`, `admit-qwen`.
+- **What must not be repeated:** do not rerun prepare, plan, fork, support-preview or the FLUX execute; do not run `candidate-review`, `seal-families` or Qwen before the PM decides on the SDXL stop.
+
+### Lessons
+
+- A chained runner script must stop on a non-zero phase exit unless the next phase is explicitly independent; mine continued to FLUX after the SDXL stop.
+- `sample_resources.ps1` RSS includes foreign python processes; filter by command line before quoting RSS.
+
+## Attempt 1 (round 4: SDXL resume for the 6 remaining rows)
+
+Host and model as before. HEAD `b395d7b`; `git diff --quiet HEAD -- src scripts configs` clean before. Preflight: VRAM 0 MiB, free RAM 19.8 GB, no listeners, last GPU use 03:14, run started 03:19:36 (5 min cool-down). Run `wp8-final-e`.
+
+### Result
+
+`execute --family sdxl --confirm-live` (resume, wrapped in `sample_resources.ps1 -Out .tmp/wp8-operator/sdxl-resources-e2.csv`): **exit 0**, `invalid` empty, **`recovered` empty**, no duplicate dispatch, no phase stop (03:19-03:53 local, about 34 minutes). Teardown: VRAM 0 MiB, no listener, no operator process. `executed` was exactly the 6 remaining rows, and no row with an existing receipt was rerun.
+
+| Row (sdxl-images-edit) | State | Verification (final report) | Wall s | Gen s | Refusal code |
+|---|---|---|---|---|---|
+| cancel_probe C03 | cancelled | n/a | 77.9 | 15.1 (1 of 19 steps) | cancellation_acknowledged |
+| diag json-lake | candidate_pending_review | not_completed (mandatory_visual_failure, requirement_failed, preservation_failed) | 131.9 | 35.2 | candidate_review_required |
+| diag tags-mug | candidate_pending_review | not_completed (visual, requirement) | 106.8 | 33.4 | candidate_review_required |
+| diag xml-umbrella | candidate_pending_review | not_completed (visual, requirement) | 110.2 | 33.0 | candidate_review_required |
+| diag zh-mug | candidate_pending_review | not_completed (visual, requirement) | 107.2 | 33.4 | candidate_review_required |
+| main C04 | decision_absent (no generation, no receipt) | n/a | n/a | n/a | decision_absent |
+
+Peaks for this resume (CSV `sdxl-resources-e2.csv`, 358 samples): board VRAM 6416 MiB (same as round 3, constant across rows); python RSS peak 9422 MB. As in round 3 the RSS is the sum of all python processes (other agents' pytest, mypy included), so it is an upper bound and per-row values (4514-9422 MB) vary with foreign load. Combined SDXL peaks over both executions: VRAM 6416 MiB, RSS at most 10391 MB (same caveat). Per-row JSON: `.tmp/wp8-operator/exec-e2.json`.
+
+### Candidate extraction
+
+`.tmp/wp8-operator/candidates-e/<row_slug>/{source,raw_candidate,composite_candidate,support_mask}.png` now holds all **21** candidate rows (the 17 from round 3 plus json-lake, tags-mug, xml-umbrella, zh-mug SDXL), hash-verified. Index: `.tmp/wp8-operator/candidates-e.json`. All 21 jobs are in `awaiting_candidate_review` with ETags equal to their requests.
+
+### Pending candidate-review requests (21 rows)
+
+Requests: `runs/r2-editor-comparison/wp8-final-e/review-requests/<row_slug>.candidate.json`. Deadlines (job `deadline_at`, all 2026-10-06 UTC): C01 S 17:28:23, F 17:28:31; C03 S 17:28:39, F 17:28:46; C06 S 17:29:04, F 17:29:10; C07 S 17:29:16, F 17:29:23; C10 S 17:29:30, F 17:29:36; C12 S 17:29:41, F 17:29:47; json-lake S 17:30:09, F 17:30:16; vi-mug F 17:30:01; zh-mug S 17:30:23, F 17:30:32; xml-umbrella S 17:30:38, F 17:30:45; tags-mug S 17:30:52, F 17:30:59. (S = SDXL, F = FLUX; vi-mug SDXL has no candidate: it failed with the prompt-too-long editor refusal.) The cancel_probe rows and both C04 rows have no candidate request.
+
+Consuming command (do not run before the PM files decisions):
+
+`& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-e --phase candidate-review --confirm-live`
+
+### Candidate decision file: path and format (from code)
+
+- Path: `runs/r2-editor-comparison/wp8-final-e/review/<row_slug>.candidate.json` (`reviewer_file_path(slug, "candidate")`, `wp8_evaluation.py:2329`). The phase reads it only when the row's last receipt is an execute with outcome `candidate_pending_review`.
+- Parser: `parse_candidate_review` (`wp8_evaluation.py:2987`) into `CandidateReviewFile` (line 349), a frozen pydantic model with `extra="forbid"`. The file is strict JSON (`load_strict_json`: no duplicate keys, no NaN, bounded depth and size `profile.max_metadata_bytes`). `reviewed_at` must carry a timezone. `rationale` is at most `max_review_text_characters` (2048 in `wp8.local.yaml`; the model allows up to 65536).
+- Binding check in `run_candidate_review_phase` (`wp8_live.py:2051`): `run_id`, `row_slug`, `job_id` and `expected_etag` must equal the run, the slug, the last receipt's job and the request's `expected_etag`. A mismatch or parse error marks the row `reviewer_packet_invalid` and consumes nothing.
+- Effect: `accept` moves the job to its terminal state through the owned correction-serve, `reject` records `candidate_rejected_by_review` and settles without a new generation.
+
+Exact shape (example uses the C01 SDXL row; job and etag copied from its request, decision values are only an illustration of the format, not a decision):
+
+```json
+{
+  "schema_version": "r2-wp8-candidate-review-v1",
+  "run_id": "wp8-final-e",
+  "row_slug": "main--C01--N--sdxl-images-edit--off--initial--0px",
+  "job_id": "wp8-wp8-final-e-7e89f6cf64b9bcfd4b7e",
+  "expected_etag": "96a81c93e6da1e531d0e36f6222e6a3cffebf6134c1f68d5ceb8e31db14f2971",
+  "decision": "accept",
+  "reviewer_id": "pm-agent-review",
+  "reviewed_at": "2026-10-06T04:00:00+00:00",
+  "rationale": "One sentence naming what was inspected and why."
+}
+```
+
+`decision` is `"accept"` or `"reject"` only. `reviewer_id` is 1-128 characters, `rationale` at least 1 character.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+`candidate-review`, `ground`, dilation, `seal-families`, `admit-qwen` and Qwen phases, scoring, `seal`, `validate`, `select-pm-sample`, `report`, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING at the candidate-review gate; the SDXL stop is resolved by the resume (6 rows, exit 0, no recovered debit).
+- **What was already done:** all SDXL and FLUX execute rows have receipts; 21 candidates extracted; SDXL vi-mug stays `failed` (truthful); teardown clean.
+- **What the next agent must do:** the PM files up to 21 candidate decisions, then run `candidate-review`, then `ground`, dilation if eligible, `seal-families`, `admit-qwen` and the Qwen phases.
+- **What must not be repeated:** no further execute for SDXL or FLUX; do not rerun any row that has a receipt; do not run `candidate-review` without decisions.
+
+### Lessons
+
+None new this round.
+
+## PM candidate-review gate (2026-10-06, decision 141)
+
+Reviewer: PM (Claude Opus 5.5). Method: source beside composite at 384 px height, and native-resolution crops for C01, C12 and C10. Accept means every mandatory requirement is visibly met and preservation holds. The pending rows are the SDXL rows from the round-4 resume.
+
+| Row | Decision | Reason |
+|---|---|---|
+| C01 flux | reject | Gold circular sun emblem, centered and well integrated, but it has about 16 rays, not the required eight. |
+| C01 sdxl | reject | Small white-gold star with many rays. It is not a gold circular eight-ray emblem. |
+| C03 flux | reject | Calm reflective water that shows the house and trees, but the mountains are not reflected. "mountains reflected clearly" is unmet. |
+| C03 sdxl | reject | Teal reflection of the house only; no mountains. |
+| C06 flux | accept | Global twilight: dusky red sky and lit windows. House, mountains and lake are preserved. |
+| C06 sdxl | reject | A different scene: a modern house, no lake and no mountains. |
+| C07 flux | reject | The umbrella is still on the ground and the woman is not holding it. Relation unmet (no relation envelope on main). |
+| C07 sdxl | reject | Not holding, and the woman's identity, clothing and view changed (back view, hat). |
+| C10 flux | accept | Far-left shirt navy, far-right shirt red, six middle people unchanged. A thin light mask-edge fringe at the hems and sleeves is visible at native resolution; it is source pixels outside the 0 px mask and is recorded as a quality note. |
+| C10 sdxl | reject | Both shirts are still gray. |
+| C12 flux | reject | About 16 rays, not eight, and the emblem has a face. |
+| C12 sdxl | reject | Two emblems (a star plus a circular badge). |
+| json-lake flux | reject | Snow on the lawn and white trees, but the sky, water and light stay summer. The global "snowy winter day" is unmet (diagnostic). |
+| tags-mug flux | accept | Handle red; mug, table and light preserved. |
+| vi-mug flux | accept | Cup blue; shape, handle and table preserved. |
+| xml-umbrella flux | accept | Umbrella red; woman and street preserved. |
+| zh-mug flux | accept | Mug blue; shape, handle and table preserved. || json-lake sdxl | reject | No snow; only foliage colour changes |
+| tags-mug sdxl | reject | Handle still white |
+| xml-umbrella sdxl | reject | Only outer canopy red; underside dark grey (partial recolour) |
+| zh-mug sdxl | reject | Blue smudges and handle artefact instead of blue glaze |
+
+**Result:** 21 decisions filed in `review/<row_slug>.candidate.json`: 6 accepted (all FLUX: C06, C10, tags-mug, vi-mug, xml-umbrella, zh-mug) and 15 rejected. Each was parsed with `parse_candidate_review` and bound to its request's job ID and ETag. vi-mug SDXL has no candidate: SDXL refused the Vietnamese instruction (`openai_images_server_code_prompt_too_long`), and the harness recorded it as `watchdog_triggered` (`telemetry_unavailable`) because the editor's generation counter advanced before the refusal. That counter behaviour is recorded as a harness residual.
