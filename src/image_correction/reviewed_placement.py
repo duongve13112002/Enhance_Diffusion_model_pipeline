@@ -286,12 +286,20 @@ def strict_placement_json(payload: bytes, *, max_bytes: int) -> Any:
     def reject_constant(_: str) -> None:
         raise ValueError("non-finite placement value")
 
-    return json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    try:
+        return json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    except RecursionError as error:
+        # Excessive nesting is refused as invalid input instead of crashing the caller.
+        raise ValueError("placement payload nesting is too deep") from error
 
 
 def decode_proposal(payload: bytes, *, max_bytes: int) -> PlacementProposal:
     raw = strict_placement_json(payload, max_bytes=max_bytes)
-    return PlacementProposal.model_validate_json(canonical_data(raw), strict=True)
+    try:
+        canonical = canonical_data(raw)
+    except RecursionError as error:
+        raise ValueError("placement payload nesting is too deep") from error
+    return PlacementProposal.model_validate_json(canonical, strict=True)
 
 
 def encode_proposal(proposal: PlacementProposal) -> bytes:

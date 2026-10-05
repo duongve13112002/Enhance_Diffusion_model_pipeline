@@ -970,7 +970,10 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
             )
             if hashlib.sha256(summary_bytes).hexdigest() != final_report.sha256:
                 raise WP8EvaluationError("support report artifact changed")
-            summary = json.loads(summary_bytes)
+            try:
+                summary = json.loads(summary_bytes)
+            except (ValueError, RecursionError) as error:
+                raise WP8EvaluationError("support report artifact is invalid") from error
             if isinstance(summary, dict) and "support_envelopes" in summary:
                 support_envelopes = tuple(
                     EnvelopeSupportEvidence.model_validate_json(json.dumps(item), strict=True)

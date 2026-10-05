@@ -1659,21 +1659,27 @@ def _strict_json(payload: bytes) -> Any:
                 OperatorReviewError("stored review bundle has non-finite data")
             ),
         )
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        # Excessive nesting is refused as invalid input instead of crashing the caller.
         raise OperatorReviewError("stored review bundle is invalid JSON") from error
 
 
 def parse_operator_review_decision(payload: bytes, *, max_bytes: int) -> HumanPlanReview:
     """Decode a bounded project-local human decision without trusting its claims."""
 
+    from .support_preview import canonical_json
+
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("operator decision byte limit is invalid")
     if type(payload) is not bytes or not payload or len(payload) > max_bytes:
         raise OperatorReviewError("operator decision is empty or exceeds the configured bound")
     try:
-        decision = OperatorReviewDecisionFile.model_validate(_strict_json(payload))
+        # JSON mode accepts strict tuples; None preserves each model/field's strictness.
+        decision = OperatorReviewDecisionFile.model_validate_json(
+            canonical_json(_strict_json(payload)), strict=None
+        )
         return decision.to_human_decision()
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, RecursionError) as error:
         raise OperatorReviewError("operator decision is invalid") from error
 
 

@@ -367,14 +367,19 @@ def decode_lineage(payload: bytes) -> ReviewedPlanLineage:
     def reject_constant(_: str) -> None:
         raise ValueError("lineage payload has non-finite data")
 
-    raw = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    try:
+        raw = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+        canonical = _canonical(raw)
+    except RecursionError as error:
+        # Excessive nesting is refused as invalid input instead of crashing the caller.
+        raise ValueError("lineage payload nesting is too deep") from error
     if (
         isinstance(raw, dict)
         and raw.get("schema_version") != "reviewed-plan-lineage-v3"
         and "ledger_review" in raw
     ):
         raise ValueError("ledger review requires lineage v3")
-    return ReviewedPlanLineage.model_validate_json(_canonical(raw), strict=True)
+    return ReviewedPlanLineage.model_validate_json(canonical, strict=True)
 
 
 def lineage_sha256(lineage: ReviewedPlanLineage) -> str:
