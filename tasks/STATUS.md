@@ -3773,3 +3773,11 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - Single live run, operator agent: exit 3, `failed`, `probe_refused`, 537 s. All six services started and passed correct-key, TLS-verified, plaintext-refused and wrong-key-refused checks (the correction-child fix is proven live). SDXL service concurrency and Images Edit qualification passed. No job was submitted. Teardown proven: all children reaped, ports free, VRAM 0 MiB, scratch removed. Evidence and hashes: `tasks/R2_FINAL_GPU_PHASE_B_TASK.md` Part 3 (report `c74f268b…`).
 - Cause (reasoned, not proven): the VLM log records `descendant_startup_model_load_refused`; six co-resident services on one 8 GB GPU. No VRAM trace was taken.
 - **PM decision pending user review:** B3 live stays not qualified for R2 and is not rerun. A rerun needs a capacity change (a smaller concurrent VLM footprint or the H200 profile), which is a configuration change after code freeze. Residual N5 (per-probe unredacted sub-reason in the report) moves to R3. README claim row updated.
+## R2 code freeze: local full suite (2026-10-06, PM)
+
+- `.tmp/pm-scripts/full_suite.ps1` on `65d748a`: 13067 passed, 49 skipped, 3 failed, coverage 88.66% (gate 85), 55 min, one worker. CI-scoped ruff, ruff format, flake8 (`src tests`) and mypy passed.
+- Two failures were stale test expectations behind approved changes, fixed by the PM as test-only edits:
+  - `test_sprint4_failure_contracts.py` still expected a 3600 s correction API deadline ceiling; decision 139 moved it to `MAX_CORRECTION_JOB_TIMEOUT_SECONDS` (86400) in `511b1b4`. The row now probes 86400.1.
+  - `test_weellm_runtime_pin.py` expected six WeeLLM pins in `configs/dev.yaml`; the decision 142 zero-reference `qwen-image-base-images-edit` route (`fb9271d`) is the seventh.
+- One failure is timing-sensitive: `test_b3_cluster_smoke.py::test_probe_setting_override_applied[prompt-A blue sphere-editor_probe]` returned `incomplete` under full-suite load and passes in isolation (20 of 20 parametrizations). Its fixture uses 5-250 ms deadlines. Recorded as residual R3-T1 (widen the double's deadlines); no source change after freeze.
+- The full suite was not rerun for these test-only edits (decision 120: CI is the canonical full suite); the 164 affected tests pass locally.

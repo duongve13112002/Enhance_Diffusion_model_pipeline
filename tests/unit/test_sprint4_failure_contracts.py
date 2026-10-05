@@ -924,7 +924,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         ({"max_parts": 0}, "positive integers"),
         ({"max_total_body_bytes": 2, "max_metadata_bytes": 1, "max_image_bytes": 2}, "body limit"),
         ({"max_deadline_seconds": 0}, "deadline limit"),
-        ({"max_deadline_seconds": 3_601}, "deadline limit"),
+        ({"max_deadline_seconds": 86_400.1}, "deadline limit"),
         ({"cleanup_timeout_seconds": 0}, "cleanup timeout"),
         ({"cleanup_timeout_seconds": 31}, "cleanup timeout"),
     ],
