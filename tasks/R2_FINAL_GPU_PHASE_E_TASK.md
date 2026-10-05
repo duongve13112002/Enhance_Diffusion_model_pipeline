@@ -614,3 +614,69 @@ None new.
 | C07 | `aa6ef8d6960405c9` |
 | C10 | `5d555c653ad9c486` |
 | C12 | `8ed5e049ab1aaafa` |
+## Attempt 1 (round 8: Qwen execute; first row stopped on release verification, resume closed the other rows)
+
+Host and model as before. HEAD `c4beeec`; `git diff --quiet HEAD -- src scripts configs` clean. 6 Qwen decisions present. Preflight: VRAM 0 MiB, free RAM 20.4 GB, no listeners, no python process on the host at all (so the RSS in the CSV is the run's own, not mixed with other agents), last SAM use 04:17 and start 04:22 (5 min).
+
+### Result
+
+| Step | Result |
+|---|---|
+| `execute --family qwen_image_2_1 --confirm-live` (04:22-04:34 local) | **exit 1, `refused`, `InfrastructureStopError: resource_release_unverified: memory did not return`**. Only the first row, C01, ran. `phases/235-phase-stop.json`: stopped_phase execute |
+| Resume (`...-e2`, once, as allowed by the coordinator) | exit 0 in 3 seconds. **The remaining rows were closed without generation**: C03, C06, C07, C10, C12 `not_run` / `step_baseline_missing`; C04 `decision_absent`. `recovered` empty, no debit, no duplicate dispatch |
+| Teardown | VRAM 0 MiB, no listener, no python process, samplers stopped |
+
+Sequence of causes: the C01 receipt is `review` / `candidate_outcome_not_retry_safe` (job `needs_review`). Its watchdog baseline was left at `calibrating` (the first row of a family freezes the step baseline) and the release check recorded `resources_returned: false`: board delta 0 MiB, but host available memory stayed 1.13 GB below its pre-row value for the full 60.3 s wait, so the harness stopped. Because C01 never froze the step baseline, the resumed execute closed C03, C06, C07, C10 and C12 as `step_baseline_missing` by design. These are terminal receipts: the five Qwen rows cannot be rerun in `wp8-final-e`. I resumed once on the coordinator's instruction; I did not foresee that the resume would terminally close the rest, and I report it as a consequence of that resume, not as new evidence about the editor.
+
+C01 candidate (the only Qwen candidate): job `wp8-wp8-final-e-fb5d4fb8b590314c9500`, 20 of 20 steps, generation 282.7 s (first step 22.8 s, max step 11.6 s), candidate stage 305.1 s, planning 39.5 s, total row 443.2 s. The final report status is **`timed_out`, reason `deadline_exceeded`** (terminal stage `result_gate`), although the candidate and composite were produced; there is no candidate-review request for it.
+
+| Artifact | Path (under `runs/r2-editor-comparison/wp8-final-e/`) | SHA-256 |
+|---|---|---|
+| raw candidate | `candidates/main--C01--N--qwen-image-images-edit--off--initial--0px/raw_candidate-523dab2e9899cec3.png` | `523dab2e9899cec38f6bb9a9f801c056c8784900f02eb013d008bb94ed57e363` |
+| final (composite) | `.../composite_candidate-82704d126f67c3f6.png` | `82704d126f67c3f6d1c83f1c848cb568ba09ef790ff8ffa75c58b6311cda033a` |
+| support mask | `.../support_mask-b7c65c6b0b9a9c11.png` | `b7c65c6b0b9a9c111b7fc9011388cf05a1c2212b008b772d557d0d7d2b05317c` |
+| final report | `.../final_report-25adf56546b73fac.json` | `25adf56546b73fac85896987a1c03c00397ddbb5ae16acd98ff5cfadb3178160` |
+
+Composite applied: yes (`deterministic_composite`, support mask 50,398 px). Pixel verdict from the stored report: `core_mismatch_pixels` 0, `outside_support_changed_pixels` 0 and outside-support change ratio 0.0 in the technical report; `editor_outside_preservation_claimed` false. The images are 1024 wide by 1536 high, the same canvas as the source (the earlier SDXL and FLUX rows of C01 are the same canvas), so full size is the canonical size.
+
+Telemetry (`qwen-resources-e.csv`, first execute only; the resume loaded nothing): peak board VRAM 3690 MiB, peak python RSS 5034 MB, no foreign python process was present at the start.
+
+Review copies for the PM: `.tmp/pm-review/cand-e-qwen/main--C01--N--qwen-image-images-edit--off--initial--0px/{source,raw,final}_full.png`, `support_mask_full.png` and `{source,raw,final}_half512x768.png` (half-scale for quick viewing; all raw and final bytes hash-verified).
+
+### Per-row table
+
+| Row | Receipt state | Reason code | Duration (row) | Candidate |
+|---|---|---|---|---|
+| C01 | review | candidate_outcome_not_retry_safe | 443.2 s | yes (see above), no candidate-review request |
+| C03 | not_run | step_baseline_missing | none | none |
+| C04 | decision_absent | decision_absent | none | none |
+| C06 | not_run | step_baseline_missing | none | none |
+| C07 | not_run | step_baseline_missing | none | none |
+| C10 | not_run | step_baseline_missing | none | none |
+| C12 | not_run | step_baseline_missing | none | none |
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### Findings for the PM (reasoned from the receipts, not reproduced separately)
+
+1. The release gate compares host available memory with a pre-row baseline and stopped on a 1.13 GB deficit that persisted for 60 s even though the board was empty and no operator process was left; a heavier model leaves the Windows file cache or standby memory elevated, so host free memory is not a reliable release proof right after a Qwen row.
+2. A stop on the first row of a family leaves its baseline `calibrating`, and a resume then closes every remaining row `step_baseline_missing`, so the single-row stop loses the family. Earlier families did not hit this because they never stopped on their first row.
+3. The C01 `timed_out` / `deadline_exceeded` status with 20 of 20 steps completed needs the PM's reading of which deadline fired (the candidate stage bound versus the watchdog bound).
+
+### not_run
+
+Qwen candidate-review (no row is pending), `seal`, `validate`, scoring, `select-pm-sample`, `report`, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING; the Qwen family produced one non-certified candidate (C01) and closed the rest, so the Qwen section is effectively done for this run id.
+- **What was already done:** Qwen execute ran C01 (needs_review, timed_out report) and closed the other rows terminally; teardown clean.
+- **What the next agent must do:** the PM decides how to treat the Qwen family in the report (one row with a timed-out candidate, five `step_baseline_missing`, C04 `decision_absent`), whether a new run id or a focused Qwen rerun is wanted, and moves to `seal`, `validate` and scoring.
+- **What must not be repeated:** do not rerun Qwen execute for `wp8-final-e` (all rows have receipts); do not resume after a first-row stop without first considering that the baseline stays `calibrating`.
+
+### Lessons
+
+- Resuming a family after a stop on its first row terminally closes every other row (`step_baseline_missing`). Before any resume, check that the family's baseline is frozen.
+- Host available memory is a weak release proof after a heavy model on Windows.

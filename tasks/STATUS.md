@@ -3740,3 +3740,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   1. Dilation is `not_run` for wp8-final-e. `select-dilation` ran before scoring and froze an empty selection that cannot be redone.
   2. C06 FLUX is rejected. It is a global edit with no composite under `deterministic_composite`, so the coordinator cannot certify an accept.
   3. C01 and C12 use the `hat` alternative fork plans for every family, for consistency.
+### 2026-10-05 22:00Z: WP8 phase E, Qwen-Image-2.1 execute (PM)
+
+- **Outcome:** Qwen produced one candidate in wp8-final-e.
+  - C01 generated: 20 of 20 steps, generation 282.7 s, composite applied with 0 changed pixels outside the support. Its receipt is `review` / `candidate_outcome_not_retry_safe`, and the job report is `timed_out` / `deadline_exceeded`.
+  - The watchdog did not trigger. The 305 s candidate time exceeded the job-level deadline, not the 900 s generation deadline.
+  - C03, C06, C07, C10 and C12 were closed `step_baseline_missing` without generating. C04 is `decision_absent`.
+- **Harness defects (R3 batch, reasoned from receipts):**
+  1. The release check failed with an empty board: `resource_release_unverified`, host available memory 1.13 GB below its pre-row value for 60 s. It stopped the phase after the first row.
+  2. A stop on a family's first row leaves the step baseline `calibrating`, so a resume closes every remaining row of that family. The operator brief allowed one resume without this precondition; the lesson goes to LESSONS_LEARNED at integration.
+  3. The Qwen job-level deadline leaves no slack for about 283 s of generation on the 8 GB profile.
+- **PM decisions pending user review:**
+  1. **No Qwen rerun in R2.** A rerun needs a new run id plus fixes for defects 1 and 2. The R2 report states Qwen as partial: one candidate and five `not_run` rows, each with its truthful reason.
+  2. **C01 stays a review-state candidate.** It has no candidate-review request, so it gets no accept or reject. It is scored like every emitted image.
