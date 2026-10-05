@@ -3504,3 +3504,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     6. New WP8 run.
     7. B3 live.
     8. Push, CI and P8.
+- 2026-10-05 PM: **b3corr merged** (`e5937a5`). Its 10 delta tests pass, ruff, format, flake8 and mypy pass on the changed files, and `verify_evidence_bindings` reports 0 failures.
+  - `wp8-final-c` stopped after SDXL execute, per decision 142:
+    - C06 SDXL has a raw candidate.
+    - vi-mug SDXL stopped on the watchdog with `telemetry_unavailable` at 10.1 s and 0 steps. The phase was refused.
+  - New task: `tasks/R2_WP8_WATCHDOG_TELEMETRY_TASK.md`, assigned to Sol 6.1 (medium, Opus review).
+  - Gemini pre-mortems for the ledger-simulation and plural-support tasks are done:
+    - The results are in `.tmp/agy-work/_results/premortem-{ledger,plural}-20261005.md`.
+    - Each catalogue is appended verbatim to its worktree task file.
+  - Sol 6.1 attempt 1 is running on all three worktrees (`ledgersim`, `plural`, `wdog`, all at `-20261005`).
+- 2026-10-05 PM: **The WP8 vi-mug SAM failure is diagnosed** (Sonnet 5.5, live; `tasks/R2_WP8_SAM_DIAGNOSIS_TASK.md`). WP8 routes never own `sam3-serve`, so the loopback SAM call is refused and maps to `sam_execution_failed` after the debit. This repeats the phase B "SAM was not started" finding.
+  - With `sam3-serve` owned, SAM succeeds on vi-mug `cup` (one candidate) even with SDXL `editor-serve` co-resident.
+  - The watchdog fix (`wdog`) addresses the misreport, which said `telemetry_unavailable` when the real cause was the SAM support stop. Its Opus review is running.
+  - New task: `tasks/R2_WP8_SAM_SERVICE_TASK.md` (Sol 6.1, medium, Sonnet review). It covers owning `sam3-serve` in every route, a fail-closed loopback-dependency preflight, the client error code in the detail, and a lessons-learned entry.
