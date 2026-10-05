@@ -14,7 +14,7 @@ CPU delta tests use tiny synthetic images and labelled SAM/HTTP/process doubles,
 
 ## WP8 editor comparison operator run
 
-The [CLI](../scripts/wp8_editor_comparison.py) implements the commands below. **Every command below is `not_run` against a live WP8 run in this documentation acceptance.** GPU live, Linux live, quality/performance, CI and private publication are not established by CPU/source acceptance. Prepare approved project-local fixtures and current qualified single-route profiles before using an ignored copy of [wp8.example.yaml](../configs/evaluation/wp8.example.yaml); numeric budgets remain PM proposals. The CLI requires `--project-root` to equal its checkout and imports from that checkout's `src`. Use the canonical project interpreter read-only in a worktree; set `PYTHONPATH` to its `src`, disable user-site/bytecode writes and redirect temp/cache paths inside the checkout. On Linux select the corresponding approved project interpreter and use the same CLI arguments.
+The [CLI](../scripts/wp8_editor_comparison.py) implements the commands below. **These commands ran live on Windows in `wp8-final-e`** (record: [phase E](../tasks/R2_FINAL_GPU_PHASE_E_TASK.md)); `select-dilation` ran before primary scores there, so dilation is `not_run`. Linux live and quality/performance claims are not established by CPU/source acceptance. Prepare approved project-local fixtures and current qualified single-route profiles before using an ignored copy of [wp8.example.yaml](../configs/evaluation/wp8.example.yaml); numeric budgets remain PM proposals. The CLI requires `--project-root` to equal its checkout and imports from that checkout's `src`. Use the canonical project interpreter read-only in a worktree; set `PYTHONPATH` to its `src`, disable user-site/bytecode writes and redirect temp/cache paths inside the checkout. On Linux select the corresponding approved project interpreter and use the same CLI arguments.
 
 PowerShell setup (also `not_run` for live evaluation):
 
@@ -32,7 +32,7 @@ $env:TMPDIR = $wp8Temp
 $env:XDG_CACHE_HOME = Join-Path $wp8Temp 'cache'
 $env:HF_HOME = Join-Path $wp8Temp 'huggingface'
 $env:TORCH_HOME = Join-Path $wp8Temp 'torch'
-$wp8Run = 'runs/r2-editor-comparison/wp8-final'
+$wp8Run = 'runs/r2-editor-comparison/<new-run-id>'
 ```
 
 Run one command at a time and inspect its receipt; this is not an unattended batch script. `prepare` refuses an existing run root and checks fixture bytes and generated-profile evidence/composition. `run-phase` requires `--confirm-live`; only `execute` accepts `--family` (`sdxl`, `flux2_klein`, `qwen_image_2_1`). Reviewer-authored fork packets and plan/candidate decisions must be supplied through the frozen run's review requests before advancing; inspect the support preview before authoring the v3 plan decision. The harness does not manufacture approvals. All five live phases below are **`not_run` live**.
@@ -81,7 +81,7 @@ Seal and validate the run, import any remaining primary scores, freeze the PM sa
 & $wp8Python scripts/wp8_editor_comparison.py record-delivery --project-root $wp8Root --run-root $wp8Run --version v001 --artifact-url 'https://claude.ai/artifact/REPLACE_WITH_ACTUAL_PRIVATE_ARTIFACT_ID'
 ```
 
-Use the actual version returned by `report` and record delivery only after the PM privately publishes and verifies the exact local packet. The CLI rechecks packet hashes; it does not publish. No publication means delivery `not_run`. `run_accounting`, `scoring`, `lifecycle` and `delivery` remain separate gates; recording delivery cannot upgrade the first three. Commands emit one JSON line: exit 0 means command success, 1 a refusal/stopped phase, 2 usage/origin/root error. Neither exit 0 nor a sealed report proves comparison completeness or visual acceptance. See the [acceptance record](../tasks/R2_P7_WP8_HARNESS_TASK.md#acceptance) for CPU tests; runtime tests were not rerun for this docs-only update.
+Use the actual version returned by `report` and record delivery only after the PM privately publishes and verifies the exact local packet. The CLI rechecks packet hashes; it does not publish. No publication means delivery `not_run`. `wp8-final-e` report v001 was published privately and its delivery receipt recorded. `run_accounting`, `scoring`, `lifecycle` and `delivery` remain separate gates; recording delivery cannot upgrade the first three. Commands emit one JSON line: exit 0 means command success, 1 a refusal/stopped phase, 2 usage/origin/root error. Neither exit 0 nor a sealed report proves comparison completeness or visual acceptance. See the [acceptance record](../tasks/R2_P7_WP8_HARNESS_TASK.md#acceptance) for CPU tests; runtime tests were not rerun for this docs-only update.
 
 ## Default test environment
 
