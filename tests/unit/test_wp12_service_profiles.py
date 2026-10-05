@@ -582,10 +582,25 @@ def test_outbound_key_files_are_never_shared_between_listeners(project_root: Pat
     for service_id in ("flux2-klein-editor", "qwen-image-editor"):
         runners[service_id]["service"]["inbound_api_key_file"] = "./.secrets/editor-inbound.api-key"
     # R2 WP12-A2: each keyed listener's Images Edit binding carries that listener's key.
-    for route in ("flux2-klein-images-edit", "qwen-image-images-edit"):
-        dev["editor"]["openai_images_routes"][route]["service_api_key_file"] = (
-            "./.secrets/editor-inbound.api-key"
+    # Routes are derived by listener, so every route on a keyed listener carries its key.
+    keyed_listeners = {
+        config_module._outbound_listener(entry["base_url"])
+        for service_id, entry in (
+            (item["service"]["service_id"], item)
+            for item in dev["editor"]["local_services"].values()
+            if item.get("service") is not None
         )
+        if service_id in {"flux2-klein-editor", "qwen-image-editor"}
+    }
+    bound = [
+        route
+        for route in dev["editor"]["openai_images_routes"].values()
+        if route["base_url"] is not None
+        and config_module._outbound_listener(route["base_url"]) in keyed_listeners
+    ]
+    assert len(bound) >= 3
+    for route in bound:
+        route["service_api_key_file"] = "./.secrets/editor-inbound.api-key"
     with pytest.raises(ValueError, match=message):
         RuntimeSettings.model_validate(dev)
     # A default port spelled explicitly is the same listener.
