@@ -1186,3 +1186,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - Symptom: focused provider harnesses omitted required coverage arguments; mypy inferred a mixed nested fault mapping as object even after annotating the selected value.
 - Root cause: test setup reused an incomplete constructor call, and heterogeneous dictionary literals were indexed before their nested mapping type was established.
 - Prevention: read the exact selected constructor signature before every new harness; type the complete nested fault table as dict[str, dict[str, Any]] before indexing it. Check these small fixtures before launching larger property/static runs. Setup failures are not production evidence.
+
+## 2026-10-05: delta-only tests at a merge missed a sibling test file
+
+- **Symptom:** the plural merge (`70fee65`) left 8 failing tests in `tests/unit/test_missing_object_placement.py` (`sam_frozen_preview_missing`). Nobody noticed until an R3 agent ran a broad delta set. The R2 push would have failed CI.
+- **Root cause:** the PM's merge-time delta selection covered the files the branch touched, not every test file that imports the changed gating module (`support_assembly`). The new fail-closed rule (every `all` region needs a frozen preview) changed behaviour for hosted placement, whose host region is `all`.
+- **Prevention:** when a merge changes a shared gate module (`support_assembly`, `support_preview`, `correction_review_operator`, `reviewed_authorizations`, `audit_plan`), the merge-time delta must include every test file that imports that module (`rg -l "<module>" tests`).
