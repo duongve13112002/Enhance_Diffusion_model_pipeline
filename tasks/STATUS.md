@@ -3670,3 +3670,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - **PM decision pending user review (T3):** v1 refuses `held_object_motion = fixed_footprint` with the relation envelope until a mechanical footprint check exists. The person-unchanged clauses need a human attestation, or the result ends `review_required`. Reason: Opus reproduced a moved object passing under the `fixed_footprint` label.
 - The R3 branches still merge only after the R2 push and green CI (decision 146).
 - `wp8-final-e` was started on `4f1d763`, after both evidence checkers returned exit 0.
+
+### 2026-10-06: R3 semantic implementation attempt 1 triage (PM)
+
+- Sol and Opus both FAIL attempt 1. The merged list is S1-S8 in `tasks/R3_SEMANTIC_RESIDUALS_DESIGN_TASK.md` on branch `r3-semantic-20261005`. Attempt 2 is running with the same Opus implementer.
+- The main defect, S1, was a wrong authorization: an ADD edit on existing-object or host-subregion support skipped the F4 human SOURCE count. The same root cause also wrongly refused non-ADD `reshape_pose` and `relation` placement edits.
+- **PM decision pending user review (S7):** a final count covers what its clause names (its region or relation), not the whole image unless the clause says so. The review renders the clause text beside each count field.
