@@ -271,3 +271,77 @@ Agent: Claude Code, `sonnet-implementer-medium`. SHA `a6b0bdcfcadda9a2c7d1454715
 
 Configuration audit: no source or profile value changed beyond the `configs/dev.yaml` rebinds (artifact-bound). not_run: B3 jobs stage, retry (budget used), WP10.
 Labels: Current status: B3 blocked at the correction child setup; qualifier stages pass. Done: requalification, one live run, diagnostics. Next: fix or expose the correction-child setup reason, then one B3 rerun. Do not repeat: phase A regeneration or the qualifier stages.
+
+## Part 3: B3 final live rerun (2026-10-06, Claude Code, `sonnet-implementer-medium`)
+
+Base: HEAD `f398d2b` at start (B3 correction-child fix `e5937a5` merged); `git diff --quiet HEAD -- src scripts configs` clean before and after (HEAD later moved to docs-only `6fe6b52`). No source edit, no commit, no `.secrets/` access. Interpreter: project `.venv`, `PYTHONNOUSERSITE=1`, project-local TEMP/TMP.
+
+### Preconditions (read-only)
+
+- `check_evidence_composition.py configs/dev.yaml`: failures 0. `verify_evidence_bindings.py` on `configs/dev.yaml` and the three single-GPU local profiles (`configs/evaluation/b3-final-{vlm,embedding,editor-sdxl}.local.yaml`): failures 0. The nine dev reports requalified at `4f1d763` are bound; the editor copy still binds the first-run SDXL base and service evidence, which verifies. No requalification was needed. The launcher generates its own service-concurrency and Images Edit qualification evidence in each live run, so that is not a precondition.
+- Inputs: the earlier job envelopes had been deleted with their scratch, so `.tmp/final-gpu-b6-make.py` rebuilt two `correction-job-v1` envelopes under `.tmp/final-gpu-b6/b3-inputs/` from the stored tags-mug request of WP10 job `-1650-c` (same source, sha256 `61188190...b171eb9`, `allow_cloud` false, no references), validated through `CorrectionJobSubmissionEnvelope`. The launcher makes the request and idempotency identities unique. Settings `.tmp/final-gpu-b6/b3-live.json` (sha256 `941647a3f374990972be61f02a48de97c79a6d8af92c7a1fab67448ef8f5c65f`) copy the phase B3 settings with new output roots `runs/r2-final-b3r/20261005T220556Z/b3/{http,service}` and report path `.tmp/b3l/reports/final-b3r-live-20261005T220556Z.json`; `poll_milliseconds` 100 (>= 50), single-GPU profile paths, `job_count` 2.
+- Dry run (same settings, own report path): `{"outcome": "dry_run_validated", "reason": null, "scratch_removed": true}`, exit 0.
+- Host before the run: VRAM 0 MiB, free RAM 20.2 GB, all B3 and project ports free, no python or llama process, last GPU use more than 30 minutes earlier.
+
+### Live run (exactly once)
+
+Command (project root, `PYTHONPATH=src`):
+`.venv\Scripts\python.exe -m image_correction.b3_cluster_smoke --project-root . --settings .tmp/final-gpu-b6/b3-live.json --confirm-live --qualify-editor`
+
+Exit code **3**; stdout `{"outcome": "failed", "reason": "probe_refused", "scratch_removed": true}`; wall 537.2 s (05:06:37 to 05:15:35 local). No retry. This is **a different failure from every earlier B3 attempt**: the credential and setup refusals are gone.
+
+### Per-service outcome (from the report; all six children started)
+
+| Service | correct key | TLS verified | plaintext refused | wrong key refused | idle lease | device observation | samples |
+|---|---|---|---|---|---|---|---|
+| vlm | true | true | true | true | passed | not_observed | 311 |
+| sam3 | true | true | true | true | passed | observed | 311 |
+| editor | true | true | true | true | passed | not_observed | 311 |
+| embedding | true | true | true | true | passed | observed | 167 |
+| knowledge | true | true | true | true | not_run | not_run | 0 |
+| correction | true | true | true | true | not_run | not_run | 0 |
+
+Correction now passes its keyed boundary check (earlier it was `correct_key` false, `owned_child_setup_refused`): the B3 correction-child fix is proven live. Jobs: `jobs: []` and `concurrent_submission: false` (the run failed before submitting any job). `host_lease_cross_check: not_available_read_only_api`. Qualification stages passed again: SDXL service concurrency and owned Images Edit qualification (files below).
+
+### Failure class and diagnostics
+
+Reason `probe_refused` is raised by the concurrent probe wave stage (sample probes of SAM and the editor alongside correction planning) or its siblings; the redacted report does not say which probe. Evidence that narrows it:
+
+- The VLM log `runs/b3-20261005t220639-a75514dcc1a3ddf4/vlm.log` records `startup_phase_model_load` and **`descendant_startup_model_load_refused`**: the VLM gateway's owned llama backend refused its model load. The VLM and editor device observations are `not_observed`.
+- On this single 8 GB GPU the launcher keeps VLM, SAM 3, editor and embedding services on GPU 0 together; a refused llama model load there is consistent with VRAM contention, but I did not verify that (no VRAM trace per service). So the likely class is: a single-GPU capacity limit of the six-service live topology, reasoned, not proven.
+- The other five logs hold only `child_started` and `child_output_redacted`; there is no unredacted exception text (the earlier PM residual N5).
+
+### Evidence (SHA-256)
+
+| File | SHA-256 |
+|---|---|
+| `.tmp/b3l/reports/final-b3r-live-20261005T220556Z.json` (final report) | `c74f268ba895bedc0f90d0d4590dc96fc88a01e3d0fa7585182e46c166bdb184` |
+| `runs/r2-final-b3r/20261005T220556Z/b3/service/sdxl-editor-service-concurrency.json` | `13c6d43479a56fbe3a69ef858c25d38cce638075fb7584b2ebcd817910b66ce1` |
+| `runs/r2-final-b3r/20261005T220556Z/b3/http/images-edit-capability.json` | `33182db788d97ca9b382e38fd4469ed319e5b329af2e336f79999ec99cff341d` |
+| `runs/r2-final-b3r/20261005T220556Z/b3/http/images-edit-qualification.json` | `cddb38b68aca9693ecf2a72d7b5d6d3bb78857f79d9e417d4809f349bc97c74a` |
+| `runs/b3-20261005t220639-a75514dcc1a3ddf4/vlm.log` | `6647391c6dd6f9e54c9651faec2748fe2cfa994eb8cb5b78ad20a14705d6584f` |
+| `runs/b3-20261005t220639-a75514dcc1a3ddf4/correction.log` | `2ca3ae93cf503205923f336d66044127b1480eb735ec99d4d1f50dc3c3beecef` |
+| `.tmp/final-gpu-b6/b3-live.json` (settings) | `941647a3f374990972be61f02a48de97c79a6d8af92c7a1fab67448ef8f5c65f` |
+
+### Teardown proof
+
+The report lists every child as `reaped` and `tree_reaped` true: correction PID 26808, knowledge 35484, embedding 28196, editor 30520, sam3 8312, vlm 16596 (my launcher wrapper was PID 32872). After the run: none of those PIDs is alive, no python, llama-server or editor_worker process, ports 8070, 8080, 8090, 8100, 18070, 18080, 18090, 18092, 18093, 18100 and 18443 free, VRAM 0 MiB, report `gpu_returned: passed`, `ports_free: true`, `scratch_removed: true` (741,993,271 bytes reclaimed). The launcher keeps its empty `runs/b3-*` tree by design.
+
+### Configuration audit
+
+No tracked value changed. Ignored local files only: `.tmp/final-gpu-b6/b3-live.json` and `b3-dry.json` (paths, report path and `jobs` are configurable; `poll_milliseconds` 100 within 50..5000), two envelope files (test-only inputs derived from a stored request).
+
+### not_run
+
+B3 per-service device observation for VLM and editor, knowledge and correction idle lease and device observation, the jobs stage (no job submitted), concurrent submission, the lease cross-check. Independent diagnosis of the VLM model-load refusal (no VRAM trace taken) and any retry (single run allowed).
+
+### Four labels
+
+- **Current status:** BLOCKED for B3 (live run failed at the probe stage); the credential, setup and correction-boundary defects are fixed.
+- **What was already done:** all six services start with correct keys and pass the boundary checks; SDXL concurrency and Images Edit qualification pass; the report and logs are retained.
+- **What the next agent must do:** decide whether B3 can pass on a single 8 GB GPU at all (likely needs a smaller concurrent footprint, such as a VLM with fewer layers on GPU, or the H200 profile), and whether to add an unredacted setup or probe reason (residual N5). Any rerun needs a fresh report path and a stated cause first.
+- **What must not be repeated:** do not rerun B3 on the same single-GPU topology without a capacity change; do not reuse report `final-b3r-live-20261005T220556Z.json`; the earlier credential and correction-setup fixes need no further proof.
+
+### Lessons
+
+- A redacted `probe_refused` hides which probe failed. Preventive rule: record a per-probe sub-reason in the report so a single live run is diagnosable without a retry.

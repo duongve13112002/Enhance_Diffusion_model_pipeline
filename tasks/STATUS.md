@@ -3768,3 +3768,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - **Delivery recorded.** Report v001 is published as a private artifact, https://claude.ai/artifact/KDXwv5bfdmvDY5jV8gZfRz, in two batches. The receipt is `reports/v001/delivery-receipt.json` (sha `fd53ddce…`).
   - **What the PM verified:** all 61 asset paths and byte sizes match the packet, and three asset SHA-256 values were re-downloaded and matched.
   - **One difference:** the hosting service wrapped `index.html` in its own document skeleton (a prefix and a suffix). The packet HTML bytes are contained verbatim and unchanged.
+## B3 final live rerun outcome (2026-10-06, PM)
+
+- Single live run, operator agent: exit 3, `failed`, `probe_refused`, 537 s. All six services started and passed correct-key, TLS-verified, plaintext-refused and wrong-key-refused checks (the correction-child fix is proven live). SDXL service concurrency and Images Edit qualification passed. No job was submitted. Teardown proven: all children reaped, ports free, VRAM 0 MiB, scratch removed. Evidence and hashes: `tasks/R2_FINAL_GPU_PHASE_B_TASK.md` Part 3 (report `c74f268b…`).
+- Cause (reasoned, not proven): the VLM log records `descendant_startup_model_load_refused`; six co-resident services on one 8 GB GPU. No VRAM trace was taken.
+- **PM decision pending user review:** B3 live stays not qualified for R2 and is not rerun. A rerun needs a capacity change (a smaller concurrent VLM footprint or the H200 profile), which is a configuration change after code freeze. Residual N5 (per-probe unredacted sub-reason in the report) moves to R3. README claim row updated.
