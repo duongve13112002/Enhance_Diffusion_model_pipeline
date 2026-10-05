@@ -2588,7 +2588,7 @@ def decision_expectation(
 
     profile = run.profile(fork.profile_id)
     job_id = fork.child_job_id
-    return {
+    expectation: dict[str, object] = {
         "profile_id": fork.profile_id,
         "profile_path": profile.relative_path,
         "decision_path": run.store.project_relative(reviewer_file_path(slot.key.slug, "decision")),
@@ -2605,6 +2605,11 @@ def decision_expectation(
         "config_sha256": profile.config_sha256,
         "reference_asset_ids": list(expected_reference_ids(case, slot)),
     }
+    preview_path = f"support-previews/{slot.key.slug}.json"
+    if run.store.exists(preview_path):
+        preview, _ = run.store.read_json(preview_path)
+        expectation["support_preview"] = preview
+    return expectation
 
 
 _DECISION_BOUND_FIELDS: tuple[str, ...] = (
@@ -2633,6 +2638,12 @@ def validate_plan_decision(decision: HumanPlanReview, expectation: Mapping[str, 
             raise WP8EvaluationError(f"plan decision {name} differs from the review request")
     if decision.support_evidence.config_sha256 != expectation.get("config_sha256"):
         raise WP8EvaluationError("plan decision support binds another profile configuration")
+    preview = expectation.get("support_preview")
+    if isinstance(preview, Mapping) and (
+        decision.support_evidence.preview_artifact_id != preview.get("preview_artifact_id")
+        or decision.support_evidence.preview_sha256 != preview.get("preview_sha256")
+    ):
+        raise WP8EvaluationError("plan decision binds another frozen support preview")
     names = [item.reference_asset_id for item in decision.reference_images]
     expected = expectation.get("reference_asset_ids")
     if len(names) != len(set(names)) or names != expected:
@@ -2682,6 +2693,15 @@ def comparison_identity(
         "reviewed_content_sha256": canonical_sha256(plan),
         "policy_sha256": support.policy_sha256,
         "support": {
+            "plural_candidates": {
+                key: {
+                    "candidate_ids": sorted(item.candidate_ids),
+                    "sam_response_sha256": item.sam_response_sha256,
+                    "approve_envelope": item.approve_envelope,
+                    "envelope_sha256": item.envelope_sha256,
+                }
+                for key, item in sorted(support.plural_candidates.items())
+            },
             "accepted_candidates": {
                 key: {
                     "candidate_id": item.candidate_id,

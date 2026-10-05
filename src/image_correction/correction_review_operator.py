@@ -38,11 +38,17 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
-from image_correction.config import ResolvedRuntimeSettings
+from image_correction.config import (
+    ResolvedRuntimeSettings,
+    SegmentationSettings,
+    SupportPreviewSettings,
+)
 from image_correction.contracts import (
     CorrectionRequest,
     CorrectionRequestV06,
     ReferenceBundleIdentity,
+    RegistryId,
+    Sha256Digest,
 )
 from image_correction.correction_composition import technical_profiles_from_runtime
 from image_correction.correction_gate import (
@@ -58,6 +64,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     DurableCorrectionJob,
 )
+from image_correction.correction_pipeline import SupportStatus
 from image_correction.correction_production import (
     CorrectionProductionComposition,
     _load_route_capabilities,
@@ -109,10 +116,21 @@ from image_correction.sam3_contracts import SamProvenance
 from image_correction.support_assembly import (
     CandidateApproval,
     ReferenceImageEvidence,
+    SamSupportExecutor,
     SupportAssemblyEvidence,
     SupportAssemblyRequest,
     _preflight,
+    assemble_correction_pipeline_input,
     policy_sha256,
+)
+from image_correction.support_preview import (
+    PREVIEW_MEDIA_TYPE,
+    PluralCandidateApproval,
+    PreviewModel,
+    SupportPreviewError,
+    create_support_preview,
+    load_stored_preview,
+    validate_frozen_preview,
 )
 from image_correction.visual_composition import ReviewedVisualContext
 
@@ -127,6 +145,184 @@ _PARENT_NEEDS_REVIEW_REASON = "planning_requires_review"
 _PLACEMENT_OPERATOR_KEY = object()
 
 
+class SupportPreviewRequestFile(PreviewModel):
+    schema_version: Literal["correction-support-preview-request-v1"]
+    job_id: RegistryId
+    actor_id: RegistryId
+    expected_job_etag: Sha256Digest
+    expected_bundle_sha256: Sha256Digest
+
+
+def parse_support_preview_request(payload: bytes, *, max_bytes: int) -> SupportPreviewRequestFile:
+    from .support_preview import canonical_json
+
+    if not payload or len(payload) > max_bytes:
+        raise OperatorReviewError("support preview packet exceeds the configured bound")
+    return SupportPreviewRequestFile.model_validate_json(
+        canonical_json(_strict_json(payload)), strict=True
+    )
+
+
+def _preview_sam_provenance(
+    segmentation: SegmentationSettings, settings: SupportPreviewSettings
+) -> SamProvenance:
+    from .reviewed_placement import _configured_sam_provenance
+
+    if segmentation.deployment_mode == "external":
+        expected = settings.expected_external_sam_provenance
+    else:
+        if settings.expected_external_sam_provenance is not None:
+            raise SupportPreviewError("support_preview_invalid")
+        expected = _configured_sam_provenance(segmentation)
+    if expected is None:
+        raise SupportPreviewError("sam_provenance_unavailable")
+    return expected
+
+
+def preview_reviewed_support(
+    composition: CorrectionProductionComposition,
+    packet: SupportPreviewRequestFile,
+    *,
+    evaluated_at: datetime,
+    sam_executor: SamSupportExecutor,
+) -> dict[str, object]:
+    """Preview a durable reviewable plan without changing its ETag or granting authority."""
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
+        raise OperatorReviewError("support preview configuration is unavailable")
+    correction = resolved.settings.correction
+    job = composition.runtime.store.get_job(packet.job_id)
+    if evaluated_at.tzinfo is None or (
+        job is None
+        or job.actor_id != packet.actor_id
+        or job.etag != packet.expected_job_etag
+        or job.state
+        not in {
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        }
+        or job.cancel_requested
+        or job.deadline_at <= evaluated_at
+    ):
+        raise OperatorReviewError("job is not at the preview state and ETag")
+    assets = composition.runtime.load_request_assets(
+        packet.job_id, cloud_editor=False, evaluated_at=evaluated_at
+    )
+    request = assets.references.correction_request
+    context = _reference_context(request, assets.references)
+    _, bundle = _durable_review_bundle(
+        composition, packet.job_id, packet.expected_bundle_sha256, context
+    )
+    composition.registry.resolve_review_bundle(
+        packet.job_id,
+        actor_id=packet.actor_id,
+        expected_bundle_sha256=packet.expected_bundle_sha256,
+        audit_context=context,
+    )
+    if (
+        bundle.source_sha256 != request.source_sha256
+        or bundle.policy_sha256 != policy_sha256(request.policy)
+        or bundle.source_image_id != request.source_image_id
+        or bundle.original_prompt_sha256
+        != hashlib.sha256(request.original_prompt.encode()).hexdigest()
+    ):
+        raise OperatorReviewError("support preview plan differs from durable request")
+    lineage_record = _lineage_record(composition, packet.job_id)
+    source = PlannerEvidenceSource.QWEN_LIVE
+    provider: str = resolved.settings.require_vision().provider
+    model = resolved.settings.require_vision().model_alias
+    if lineage_record is not None:
+        lineage = decode_lineage(
+            composition.runtime.store.read_artifact(lineage_record.artifact_id)
+        )
+        source = lineage.plan_source.evidence_source
+        provider, model = lineage.planner_provider_id, lineage.planner_model_id
+    config_digest = runtime_config_sha256(resolved)
+    replay = ReviewedPlanReplay(
+        plan=bundle.audit_plan,
+        provenance=ReviewedPlanProvenance(
+            replay_id="preview-" + bundle.audit_plan_sha256[:24],
+            plan_id="plan-" + bundle.audit_plan_sha256[:24],
+            evidence_source=source,
+            planner_provider_id=provider,
+            planner_model_id=model,
+            prompt_revision="V06",
+            prompt_sha256=bundle.original_prompt_sha256,
+            source_sha256=bundle.source_sha256,
+            config_sha256=config_digest,
+            plan_sha256=bundle.audit_plan_sha256,
+            reviewed=True,
+            frozen=True,
+            reviewed_by=packet.actor_id,
+        ),
+    )
+    import time
+
+    support = SupportAssemblyRequest(
+        job_id=packet.job_id,
+        source_image_id=request.source_image_id,
+        source_bytes=assets.source_bytes,
+        reviewed_plan=replay,
+        capabilities=None,
+        policy=request.policy,
+        evidence=None,
+        expected_sam_provenance=_preview_sam_provenance(
+            resolved.settings.require_segmentation(), correction.support_preview
+        )
+        if any(region.kind is RegionKind.EXISTING for region in replay.plan.regions)
+        else None,
+        max_image_pixels=correction.service.max_image_pixels,
+        sam_timeout_seconds=correction.service.support_timeout_seconds,
+        deadline_monotonic=time.monotonic()
+        + min(
+            correction.service.support_timeout_seconds,
+            (job.deadline_at - evaluated_at).total_seconds(),
+        ),
+        support_preview_settings=correction.support_preview,
+    )
+    store = composition.runtime.store
+    existing = [
+        r
+        for r in store.artifacts_for_job(packet.job_id)
+        if r.kind is CorrectionArtifactKind.SUPPORT_PREVIEW
+    ]
+    if existing:
+        if len(existing) != 1:
+            raise OperatorReviewError("support preview is ambiguous")
+        record = existing[0]
+        payload = store.read_artifact(record.artifact_id)
+        validate_frozen_preview(payload, support, max_bytes=correction.service.max_metadata_bytes)
+        created = False
+    else:
+        payload = create_support_preview(
+            support,
+            sam_executor,
+            max_bytes=correction.service.max_metadata_bytes,
+            cancel_requested=lambda: bool(
+                (current := store.get_job(packet.job_id)) is None
+                or current.etag != packet.expected_job_etag
+                or current.cancel_requested
+            ),
+        )
+        current = store.get_job(packet.job_id)
+        if current is None or current.etag != packet.expected_job_etag or current.cancel_requested:
+            raise OperatorReviewError("support preview job changed")
+        record, created = store.add_artifact(
+            packet.job_id, CorrectionArtifactKind.SUPPORT_PREVIEW, PREVIEW_MEDIA_TYPE, payload
+        )
+    return {
+        "status": "previewed",
+        "job_id": packet.job_id,
+        "created": created,
+        "preview_artifact_id": record.artifact_id,
+        "preview_sha256": record.sha256,
+        "preview_path": store.artifact_path(record.artifact_id)
+        .relative_to(resolved.project_paths.root)
+        .as_posix(),
+        "editor_invoked": False,
+    }
+
+
 class OperatorReviewError(RuntimeError):
     """The proposed review does not bind to the current durable evidence."""
 
@@ -136,7 +332,7 @@ class _OperatorFileModel(BaseModel):
 
 
 class _CandidateDecisionFile(_OperatorFileModel):
-    candidate_id: str = Field(min_length=1, max_length=128)
+    candidate_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
     sam_response_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
@@ -155,6 +351,17 @@ class _SupportDecisionFile(_OperatorFileModel):
     approved_global_region_ids: tuple[str, ...]
     protected_masks: tuple[str, ...]
     protected_evidence_complete: StrictBool
+    plural_candidates: dict[str, PluralCandidateApproval] = Field(default_factory=dict)
+    preview_artifact_id: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    )
+    preview_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def require_plural_region_ownership(self) -> Self:
+        if any(key != value.region_id for key, value in self.plural_candidates.items()):
+            raise ValueError("plural approval region binding is invalid")
+        return self
 
 
 class _ReferenceImageFile(_OperatorFileModel):
@@ -179,7 +386,7 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
     bytes of a reviewed child job. Version 1 files keep their exact meaning.
     """
 
-    schema_version: str = Field(pattern=r"^correction-operator-review-v[12]$")
+    schema_version: str = Field(pattern=r"^correction-operator-review-v[123]$")
     reviewed_plan_confirmed: StrictBool
     support_scope_confirmed: StrictBool
     rights_confirmed: StrictBool
@@ -201,6 +408,11 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
 
     @model_validator(mode="after")
     def require_versioned_reference_images(self) -> Self:
+        if self.schema_version != "correction-operator-review-v3" and (
+            {"plural_candidates", "preview_artifact_id", "preview_sha256"}
+            & self.support_evidence.model_fields_set
+        ):
+            raise ValueError("plural candidate approval requires v3 operator review schema")
         if (
             self.schema_version == "correction-operator-review-v1"
             and "reference_images" in self.model_fields_set
@@ -235,6 +447,9 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
                 )
                 for key, value in support.accepted_candidates.items()
             },
+            plural_candidates=support.plural_candidates,
+            preview_artifact_id=support.preview_artifact_id,
+            preview_sha256=support.preview_sha256,
             approved_placement_region_ids=frozenset(support.approved_placement_region_ids),
             approved_global_region_ids=frozenset(support.approved_global_region_ids),
             protected_masks=(),
@@ -515,7 +730,11 @@ def register_human_reviewed_plan(
         editor_seed=decision.editor_seed,
         sam_timeout_seconds=support_timeout,
         deadline_monotonic=None,
+        support_preview_settings=correction.support_preview,
     )
+    if evidence.preview_artifact_id is not None:
+        payload = load_stored_preview(composition.runtime.store, support)
+        support = replace(support, frozen_support_preview=payload)
     required_candidate_regions = {
         item.id
         for item in replay.plan.regions
@@ -534,6 +753,23 @@ def register_human_reviewed_plan(
     )
     if support_problem is not None:
         raise OperatorReviewError(f"reviewed support is not executable: {support_problem.reason}")
+    if evidence.preview_artifact_id is not None:
+        assembled = assemble_correction_pipeline_input(
+            support,
+            preservation_strategy=strategy,
+            placement_authority=composition.registry.resolve_placement(
+                decision.job_id, actor_id=decision.actor_id
+            ),
+            min_host_contact_fraction=(
+                None
+                if settings.placement_planning is None
+                else settings.placement_planning.min_host_contact_fraction
+            ),
+        )
+        if assembled.support_status is not SupportStatus.READY:
+            raise OperatorReviewError(
+                f"reviewed support is not executable: {assembled.support_reason_code}"
+            )
     applied = {
         item.record_id: {
             "applicability": item.applicability.value,

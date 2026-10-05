@@ -648,22 +648,21 @@ def test_all_selection_with_multiple_candidates_routes_to_review() -> None:
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
-    assert work.support_reason_code == "all_instances_not_authorized"
+    assert work.support_reason_code == "sam_frozen_preview_missing"
+    assert executor.calls == 0
     assert work.edit_request is None
 
 
-def test_all_selection_with_exactly_one_candidate_keeps_that_candidate() -> None:
+def test_all_selection_without_frozen_preview_refuses_even_a_singleton() -> None:
     executor = SamExecutor((_mask((0, 0, 2, 8)),))
     work = assemble_correction_pipeline_input(
         _request(selection="all"),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
-    assert work.edit_request is not None and work.edit_request.native_mask is not None
-    assert (
-        validate_mask_png(work.edit_request.native_mask.image.data, width=8, height=8).area_pixels
-        == 16
-    )
+    assert work.edit_request is None
+    assert work.support_reason_code == "sam_frozen_preview_missing"
+    assert executor.calls == 0
 
 
 def test_stale_evidence_stops_before_sam() -> None:

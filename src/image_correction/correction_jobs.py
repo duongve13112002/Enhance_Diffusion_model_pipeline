@@ -114,6 +114,7 @@ class CorrectionArtifactKind(StrEnum):
     COMPOSITE_CANDIDATE = "composite_candidate"
     # The exact reviewed support mask a composite final was built through.
     SUPPORT_MASK = "support_mask"
+    SUPPORT_PREVIEW = "support_preview"
     TECHNICAL_REPORT = "technical_report"
     VISUAL_REPORT = "visual_report"
     FINAL_REPORT = "final_report"
@@ -1142,6 +1143,7 @@ class CorrectionJobStore:
         target = artifact_directory / f"{kind.value}-{digest}.blob"
         staging = self._artifact_root / f".{artifact_id}.{uuid4().hex}.tmp"
         staging_identity: os.stat_result | None = None
+        target_created = False
         try:
             self._validate_artifact_root()
             flags = (
@@ -1204,6 +1206,7 @@ class CorrectionJobStore:
                     label="staging",
                 )
                 os.replace(staging, target)
+                target_created = True
                 self._validated_artifact_directory(job_id, create=False)
                 resolved_target = resolve_project_path(
                     self._project_root,
@@ -1230,6 +1233,17 @@ class CorrectionJobStore:
         created_at = datetime.now(UTC)
         with self._write_transaction() as connection:
             self._load_job(connection, job_id)
+            if kind is CorrectionArtifactKind.SUPPORT_PREVIEW:
+                sealed = connection.execute(
+                    "SELECT artifact_id FROM correction_artifacts WHERE job_id = ? AND kind = ?",
+                    (job_id, kind.value),
+                ).fetchall()
+                if sealed and (len(sealed) != 1 or sealed[0][0] != artifact_id):
+                    if target_created and staging_identity is not None:
+                        self._unlink_artifact_if_owned(target, staging_identity)
+                    raise CorrectionJobConflictError(
+                        "support preview is already sealed differently"
+                    )
             prior = connection.execute(
                 """
                 SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,

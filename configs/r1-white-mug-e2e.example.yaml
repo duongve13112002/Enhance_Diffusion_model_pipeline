@@ -530,6 +530,12 @@ execution:
   allow_warm_pool: false
   save_artifacts: true
 correction:
+  support_preview:
+    envelope_dilation_px: 8
+    max_envelope_fraction: 0.4
+    max_plural_candidates: 8
+    preview_max_side: 256
+    expected_external_sam_provenance: null
   service:
     enabled: true
     service_id: correction

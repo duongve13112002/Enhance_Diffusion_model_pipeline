@@ -457,6 +457,47 @@ class Operator:
                 "model_or_editor_invoked": False,
                 **digests,
             }
+        elif kind == "support-preview":
+            from image_correction.support_preview import (
+                PREVIEW_MEDIA_TYPE,
+                FrozenSupportPreview,
+                canonical_json,
+            )
+
+            packet_path = self.root / input_path
+            slug_ = packet_path.name.removesuffix(".request.json")
+            run_root = packet_path.parent.parent
+            fork = json.loads((run_root / "forks" / f"{slug_}.json").read_bytes())
+            # This phase double exercises ownership and persistence. SAM geometry is
+            # covered by test_support_preview/operator over actual synthetic responses.
+            preview = FrozenSupportPreview(
+                schema_version="correction-support-preview-v1",
+                job_id=data["job_id"],
+                source_sha256="a" * 64,
+                plan_sha256=fork["plan_sha256"],
+                config_sha256=json.loads(
+                    (run_root / "review-requests" / f"{slug_}.fork.json").read_bytes()
+                )["config_sha256"],
+                policy_sha256="a" * 64,
+                sam_request_sha256=hashlib.sha256(b"null").hexdigest(),
+                sam_response_sha256=hashlib.sha256(b"null").hexdigest(),
+                response=None,
+                regions=(),
+            )
+            encoded = canonical_json(preview.model_dump(mode="json"))
+            self.sim.add_artifact(
+                data["job_id"], CorrectionArtifactKind.SUPPORT_PREVIEW, PREVIEW_MEDIA_TYPE, encoded
+            )
+            record = self.sim.records[data["job_id"]][-1]
+            payload = {
+                "status": "previewed",
+                "job_id": data["job_id"],
+                "created": True,
+                "preview_artifact_id": record.artifact_id,
+                "preview_sha256": record.sha256,
+                "preview_path": "runs/test-preview.blob",
+                "editor_invoked": False,
+            }
         else:
             payload = {
                 "status": "registered",
@@ -866,8 +907,17 @@ def fork_row(env: Live, row: str) -> Any:
     )
     result: Any = run_fork_phase(env.run, env.ctx, env.inputs)
     assert row in result["forked"]
+    from image_correction.wp8_live import run_support_preview_phase
+
+    preview_result = run_support_preview_phase(env.run, env.ctx, env.inputs)
+    assert row in preview_result["previewed"]
     decision = load_review_request(env.run, row, "decision")
     decision_body = decision_payload(decision)
+    decision_body["schema_version"] = "correction-operator-review-v3"
+    decision_body["support_evidence"].update(
+        preview_artifact_id=decision["support_preview"]["preview_artifact_id"],
+        preview_sha256=decision["support_preview"]["preview_sha256"],
+    )
     case = env.inputs.suite.case(slot.key.case_id)
     decision_body["support_evidence"]["source_image_id"] = case.source.asset_id
     decision_body["support_evidence"]["source_sha256"] = case.source.sha256
@@ -891,9 +941,7 @@ def test_fork_phase_imports_refuses_and_keeps_invalid_packets_open(
     env.run.store.create_bytes(reviewer_file_path(flux, "fork"), json.dumps(wrong).encode())
     fork = fork_row(env, C03)
     assert fork.child_etag == env.sim.jobs[fork.child_job_id].etag
-    assert env.operator.calls == [
-        ("fork", str(load_review_request(env.run, C03, "fork")["packet_path"]))
-    ]
+    assert [kind for kind, _ in env.operator.calls] == ["fork", "support-preview"]
     second: Any = run_fork_phase(env.run, env.ctx, env.inputs)
     assert second["forked"] == [] and second["invalid"][0]["row"] == flux
     assert second["invalid"][0]["reason_code"] == REVIEWER_PACKET_INVALID
@@ -1431,7 +1479,7 @@ def test_pre_dispatch_refusals_never_debit(wp8_root: Path) -> None:  # noqa: F81
     assert busy.value.reason_code == STEP_TELEMETRY_UNAVAILABLE
     assert receipts(env.run, C03)[-1].stage == "plan" and debit_for_row(env.run, C03) is None
     names = phase_names(env.run)
-    assert names.count("job-begin") == names.count("job-end") == 2  # fork, then execute
+    assert names.count("job-begin") == names.count("job-end") == 3  # fork, preview, execute
 
     env = live(wp8_root, "t4")
     fork_row(env, C03)
@@ -1475,7 +1523,7 @@ def test_imported_only_policy_without_a_baseline_never_dispatches(
     assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
         C03: STEP_BASELINE_MISSING
     }
-    assert env.log == [] and env.operator.calls[-1][0] == "fork"
+    assert env.log == [] and env.operator.calls[-1][0] == "support-preview"
 
 
 def test_decision_file_problems_leave_the_row_open(wp8_root: Path) -> None:  # noqa: F811
@@ -1488,6 +1536,9 @@ def test_decision_file_problems_leave_the_row_open(wp8_root: Path) -> None:  # n
     )
     run_fork_phase(env.run, env.ctx, env.inputs)
     assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03: "decision_absent"}
+    from image_correction.wp8_live import run_support_preview_phase
+
+    run_support_preview_phase(env.run, env.ctx, env.inputs)
     decision = load_review_request(env.run, C03, "decision")
     reseeded = {**decision_payload(decision), "editor_seed": 7}
     env.run.store.create_bytes(reviewer_file_path(C03, "decision"), json.dumps(reseeded).encode())
@@ -1671,7 +1722,7 @@ def test_non_default_live_bounds_reach_the_phases(wp8_root: Path) -> None:  # no
     assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
         C03: "candidate_pending_review"
     }
-    assert [kind for kind, _ in env.operator.calls] == ["fork", "register"]
+    assert [kind for kind, _ in env.operator.calls] == ["fork", "support-preview", "register"]
     assert set(env.operator.timeouts) == {123.0}
     assert "stop:editor-serve:7.0" in env.log and "stop:correction-serve:7.0" in env.log
     assert 0.25 in env.clock.sleeps and 1.0 not in env.clock.sleeps

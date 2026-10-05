@@ -1417,6 +1417,7 @@ def _result_summary(
     summary: dict[str, object] = {
         "job_id": result.job_id,
         "preservation_strategy": result.preservation_strategy.value,
+        "support_envelopes": [item.model_dump(mode="json") for item in result.support_envelopes],
         "status": result.status.value,
         "terminal_stage": result.terminal_stage.value,
         "reason_codes": list(result.reason_codes),

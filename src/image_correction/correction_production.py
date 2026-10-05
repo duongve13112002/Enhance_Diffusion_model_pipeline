@@ -105,13 +105,14 @@ from image_correction.reviewed_authorizations import (
     decode_reviewed_execution_authorization,
 )
 from image_correction.sam3_client import Sam3ExternalClient, Sam3ExternalClientConfig
+from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.service_boundary import (
     ServiceBoundaryError,
     gateway_key_request_authorizer,
     load_inbound_security,
     wrap_inbound_app,
 )
-from image_correction.support_assembly import SupportAssemblyRequest
+from image_correction.support_assembly import SamSupportExecutor, SupportAssemblyRequest
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import run_listener
@@ -442,6 +443,9 @@ def correction_production_from_settings(
         )
         return record.authorization_id, created
 
+    def preview_support(payload: bytes, actor_id: str, job_id: str) -> dict[str, object]:
+        return _preview_support_from_packet(composition, payload, actor_id, job_id)
+
     app = correction_jobs_app_from_runtime(
         resolved=resolved,
         runtime=runtime,
@@ -453,8 +457,9 @@ def correction_production_from_settings(
         review_resolver=resolve_review,
         review_importer=import_review,
         trusted_gateway_authorizer=trusted_gateway_authorizer,
+        support_preview=preview_support,
     )
-    return CorrectionProductionComposition(
+    composition = CorrectionProductionComposition(
         app=app,
         runtime=runtime,
         registry=registry,
@@ -463,6 +468,42 @@ def correction_production_from_settings(
         flux_budget_routes=flux_budget_routes,
         qwen_budget_routes=qwen_budget_routes,
     )
+    return composition
+
+
+def _preview_support_from_packet(
+    composition: CorrectionProductionComposition, payload: bytes, actor_id: str, job_id: str
+) -> dict[str, object]:
+    """Production API preview boundary, shared with CPU contract tests."""
+    from .correction_review_operator import parse_support_preview_request, preview_reviewed_support
+
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
+        raise ValueError("support preview configuration is unavailable")
+    max_bytes = resolved.settings.correction.service.max_metadata_bytes
+    packet = parse_support_preview_request(payload, max_bytes=max_bytes)
+    if packet.actor_id != actor_id or packet.job_id != job_id:
+        raise ValueError("support preview ownership differs")
+    return preview_reviewed_support(
+        composition,
+        packet,
+        evaluated_at=datetime.now(UTC),
+        sam_executor=_support_preview_executor(resolved),
+    )
+
+
+def _support_preview_executor(resolved: ResolvedRuntimeSettings) -> SamSupportExecutor:
+    """Acquire and close SAM only when a new preview actually needs inference."""
+    from .correction_composition import adapt_external_sam_executor
+
+    class DemandSamExecutor:
+        def segment(self, work_item: SamWorkItem, *, timeout_seconds: float) -> SamResponse:
+            with _sam_client(resolved) as client:
+                return adapt_external_sam_executor(client.segment).segment(
+                    work_item, timeout_seconds=timeout_seconds
+                )
+
+    return DemandSamExecutor()
 
 
 def _publish_pending_placement(

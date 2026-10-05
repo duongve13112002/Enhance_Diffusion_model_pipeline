@@ -84,6 +84,11 @@ from image_correction.wp8_live_runtime import (
 
 # Protocol-bound names: the operator CLI commands and their confirmation flags.
 _OPERATOR_ARGUMENTS: Mapping[str, tuple[str, str, str]] = {
+    "support-preview": (
+        "correction-support-preview",
+        "--preview-request",
+        "--confirm-support-preview",
+    ),
     "register": ("correction-review-register", "--review-decision", "--confirm-reviewed-plan"),
     "fork": ("correction-review-fork", "--fork-packet", "--confirm-reviewed-fork"),
 }

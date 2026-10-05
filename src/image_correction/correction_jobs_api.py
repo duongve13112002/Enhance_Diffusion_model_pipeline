@@ -35,6 +35,7 @@ from image_correction.correction_runtime import (
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.support_preview import SupportPreviewError
 
 
 class CorrectionJobsApiModel(BaseModel):
@@ -562,6 +563,7 @@ def create_correction_jobs_app(
     review_resolver: PlanReviewResolver,
     review_importer: ReviewedManifestImporter,
     authorize_request: RequestAuthorizer,
+    support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
 ) -> FastAPI:
     """Create the bounded API without starting models or reading credentials."""
 
@@ -682,6 +684,34 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except Exception:
             return _error(422, "correction_status_invalid", limits)
+
+    @app.post("/v1/correction/jobs/{job_id}/support-preview")
+    async def preview_support(job_id: str, request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            if support_preview is None:
+                return _error(422, "support_preview_unavailable", limits)
+            body = await _timed_json_body(request, limits, deadline)
+            result = await operations.run(
+                run_non_abandonable_thread(support_preview, body, actor_id, job_id),
+                deadline_monotonic=deadline,
+            )
+            data = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
+            if len(data) > limits.max_response_bytes:
+                return _error(413, "support_preview_response_too_large", limits)
+            return Response(data, status_code=200, media_type="application/json")
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except SupportPreviewError as error:
+            return _error(422, error.code, limits)
+        except Exception:
+            return _error(422, "support_preview_refused", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/plan-review")
     async def plan_review(job_id: str, request: Request) -> Response:
@@ -945,6 +975,7 @@ def correction_jobs_app_from_runtime(
     review_resolver: PlanReviewResolver,
     review_importer: ReviewedManifestImporter,
     trusted_gateway_authorizer: RequestAuthorizer | None = None,
+    support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
 ) -> FastAPI:
     """Create the configured app and fail closed when gateway auth is absent."""
 
@@ -968,6 +999,7 @@ def correction_jobs_app_from_runtime(
         review_resolver=review_resolver,
         review_importer=review_importer,
         authorize_request=authorizer,
+        support_preview=support_preview,
     )
 
 

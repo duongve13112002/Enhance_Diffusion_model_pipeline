@@ -22,6 +22,7 @@ Fail-closed invariants (decision 130 allowlists, not denylists):
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import math
@@ -35,6 +36,7 @@ from pydantic import ValidationError
 
 from image_correction import wp8_grounding
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.config import load_runtime_settings
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.correction_gate import CorrectionReviewBundle
 from image_correction.correction_jobs import (
@@ -52,6 +54,7 @@ from image_correction.evaluation_cases import (
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import ObservationReconciliation
+from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.sprint4_evaluation import _route_is_safe, score_expectation_ledger
 from image_correction.wp8_contracts import (
     CANDIDATE_STABLE_STATES,
@@ -131,6 +134,7 @@ from image_correction.wp8_evaluation import (
     store_artifact_ref,
     supplement_unit_request,
     unit_id_for,
+    url_origin,
     utc_text,
     validate_fork_packet,
     validate_plan_decision,
@@ -187,6 +191,7 @@ from image_correction.wp8_live_runtime import (
     ResourceSample,
     ServiceLauncher,
     ServiceSession,
+    ServiceSpec,
     StepBaseline,
     StoreReader,
     WatchdogDecision,
@@ -243,7 +248,7 @@ _REASON = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 _REVIEW_ENVELOPE = frozenset({"schema_version", "run_id", "row_slug", "stage"})
 _ZERO_CALL_OUTCOMES = frozenset({Outcome.NOT_RUN, Outcome.NO_OP, Outcome.UNSUPPORTED})
 _PRE_DISPATCH_STATES = frozenset({"awaiting_plan_review", "awaiting_route_authorization"})
-LIVE_PHASES: tuple[str, ...] = ("plan", "fork", "execute", "candidate-review")
+LIVE_PHASES: tuple[str, ...] = ("plan", "fork", "support-preview", "execute", "candidate-review")
 
 
 @dataclass(frozen=True, slots=True)
@@ -973,16 +978,264 @@ def run_fork_phase(run: FrozenRun, ctx: LiveContext, inputs: LiveInputs) -> dict
             now=ctx.clock.now(),
         )
         write_fork_record(run, record)
-        write_review_request(
-            run,
-            slug,
-            "decision",
-            decision_expectation(
-                run, slot, record, case=inputs.case_for(slot), capability_id=facts.capability_id
-            ),
-        )
+        # The decision request is issued only after frozen support is available.
         forked.append(slug)
     return {"phase": "fork", "forked": forked, "refused": refused, "invalid": invalid}
+
+
+def run_support_preview_phase(
+    run: FrozenRun, ctx: LiveContext, inputs: LiveInputs
+) -> dict[str, object]:
+    """Own SAM service lifecycle, freeze support and issue review requests pre-debit."""
+    from .support_preview import FrozenSupportPreview
+
+    require_unsealed(run)
+    previewed: list[str] = []
+    refused: list[str] = []
+    failure_reasons: dict[str, str] = {}
+    for slot in all_slots(run):
+        if _open_plan_row(run, slot) is None:
+            continue
+        fork = load_fork_record(run, slot.key.slug)
+        if fork is None:
+            continue
+        slug = slot.key.slug
+        profile = run.profile(fork.profile_id)
+        facts = ctx.facts(profile)
+        receipt_path = f"support-previews/{slug}.json"
+        if not run.store.exists(receipt_path):
+            packet_path = f"support-previews/{slug}.request.json"
+            packet = {
+                "schema_version": "correction-support-preview-request-v1",
+                "job_id": fork.child_job_id,
+                "actor_id": profile.development_actor_id,
+                "expected_job_etag": fork.child_etag,
+                "expected_bundle_sha256": fork.review_bundle_sha256,
+            }
+            if not run.store.exists(packet_path):
+                run.store.create_json(packet_path, packet)
+            else:
+                stored, _ = run.store.read_json(packet_path)
+                if stored != packet:
+                    raise WP8EvaluationError("support preview request changed")
+            fork_data, packet_sha = read_reviewer_file(
+                run, reviewer_file_path(slug, "fork"), max_bytes=profile.max_metadata_bytes
+            )
+            if packet_sha != fork.packet_sha256:
+                raise WP8EvaluationError("preview fork packet changed")
+            fork_packet = parse_fork_packet(fork_data, max_bytes=profile.max_metadata_bytes)
+            regions_payload = fork_packet.reviewed_plan.get("regions", [])
+            if not isinstance(regions_payload, list):
+                raise WP8EvaluationError("preview fork regions are invalid")
+            existing = any(
+                isinstance(region, dict) and region.get("kind") == "existing"
+                for region in regions_payload
+            )
+            specs = _support_preview_specs(run, profile, existing=existing)
+            resources = run.settings.resources
+            bound = (
+                _service_bound(run, len(specs))
+                + resources.operator_command_timeout_seconds
+                + resources.resource_wait_timeout_seconds
+            )
+            require_budget(run, bound, ctx.clock.now())
+            before = admit_resources(ctx.resources, resources, ctx.clock)
+            begin = begin_job(
+                run,
+                label=f"support-preview:{slug}",
+                heavy=True,
+                bound_seconds=bound,
+                now=ctx.clock.now(),
+            )
+            started = ctx.clock.monotonic()
+            with owned_services(ctx.launcher, ctx.ports, resources, ctx.clock, specs, ctx.http):
+                outcome = _operator(
+                    run, ctx, "support-preview", profile, run.store.project_relative(packet_path)
+                )
+            release = verify_release(ctx.resources, before, resources, ctx.clock)
+            end_job(run, begin, active_seconds=ctx.clock.monotonic() - started, now=ctx.clock.now())
+            if not release.returned:
+                raise InfrastructureStopError(
+                    RESOURCE_RELEASE_UNVERIFIED, "preview memory did not return"
+                )
+            if outcome.status == "refused":
+                refused.append(slug)
+                failure_reasons[slug] = (
+                    str(outcome.payload.get("reason_code"))
+                    if outcome.payload is not None
+                    else "support_preview_refused"
+                )
+                continue
+            if outcome.status != "succeeded" or outcome.payload is None:
+                raise InfrastructureStopError(
+                    OPERATOR_COMMAND_UNRESOLVED, "support preview command is unresolved"
+                )
+            result = outcome.payload
+            reader = ctx.open_store(profile)
+            if reader is None or result.get("job_id") != fork.child_job_id:
+                raise WP8EvaluationError("support preview durable store is unavailable")
+            matches = [
+                a
+                for a in reader.artifacts(fork.child_job_id)
+                if a.kind is CorrectionArtifactKind.SUPPORT_PREVIEW
+            ]
+            if (
+                len(matches) != 1
+                or matches[0].artifact_id != result.get("preview_artifact_id")
+                or matches[0].sha256 != result.get("preview_sha256")
+            ):
+                raise WP8EvaluationError("support preview artifact identity differs")
+            data = reader.read_artifact(matches[0].artifact_id)
+            if hashlib.sha256(data).hexdigest() != matches[0].sha256:
+                raise WP8EvaluationError("support preview artifact bytes differ")
+            preview = FrozenSupportPreview.model_validate_json(data, strict=True)
+            if (
+                preview.job_id != fork.child_job_id
+                or preview.plan_sha256 != fork.plan_sha256
+                or preview.config_sha256 != profile.config_sha256
+            ):
+                raise WP8EvaluationError("support preview manifest binding differs")
+            regions: list[dict[str, object]] = []
+            for index, region in enumerate(preview.regions):
+                overlay_path = f"support-previews/{slug}/{index}.png"
+                overlay = base64.b64decode(region.overlay_png_base64, validate=True)
+                if hashlib.sha256(overlay).hexdigest() != region.overlay_sha256:
+                    raise WP8EvaluationError("support preview overlay differs")
+                if run.store.exists(overlay_path):
+                    old = run.store.read_bytes(overlay_path, max_bytes=len(overlay))
+                    if old != overlay:
+                        raise WP8EvaluationError("support preview overlay changed")
+                else:
+                    run.store.create_bytes(overlay_path, overlay)
+                regions.append(
+                    {
+                        "region_id": region.region_id,
+                        "candidate_ids": list(region.candidate_ids),
+                        "sam_response_sha256": preview.sam_response_sha256,
+                        "preview_image_path": run.store.project_relative(overlay_path),
+                        "envelope_sha256": region.envelope_sha256,
+                        "envelope_area_pixels": region.envelope_area_pixels,
+                        "envelope_box_xyxy": region.envelope_box_xyxy,
+                        "reason_code": region.reason_code,
+                    }
+                )
+            run.store.create_json(
+                receipt_path,
+                {
+                    "preview_artifact_id": matches[0].artifact_id,
+                    "preview_sha256": matches[0].sha256,
+                    "preview_path": result["preview_path"],
+                    "regions": regions,
+                    "sam_provenance": None
+                    if preview.response is None
+                    else preview.response.provenance.model_dump(mode="json"),
+                },
+            )
+        _validate_preview_receipt(run, ctx, profile, fork, slug)
+        if not run.store.exists(review_request_path(slug, "decision")):
+            write_review_request(
+                run,
+                slug,
+                "decision",
+                decision_expectation(
+                    run, slot, fork, case=inputs.case_for(slot), capability_id=facts.capability_id
+                ),
+            )
+        previewed.append(slug)
+    return {
+        "phase": "support-preview",
+        "previewed": previewed,
+        "refused": refused,
+        "failure_reasons": failure_reasons,
+    }
+
+
+def _support_preview_specs(
+    run: FrozenRun, profile: ProfileRecord, *, existing: bool
+) -> tuple[ServiceSpec, ...]:
+    if not existing:
+        return ()
+    resolved = load_runtime_settings(profile.relative_path, run.store.project_root)
+    if runtime_config_sha256(resolved) != profile.config_sha256:
+        raise WP8EvaluationError("preview runtime profile changed")
+    segmentation = resolved.settings.require_segmentation()
+    if segmentation.deployment_mode == "external":
+        return ()
+    service = segmentation.service
+    if service is None or service.tls.mode != "none" or service.inbound_api_key_file is not None:
+        raise WP8EvaluationError("WP8 preview requires a plain keyless owned SAM listener")
+    origin = url_origin(segmentation.base_url)
+    from .wp8_evaluation import _bind_origin
+
+    if origin != _bind_origin(service.bind_host, service.port):
+        raise WP8EvaluationError("preview SAM endpoint differs from owned listener")
+    return (
+        ServiceSpec(
+            command=ServeCommand.SAM3,
+            service_id=None,
+            profile_path=profile.relative_path,
+            readiness_base_url=origin,
+            log_name=f"{profile.profile_id}--support-preview-sam3",
+        ),
+    )
+
+
+def _validate_preview_receipt(
+    run: FrozenRun, ctx: LiveContext, profile: ProfileRecord, fork: ForkRecord, slug: str
+) -> None:
+    from .support_preview import FrozenSupportPreview, canonical_json
+
+    receipt, _ = run.store.read_json(f"support-previews/{slug}.json")
+    reader = ctx.open_store(profile)
+    if reader is None:
+        raise WP8EvaluationError("preview store is unavailable")
+    records = [
+        r
+        for r in reader.artifacts(fork.child_job_id)
+        if r.kind is CorrectionArtifactKind.SUPPORT_PREVIEW
+    ]
+    if (
+        len(records) != 1
+        or records[0].artifact_id != receipt.get("preview_artifact_id")
+        or records[0].sha256 != receipt.get("preview_sha256")
+    ):
+        raise WP8EvaluationError("preview receipt differs from sealed artifact")
+    data = reader.read_artifact(records[0].artifact_id)
+    if len(data) != records[0].size_bytes or hashlib.sha256(data).hexdigest() != records[0].sha256:
+        raise WP8EvaluationError("preview sealed artifact changed")
+    preview = FrozenSupportPreview.model_validate_json(data, strict=True)
+    if (
+        canonical_json(preview.model_dump(mode="json")) != data
+        or preview.job_id != fork.child_job_id
+        or preview.plan_sha256 != fork.plan_sha256
+        or preview.config_sha256 != profile.config_sha256
+    ):
+        raise WP8EvaluationError("preview manifest binding changed")
+    regions = receipt.get("regions")
+    if not isinstance(regions, list) or len(regions) != len(preview.regions):
+        raise WP8EvaluationError("preview receipt regions changed")
+    for index, (recorded, region) in enumerate(zip(regions, preview.regions, strict=True)):
+        path = f"support-previews/{slug}/{index}.png"
+        expected = {
+            "region_id": region.region_id,
+            "candidate_ids": list(region.candidate_ids),
+            "sam_response_sha256": preview.sam_response_sha256,
+            "preview_image_path": run.store.project_relative(path),
+            "envelope_sha256": region.envelope_sha256,
+            "envelope_area_pixels": region.envelope_area_pixels,
+            "envelope_box_xyxy": None
+            if region.envelope_box_xyxy is None
+            else list(region.envelope_box_xyxy),
+            "reason_code": region.reason_code,
+        }
+        if recorded != expected:
+            raise WP8EvaluationError("preview receipt region changed")
+        image = base64.b64decode(region.overlay_png_base64, validate=True)
+        if (
+            run.store.read_bytes(path, max_bytes=len(image)) != image
+            or hashlib.sha256(image).hexdigest() != region.overlay_sha256
+        ):
+            raise WP8EvaluationError("preview image changed")
 
 
 @dataclass(slots=True)
@@ -1410,6 +1663,8 @@ def _execute_row(
     decision = _decision_for(run, slot, fork, inputs, facts, profile)
     if decision is None:
         return "decision_absent"
+    if decision.support_evidence.preview_artifact_id is not None:
+        _validate_preview_receipt(run, ctx, profile, fork, slug)
     bind_comparison(run, slot, fork, decision, case=inputs.case_for(slot))
     assert slot.family is not None and slot.generation_phase is not None
     if load_ledger(run).remaining(slot.family, slot.generation_phase) < 1:
@@ -2196,6 +2451,8 @@ def run_live_phase(
         elif phase == "execute":
             advance_rows(run, ctx, inputs)
             result = run_execute_phase(run, ctx, inputs, family=family)
+        elif phase == "support-preview":
+            result = run_support_preview_phase(run, ctx, inputs)
         else:
             result = run_candidate_review_phase(run, ctx, inputs)
     except InfrastructureStopError as error:

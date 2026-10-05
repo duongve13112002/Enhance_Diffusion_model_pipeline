@@ -308,6 +308,7 @@ IMPLEMENTATION_FILES = (
     "service_boundary.py",
     "service_contracts.py",
     "support_assembly.py",
+    "support_preview.py",
     "technical_verifier.py",
     "verification_contracts.py",
     "visual_composition.py",

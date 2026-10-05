@@ -6,6 +6,13 @@
 - **Root cause:** the harness owned editor and correction listeners but omitted the loopback SAM service called by correction. This repeated the Phase B missing-SAM failure.
 - **Prevention:** a live harness owns or preflights every loopback dependency of the services it starts. Validate client, readiness and launchable listener origins before preparation or dispatch/debit; account for correction-owned VLM pools rather than starting a competing owner. Test siblings and legacy-run refusal with zero new debit. See R2_WP8_SAM_SERVICE_TASK.md Attempt 1.
 
+## Plural preview fixtures and mutation evidence (2026-10-05)
+
+- **Symptom:** new tests initially failed on a store outside the copied project, missing ROI selectors, an implicit HTTPS port and a tuple alias constructed as a class. A mutation classifier also missed two genuine kills.
+- **Root cause:** reused fixtures and failure classifiers made assumptions about contracts instead of checking their selected definitions. `pytest.raises` failures say `DID NOT RAISE`, not `AssertionError`.
+- **Prevention:** inspect helper ownership and schema types before composing fixtures; assert worktree/copied import origins; distinguish collection/setup errors from invariant assertions and removed-refusal failures. Keep raw logs, inspect each mutant and do not replay unchanged mutants just to change a reporting predicate.
+- **Cleanup evidence:** serialize the no-follow file/byte inventory before deletion and aggregate dictionary values explicitly. A post-delete `Measure-Object` over OrderedDictionary entries lost the exact final tally; the earlier measured lower bound and verified tree absence are retained. An unavailable WMI census must be recorded as `not_run`, not as zero processes.
+
 ## 2026-10-05 B3: absolute executable syntax is not trusted authority
 
 - **Symptom:** the first PATH repair accepted a writable environment-derived OS root and left sibling provisioning search paths; a forged program supplied an acceptable ACL result.

@@ -1,5 +1,7 @@
 # Generative Image Correction: Agent Handoff Repository
 
+Plural existing targets use a [frozen pre-debit SAM preview](docs/note/R2-plural-support-preview.md), v3 exact candidate-set approval and a bounded interaction envelope. WP8 runs `support-preview` between `fork` and `execute`. Independent review and live editor quality remain separate acceptance gates.
+
 The [B3 cluster launcher](scripts/README.md#b3-cluster-launcher) provides a CPU dry-run and separately confirmed six-service loopback HTTPS smoke. CPU/source evidence does not qualify GPU inference or editing quality; live execution and independent review remain PM-owned.
 
 For WP8 matched editor evaluation, see the [harness architecture](docs/architecture.md#wp8-matched-editor-evaluation-harness-r2-p7) and [operator commands](tests/CPU_GPU_TEST_PLAN.md#wp8-editor-comparison-operator-run). CPU/source acceptance is pending final Opus review; all live phases are `not_run`.

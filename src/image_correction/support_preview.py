@@ -1,0 +1,464 @@
+"""Versioned frozen SAM evidence and deterministic, bounded envelope geometry."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Literal
+
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+
+from .audit_plan import EditOperationKind, RegionKind, RegionSelection
+from .config import SupportPreviewSettings
+from .contracts import RegistryId, Sha256Digest
+from .masking import ValidatedMask, encode_binary_mask, validate_mask_png
+from .sam3_contracts import SamRequest, SamResponse
+
+if TYPE_CHECKING:
+    from .correction_jobs import CorrectionJobStore
+    from .support_assembly import SamSupportExecutor, SupportAssemblyRequest
+
+# Safety-bound allowlist of contract operations that move existing support/layout.
+LAYOUT_CHANGING_OPERATIONS = frozenset(
+    {EditOperationKind.INTERACTION, EditOperationKind.RESHAPE_POSE, EditOperationKind.RELATION}
+)
+PREVIEW_MEDIA_TYPE = "application/vnd.image-correction.support-preview+json;version=1"
+SUPPORT_PREVIEW_REASON_CODES = frozenset(
+    {
+        "sam_frozen_preview_missing",
+        "sam_frozen_preview_mismatch",
+        "envelope_dilation_invalid",
+        "envelope_fraction_invalid",
+        "envelope_area_fraction_exceeded",
+        "support_preview_unconfigured",
+        "support_deadline_expired",
+        "sam_startup_timed_out",
+        "sam_execution_failed",
+        "sam_response_invalid",
+        "sam_provenance_mismatch",
+        "sam_provenance_unavailable",
+        "support_preview_size_exceeded",
+        "sam_candidate_invalid",
+        "support_preview_noncanonical",
+        "support_preview_binding_mismatch",
+        "support_preview_regions_mismatch",
+        "support_preview_artifact_mismatch",
+        "support_preview_invalid",
+        "support_preview_conflict",
+    }
+)
+
+
+def load_stored_preview(store: CorrectionJobStore, request: SupportAssemblyRequest) -> bytes:
+    """Resolve a single immutable job-owned bundle; caller bytes are never authority."""
+    from .correction_jobs import CorrectionArtifactKind
+
+    evidence = request.evidence
+    if evidence is None or evidence.preview_artifact_id is None:
+        raise SupportPreviewError("sam_frozen_preview_missing")
+    records = [
+        r
+        for r in store.artifacts_for_job(request.job_id)
+        if r.kind is CorrectionArtifactKind.SUPPORT_PREVIEW
+    ]
+    if len(records) != 1:
+        raise SupportPreviewError("sam_frozen_preview_missing")
+    record = records[0]
+    if (
+        record.artifact_id != evidence.preview_artifact_id
+        or record.sha256 != evidence.preview_sha256
+        or record.media_type != PREVIEW_MEDIA_TYPE
+    ):
+        raise SupportPreviewError("sam_frozen_preview_mismatch")
+    payload = store.read_artifact(record.artifact_id)
+    if len(payload) != record.size_bytes or hashlib.sha256(payload).hexdigest() != record.sha256:
+        raise SupportPreviewError("sam_frozen_preview_mismatch")
+    validate_frozen_preview(payload, request, max_bytes=record.size_bytes)
+    return payload
+
+
+def canonical_json(value: object) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def sam_segmentation_identity(request: SamRequest | None) -> str:
+    """Bind segmentation semantics; enforce transient budgets outside this digest."""
+    return hashlib.sha256(
+        canonical_json(
+            None
+            if request is None
+            else request.model_dump(mode="json", exclude={"timeout_seconds"})
+        )
+    ).hexdigest()
+
+
+class PreviewModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+
+class PluralCandidateApproval(PreviewModel):
+    region_id: RegistryId
+    candidate_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=128)
+    sam_response_sha256: Sha256Digest
+    approve_envelope: StrictBool
+    envelope_sha256: Sha256Digest | None = None
+
+    @model_validator(mode="after")
+    def unique_ids(self) -> PluralCandidateApproval:
+        if len(self.candidate_ids) != len(set(self.candidate_ids)):
+            raise ValueError("plural candidate IDs must be unique")
+        return self
+
+
+class PreviewRegion(PreviewModel):
+    region_id: RegistryId
+    candidate_ids: tuple[RegistryId, ...]
+    overlay_png_base64: str
+    overlay_sha256: Sha256Digest
+    reason_code: str | None
+    envelope_png_base64: str | None = None
+    envelope_sha256: Sha256Digest | None = None
+    envelope_area_pixels: int | None = None
+    envelope_box_xyxy: tuple[int, int, int, int] | None = None
+
+
+class EnvelopeSupportEvidence(PreviewModel):
+    region_id: RegistryId
+    envelope_sha256: Sha256Digest
+    area_pixels: int = Field(gt=0)
+    box_xyxy: tuple[int, int, int, int]
+
+
+class FrozenSupportPreview(PreviewModel):
+    schema_version: Literal["correction-support-preview-v1"]
+    job_id: RegistryId
+    source_sha256: Sha256Digest
+    plan_sha256: Sha256Digest
+    config_sha256: Sha256Digest
+    policy_sha256: Sha256Digest
+    sam_request_sha256: Sha256Digest
+    sam_response_sha256: Sha256Digest
+    response: SamResponse | None
+    regions: tuple[PreviewRegion, ...]
+
+
+class SupportPreviewError(ValueError):
+    """Fixed-code refusal; no provider exception or private payload is exposed."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code if code in SUPPORT_PREVIEW_REASON_CODES else "support_preview_invalid"
+        super().__init__(self.code)
+
+
+def interaction_envelope(
+    mask: ValidatedMask, *, dilation_px: int, max_fraction: float
+) -> ValidatedMask:
+    """Raster convex hull of selected pixel centres, then square binary dilation.
+
+    Row endpoints suffice for the convex hull. Point/line degeneracies retain the
+    selected pixels; drawing never removes the original union. All geometry is
+    clipped by the original canvas, including dilation at its edges.
+    """
+    if type(dilation_px) is not int or not 0 <= dilation_px <= 64:
+        raise SupportPreviewError("envelope_dilation_invalid")
+    if type(max_fraction) is not float or not 0.0 < max_fraction <= 1.0:
+        raise SupportPreviewError("envelope_fraction_invalid")
+    with Image.open(io.BytesIO(mask.png)) as decoded:
+        binary = decoded.convert("L")
+    points: list[tuple[int, int]] = []
+    for y in range(mask.height):
+        box = binary.crop((0, y, mask.width, y + 1)).getbbox()
+        if box is not None:
+            points.extend(((box[0], y), (box[2] - 1, y)))
+    ordered = sorted(set(points))
+
+    def cross(o: tuple[int, int], a: tuple[int, int], b: tuple[int, int]) -> int:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list[tuple[int, int]] = []
+    upper: list[tuple[int, int]] = []
+    for point in ordered:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], point) <= 0:
+            lower.pop()
+        lower.append(point)
+    for point in reversed(ordered):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], point) <= 0:
+            upper.pop()
+        upper.append(point)
+    hull = lower[:-1] + upper[:-1]
+    envelope = Image.new("L", binary.size, 0)
+    draw = ImageDraw.Draw(envelope)
+    if len(hull) >= 3:
+        draw.polygon(hull, fill=255)
+    elif len(hull) == 2:
+        draw.line(hull, fill=255, width=1)
+    envelope = ImageChops.lighter(envelope, binary)
+    if dilation_px:
+        envelope = envelope.filter(ImageFilter.MaxFilter(2 * dilation_px + 1))
+    validated = validate_mask_png(
+        encode_binary_mask(envelope), width=mask.width, height=mask.height
+    )
+    if validated.area_pixels > max_fraction * mask.width * mask.height:
+        raise SupportPreviewError("envelope_area_fraction_exceeded")
+    return validated
+
+
+def _region_overlay(source_bytes: bytes, masks: tuple[bytes, ...], max_side: int) -> bytes:
+    with Image.open(io.BytesIO(source_bytes)) as decoded:
+        source = decoded.convert("RGB")
+    # Protocol-bound red overlay, half opacity, lossless PNG; labels are region-scoped
+    # in the manifest. Pixel membership comes only from validated SAM masks.
+    for mask in masks:
+        with Image.open(io.BytesIO(mask)) as decoded_mask:
+            alpha = decoded_mask.convert("L").point(lambda pixel: pixel // 2)
+        source.paste(Image.new("RGB", source.size, (255, 0, 0)), (0, 0), alpha)
+    source.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    with io.BytesIO() as output:
+        source.save(output, format="PNG", optimize=False, compress_level=9)
+        return output.getvalue()
+
+
+def create_support_preview(
+    request: SupportAssemblyRequest,
+    executor: SamSupportExecutor,
+    *,
+    max_bytes: int,
+    monotonic: Callable[[], float] = time.monotonic,
+    cancel_requested: Callable[[], bool] = lambda: False,
+) -> bytes:
+    """Run one bounded batched SAM request; publish nothing until it is complete."""
+    from .support_assembly import (
+        _sam_response_sha256,
+        _sam_work_item,
+        _source_payload,
+        _validate_sam_response,
+        policy_sha256,
+    )
+
+    settings = request.support_preview_settings
+    if settings is None:
+        raise SupportPreviewError("support_preview_unconfigured")
+    existing = tuple(r for r in request.reviewed_plan.plan.regions if r.kind is RegionKind.EXISTING)
+    response: SamResponse | None = None
+    work_item = None
+    deadline = min(
+        float("inf") if request.deadline_monotonic is None else request.deadline_monotonic,
+        monotonic() + request.sam_timeout_seconds,
+    )
+    if existing:
+        if request.expected_sam_provenance is None:
+            raise SupportPreviewError("sam_provenance_unavailable")
+        work_item = _sam_work_item(request, _source_payload(request), existing)
+        remaining = min(request.sam_timeout_seconds, deadline - monotonic())
+        if remaining <= 0 or cancel_requested():
+            raise SupportPreviewError("support_deadline_expired")
+        try:
+            response = executor.segment(work_item, timeout_seconds=float(remaining))
+        except Exception as error:
+            code = (
+                "sam_startup_timed_out"
+                if getattr(error, "code", None) == "startup_timed_out"
+                else "sam_execution_failed"
+            )
+            raise SupportPreviewError(code) from None
+        if _validate_sam_response(work_item, response) is not None:
+            raise SupportPreviewError("sam_response_invalid")
+        if response.provenance != request.expected_sam_provenance:
+            raise SupportPreviewError("sam_provenance_mismatch")
+    regions: list[PreviewRegion] = []
+    if response is not None:
+        for region, result in zip(existing, response.results, strict=True):
+            if monotonic() >= deadline or cancel_requested():
+                raise SupportPreviewError("support_deadline_expired")
+            masks = _validated_candidate_masks(response, region.id, request)
+            ids = tuple(c.candidate_id for c in result.candidates)
+            reason = None
+            if not ids:
+                reason = "sam_no_candidates"
+            elif result.status != "detected":
+                reason = "sam_" + result.status
+            elif (
+                region.selection is RegionSelection.ALL
+                and len(ids) > settings.max_plural_candidates
+            ):
+                reason = "plural_candidate_limit_exceeded"
+            envelope = None
+            operations = {
+                e.operation for e in request.reviewed_plan.plan.edits if region.id in e.region_ids
+            }
+            if (
+                region.selection is RegionSelection.ALL
+                and len(ids) > 1
+                and operations
+                and operations.issubset(LAYOUT_CHANGING_OPERATIONS)
+                and reason is None
+            ):
+                if not request.policy.allow_layout_change:
+                    reason = "layout_change_not_permitted"
+                else:
+                    from .masking import combine_masks
+
+                    size = _size(request)
+                    try:
+                        envelope = interaction_envelope(
+                            combine_masks(masks, width=size[0], height=size[1]),
+                            dilation_px=settings.envelope_dilation_px,
+                            max_fraction=settings.max_envelope_fraction,
+                        )
+                    except SupportPreviewError as error:
+                        reason = str(error)
+            overlay = _region_overlay(
+                request.source_bytes,
+                masks if envelope is None else (envelope.png,),
+                settings.preview_max_side,
+            )
+            regions.append(
+                PreviewRegion(
+                    region_id=region.id,
+                    candidate_ids=ids,
+                    overlay_png_base64=base64.b64encode(overlay).decode("ascii"),
+                    overlay_sha256=hashlib.sha256(overlay).hexdigest(),
+                    reason_code=reason,
+                    envelope_png_base64=None
+                    if envelope is None
+                    else base64.b64encode(envelope.png).decode("ascii"),
+                    envelope_sha256=None if envelope is None else envelope.sha256,
+                    envelope_area_pixels=None if envelope is None else envelope.area_pixels,
+                    envelope_box_xyxy=None
+                    if envelope is None
+                    else (envelope.box.x0, envelope.box.y0, envelope.box.x1, envelope.box.y1),
+                )
+            )
+    provenance = request.reviewed_plan.provenance
+    preview = FrozenSupportPreview(
+        schema_version="correction-support-preview-v1",
+        job_id=request.job_id,
+        source_sha256=provenance.source_sha256,
+        plan_sha256=provenance.plan_sha256,
+        config_sha256=provenance.config_sha256,
+        policy_sha256=policy_sha256(request.policy),
+        sam_request_sha256=sam_segmentation_identity(
+            None if work_item is None else work_item.request
+        ),
+        sam_response_sha256=(
+            hashlib.sha256(b"null").hexdigest()
+            if response is None
+            else _sam_response_sha256(response)
+        ),
+        response=response,
+        regions=tuple(regions),
+    )
+    payload = canonical_json(preview.model_dump(mode="json"))
+    if len(payload) > max_bytes:
+        raise SupportPreviewError("support_preview_size_exceeded")
+    if monotonic() >= deadline or cancel_requested():
+        raise SupportPreviewError("support_deadline_expired")
+    return payload
+
+
+def _validated_candidate_masks(
+    response: SamResponse, region_id: str, request: SupportAssemblyRequest
+) -> tuple[bytes, ...]:
+    result = next(r for r in response.results if r.query_id == region_id)
+    ids = [c.candidate_id for c in result.candidates]
+    if len(ids) != len(set(ids)):
+        raise SupportPreviewError("sam_candidate_invalid")
+    size = _size(request)
+    masks = []
+    for candidate in result.candidates:
+        data = base64.b64decode(candidate.mask_png_base64, validate=True)
+        mask = validate_mask_png(data, width=size[0], height=size[1])
+        if mask.sha256 != candidate.mask_sha256 or mask.area_pixels != candidate.area_pixels:
+            raise SupportPreviewError("sam_candidate_invalid")
+        masks.append(data)
+    return tuple(masks)
+
+
+def _size(request: SupportAssemblyRequest) -> tuple[int, int]:
+    from .support_assembly import _source_payload
+
+    size = _source_payload(request).descriptor.size
+    return size.width, size.height
+
+
+def validate_frozen_preview(
+    payload: bytes, request: SupportAssemblyRequest, *, max_bytes: int
+) -> FrozenSupportPreview:
+    """Recheck exact canonical bytes, all bindings and all mask/overlay artifacts."""
+    from .support_assembly import (
+        _sam_response_sha256,
+        _sam_work_item,
+        _source_payload,
+        _validate_sam_response,
+        policy_sha256,
+    )
+
+    if not payload or len(payload) > max_bytes:
+        raise SupportPreviewError("support_preview_size_exceeded")
+    preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
+    if canonical_json(preview.model_dump(mode="json")) != payload:
+        raise SupportPreviewError("support_preview_noncanonical")
+    provenance = request.reviewed_plan.provenance
+    if (
+        preview.job_id != request.job_id
+        or preview.source_sha256 != provenance.source_sha256
+        or preview.plan_sha256 != provenance.plan_sha256
+        or preview.config_sha256 != provenance.config_sha256
+        or preview.policy_sha256 != policy_sha256(request.policy)
+        or hashlib.sha256(request.source_bytes).hexdigest() != preview.source_sha256
+    ):
+        raise SupportPreviewError("support_preview_binding_mismatch")
+    existing = tuple(r for r in request.reviewed_plan.plan.regions if r.kind is RegionKind.EXISTING)
+    if tuple(r.region_id for r in preview.regions) != tuple(r.id for r in existing):
+        raise SupportPreviewError("support_preview_regions_mismatch")
+    if existing:
+        response = preview.response
+        work = _sam_work_item(request, _source_payload(request), existing)
+        if (
+            response is None
+            or _validate_sam_response(work, response) is not None
+            or response.provenance != request.expected_sam_provenance
+            or _sam_response_sha256(response) != preview.sam_response_sha256
+            or sam_segmentation_identity(work.request) != preview.sam_request_sha256
+        ):
+            raise SupportPreviewError("sam_frozen_preview_mismatch")
+        settings = request.support_preview_settings
+        if not isinstance(settings, SupportPreviewSettings):
+            raise SupportPreviewError("support_preview_unconfigured")
+        for region, result in zip(preview.regions, response.results, strict=True):
+            _validated_candidate_masks(response, region.region_id, request)
+            overlay = base64.b64decode(region.overlay_png_base64, validate=True)
+            if (
+                region.candidate_ids != tuple(c.candidate_id for c in result.candidates)
+                or hashlib.sha256(overlay).hexdigest() != region.overlay_sha256
+            ):
+                raise SupportPreviewError("support_preview_artifact_mismatch")
+
+        # Rebuild without inference to verify all deterministic geometry, reasons and
+        # overlays. This also rejects forged envelope metadata, not only mask bytes.
+        class FrozenExecutor:
+            def segment(self, work_item: object, *, timeout_seconds: float) -> SamResponse:
+                assert response is not None
+                return response
+
+        from dataclasses import replace
+
+        rebuilt = create_support_preview(
+            replace(request, deadline_monotonic=None), FrozenExecutor(), max_bytes=max_bytes
+        )
+        if rebuilt != payload:
+            raise SupportPreviewError("support_preview_artifact_mismatch")
+    elif (
+        preview.response is not None
+        or preview.sam_response_sha256 != hashlib.sha256(b"null").hexdigest()
+        or preview.sam_request_sha256 != hashlib.sha256(b"null").hexdigest()
+    ):
+        raise SupportPreviewError("sam_frozen_preview_mismatch")
+    return preview

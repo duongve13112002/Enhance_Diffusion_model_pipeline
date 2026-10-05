@@ -708,6 +708,8 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "sam_timeout_seconds",
         "editor_seed",
         "deadline_monotonic",
+        "frozen_support_preview",
+        "support_preview_settings",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",
@@ -717,6 +719,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "protected_evidence_complete",
         "reference_bindings",
         "reference_images",
+        "plural_candidates",
+        "preview_artifact_id",
+        "preview_sha256",
     }
     assert set(ReferenceBinding.model_fields) == set(_REFERENCE_FIELDS)
     assert set(ReviewedVisualContext.model_fields) == {

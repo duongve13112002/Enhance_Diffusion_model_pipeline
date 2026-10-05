@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import math
 import posixpath
 import random
@@ -44,6 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 from image_correction.contracts import Sha256Digest
 from image_correction.evaluation_cases import EvaluationCase
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.support_preview import EnvelopeSupportEvidence
 from image_correction.wp8_contracts import (
     REPORT_SCHEMA,
     SUITE_ID,
@@ -611,6 +613,7 @@ class _RowView:
     record: RowRecord | None
     images: tuple[_ImageView, ...]
     mask: _Asset | None
+    support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
 
     @property
     def pipeline_accept(self) -> bool:
@@ -959,6 +962,20 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
             mask_ref = next(
                 (item for item in record.artifacts if item.kind == "support_mask"), None
             )
+        support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+        final_report = artifacts.get("final_report")
+        if final_report is not None:
+            summary_bytes = run.store.read_bytes(
+                final_report.relative_path, max_bytes=final_report.byte_count
+            )
+            if hashlib.sha256(summary_bytes).hexdigest() != final_report.sha256:
+                raise WP8EvaluationError("support report artifact changed")
+            summary = json.loads(summary_bytes)
+            if isinstance(summary, dict) and "support_envelopes" in summary:
+                support_envelopes = tuple(
+                    EnvelopeSupportEvidence.model_validate_json(json.dumps(item), strict=True)
+                    for item in summary["support_envelopes"]
+                )
         rows[slug] = _RowView(
             slot,
             Outcome(str(entry["final_outcome"])),
@@ -967,6 +984,7 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
             record,
             tuple(views),
             None if mask_ref is None else assets.artifact(mask_ref),
+            support_envelopes,
         )
     sources: dict[str, _Asset | None] = {}
     references: dict[str, tuple[tuple[str, _Asset | None], ...]] = {}
@@ -1224,6 +1242,16 @@ def _row_details(row: _RowView) -> str:
         )
         if record.seed is not None:
             items.append(("seed", str(record.seed)))
+        if row.support_envelopes:
+            items.append(
+                (
+                    "interaction envelopes",
+                    json.dumps(
+                        [item.model_dump(mode="json") for item in row.support_envelopes],
+                        sort_keys=True,
+                    ),
+                )
+            )
         timings = record.timings
         items.append(
             (
