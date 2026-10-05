@@ -3549,3 +3549,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   2. If ledgersim attempt 4 fails review, it escalates to tier 3 (Opus 5.5).
   3. If the provider filter blocks the Sol 6.1 reviewer again, Gemini (agy-runner) replaces Sol as the second-family reviewer.
   4. The affirmative structure-name allowlist is approved as proposed: subject, description, prompt, scene, style, object(s), item(s), attribute(s), color/colour, background, foreground, setting, composition, lighting, text, caption and request.
+- 2026-10-05 PM: **ledgersim attempt 4 (Sonnet 5.5) is complete.** Results: 622 delta tests pass, 310 of them new; 11 of 12 mutants are killed (M5 is equivalent); the explore profile ran; lint and mypy pass.
+  - It closes F1, F2 and F3 as classes: a closed code-point allowlist with no stripping, Latin-class boundaries, and closed structure names with subtree and ancestor taint.
+  - Review is running (single round): a fresh Opus 5.5 and a fresh Sol 6.1. Gemini replaces Sol if the provider filter blocks it (decision 143).
+  - **PM decision pending user review:** the implementer widened the structure-name allowlist beyond the decision-143 list. It adds requirement, group, edit(s), target, preserve, weather and protocol keys used by the WP8 suite prompts. The reviewers check whether any added name can grant authority to denied content.
+  - **Residual:** in C13 the tag `cap-version` falls outside the set, so a reviewed C13 ledger would be removal-only (fail-closed).
+- 2026-10-05 **User decision 144** (in chat): the user approves the widened structure-name allowlist from attempt 4. It adds requirement, group, edit(s), target, preserve, weather and the protocol keys. It is no longer pending, unless a reviewer shows that one of these names grants authority to denied content. The C13 `cap-version` removal-only residual is accepted. The user is away again.
