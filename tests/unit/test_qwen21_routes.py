@@ -141,6 +141,10 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     route = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
     route["qwen_prompt_contract"]["condition_resolution"] = 768
     route["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
+    # Every route on the shared listener must mirror the listener's prompt contract.
+    base_route = payload["editor"]["openai_images_routes"]["qwen-image-base-images-edit"]
+    base_route["qwen_prompt_contract"]["condition_resolution"] = 768
+    base_route["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
     local["inference_steps"] = 12
     # R2 P4b: the dev listener's N = 2 is a profile value; N = 1 is consumed.
     local.update(

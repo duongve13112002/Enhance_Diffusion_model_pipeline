@@ -16,6 +16,15 @@
 # diagnostic: 0, cancel_probe: 0, dilation: 0} and raise max_generation_invocations to
 # 55. The Qwen phase runs only after the SDXL/FLUX family seal and only when its fresh
 # requalification evidence binds; otherwise its rows close not_run.
+#
+# The Qwen runtime profile is a zero-reference base profile (decision 142): WP8 admits
+# Qwen only when its Images Edit binding has max_reference_images 0, and its route ID is
+# fixed to qwen-image-images-edit. configs/dev.yaml binds that zero-reference binding as
+# the separate route qwen-image-base-images-edit on the same 1536x1024 listener (port
+# 8102, capacity 2); the dev route qwen-image-images-edit keeps its two references and
+# its own evidence and is not a WP8 route. A served report records the route ID it
+# qualified, so the Qwen runtime profile carries the base binding under the WP8 route ID
+# with a report qualified under that ID (see the commented route entry below).
 schema_version: r2-wp8-settings-v1
 authority:
   qwen_selection_decision: "125"
@@ -89,6 +98,22 @@ routes:
         readiness_base_url: http://127.0.0.1:8070
   - route_id: qwen-image-images-edit
     family: qwen_image_2_1
+    # Decision 125 default: inactive (no profile, no owned services). The decision-131
+    # opt-in replaces the three inactive fields below with the zero-reference base
+    # profile and its owned services, started in this order, correction-serve last:
+    #   runtime_profile: configs/evaluation/wp8-qwen.local.yaml
+    #   reference_profile: null
+    #   reference_capability: not_qualified
+    #   owned_services:
+    #     - command: editor-serve
+    #       service_id: qwen-image-editor
+    #       readiness_base_url: http://127.0.0.1:8102
+    #     - command: sam3-serve
+    #       service_id: null
+    #       readiness_base_url: http://127.0.0.1:8090
+    #     - command: correction-serve
+    #       service_id: null
+    #       readiness_base_url: http://127.0.0.1:8070
     runtime_profile: null
     reference_profile: null
     reference_capability: not_qualified
