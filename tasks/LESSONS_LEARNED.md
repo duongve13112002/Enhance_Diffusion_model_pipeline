@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-10-05 WP8: missing owned SAM dependency
+
+- **Symptom:** every SAM-backed execute row stopped as `sam_execution_failed` after its generation debit; the plan phase could still pass.
+- **Root cause:** the harness owned editor and correction listeners but omitted the loopback SAM service called by correction. This repeated the Phase B missing-SAM failure.
+- **Prevention:** a live harness owns or preflights every loopback dependency of the services it starts. Validate client, readiness and launchable listener origins before preparation or dispatch/debit; account for correction-owned VLM pools rather than starting a competing owner. Test siblings and legacy-run refusal with zero new debit. See R2_WP8_SAM_SERVICE_TASK.md Attempt 1.
+
 ## 2026-10-05 B3: absolute executable syntax is not trusted authority
 
 - **Symptom:** the first PATH repair accepted a writable environment-derived OS root and left sibling provisioning search paths; a forged program supplied an acceptable ACL result.

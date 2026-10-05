@@ -11,7 +11,8 @@
 # qwen_selection_decision "131", qwen_mode include_after_requalification, give the
 # qwen-image-images-edit route its single-route runtime profile and owned services
 # (editor-serve service_id qwen-image-editor on the 1536x1024 listener, then
-# correction-serve), add a qwen_image_2_1 phase cap {initial: 7, placement: 0,
+# sam3-serve at the profile's segmentation origin, then correction-serve), add a
+# qwen_image_2_1 phase cap {initial: 7, placement: 0,
 # diagnostic: 0, cancel_probe: 0, dilation: 0} and raise max_generation_invocations to
 # 55. The Qwen phase runs only after the SDXL/FLUX family seal and only when its fresh
 # requalification evidence binds; otherwise its rows close not_run.
@@ -62,6 +63,9 @@ routes:
       - command: editor-serve
         service_id: sdxl-editor
         readiness_base_url: http://127.0.0.1:8100
+      - command: sam3-serve
+        service_id: null
+        readiness_base_url: http://127.0.0.1:8090
       - command: correction-serve
         service_id: null
         readiness_base_url: http://127.0.0.1:8070
@@ -75,6 +79,9 @@ routes:
       - command: editor-serve
         service_id: flux2-klein-editor
         readiness_base_url: http://127.0.0.1:8101
+      - command: sam3-serve
+        service_id: null
+        readiness_base_url: http://127.0.0.1:8090
       - command: correction-serve
         service_id: null
         readiness_base_url: http://127.0.0.1:8070

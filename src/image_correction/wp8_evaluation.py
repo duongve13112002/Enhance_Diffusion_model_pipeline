@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import ipaddress
 import itertools
 import math
 import os
@@ -221,6 +222,16 @@ _NEXT_STAGES: Mapping[str | None, frozenset[str]] = {
 
 class WP8EvaluationError(RuntimeError):
     """A WP8 run cannot be prepared, recorded or sealed without weakening a gate."""
+
+
+class WP8DependencyError(WP8EvaluationError):
+    """An unowned or unlaunchable dependency; fixed, non-sensitive refusal code."""
+
+    # Protocol-bound: reports must never expose an endpoint or exception message.
+    reason_code = "loopback_dependency_invalid"
+
+    def __init__(self) -> None:
+        super().__init__(self.reason_code)
 
 
 class ProfileRole(StrEnum):
@@ -732,6 +743,109 @@ def owned_listener(resolved: ResolvedRuntimeSettings, service_id: str) -> LocalE
     return local
 
 
+def _loopback_endpoint(url: str) -> bool:
+    host = urlsplit(url).hostname
+    if host is not None and host.rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host or "")
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
+
+
+def _dependency_origin(url: str) -> str:
+    """Compare equivalent literal IP spellings without changing stored endpoints."""
+
+    parsed = urlsplit(url)
+    try:
+        address = ipaddress.ip_address(parsed.hostname or "")
+    except ValueError:
+        return url_origin(url)
+    host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    return f"{parsed.scheme}://{host}:{parsed.port}"
+
+
+def validate_loopback_dependencies(resolved: ResolvedRuntimeSettings, route: RouteSettings) -> None:
+    """Own every loopback dependency before dispatch, without probing ambient servers.
+
+    Managed Qwen is owned by the correction child's leased supervisor pool. Knowledge
+    bundles are read locally; external embeddings have no owned launcher in WP8.
+    Remote HTTPS bindings retain their configured transport and credential policy.
+    """
+
+    runtime = resolved.settings
+    correction = runtime.correction
+    if correction is None:
+        raise WP8DependencyError()
+    editors = [item for item in route.owned_services if item.command is ServeCommand.EDITOR]
+    for service_id in correction.candidate_policy.ordered_service_ids:
+        binding = runtime.editor.openai_images_for_route(service_id)
+        if binding is not None and _loopback_endpoint(binding.base_url):
+            if len(editors) != 1 or editors[0].service_id is None:
+                raise WP8DependencyError()
+            try:
+                listener = owned_listener(resolved, editors[0].service_id)
+            except WP8EvaluationError as error:
+                raise WP8DependencyError() from error
+            service = listener.service
+            if (
+                listener.deployment_mode != "managed_local"
+                or service is None
+                or _dependency_origin(binding.base_url) != editors[0].readiness_base_url
+                or _bind_origin(service.bind_host, service.port) != editors[0].readiness_base_url
+                or service.tls.mode != "none"
+                or service.inbound_api_key_file is not None
+            ):
+                raise WP8DependencyError()
+    sam = runtime.segmentation
+    if sam is None:
+        raise WP8DependencyError()
+    owners = [item for item in route.owned_services if item.command is ServeCommand.SAM3]
+    if _loopback_endpoint(sam.base_url):
+        service = sam.service
+        if (
+            len(owners) != 1
+            or sam.deployment_mode != "managed_local"
+            or service is None
+            or _dependency_origin(sam.base_url) != owners[0].readiness_base_url
+            or _bind_origin(service.bind_host, service.port) != owners[0].readiness_base_url
+            or service.tls.mode != "none"
+            or service.inbound_api_key_file is not None
+        ):
+            raise WP8DependencyError()
+    elif owners:
+        # sam3-serve cannot launch a configured external SAM endpoint.
+        raise WP8DependencyError()
+
+    vision = runtime.require_vision()
+    # vlm-serve would compete with the correction-owned managed supervisor, and it
+    # cannot launch an external profile. Never accept a second, nominal owner.
+    if any(item.command is ServeCommand.VLM for item in route.owned_services):
+        raise WP8DependencyError()
+    if vision.deployment_mode == "external" and _loopback_endpoint(vision.base_url):
+        raise WP8DependencyError()
+
+    retrieval = runtime.retrieval
+    if (
+        retrieval.backend == "openai_embeddings"
+        and retrieval.base_url is not None
+        and _loopback_endpoint(retrieval.base_url)
+    ):
+        raise WP8DependencyError()
+    knowledge = runtime.knowledge
+    if knowledge is not None and knowledge.enabled:
+        embedding = knowledge.embedding
+        if (
+            embedding.provider == "openai_embeddings"
+            and embedding.base_url is not None
+            and _loopback_endpoint(embedding.base_url)
+        ):
+            raise WP8DependencyError()
+
+
 def validate_route_profile(
     resolved: ResolvedRuntimeSettings,
     route: RouteSettings,
@@ -867,6 +981,7 @@ def validate_route_profile(
         _require(stage is None or stage.thinking is not True, "base stage thinking must be off")
     planner = runtime.requirement_planner
     _require(planner is not None and planner.enabled, "WP8 requires the enabled Qwen planner")
+    validate_loopback_dependencies(resolved, route)
 
 
 def planning_identity(resolved: ResolvedRuntimeSettings, *, include_store: bool) -> str:
@@ -3505,6 +3620,7 @@ __all__ = [
     "StoredFile",
     "SupplementCase",
     "UnitPlanRecord",
+    "WP8DependencyError",
     "WP8EvaluationError",
     "actual_lane_for",
     "admit_qwen",
@@ -3573,6 +3689,7 @@ __all__ = [
     "url_origin",
     "utc_text",
     "validate_fork_packet",
+    "validate_loopback_dependencies",
     "validate_plan_decision",
     "validate_route_profile",
     "validate_run",

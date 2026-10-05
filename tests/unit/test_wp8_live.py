@@ -744,11 +744,14 @@ def test_plan_phase_records_scored_and_no_op_units_through_one_light_session(
     )
     result: Any = run_live_phase(env.run, "plan", env.ctx, env.inputs)
     assert result["planned_units"] == [main_unit("C03"), main_unit("C08")]
-    # Planning never starts the editor: one correction-serve per profile group.
+    # Planning starts SAM before correction; the editor stays excluded.
     assert env.log == [
+        "launch:sam3-serve",
+        "verify:sam3-serve",
         "launch:correction-serve",
         "verify:correction-serve",
         "stop:correction-serve:60.0",
+        "stop:sam3-serve:60.0",
     ]
     record = load_unit_plan(env.run, main_unit("C03"))
     assert record is not None and record.state == "awaiting_plan_review"
@@ -1009,9 +1012,11 @@ def test_execute_debits_dispatches_watches_and_calibrates_once(
     result: Any = run_live_phase(env.run, "execute", env.ctx, env.inputs)
     assert result["executed"] == {C03: "candidate_pending_review"}
     assert env.operator.calls[-1][0] == "register"
-    assert env.log[:4] == [
+    assert env.log[:6] == [
         "launch:editor-serve",
         "verify:editor-serve",
+        "launch:sam3-serve",
+        "verify:sam3-serve",
         "launch:correction-serve",
         "verify:correction-serve",
     ]

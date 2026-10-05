@@ -55,6 +55,7 @@ from image_correction.wp8_evaluation import (
     WP8EvaluationError,
     owned_listener,
     url_origin,
+    validate_loopback_dependencies,
 )
 from image_correction.wp8_live import (
     FixtureSources,
@@ -709,6 +710,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
     editors = [item for item in route.owned_services if item.command is ServeCommand.EDITOR]
     if len(editors) != 1 or editors[0].service_id is None:
         raise WP8EvaluationError(f"route {route.route_id} owns no single editor listener")
+    validate_loopback_dependencies(resolved, route)
     try:
         capability = _load_route_capabilities(resolved, route.route_id)
         listener = owned_listener(resolved, editors[0].service_id)

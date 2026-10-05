@@ -274,6 +274,11 @@ def include_qwen(raw: dict[str, Any]) -> None:
             "readiness_base_url": "http://127.0.0.1:8102",
         },
         {
+            "command": "sam3-serve",
+            "service_id": None,
+            "readiness_base_url": "http://127.0.0.1:8090",
+        },
+        {
             "command": "correction-serve",
             "service_id": None,
             "readiness_base_url": "http://127.0.0.1:8070",
