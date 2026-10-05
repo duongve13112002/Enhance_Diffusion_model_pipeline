@@ -1100,7 +1100,7 @@ class ReviewedExecutionRegistry:
                 raise ReviewedAuthorizationError("authorization reference identities changed")
             result["qwen_live_receipt"] = bundle.qwen_live_receipt
             return result
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, RecursionError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
 
     def _verify_stored_ledger_lineage(
@@ -1528,7 +1528,7 @@ def _decode_authorization(
             upgraded_from_version="1" if legacy else wire.upgraded_from_version,
         )
         return authorization
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, RecursionError) as error:
         raise ReviewedAuthorizationError("authorization payload is invalid") from error
 
 
@@ -1575,7 +1575,11 @@ def _strict_json(payload: bytes) -> dict[str, Any]:
     def reject_constant(_: str) -> None:
         raise ValueError("non-finite stored request value")
 
-    value = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    try:
+        value = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    except RecursionError as error:
+        # Excessive nesting is refused as invalid input instead of crashing the caller.
+        raise ValueError("stored request nesting is too deep") from error
     if not isinstance(value, dict):
         raise ValueError("stored request is not an object")
     return value
