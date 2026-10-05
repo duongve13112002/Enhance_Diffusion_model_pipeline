@@ -3765,3 +3765,6 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Lifecycle is incomplete because of the Qwen `resource_release_unverified` phase stop.
   - The manifest's delivery label is `three_editor`, but the R2 report must call Qwen partial.
 - **PM decision pending user review:** keep v001 as the truthful R2 report with these gaps stated, rather than reopening the run. Delivery to the private artifact follows (decision 141).
+- **Delivery recorded.** Report v001 is published as a private artifact, https://claude.ai/artifact/KDXwv5bfdmvDY5jV8gZfRz, in two batches. The receipt is `reports/v001/delivery-receipt.json` (sha `fd53ddce…`).
+  - **What the PM verified:** all 61 asset paths and byte sizes match the packet, and three asset SHA-256 values were re-downloaded and matched.
+  - **One difference:** the hosting service wrapped `index.html` in its own document skeleton (a prefix and a suffix). The packet HTML bytes are contained verbatim and unchanged.
