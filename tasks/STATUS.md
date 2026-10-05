@@ -3525,3 +3525,12 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - On `main`: ruff, flake8 and mypy pass; 453 delta tests pass (`-n 2`); `verify_evidence_bindings` reports 0 failures.
   - **Stale evidence:** `check_evidence_composition` reports 7 failures (expected). The qwen-image listener's base report is stale, the qwen-image-2048 capacity-one base evidence is invalid, FLUX HTTP is unavailable, and all 4 served Images Edit routes are stale. Requalification waits for the ledgersim merge, so it runs once.
   - ledgersim attempt 2 (Sol 6.1) is done: 135 focused tests pass and 8/8 mutants are killed. Its delta re-reviews are running (a fresh Sol 6.1 and an Opus 5.5 resume).
+- 2026-10-05 PM: **ledgersim round 2: both reviews FAIL** (Opus 5.5 F1-R, fresh Sol 6.1 S2-F1). The defect class is negation laundering:
+  - A clause before the cue is still treated as affirmative (`logos must not appear`, `标志不要出现`).
+  - Equivalent encodings bypass the literal cue list: NFD Vietnamese, fullwidth `not`, JSON `\u006eot`, XML `n&#111;t`.
+  - `-free`, `zero` and `nothing` are not recognized.
+  - In each case an affirmative edit is authorized.
+  - F2, F3 and the notes are verified fixed.
+  - Under decision 130 (second round, a wrong authorization blocks), the task returns for a **redesign as attempt 3** with a stated allowlist invariant: a recognition view (format decode, NFKC, casefold) mapped to raw offsets, a script allowlist, a closed absence lexicon, and segment-level taint that makes every requirement in the segment removal-only. The registry revalidates with the same proof.
+  - Attempt 3 goes to Sonnet 5.5 (tier 2; Sol used both attempts) and is running. Review afterwards: Sol 6.1 plus a fresh Opus 5.5.
+  - The GPU requalification waits for the ledgersim merge so that it runs once (`tasks/R2_QWEN_IMAGE_BASE_REQUAL_TASK.md`, scope extension).

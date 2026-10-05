@@ -53,3 +53,15 @@ Append "Attempt 1" with:
 - the Configuration audit;
 - the not_run items;
 - the four labels.
+
+## Scope extension (PM, 2026-10-05): one GPU batch for every stale report
+
+- **Why:** the plural merge (`70fee65`) made the evidence stale, and so will the ledgersim merge. On `main` after plural, `scripts/check_evidence_composition.py --project-root . configs/dev.yaml` reports 7 failures:
+  - listeners: qwen-image (base report stale), qwen-image-2048 (capacity-one base evidence invalid), flux2-klein (HTTP qualification unavailable);
+  - served routes: sdxl, flux2-klein, qwen-image and qwen-image-2048 (`implementation file list is not the current hash scope`).
+- **One batch.** Run this task once, after the PM merges ledgersim and names the `main` commit. In the same GPU batch:
+  1. Regenerate every report that `check_evidence_composition` names as stale on that commit, using exactly the procedure of `tasks/R2_FINAL_GPU_REQUAL_TASK.md` (P4b order and findings F1-F4, Qwen 1536 at N = 2).
+  2. Add and qualify the refs-0 base Qwen route from this task.
+  3. Rebind `configs/dev.yaml`.
+- **Acceptance:** both checkers exit 0 on the final `configs/dev.yaml`.
+- **Records:** the requalified reports go in a new `runs/r2-final/<UTC stamp>/` tree. The handoff lists every report regenerated and why.
