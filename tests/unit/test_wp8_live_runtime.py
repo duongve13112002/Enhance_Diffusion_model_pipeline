@@ -1331,10 +1331,14 @@ def test_service_specs_follow_the_route_order_and_skip_the_editor_on_request(
     full = service_specs(
         route.owned_services, profile_path="p.yaml", include_editor=True, label="u"
     )
-    assert [item.command for item in full] == [ServeCommand.EDITOR, ServeCommand.CORRECTION]
+    assert [item.command for item in full] == [
+        ServeCommand.EDITOR,
+        ServeCommand.SAM3,
+        ServeCommand.CORRECTION,
+    ]
     assert full[0].log_name == "u--editor-serve" and full[0].service_id == "sdxl-editor"
     light = service_specs(
         route.owned_services, profile_path="p.yaml", include_editor=False, label="u"
     )
-    assert [item.command for item in light] == [ServeCommand.CORRECTION]
+    assert [item.command for item in light] == [ServeCommand.SAM3, ServeCommand.CORRECTION]
     assert {item.profile_path for item in full} == {"p.yaml"}
