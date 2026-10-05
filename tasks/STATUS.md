@@ -3594,3 +3594,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - C01 identity stays unverified, because no reference is used.
   - json-lake is filed as a diagnostic: a local approximation of a global requirement.
   - The operator is now running round 2: `fork`, then `support-preview`, stopping at the preview approval gate.
+- 2026-10-05 PM: **WP8 phase D round 2 complete.** `fork` and `support-preview` each covered 26/26 rows with no refusals. SAM ran as `transformers_sam3`. Teardown is clean.
+  - **No candidates:** C01 and C12 got none (`sam_no_candidates`, peaked cap), so they close as review.
+  - **C04:** `envelope_area_fraction_exceeded` before any debit, which is the expected A+C refusal.
+  - **Multi-candidate:** C03, C07, C10 and json-lake (trees: 6 of a limit of 8) need a candidate choice.
+  - **Decision gate:** packets in `correction-operator-review-v3` format are due 2026-10-06 11:51Z. The Opus drafter is preparing them, and the PM reviews the masks before filing.

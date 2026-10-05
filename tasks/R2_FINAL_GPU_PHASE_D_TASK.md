@@ -211,3 +211,63 @@ Same row set as phase C. Rows without a fork request (no generation phase): C02,
   - **json-lake:** filed as a diagnostic. A local snow edit only approximates the global "snowy winter day" requirement, and policy forbids a global edit; no permission is expanded. A `tree` `all` result with more than 8 candidates refuses before any debit.
   - **C10 and the C01/C12 boxes:** the ROI and host boxes are checked against the accepted SAM candidates at the support-preview gate.
 - **Next.** The operator runs `fork`, then `support-preview`, and stops at the preview approval gate.
+
+## Attempt 1 (round 2: fork and support preview; stopped at the support-preview approval gate)
+
+Host and model as in round 1. HEAD is now `f51b58b` (the PM's packet commit); `git diff --quiet HEAD -- src scripts configs` was clean. The run's freeze still records `git_head` `fb9271d`; the harness accepted both phases against the frozen implementation hashes.
+
+### Result
+
+| Phase | Command | Result |
+|---|---|---|
+| Preflight | nvidia-smi, free RAM, listeners, processes | 0 MiB VRAM, 19.44 GB free RAM, no python and no listener on 8070/8090/8100-8102; 26 packets present in `review/`; last GPU use 18:30, fork started 18:51 |
+| `fork` | `run-phase --phase fork --confirm-live` | exit 0. **26 of 26 accepted, `refused` empty, `invalid` empty.** No refusal code on any row. Child fork records are in `runs/r2-editor-comparison/wp8-final-d/forks/<row_slug>.json` |
+| `support-preview` | `run-phase --phase support-preview --confirm-live` | exit 0. **26 of 26 previewed, `refused` empty, `failure_reasons` empty.** Phase receipts run through 110, SAM owned by the harness (`transformers_sam3`, `facebook/sam3` revision `3c879f39826c281e95690f02c7821c4de09afae7`, cuda, bfloat16, transformers 5.17.0). No generation debit, no editor started |
+| Teardown | after each phase | no python process, no listener, VRAM 0 MiB (baseline 0 MiB) |
+
+A preview `reason_code` is a hint recorded in the preview bundle for the reviewer; the phase itself did not refuse any row. No row has an approved envelope, so no row has an envelope area fraction (an envelope exists only after approval). C04 carries `envelope_area_fraction_exceeded`, so its envelope was not built (the profile bound `max_envelope_fraction` is 0.4, `envelope_dilation_px` 8).
+
+### Per-row approval material
+
+Per row (all 26 rows have a decision request; SDXL and FLUX rows of the same case have identical SAM results and candidate IDs):
+
+- Decision request: `runs/r2-editor-comparison/wp8-final-d/review-requests/<row_slug>.decision.json`
+- Decision file the reviewer writes: `runs/r2-editor-comparison/wp8-final-d/review/<row_slug>.decision.json`. Format `correction-operator-review-v3` (the v1 draft layout in `.tmp/wp8-operator/decision-drafts/` plus the exact region candidate set and approved envelope digest; legacy schemas refuse these fields). Bound fields (`job_id`, `expected_job_etag`, `expected_bundle_sha256`, `approved_plan_sha256`, `authorization_id`, `idempotency_key`, `capability_id`, `config_sha256`, `editor_seed`) are in the request and the table `.tmp/wp8-operator/previews-d.json`.
+- Preview bundle (canonical JSON with base64 mask and overlay PNGs): the request's `support_preview.preview_path`, `runs/r2-editor-comparison/wp8-final-d/store/artifacts/<job_id>/support_preview-<sha256>.blob` (digest verified against the request).
+- Overlay as materialized by the harness: `runs/r2-editor-comparison/wp8-final-d/support-previews/<row_slug>/<region index>.png` (256 px preview). Full-size (1536x1024) overlay and masks decoded from the bundle with sha256 verified, by the read-only helper `.tmp/wp8-operator/summarize_previews_d.py`: `.tmp/wp8-operator/support-masks/<row_slug>/<region_id>.overlay.png` and `.../<candidate_id>.png`.
+- Deadline (the child job `deadline_at`, 2026-10-06 UTC): C01 11:51:07-:13, C03 11:51:18-:23, C04 11:51:28-:32, C07 11:51:47-:52, C10 11:51:57-12:02 (11:52:02), C12 11:52:07-:13, vi-mug 11:52:17-:23, zh-mug 11:52:37-:42, json-lake 11:52:28-:32, xml-umbrella 11:52:46-:52, tags-mug 11:52:57-11:53:01, cancel_probe C03 11:53:06-:12. Exact values per row are in `previews-d.json`.
+- Consuming command: `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-d --phase execute --family sdxl --confirm-live` (then `--family flux2_klein`).
+
+| Case (rows) | Region: candidates (score, area px of 1,572,864) | Preview reason code | Envelope |
+|---|---|---|---|
+| C01 (SDXL, FLUX) | `region_cap`: 0 candidates | `sam_no_candidates` | none |
+| C12 (SDXL, FLUX) | `region_cap`: 0 candidates | `sam_no_candidates` | none |
+| C03 and cancel_probe C03 (4 rows) | `region_lake`: 2: `-0000-009104207207` (0.82, 362138), `-0001-1072d9330801` (0.55, 18045) | `sam_review_required` | none |
+| C04 (SDXL, FLUX) | `region_children`: 3: `-0000-0fb891a14556` (0.98, 137023), `-0001-5a77ed6e021a` (0.98, 140357), `-0002-3144b309b471` (0.98, 159162) | **`envelope_area_fraction_exceeded`** | not built |
+| C06 (SDXL, FLUX) | no region (global edit, no SAM query) | none | none |
+| C07 (SDXL, FLUX) | `region_woman`: 2: `-0000-0ca3adc533a9` (0.98, 165424), `-0001-7deccaac7730` (0.54, 2119); `region_umbrella`: 1: `-0000-80c52a597b6c` (0.98, 94106) | `sam_review_required` (woman); none (umbrella) | none |
+| C10 (SDXL, FLUX) | `region_left_shirt`: 2: `-0000-dcf86e1c0595` (0.98, 62003), `-0001-c3b739454a4a` (0.98, 57760); `region_right_shirt`: 2: `-0000-e2cb7680a65b` (0.99, 62125), `-0001-229f937881f6` (0.99, 57764) | `sam_review_required` (both) | none |
+| json-lake (SDXL, FLUX) | `region_lawn`: 1 (0.91, 55190); `region_trees`: 6 (0.96, 42984), (0.94, 66528), (0.93, 7975), (0.93, 17607), (0.78, 12184), (0.77, 19856) | none | none |
+| vi-mug (SDXL, FLUX) | `region_target_0`: 1 (0.95, 321874) | none | none |
+| zh-mug (SDXL, FLUX) | `region_mug`: 1 (0.98, 321957) | none | none |
+| xml-umbrella (SDXL, FLUX) | `region_target_0`: 1 (0.98, 94117) | none | none |
+| tags-mug (SDXL, FLUX) | `region_target_0`: 1 (0.96, 34186) | none | none |
+
+Candidate IDs are `<region_id>-<index>-<mask sha prefix>`; the full IDs and mask paths are in `previews-d.json` (`regions[].candidates[]`). The plural limit is 8 (`max_plural_candidates`); no row exceeds it, so no `plural_candidate_limit_exceeded`.
+
+Observations for the PM (not decisions): vi-mug (20.5 percent of the frame) and zh-mug (20.5 percent) masks are large; C03 and C07 woman each have a second, much smaller candidate; C10 has two near-identical candidates per shirt; C01 and C12 found no cap, so there is no support to approve; C06 needs no support decision beyond the plan.
+
+### Configuration audit
+
+No new configuration value this round. Profiles, settings and the freeze are unchanged from round 1. The helpers are scratch scripts with test-only literals. No source, test or contract file changed.
+
+### not_run
+
+- Decisions, `execute` (SDXL, FLUX, Qwen), `candidate-review`, `ground`, dilation, `seal-families`, `admit-qwen`, scoring, `seal`, `validate`, `select-pm-sample`, `report`, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING, blocked on the PM's 26 support-preview decisions. Nothing is running.
+- **What was already done:** fork accepted 26 of 26; support preview 26 of 26; previews and masks extracted for review; services stopped, VRAM 0 MiB.
+- **What the next agent must do:** the PM writes the v3 decisions to `review/<row_slug>.decision.json` before the deadlines (11:51Z onward on 2026-10-06, about 23 hours after this round), then run `execute --family sdxl`, then `--family flux2_klein`, with the cool-down and free-RAM wait before each, then `candidate-review` and `ground`.
+- **What must not be repeated:** do not rerun `fork` or `support-preview` (both done and receipt-bound), and do not rerun `prepare` or `plan`. Do not hand-edit anything under `forks/`, `support-previews/` or `store/`.
