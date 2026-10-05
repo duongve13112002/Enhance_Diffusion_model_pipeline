@@ -3676,3 +3676,14 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - Sol and Opus both FAIL attempt 1. The merged list is S1-S8 in `tasks/R3_SEMANTIC_RESIDUALS_DESIGN_TASK.md` on branch `r3-semantic-20261005`. Attempt 2 is running with the same Opus implementer.
 - The main defect, S1, was a wrong authorization: an ADD edit on existing-object or host-subregion support skipped the F4 human SOURCE count. The same root cause also wrongly refused non-ADD `reshape_pose` and `relation` placement edits.
 - **PM decision pending user review (S7):** a final count covers what its clause names (its region or relation), not the whole image unless the clause says so. The review renders the clause text beside each count field.
+
+### 2026-10-06: R3 C07 implementation attempt 2 (PM)
+
+- Attempt 2 fixes T1-T6. Its checks: 1198 delta tests passed, lint and mypy clean, and 7 of 7 mutants killed.
+- Round-2 delta re-review is running, with a fresh Sol 6.1 and a fresh Opus 5.5.
+- **PM decisions pending user review:**
+  1. The 0.4 ceiling is enforced only in `reviewed_hull` mode. `disabled` mode keeps the plural range (0, 1].
+  2. T3 accepts a relation candidate only after five strict reviewer attestations at candidate review: holder position, identity, view and clothing, plus the object footprint. As a result WP8 cannot accept relation candidates and fails closed, which is a residual for later WP8 work.
+  3. T1 binds the resulting support identity, a digest of every pixel-permission fact, not an authorization digest.
+  4. The final cap and the out-of-group exclusions stay as defence in depth, although v1 cannot reach them.
+- **Observation (not a defect yet):** `tests/unit/test_reviewed_fork.py:187` stores prompt evidence with `parser_revision` `prompt-envelope-v1`, while the current tags parser reports `prompt-envelope-tags-v2`. To be checked at the R3 merge.
