@@ -642,12 +642,12 @@ def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str,
             sharing(section)
             listener(section["service"], service)
             raw["editor"]["local_services"] = {"sdxl": copy.deepcopy(section)}
-            # Reuse the correction's declared Images Edit wire binding for the qualifier.
+            # Qualify exactly the correction profile's declared fields, not the listener's
+            # supported superset; the consumer must match the recorded binding unchanged.
             binding = copy.deepcopy(
                 documents["correction"]["editor"]["openai_images_routes"]["editor-images-edit"]
             )
             client(binding, service)
-            binding["extension_fields"] = list(section["images_edit"]["extension_fields"])
             raw["editor"]["openai_images_routes"] = {"editor-images-edit": binding}
             raw["editor"]["services"] = copy.deepcopy(documents["correction"]["editor"]["services"])
         if service in {"embedding", "knowledge"}:
