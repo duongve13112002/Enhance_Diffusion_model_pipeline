@@ -45,6 +45,7 @@ from image_correction.reference_pipeline import (
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.reviewed_plan_lineage import (
+    LEDGER_LINEAGE_MEDIA_TYPE,
     LINEAGE_MEDIA_TYPE,
     PLACEMENT_LINEAGE_MEDIA_TYPE,
     ReviewedPlanLineage,
@@ -346,6 +347,7 @@ class DurableCorrectionRuntime:
         reference_bundle: FrozenReferenceBundle | None,
         idempotency_key: str,
         evaluated_at: datetime,
+        reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
     ) -> CorrectionSubmission:
         """Validate, bind, and durably queue one exact correction request."""
 
@@ -386,6 +388,7 @@ class DurableCorrectionRuntime:
             idempotency_key=idempotency_key,
             request_sha256=request_sha256,
             deadline_at=deadline_at,
+            reviewed_parent=reviewed_parent,
         )
         self._store.add_artifact(
             job.job_id,
@@ -431,6 +434,7 @@ class DurableCorrectionRuntime:
         evaluated_at: datetime,
         lineage_payload: bytes,
         review_bundle: CorrectionReviewBundle,
+        parent_expected_etag: str | None = None,
     ) -> tuple[DurableCorrectionJob, bool]:
         """Queue a reviewed child job and settle it with lineage instead of planning.
 
@@ -450,12 +454,23 @@ class DurableCorrectionRuntime:
         # mismatched packet never leaves a queued child behind.
         lineage = self._decode_fork_lineage(lineage_payload)
         child = lineage.child
-        if lineage.placement_proposal_id is not None and (
+        if (
+            lineage.ledger_review is not None
+            and parent_expected_etag != lineage.ledger_review.parent_expected_etag
+        ):
+            raise CorrectionRuntimeError("ledger parent ETag proof is missing or changed")
+        if lineage.ledger_review is not None and (
+            review_bundle.ledger.sha256 != lineage.admitted_ledger_sha256
+            or review_bundle.ledger.ledger_id != lineage.admitted_ledger_id
+            or review_bundle.ledger_sha256 != lineage.admitted_ledger_sha256
+        ):
+            raise CorrectionRuntimeError("reviewed fork ledger differs from its lineage")
+        if (lineage.placement_proposal_id is not None or lineage.ledger_review is not None) and (
             len(lineage_payload) > self._settings.max_metadata_bytes
             or len(review_bundle.model_dump_json().encode("utf-8"))
             > self._settings.max_metadata_bytes
         ):
-            raise CorrectionRuntimeError("placement fork metadata exceeds its configured bound")
+            raise CorrectionRuntimeError("reviewed fork metadata exceeds its configured bound")
         if (
             child.job_id != request.request_id
             or child.actor_id != actor_id
@@ -522,6 +537,16 @@ class DurableCorrectionRuntime:
             reference_bundle=reference_bundle,
             idempotency_key=idempotency_key,
             evaluated_at=evaluated_at,
+            reviewed_parent=None
+            if parent_expected_etag is None
+            else (
+                lineage.parent.job_id,
+                parent_expected_etag,
+                CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+                if lineage.parent.evidence_kind == "plan_review_bundle"
+                else CorrectionArtifactKind.PLANNING_EVIDENCE,
+                lineage.parent.evidence_sha256,
+            ),
         )
         job = submission.job
         if job.state is CorrectionJobState.QUEUED and not self._fork_evidence(job.job_id):
@@ -601,6 +626,8 @@ class DurableCorrectionRuntime:
                 CorrectionArtifactKind.PLANNING_EVIDENCE,
                 PLACEMENT_LINEAGE_MEDIA_TYPE
                 if lineage.placement_proposal_id
+                else LEDGER_LINEAGE_MEDIA_TYPE
+                if lineage.ledger_review is not None
                 else LINEAGE_MEDIA_TYPE,
                 lineage_payload,
             )
@@ -708,8 +735,9 @@ class DurableCorrectionRuntime:
         if (
             review_bundle.audit_plan_sha256 != lineage.plan_sha256
             or semantic_content_sha256(review_bundle.audit_plan) != lineage.semantic_content_sha256
-            or review_bundle.ledger_sha256 != lineage.parent.ledger_sha256
-            or review_bundle.ledger.ledger_id != lineage.parent.ledger_id
+            or review_bundle.ledger_sha256 != lineage.admitted_ledger_sha256
+            or review_bundle.ledger.sha256 != lineage.admitted_ledger_sha256
+            or review_bundle.ledger.ledger_id != lineage.admitted_ledger_id
         ):
             raise CorrectionRuntimeError("reviewed fork bundle differs from its lineage")
         if child.reference_bundle_sha256 != assets.references.bundle_sha256 or (
@@ -729,7 +757,7 @@ class DurableCorrectionRuntime:
         expected = {
             (
                 CorrectionArtifactKind.PLANNING_EVIDENCE,
-                LINEAGE_MEDIA_TYPE,
+                self._lineage_media_type(self._decode_fork_lineage(lineage_payload)),
                 hashlib.sha256(lineage_payload).hexdigest(),
             ),
             (
@@ -740,6 +768,14 @@ class DurableCorrectionRuntime:
         }
         if len(records) != 2 or {(r.kind, r.media_type, r.sha256) for r in records} != expected:
             raise CorrectionRuntimeError("existing reviewed child has different evidence")
+
+    @staticmethod
+    def _lineage_media_type(lineage: ReviewedPlanLineage) -> str:
+        if lineage.placement_proposal_id is not None:
+            return PLACEMENT_LINEAGE_MEDIA_TYPE
+        return (
+            LEDGER_LINEAGE_MEDIA_TYPE if lineage.ledger_review is not None else LINEAGE_MEDIA_TYPE
+        )
 
     @staticmethod
     def bind_references(

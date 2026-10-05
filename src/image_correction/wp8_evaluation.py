@@ -73,6 +73,7 @@ from image_correction.correction_review_operator import (
     HumanPlanReview,
     OperatorReviewError,
     ReviewedForkPacketFile,
+    _parent_failure_outcome,
     parse_operator_review_decision,
     parse_reviewed_fork_packet,
 )
@@ -85,7 +86,9 @@ from image_correction.evaluation_cases import (
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.prompts import PromptEnvelope, PromptRole, build_prompt_envelope
+from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
 from image_correction.reviewed_authorizations import runtime_config_sha256
+from image_correction.reviewed_ledger import require_qwen_failure_proof
 from image_correction.reviewed_plan_lineage import ReviewedPlanSource
 from image_correction.wp8_contracts import (
     CANONICAL_JSON_REVISION,
@@ -2415,6 +2418,40 @@ def fork_expectation(
         raise WP8EvaluationError(f"row {slot.key.slug} parent evidence digest is missing")
     profile_id = row_profile_id(slot, run.settings)
     profile = run.profile(profile_id)
+    ledger_sources: list[str] = []
+    packet_version = "correction-reviewed-fork-v1"
+    if record.state == "needs_review":
+        if record.planning_evidence_path is None:
+            raise WP8EvaluationError("fork parent planning evidence is missing")
+        payload = run.store.read_bytes(
+            record.planning_evidence_path, max_bytes=profile.max_metadata_bytes
+        )
+        if _sha256_bytes(payload) != evidence:
+            raise WP8EvaluationError("fork parent planning evidence changed")
+        try:
+            outcome = _parent_failure_outcome(payload, record.job_id, allow_reviewed_ledger=True)
+            ledger = outcome.ledger
+            if (
+                ledger is None
+                or ledger.status is not LedgerStatus.COMPLETE
+                or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+            ):
+                require_qwen_failure_proof(
+                    reason_codes=outcome.reason_codes,
+                    ledger=ledger,
+                    attempts=outcome.planner_attempts
+                    if ledger is None
+                    else ledger.planner_attempts,
+                    qwen_provider=qwen_provider_id,
+                    qwen_model=qwen_model_id,
+                )
+                ledger_sources = ["stronger_model_simulation", "reviewer_corrected"]
+                sources = ["stronger_model_simulation", "reviewer_corrected"]
+                packet_version = "correction-reviewed-fork-v2"
+        except (OperatorReviewError, TypeError, ValueError):
+            # Evidence that cannot prove an admitted path advertises no sources.
+            sources = []
+            ledger_sources = []
     job_id = row_job_id(run.run_id, slot.key.slug)
     return {
         "unit_id": record.unit_id,
@@ -2444,6 +2481,8 @@ def fork_expectation(
         "service_id": slot.key.editor_route_id,
         "capability_id": capability_id,
         "allowed_plan_sources": sources,
+        "allowed_ledger_sources": ledger_sources,
+        "packet_schema_version": packet_version,
         "qwen_provider_id": qwen_provider_id,
         "qwen_model_id": qwen_model_id,
     }
@@ -2479,6 +2518,16 @@ def validate_fork_packet(packet: ReviewedForkPacketFile, expectation: Mapping[st
     allowed = expectation.get("allowed_plan_sources")
     if not isinstance(allowed, list) or packet.plan_source.value not in allowed:
         raise WP8EvaluationError("fork plan source is not allowed for this parent and row")
+    if (
+        expectation.get("packet_schema_version", "correction-reviewed-fork-v1")
+        != packet.schema_version
+    ):
+        raise WP8EvaluationError("fork packet version differs from ledger admission path")
+    ledger_sources = expectation.get("allowed_ledger_sources", [])
+    if packet.reviewed_ledger is not None and (
+        not isinstance(ledger_sources, list) or packet.ledger_source not in ledger_sources
+    ):
+        raise WP8EvaluationError("fork ledger source is not allowed for this parent and row")
     qwen = (expectation.get("qwen_provider_id"), expectation.get("qwen_model_id"))
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT:
         if (packet.planner_provider_id, packet.planner_model_id) != qwen:

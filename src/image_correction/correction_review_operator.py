@@ -89,6 +89,7 @@ from image_correction.reference_pipeline import BoundReferenceContext, Reference
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     LedgerStatus,
+    PlannerAttemptEvidence,
     RequirementLedger,
 )
 from image_correction.requirement_reconciliation import (
@@ -99,12 +100,22 @@ from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     runtime_config_sha256,
 )
+from image_correction.reviewed_ledger import (
+    ReviewedLedgerError,
+    ReviewedLedgerProposal,
+    construct_reviewed_ledger,
+    request_prompt_envelopes,
+    require_qwen_failure_proof,
+    require_reviewed_negative_operations,
+)
 from image_correction.reviewed_plan_lineage import (
+    LEDGER_LINEAGE_MEDIA_TYPE,
     LINEAGE_MEDIA_TYPE,
     PLACEMENT_LINEAGE_MEDIA_TYPE,
     LineageChild,
     LineageParent,
     LineageReference,
+    ReviewedLedgerLineage,
     ReviewedPlanLineage,
     ReviewedPlanSource,
     decode_lineage,
@@ -512,7 +523,7 @@ class ReviewedForkPacketFile(_OperatorFileModel):
     the reviewed plan is revalidated against the child's own reference rights.
     """
 
-    schema_version: str = Field(pattern=r"^correction-reviewed-fork-v1$")
+    schema_version: str = Field(pattern=r"^correction-reviewed-fork-v[12]$")
     fork_confirmed: StrictBool
     reviewed_plan_confirmed: StrictBool
     rights_confirmed: StrictBool
@@ -534,6 +545,25 @@ class ReviewedForkPacketFile(_OperatorFileModel):
     reviewer_id: str = Field(min_length=1, max_length=128)
     reviewed_at: datetime
     reviewed_plan: dict[str, JsonValue]
+    reviewed_ledger: ReviewedLedgerProposal | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    ledger_source: Literal["stronger_model_simulation", "reviewer_corrected"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def require_ledger_version(self) -> Self:
+        if self.schema_version == "correction-reviewed-fork-v1":
+            if {"reviewed_ledger", "ledger_source"} & self.model_fields_set:
+                raise ValueError("ledger replacement requires a v2 packet")
+        elif (
+            self.reviewed_ledger is None
+            or self.ledger_source is None
+            or self.plan_source.value != self.ledger_source
+        ):
+            raise ValueError("v2 requires a reviewed ledger and matching replay source")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,8 +601,9 @@ class PlacementDecisionResult:
 class _ParentEvidence:
     job: DurableCorrectionJob
     assets: CorrectionRequestAssets
-    ledger: RequirementLedger
+    ledger: RequirementLedger | None
     lineage_parent: LineageParent
+    planner_attempts: tuple[PlannerAttemptEvidence, ...] = ()
 
 
 def register_human_reviewed_plan(
@@ -878,7 +909,47 @@ def fork_reviewed_child(
         actor_id=packet.parent_actor_id,
         evidence_sha256=packet.parent_evidence_sha256,
         evaluated_at=evaluated_at,
+        allow_reviewed_ledger=packet.reviewed_ledger is not None,
     )
+    ledger = parent.ledger
+    ledger_review = None
+    if packet.reviewed_ledger is not None:
+        try:
+            require_qwen_failure_proof(
+                reason_codes=parent.lineage_parent.failure_codes,
+                ledger=parent.ledger,
+                attempts=parent.planner_attempts,
+                qwen_provider=planner.qwen_provider,
+                qwen_model=vision.model_alias,
+            )
+            original, enhanced = request_prompt_envelopes(parent.assets.request)
+            ledger = construct_reviewed_ledger(
+                packet.reviewed_ledger,
+                original=original,
+                enhanced=enhanced,
+                settings=planner,
+                policy=parent.assets.request.policy,
+                provider_id=packet.planner_provider_id,
+            )
+            ledger_review = ReviewedLedgerLineage(
+                source=cast(
+                    Literal["stronger_model_simulation", "reviewer_corrected"], packet.ledger_source
+                ),
+                planner_provider_id=packet.planner_provider_id,
+                planner_model_id=packet.planner_model_id,
+                reviewer_id=packet.reviewer_id,
+                parent_expected_etag=packet.parent_expected_etag,
+                parent_attempts=parent.planner_attempts,
+                proposal=packet.reviewed_ledger,
+                child_ledger_id=ledger.ledger_id,
+                child_ledger_sha256=ledger.sha256,
+            )
+        except ReviewedLedgerError as error:
+            raise OperatorReviewError(str(error)) from error
+        except (TypeError, ValueError) as error:
+            raise OperatorReviewError("ledger_proposal_invalid") from error
+    if ledger is None:
+        raise OperatorReviewError("ledger_replacement_required")
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
         packet.planner_provider_id != planner.qwen_provider
         or packet.planner_model_id != vision.model_alias
@@ -900,12 +971,12 @@ def fork_reviewed_child(
     )
     reference_bundle = _load_reference_bundle(resolved, packet.reference_bundle_path)
     if reference_bundle is not None and (
-        reference_bundle.ledger_id != parent.ledger.ledger_id
+        reference_bundle.ledger_id != ledger.ledger_id
         or reference_bundle.ledger_sha256
-        != reference_bundle_digest(parent.ledger.model_dump(mode="python"))
+        != reference_bundle_digest(ledger.model_dump(mode="python"))
     ):
         raise OperatorReviewError("reference bundle is bound to another requirement ledger")
-    child_request = _child_request(parent, packet, reference_bundle)
+    child_request = _child_request(parent, packet, reference_bundle, resolved=resolved)
     try:
         destination = DurableCorrectionRuntime.bind_references(
             child_request,
@@ -924,7 +995,11 @@ def fork_reviewed_child(
         raise OperatorReviewError("reviewed plan is invalid for the child request") from error
     if _plan_reference_scope(plan) != _destination_reference_scope(destination):
         raise OperatorReviewError("reviewed plan references differ from destination rights")
-    ledger = parent.ledger
+    if ledger_review is not None:
+        try:
+            require_reviewed_negative_operations(ledger, plan, original=original, settings=planner)
+        except ReviewedLedgerError as error:
+            raise OperatorReviewError(str(error)) from error
     try:
         bundle = CorrectionReviewBundle(
             request_id=child_request.request_id,
@@ -947,8 +1022,13 @@ def fork_reviewed_child(
             "reviewed plan is not an authorized edit for the parent ledger"
         ) from error
     try:
+        ledger_fields: dict[str, Any] = (
+            {} if ledger_review is None else {"ledger_review": ledger_review}
+        )
         lineage = ReviewedPlanLineage(
-            schema_version="reviewed-plan-lineage-v1",
+            schema_version="reviewed-plan-lineage-v1"
+            if ledger_review is None
+            else "reviewed-plan-lineage-v3",
             lineage_id=packet.lineage_id,
             parent=parent.lineage_parent,
             child=LineageChild(
@@ -974,6 +1054,7 @@ def fork_reviewed_child(
             plan_sha256=bundle.audit_plan_sha256,
             semantic_content_sha256=semantic_content_sha256(plan),
             references=_lineage_references(destination),
+            **ledger_fields,
         )
         payload = encode_lineage(lineage)
     except (TypeError, ValueError) as error:
@@ -989,6 +1070,7 @@ def fork_reviewed_child(
             evaluated_at=evaluated_at,
             lineage_payload=payload,
             review_bundle=bundle,
+            parent_expected_etag=packet.parent_expected_etag,
         )
     except (CorrectionRuntimeError, CorrectionJobStoreError) as error:
         raise OperatorReviewError("reviewed child import was refused") from error
@@ -1096,7 +1178,8 @@ def _lineage_record(
     lineage = [
         item
         for item in records
-        if item.media_type in {LINEAGE_MEDIA_TYPE, PLACEMENT_LINEAGE_MEDIA_TYPE}
+        if item.media_type
+        in {LINEAGE_MEDIA_TYPE, PLACEMENT_LINEAGE_MEDIA_TYPE, LEDGER_LINEAGE_MEDIA_TYPE}
     ]
     if not lineage:
         return None
@@ -1144,8 +1227,8 @@ def _verify_child_lineage(
     if (
         lineage.plan_sha256 != bundle.audit_plan_sha256
         or lineage.semantic_content_sha256 != semantic_content_sha256(bundle.audit_plan)
-        or lineage.parent.ledger_sha256 != bundle.ledger_sha256
-        or lineage.parent.ledger_id != bundle.ledger.ledger_id
+        or lineage.admitted_ledger_sha256 != bundle.ledger_sha256
+        or lineage.admitted_ledger_id != bundle.ledger.ledger_id
     ):
         raise OperatorReviewError("reviewed fork lineage does not bind the stored plan")
     if lineage.references != _lineage_references(assets.references):
@@ -1167,9 +1250,50 @@ def _verify_child_lineage(
         actor_id=job.actor_id,
         evidence_sha256=lineage.parent.evidence_sha256,
         evaluated_at=evaluated_at,
+        allow_reviewed_ledger=lineage.ledger_review is not None,
     )
     if parent.lineage_parent != lineage.parent:
         raise OperatorReviewError("reviewed fork parent evidence changed")
+    if lineage.ledger_review is not None:
+        review = lineage.ledger_review
+        planner = resolved.settings.requirement_planner
+        if (
+            planner is None
+            or not planner.enabled
+            or review.parent_attempts != parent.planner_attempts
+            or review.parent_expected_etag != parent.job.etag
+            or parent.job.state is not CorrectionJobState.NEEDS_REVIEW
+            or parent.job.reason_code != _PARENT_NEEDS_REVIEW_REASON
+            or parent.job.cancel_requested
+        ):
+            raise OperatorReviewError("ledger_parent_proof_changed")
+        try:
+            require_qwen_failure_proof(
+                reason_codes=parent.lineage_parent.failure_codes,
+                ledger=parent.ledger,
+                attempts=parent.planner_attempts,
+                qwen_provider=planner.qwen_provider,
+                qwen_model=vision.model_alias,
+            )
+            original, enhanced = request_prompt_envelopes(parent.assets.request)
+            computed = construct_reviewed_ledger(
+                review.proposal,
+                original=original,
+                enhanced=enhanced,
+                settings=planner,
+                policy=parent.assets.request.policy,
+                provider_id=review.planner_provider_id,
+            )
+        except (TypeError, ValueError) as error:
+            raise OperatorReviewError("ledger_reverification_failed") from error
+        if computed != bundle.ledger or computed.sha256 != review.child_ledger_sha256:
+            raise OperatorReviewError("ledger_lineage_binding_mismatch")
+        try:
+            require_reviewed_negative_operations(
+                computed, bundle.audit_plan, original=original, settings=planner
+            )
+        except ReviewedLedgerError as error:
+            raise OperatorReviewError(str(error)) from error
     return lineage
 
 
@@ -1181,6 +1305,7 @@ def _load_parent_evidence(
     actor_id: str,
     evidence_sha256: str,
     evaluated_at: datetime,
+    allow_reviewed_ledger: bool = False,
 ) -> _ParentEvidence:
     """Rebuild the parent's lineage record from its immutable durable artifacts."""
 
@@ -1193,7 +1318,11 @@ def _load_parent_evidence(
     records = store.artifacts_for_job(parent_job_id)
     planning = [item for item in records if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE]
     bundles = [item for item in records if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE]
-    if any(item.media_type == LINEAGE_MEDIA_TYPE for item in planning):
+    if any(
+        item.media_type
+        in {LINEAGE_MEDIA_TYPE, PLACEMENT_LINEAGE_MEDIA_TYPE, LEDGER_LINEAGE_MEDIA_TYPE}
+        for item in planning
+    ):
         raise OperatorReviewError("a reviewed child cannot be the parent of another fork")
     try:
         assets = composition.runtime.load_request_assets(
@@ -1249,10 +1378,14 @@ def _load_parent_evidence(
         raise OperatorReviewError("fork parent planning evidence is missing or changed")
     if planning[0].media_type != "application/json":
         raise OperatorReviewError("fork parent planning evidence has an unknown media type")
-    outcome = _parent_failure_outcome(store.read_artifact(planning[0].artifact_id), parent_job_id)
+    outcome = _parent_failure_outcome(
+        store.read_artifact(planning[0].artifact_id),
+        parent_job_id,
+        allow_reviewed_ledger=allow_reviewed_ledger,
+    )
     ledger = outcome.ledger
-    assert isinstance(ledger, RequirementLedger)  # _parent_failure_outcome requires it
-    if any(attempt.model_id != vision.model_alias for attempt in ledger.planner_attempts):
+    attempts = outcome.planner_attempts if ledger is None else ledger.planner_attempts
+    if any(attempt.model_id != vision.model_alias for attempt in attempts):
         raise OperatorReviewError("fork parent was planned by another Qwen model")
     lineage_parent = LineageParent(
         job_id=parent_job_id,
@@ -1262,25 +1395,29 @@ def _load_parent_evidence(
         evidence_kind="planning_evidence",
         evidence_sha256=evidence_sha256,
         output_dir=request.output_dir,
-        ledger_id=ledger.ledger_id,
-        ledger_sha256=ledger.sha256,
+        ledger_id=None if ledger is None else ledger.ledger_id,
+        ledger_sha256=None if ledger is None else ledger.sha256,
         plan_sha256=outcome.audit_plan_sha256,
         semantic_content_sha256=None,
         qwen_model_id=vision.model_alias,
         qwen_receipt=None,
         failure_codes=outcome.reason_codes,
     )
-    return _ParentEvidence(job, assets, ledger, lineage_parent)
+    return _ParentEvidence(job, assets, ledger, lineage_parent, attempts)
 
 
-def _parent_failure_outcome(payload: bytes, job_id: str) -> PreEditorOutcome:
+def _parent_failure_outcome(
+    payload: bytes, job_id: str, *, allow_reviewed_ledger: bool = False
+) -> PreEditorOutcome:
     """Decode a parent's stopped planning outcome; only a trusted ledger may be reused."""
 
     raw = _strict_json(payload)
-    if not isinstance(raw, dict) or raw.get("ledger") is None:
+    if not isinstance(raw, dict) or (raw.get("ledger") is None and not allow_reviewed_ledger):
         raise OperatorReviewError("a failed parent without a trusted ledger cannot be forked")
     try:
-        ledger = RequirementLedger.model_validate(raw["ledger"])
+        ledger = (
+            None if raw.get("ledger") is None else RequirementLedger.model_validate(raw["ledger"])
+        )
         outcome = PreEditorOutcome.model_validate({**raw, "ledger": ledger})
     except (TypeError, ValueError) as error:
         raise OperatorReviewError("fork parent planning evidence is invalid") from error
@@ -1289,10 +1426,18 @@ def _parent_failure_outcome(payload: bytes, job_id: str) -> PreEditorOutcome:
         or outcome.request_id != job_id
         or outcome.review_bundle is not None
         or outcome.placement_proposal is not None
-        or ledger.contract_version != "2"
-        or ledger.upgraded_from_version is not None
-        or ledger.status is not LedgerStatus.COMPLETE
-        or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+        or (
+            ledger is not None
+            and (ledger.contract_version != "2" or ledger.upgraded_from_version is not None)
+        )
+        or (
+            not allow_reviewed_ledger
+            and (
+                ledger is None
+                or ledger.status is not LedgerStatus.COMPLETE
+                or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+            )
+        )
     ):
         raise OperatorReviewError("a failed parent without a trusted ledger cannot be forked")
     return outcome
@@ -1302,6 +1447,8 @@ def _child_request(
     parent: _ParentEvidence,
     packet: ReviewedForkPacketFile,
     reference_bundle: FrozenReferenceBundle | None,
+    *,
+    resolved: ResolvedRuntimeSettings,
 ) -> CorrectionRequest | CorrectionRequestV06:
     """Derive the child request; only identity, output and reference choice change."""
 
@@ -1325,7 +1472,7 @@ def _child_request(
                 )
             )
             upgraded = CorrectionRequestV06.model_validate(payload)
-            if upgraded.prompt_evidence.original.prompt_id != parent.ledger.original_prompt_id:
+            if upgraded.prompt_evidence.original != request.prompt_evidence.original:
                 raise OperatorReviewError("child prompt identity differs from the parent ledger")
             child = upgraded
         else:
@@ -1334,6 +1481,19 @@ def _child_request(
             child = CorrectionRequest.model_validate(payload)
     except ValueError as error:
         raise OperatorReviewError("reviewed child request is invalid") from error
+    # Compare normalized, link-resolved destinations, not the packet's spelling.
+    # Validation resolves only; it creates no run directory on a refused fork.
+    try:
+        parent_path = resolved.project_paths.resolve(
+            request.output_dir, approved_directories=_PACKET_DIRECTORIES
+        )
+        child_path = resolved.project_paths.resolve(
+            child.output_dir, approved_directories=_PACKET_DIRECTORIES
+        )
+    except (OSError, ValueError) as error:
+        raise OperatorReviewError("reviewed child output path is invalid") from error
+    if child_path == parent_path:
+        raise OperatorReviewError("a reviewed child needs its own job and output directory")
     return child
 
 

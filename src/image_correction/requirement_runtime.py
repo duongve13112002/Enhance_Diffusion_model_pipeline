@@ -49,6 +49,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenSupervisorPool
+from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
     PlannerProviderDescriptor,
@@ -311,14 +312,14 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
     vision = resolved.settings.require_vision()
     if vision.deployment_mode == "managed_local":
         return PlannerProviderDescriptor(
-            provider_id="qwen-requirement-planner",
+            provider_id=QWEN_PLANNER_PROVIDER_ID,
             provider_kind=PlannerProviderKind.QWEN,
             model_id=vision.model_alias,
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
             production_eligible=True,
         )
     return PlannerProviderDescriptor(
-        provider_id="qwen-requirement-planner",
+        provider_id=QWEN_PLANNER_PROVIDER_ID,
         provider_kind=PlannerProviderKind.QWEN,
         model_id=vision.model_alias,
         deployment_mode=PlannerDeploymentMode.EXTERNAL,

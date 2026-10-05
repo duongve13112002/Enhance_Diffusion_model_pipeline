@@ -1,6 +1,8 @@
 # Generative Image Correction: Agent Handoff Repository
 
-Plural existing targets use a [frozen pre-debit SAM preview](docs/note/R2-plural-support-preview.md), v3 exact candidate-set approval and a bounded interaction envelope. WP8 runs `support-preview` between `fork` and `execute`. Independent review and live editor quality remain separate acceptance gates.
+Plural existing targets use a [frozen pre-debit SAM preview](docs/note/R2-plural-support-preview.md), v3 exact candidate-set approval and a bounded interaction envelope. WP8 runs `support-preview` between `fork` and `execute`. Independent review passed; live editor quality remains a separate acceptance gate.
+
+Decision 142 adds [reviewed ledger replacement](docs/upstream-integration.md#reviewed-ledger-replacement-decision-142) through fork packet v2 and lineage v3. The application computes prompt coverage and atomicity, verifies the parent's bounded Qwen failures, and rechecks the admitted child ledger during registry resolution. This is labelled replay/CPU contract evidence. Independent review passed after attempt 6; the affected phase A requalification remains pending. V1 plan-only packets and historical evidence retain their meaning.
 
 The [B3 cluster launcher](scripts/README.md#b3-cluster-launcher) provides a CPU dry-run and separately confirmed six-service loopback HTTPS smoke. CPU/source evidence does not qualify GPU inference or editing quality; live execution and independent review remain PM-owned.
 

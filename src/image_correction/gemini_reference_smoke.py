@@ -288,6 +288,7 @@ IMPLEMENTATION_FILES = (
     "resources.py",
     "result_gate.py",
     "reviewed_authorizations.py",
+    "reviewed_ledger.py",
     "reviewed_placement.py",
     "reviewed_plan_lineage.py",
     "runtime_pins.py",

@@ -1174,3 +1174,15 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** two `tests/unit/test_evidence_hash_scopes.py` tests failed on `main` after b3key. The failure surfaced only during the samsvc review, because every b3key attempt and review ran delta tests that excluded the scope suite.
 - **Root cause:** b3key moved the served listener launch from `python -m image_correction` to the `image_correction.owned_service_diagnostics` wrapper and removed `__main__.py` from the served scope. The tests that pin the entry point still expected `__main__.py`.
 - **Prevention:** when a change edits an evidence scope list, an `IMPLEMENTATION_FILES` constant or a subprocess `-m` entry point, its delta tests always include `tests/unit/test_evidence_hash_scopes.py`.
+
+## 2026-10-05 Reviewed ledger strict JSON version guards
+
+- **Symptom:** a replacement lineage decoded from valid canonical JSON refused its tuple and datetime fields after a model-level before validator was added.
+- **Root cause:** the installed Pydantic strict JSON model boundary changed how the before-returned Python mapping was validated. Python construction passed, hiding the codec regression.
+- **Prevention:** keep version-field smuggling checks in the strict byte codec, preserve `model_validate_json(..., strict=True)`, and run positive canonical round-trips for every retained version before the larger delta suite. Verify test fixture signatures and store return shapes before using them; annotate new fixtures so mypy catches those mistakes.
+
+## 2026-10-05 Ledger simulation Attempt 2: typed fault dictionaries and provider fixtures
+
+- Symptom: focused provider harnesses omitted required coverage arguments; mypy inferred a mixed nested fault mapping as object even after annotating the selected value.
+- Root cause: test setup reused an incomplete constructor call, and heterogeneous dictionary literals were indexed before their nested mapping type was established.
+- Prevention: read the exact selected constructor signature before every new harness; type the complete nested fault table as dict[str, dict[str, Any]] before indexing it. Check these small fixtures before launching larger property/static runs. Setup failures are not production evidence.

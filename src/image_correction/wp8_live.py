@@ -841,19 +841,22 @@ def advance_rows(run: FrozenRun, ctx: LiveContext, inputs: LiveInputs) -> dict[s
         fork = load_fork_record(run, slug)
         if fork is None:
             if not run.store.exists(review_request_path(slug, "fork")):
+                expectation = fork_expectation(
+                    run,
+                    slot,
+                    unit_plan,
+                    case=case,
+                    capability_id=facts.capability_id,
+                    qwen_provider_id=facts.qwen_provider_id,
+                    qwen_model_id=facts.qwen_model_id,
+                )
+                if not expectation["allowed_plan_sources"]:
+                    continue
                 write_review_request(
                     run,
                     slug,
                     "fork",
-                    fork_expectation(
-                        run,
-                        slot,
-                        unit_plan,
-                        case=case,
-                        capability_id=facts.capability_id,
-                        qwen_provider_id=facts.qwen_provider_id,
-                        qwen_model_id=facts.qwen_model_id,
-                    ),
+                    expectation,
                 )
                 requests.append(f"{slug}.fork")
         elif not run.store.exists(review_request_path(slug, "decision")):
