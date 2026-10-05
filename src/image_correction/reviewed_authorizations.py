@@ -30,12 +30,14 @@ from image_correction.audit_plan import (
     RegionSelection,
     RequirementStatus,
 )
+from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import (
     CorrectionRequest,
     CorrectionRequestV06,
     RegistryId,
     Sha256Digest,
 )
+from image_correction.correction_composition import technical_profiles_from_runtime
 from image_correction.correction_gate import CorrectionReviewBundle
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
@@ -43,8 +45,10 @@ from image_correction.correction_jobs import (
     CorrectionJobConflictError,
     CorrectionJobState,
     CorrectionJobStore,
+    CorrectionJobStoreError,
     _validate_authorization,
 )
+from image_correction.correction_pipeline import SupportStatus
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
@@ -72,8 +76,10 @@ from image_correction.support_assembly import (
     ReferenceImageEvidence,
     SupportAssemblyEvidence,
     SupportAssemblyRequest,
+    assemble_correction_pipeline_input,
     policy_sha256,
 )
+from image_correction.support_preview import PluralCandidateApproval, load_stored_preview
 from image_correction.visual_composition import ReviewedVisualContext, _ParsedVisualContext
 
 _BYTES_MARKER = "$correction_bytes_v1"
@@ -192,6 +198,9 @@ _EvidenceWire = _dataclass_wire(
     approved_placement_region_ids=frozenset[RegistryId],
     approved_global_region_ids=frozenset[RegistryId],
     accepted_candidates=dict[RegistryId, CandidateApproval],
+    plural_candidates=dict[RegistryId, PluralCandidateApproval],
+    preview_artifact_id=RegistryId | None,
+    preview_sha256=Sha256Digest | None,
     reference_images=dict[RegistryId, _ReferenceImageWire],
 )
 _SupportWire = _dataclass_wire(
@@ -199,6 +208,7 @@ _SupportWire = _dataclass_wire(
     job_id=RegistryId,
     source_image_id=RegistryId,
     source_bytes=_WireBytes,
+    frozen_support_preview=_WireBytes | None,
     reviewed_plan=_ReplayWire,
     evidence=_EvidenceWire | None,
 )
@@ -721,6 +731,42 @@ class ReviewedExecutionRegistry:
         provenance = support.reviewed_plan.provenance
         plan = support.reviewed_plan.plan
         evidence = support.evidence
+        if any(r.selection is RegionSelection.ALL for r in plan.regions) and (
+            evidence is None or evidence.preview_artifact_id is None
+        ):
+            raise ReviewedAuthorizationError("authorization frozen support preview is missing")
+        if evidence is not None and evidence.preview_artifact_id is not None:
+            try:
+                payload = load_stored_preview(self._store, support)
+                if payload != support.frozen_support_preview:
+                    raise ValueError("frozen support bytes differ from the sealed artifact")
+                if (
+                    not isinstance(self._resolved, ResolvedRuntimeSettings)
+                    or self._resolved.settings.correction is None
+                ):
+                    raise ValueError("preview configuration is unavailable")
+                correction = self._resolved.settings.correction
+                if support.support_preview_settings != correction.support_preview:
+                    raise ValueError("preview settings differ from selected configuration")
+                strategy = technical_profiles_from_runtime(self._resolved)[
+                    authorization.service_id
+                ].preservation
+                assembled = assemble_correction_pipeline_input(
+                    support,
+                    preservation_strategy=strategy,
+                    placement_authority=self.resolve_placement(
+                        authorization.job_id, actor_id=authorization.actor_id
+                    ),
+                    min_host_contact_fraction=(
+                        None
+                        if self._resolved.settings.placement_planning is None
+                        else self._resolved.settings.placement_planning.min_host_contact_fraction
+                    ),
+                )
+                if assembled.support_status is not SupportStatus.READY:
+                    raise ValueError("frozen support preflight refused")
+            except (ValueError, TypeError, CorrectionJobStoreError) as error:
+                raise ReviewedAuthorizationError("authorization frozen support changed") from error
         placement_authority = self.resolve_placement(
             authorization.job_id, actor_id=authorization.actor_id
         )
@@ -1276,6 +1322,8 @@ def _decode_authorization(
 def _encode_bytes(value: Any) -> Any:
     if isinstance(value, bytes):
         return {_BYTES_MARKER: base64.b64encode(value).decode("ascii")}
+    if isinstance(value, BaseModel):
+        return _encode_bytes(value.model_dump(mode="json"))
     if isinstance(value, ReferenceImageEvidence):
         return {field.name: _encode_bytes(getattr(value, field.name)) for field in fields(value)}
     if isinstance(value, CandidateApproval):

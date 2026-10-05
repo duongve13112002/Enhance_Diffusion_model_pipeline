@@ -48,6 +48,7 @@ from .outbound_tls import (
 )
 from .paths import ProjectPathError, ProjectPaths
 from .qwen_prompt_contract import QwenPromptContract, require_supported_qwen_prompt_mapping
+from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
@@ -4335,6 +4336,16 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
     retry_ambiguous_outcomes: Literal[False]
 
 
+class SupportPreviewSettings(FrozenConfigModel):
+    """Explicit budgets for frozen SAM previews and interaction support."""
+
+    envelope_dilation_px: StrictInt = Field(ge=0, le=64)
+    max_envelope_fraction: StrictFloat = Field(gt=0.0, le=1.0)
+    max_plural_candidates: StrictInt = Field(ge=1, le=128)
+    preview_max_side: StrictInt = Field(ge=1, le=4096)
+    expected_external_sam_provenance: SamProvenance | None
+
+
 class CorrectionSettings(FrozenConfigModel):
     service: CorrectionServiceSettings
     store: CorrectionStoreSettings
@@ -4343,6 +4354,7 @@ class CorrectionSettings(FrozenConfigModel):
     technical_verification: dict[str, CorrectionTechnicalVerificationSettings]
     preservation: dict[str, CorrectionPreservationSettings]
     cloud_budget: CorrectionCloudBudgetSettings
+    support_preview: SupportPreviewSettings
 
     @model_validator(mode="before")
     @classmethod

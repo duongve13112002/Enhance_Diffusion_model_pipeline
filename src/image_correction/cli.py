@@ -486,6 +486,15 @@ def _build_parser() -> argparse.ArgumentParser:
     correction_review.add_argument("--review-decision", type=Path, required=True)
     correction_review.add_argument("--confirm-reviewed-plan", action="store_true")
 
+    correction_preview = subparsers.add_parser(
+        "correction-support-preview",
+        help="Freeze SAM support before generation authorization",
+    )
+    correction_preview.add_argument("--project-root", type=Path, default=Path.cwd())
+    correction_preview.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    correction_preview.add_argument("--preview-request", type=Path, required=True)
+    correction_preview.add_argument("--confirm-support-preview", action="store_true")
+
     correction_fork = subparsers.add_parser(
         "correction-review-fork",
         help="Import one reviewed plan into a new child job for one route or reference variant",
@@ -1692,6 +1701,70 @@ def _correction_review_register(args: argparse.Namespace) -> int:
     return 0
 
 
+def _correction_support_preview(args: argparse.Namespace) -> int:
+    from .correction_jobs import CorrectionJobConflictError
+    from .correction_production import _support_preview_executor
+    from .correction_review_operator import parse_support_preview_request, preview_reviewed_support
+    from .support_preview import SupportPreviewError
+
+    try:
+        if not args.confirm_support_preview:
+            raise OperatorReviewError("support preview confirmation is required")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        correction = resolved.settings.correction
+        if correction is None or correction.service.development_actor_id is None:
+            raise OperatorReviewError("local preview requires a loopback development actor")
+        path = resolved.project_paths.resolve(
+            args.preview_request, approved_directories={"runs"}, require_exists=True
+        )
+        with path.open("rb") as handle:
+            data = handle.read(correction.service.max_metadata_bytes + 1)
+        if len(data) > correction.service.max_metadata_bytes:
+            raise OperatorReviewError("support preview packet exceeds the configured bound")
+        packet = parse_support_preview_request(
+            data, max_bytes=correction.service.max_metadata_bytes
+        )
+        if packet.actor_id != correction.service.development_actor_id:
+            raise OperatorReviewError("preview actor differs from local service actor")
+        composition = correction_production_from_settings(resolved)
+        try:
+            result = preview_reviewed_support(
+                composition,
+                packet,
+                evaluated_at=datetime.now(UTC),
+                sam_executor=_support_preview_executor(resolved),
+            )
+        finally:
+            asyncio.run(composition.runtime.close())
+    except (SupportPreviewError, CorrectionJobConflictError) as error:
+        print(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "reason": "correction_support_preview",
+                    "reason_code": (
+                        "support_preview_conflict"
+                        if isinstance(error, CorrectionJobConflictError)
+                        else error.code
+                    ),
+                }
+            )
+        )
+        return 2
+    except (
+        ConfigurationError,
+        CorrectionProductionError,
+        OperatorReviewError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "correction_support_preview"}))
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 def _correction_review_fork(args: argparse.Namespace) -> int:
     try:
         if not args.confirm_reviewed_fork:
@@ -1933,6 +2006,8 @@ def main(
         return _correction_review_register(args)
     if args.command == "correction-review-fork":
         return _correction_review_fork(args)
+    if args.command == "correction-support-preview":
+        return _correction_support_preview(args)
     if args.command == "correction-placement-show":
         return _correction_placement_show(args)
     if args.command == "correction-retention-plan":

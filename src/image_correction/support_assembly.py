@@ -23,6 +23,7 @@ from .audit_plan import (
     RegionSelection,
     RequirementStatus,
 )
+from .config import SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
 from .deterministic_composite import PreservationStrategy
@@ -73,10 +74,19 @@ from .sam3_contracts import (
     SamResponse,
     SamWorkItem,
 )
+from .support_preview import (
+    LAYOUT_CHANGING_OPERATIONS,
+    EnvelopeSupportEvidence,
+    PluralCandidateApproval,
+    interaction_envelope,
+    validate_frozen_preview,
+)
 from .verification_contracts import FrozenPreservationGoal, FrozenRequirement
 
 _DEFAULT_DENY_TRANSFER = "all properties not explicitly allowed"
 _REGISTRY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+# Protocol-bound ceiling shared by SamQuery and SamQueryResult wire validation.
+_SAM_CANDIDATE_PROTOCOL_MAX = 128
 
 
 class SamSupportExecutor(Protocol):
@@ -141,10 +151,29 @@ class SupportAssemblyEvidence:
     protected_evidence_complete: bool = False
     reference_bindings: tuple[ReferenceBinding, ...] = ()
     reference_images: Mapping[str, ReferenceImageEvidence] = MappingProxyType({})
+    plural_candidates: Mapping[str, PluralCandidateApproval] = MappingProxyType({})
+    preview_artifact_id: str | None = None
+    preview_sha256: str | None = None
 
     def __post_init__(self) -> None:
         accepted = dict(self.accepted_candidates)
         images = dict(self.reference_images)
+        plural = dict(self.plural_candidates)
+        if any(
+            not isinstance(value, PluralCandidateApproval) or key != value.region_id
+            for key, value in plural.items()
+        ):
+            raise ValueError("plural approval region binding is invalid")
+        if (self.preview_artifact_id is None) != (self.preview_sha256 is None):
+            raise ValueError("preview identity and digest must be supplied together")
+        if self.preview_artifact_id is not None and (
+            _REGISTRY_ID.fullmatch(self.preview_artifact_id) is None
+            or re.fullmatch(r"[0-9a-f]{64}", self.preview_sha256 or "") is None
+        ):
+            raise ValueError("preview identity or digest is invalid")
+        if plural and self.preview_artifact_id is None:
+            raise ValueError("plural approvals require a frozen preview")
+        object.__setattr__(self, "plural_candidates", MappingProxyType(plural))
         if any(
             not key or not isinstance(value, CandidateApproval) for key, value in accepted.items()
         ):
@@ -202,10 +231,21 @@ class SupportAssemblyRequest:
     sam_timeout_seconds: float
     editor_seed: int | None = None
     deadline_monotonic: float | None = None
+    support_preview_settings: SupportPreviewSettings | None = None
+    frozen_support_preview: bytes | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if self.support_preview_settings is not None and not isinstance(
+            self.support_preview_settings, SupportPreviewSettings
+        ):
+            raise ValueError("support preview settings are invalid")
+        if (
+            self.frozen_support_preview is not None
+            and type(self.frozen_support_preview) is not bytes
+        ):
+            raise ValueError("frozen support preview must contain immutable bytes")
         if type(self.source_bytes) is not bytes or not self.source_bytes:
             raise ValueError("support assembly source bytes are missing")
         if not isinstance(self.reviewed_plan, ReviewedPlanReplay):
@@ -390,6 +430,23 @@ def assemble_correction_pipeline_input(
         None,
         edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
+        support_envelopes=tuple(
+            EnvelopeSupportEvidence(
+                region_id=region_id,
+                envelope_sha256=region_masks[region_id].sha256,
+                area_pixels=region_masks[region_id].area_pixels,
+                box_xyxy=(
+                    region_masks[region_id].box.x0,
+                    region_masks[region_id].box.y0,
+                    region_masks[region_id].box.x1,
+                    region_masks[region_id].box.y1,
+                ),
+            )
+            for region_id, approval in (
+                request.evidence.plural_candidates.items() if request.evidence is not None else ()
+            )
+            if approval.approve_envelope and len(approval.candidate_ids) > 1
+        ),
     )
 
 
@@ -418,6 +475,21 @@ def _preflight(
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_evidence_stale")
     if not evidence.protected_evidence_complete:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "protected_evidence_incomplete")
+    if not request.policy.allow_layout_change and any(
+        edit.operation in LAYOUT_CHANGING_OPERATIONS for edit in plan.edits
+    ):
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "layout_change_not_permitted")
+    if (
+        any(approval.approve_envelope for approval in evidence.plural_candidates.values())
+        and strategy.mask_dilation_px
+    ):
+        # A second downstream dilation is outside the approved envelope boundary.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "envelope_transform_unqualified")
+    if (
+        any(item.selection is RegionSelection.ALL for item in plan.regions)
+        and evidence.preview_artifact_id is None
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
     if capabilities.mask_transport not in {
         MaskTransport.NONE,
         MaskTransport.NATIVE_MASK,
@@ -508,9 +580,13 @@ def _resolve_regions(
     }
     if set(request.evidence.accepted_candidates) != expected_candidate_regions:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "candidate_approval_incomplete")
+    plural_regions = {item.id for item in existing if item.selection is RegionSelection.ALL}
+    preview_bound = request.evidence.preview_artifact_id is not None
+    if set(request.evidence.plural_candidates) != (plural_regions if preview_bound else set()):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "plural_candidate_approval_incomplete")
     sam_results: dict[str, EditSupportResult] = {}
     if existing:
-        if sam_executor is None:
+        if sam_executor is None and not preview_bound:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_executor_unavailable")
         work_item = _sam_work_item(request, source, existing)
         remaining = request.sam_timeout_seconds
@@ -521,13 +597,32 @@ def _resolve_regions(
         if remaining <= 0:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
         try:
-            response = sam_executor.segment(work_item, timeout_seconds=float(remaining))
+            if preview_bound:
+                payload = request.frozen_support_preview
+                if payload is None:
+                    return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
+                if hashlib.sha256(payload).hexdigest() != request.evidence.preview_sha256:
+                    return _SupportFailure(
+                        SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_mismatch"
+                    )
+                response = validate_frozen_preview(
+                    payload, request, max_bytes=len(payload)
+                ).response
+                if response is None:
+                    return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
+            else:
+                # Legacy ONE/ROI retain the live, exact single-candidate approval path.
+                assert sam_executor is not None
+                response = sam_executor.segment(work_item, timeout_seconds=float(remaining))
         except Exception as error:
             # A cold worker that missed its startup budget is reported separately from
             # an inference failure or deadline, so operators can tell them apart.
             if getattr(error, "code", None) == "startup_timed_out":
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_startup_timed_out")
-            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_execution_failed")
+            return _SupportFailure(
+                SupportStatus.NEEDS_REVIEW,
+                "sam_frozen_preview_invalid" if preview_bound else "sam_execution_failed",
+            )
         response_problem = _validate_sam_response(work_item, response)
         if response_problem is not None:
             return response_problem
@@ -539,12 +634,39 @@ def _resolve_regions(
         if cancel_requested():
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_cancelled")
         response_sha256 = _sam_response_sha256(response)
+        if request.deadline_monotonic is not None and monotonic() >= request.deadline_monotonic:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
         result_by_id = {item.query_id: item for item in response.results}
         for region in existing:
             result = result_by_id[region.id]
+            plural_approval = request.evidence.plural_candidates.get(region.id)
+            if plural_approval is not None:
+                settings = request.support_preview_settings
+                if settings is None:
+                    return _SupportFailure(
+                        SupportStatus.NEEDS_REVIEW, "support_preview_unconfigured"
+                    )
+                ids = tuple(candidate.candidate_id for candidate in result.candidates)
+                if not ids:
+                    return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_no_candidates")
+                if len(ids) > settings.max_plural_candidates:
+                    return _SupportFailure(
+                        SupportStatus.UNSUPPORTED, "plural_candidate_limit_exceeded"
+                    )
+                if (
+                    len(ids) != len(set(ids))
+                    or len(plural_approval.candidate_ids) != len(set(plural_approval.candidate_ids))
+                    or set(plural_approval.candidate_ids) != set(ids)
+                    or plural_approval.sam_response_sha256 != response_sha256
+                ):
+                    return _SupportFailure(
+                        SupportStatus.NEEDS_REVIEW, "plural_candidate_set_mismatch"
+                    )
             if result.status == "resource_limited":
                 return _SupportFailure(SupportStatus.UNSUPPORTED, "sam_resource_limited")
-            if result.status == "review_required":
+            if result.status == "review_required" and (
+                not preview_bound or region.selection is RegionSelection.ALL
+            ):
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_review_required")
             candidates: list[MaskCandidate] = []
             for candidate in result.candidates:
@@ -575,7 +697,7 @@ def _resolve_regions(
             selection: Literal["one", "all"] = (
                 "all" if region.selection is RegionSelection.ALL else "one"
             )
-            if selection == "all" and len(candidates) > 1:
+            if selection == "all" and len(candidates) > 1 and plural_approval is None:
                 # The audit wire does not carry a source-bound plural authorization.
                 # Candidate count is known here; avoid expanding a singular target.
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "all_instances_not_authorized")
@@ -588,6 +710,51 @@ def _resolve_regions(
                     width=size.width,
                     height=size.height,
                 )
+                if plural_approval is not None:
+                    operations = {
+                        edit.operation for edit in plan.edits if region.id in edit.region_ids
+                    }
+                    layout = bool(operations) and operations.issubset(LAYOUT_CHANGING_OPERATIONS)
+                    if (
+                        len(candidates) > 1
+                        and operations & LAYOUT_CHANGING_OPERATIONS
+                        and not layout
+                    ):
+                        return _SupportFailure(
+                            SupportStatus.NEEDS_REVIEW, "envelope_operation_scope_mixed"
+                        )
+                    if plural_approval.approve_envelope and not layout:
+                        return _SupportFailure(
+                            SupportStatus.NEEDS_REVIEW, "envelope_not_permitted_for_operation"
+                        )
+                    if plural_approval.approve_envelope and not request.policy.allow_layout_change:
+                        return _SupportFailure(
+                            SupportStatus.UNSUPPORTED, "layout_change_not_permitted"
+                        )
+                    if len(candidates) > 1 and layout and not plural_approval.approve_envelope:
+                        return _SupportFailure(
+                            SupportStatus.NEEDS_REVIEW, "interaction_envelope_not_approved"
+                        )
+                    if len(candidates) > 1 and plural_approval.approve_envelope:
+                        assert (
+                            selected.mask is not None
+                            and request.support_preview_settings is not None
+                        )
+                        try:
+                            envelope = interaction_envelope(
+                                selected.mask,
+                                dilation_px=request.support_preview_settings.envelope_dilation_px,
+                                max_fraction=request.support_preview_settings.max_envelope_fraction,
+                            )
+                        except ValueError as error:
+                            return _SupportFailure(SupportStatus.NEEDS_REVIEW, str(error))
+                        if plural_approval.envelope_sha256 != envelope.sha256:
+                            return _SupportFailure(
+                                SupportStatus.NEEDS_REVIEW, "envelope_digest_mismatch"
+                            )
+                        sam_results[region.id] = EditSupportResult(
+                            "ready", envelope, "visible", "ready"
+                        )
             except ValueError:
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
 
@@ -690,6 +857,14 @@ def _sam_work_item(
 ) -> SamWorkItem:
     queries: list[SamQuery] = []
     for region in regions:
+        retrieval: dict[str, int] = {}
+        if region.selection is RegionSelection.ALL and request.support_preview_settings is not None:
+            # Protocol-bound response ceiling; one extra detection proves cap overflow.
+            # At the ceiling the SAM parser's review_required flag proves truncation.
+            retrieval["max_candidates"] = min(
+                request.support_preview_settings.max_plural_candidates + 1,
+                _SAM_CANDIDATE_PROTOCOL_MAX,
+            )
         boxes = (
             (_normalized_box(region.selector_box_xyxy_norm),)
             if region.selector_box_xyxy_norm is not None
@@ -702,6 +877,7 @@ def _sam_work_item(
                 boxes=boxes,
                 box_labels=(1,) if boxes else (),
                 selection="all" if region.selection is RegionSelection.ALL else "one",
+                **retrieval,
             )
         )
     metadata = SamRequest(
@@ -1096,6 +1272,7 @@ def _pipeline_input(
     edit_request: EditRequest | None,
     *,
     diagnostic_support_mask_png: bytes | None = None,
+    support_envelopes: tuple[EnvelopeSupportEvidence, ...] = (),
 ) -> CorrectionPipelineInput:
     return CorrectionPipelineInput(
         job_id=request.job_id,
@@ -1105,6 +1282,10 @@ def _pipeline_input(
         support_reason_code=reason,
         edit_request=edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
+        support_envelopes=support_envelopes,
+        support_preview_sha256=(
+            request.evidence.preview_sha256 if request.evidence is not None else None
+        ),
         requirements=requirements,
         preservation_goals=preservation,
         requested_preservation_mode=request.policy.preservation_mode,

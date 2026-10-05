@@ -617,8 +617,19 @@ def fetch_telemetry(http: HttpClient, origin: str, *, timeout_seconds: float) ->
     return parse_telemetry(response.body)
 
 
-OperatorKind = Literal["register", "fork"]
+OperatorKind = Literal["register", "fork", "support-preview"]
 _OPERATOR_KEYS: Mapping[str, frozenset[str]] = {
+    "support-preview": frozenset(
+        {
+            "status",
+            "job_id",
+            "created",
+            "preview_artifact_id",
+            "preview_sha256",
+            "preview_path",
+            "editor_invoked",
+        }
+    ),
     "register": frozenset(
         {"authorization_id", "created", "job_id", "model_or_editor_invoked", "status"}
     ),
@@ -638,8 +649,13 @@ _OPERATOR_KEYS: Mapping[str, frozenset[str]] = {
     ),
 }
 # Protocol-bound CLI outputs of correction-review-register / correction-review-fork.
-_OPERATOR_STATUS: Mapping[str, str] = {"register": "registered", "fork": "imported"}
+_OPERATOR_STATUS: Mapping[str, str] = {
+    "register": "registered",
+    "fork": "imported",
+    "support-preview": "previewed",
+}
 _OPERATOR_FAILURE: Mapping[str, str] = {
+    "support-preview": "correction_support_preview",
     "register": "correction_review_registration",
     "fork": "correction_review_fork",
 }
@@ -679,9 +695,32 @@ def parse_operator_output(data: bytes, *, kind: OperatorKind, exit_code: int) ->
         return unresolved
     if exit_code == 2:
         expected = {"status": "failed", "reason": _OPERATOR_FAILURE[kind]}
+        if kind == "support-preview" and set(value) == {*expected, "reason_code"}:
+            from .support_preview import SUPPORT_PREVIEW_REASON_CODES
+
+            if (
+                all(value[key] == item for key, item in expected.items())
+                and isinstance(value["reason_code"], str)
+                and value["reason_code"] in SUPPORT_PREVIEW_REASON_CODES
+            ):
+                return OperatorOutcome("refused", value)
         return OperatorOutcome("refused", None) if value == expected else unresolved
     if exit_code != 0 or set(value) != _OPERATOR_KEYS[kind]:
         return unresolved
+    if kind == "support-preview":
+        if (
+            value["status"] != "previewed"
+            or value["editor_invoked"] is not False
+            or type(value["created"]) is not bool
+            or any(
+                not isinstance(value[k], str) or not value[k]
+                for k in ("job_id", "preview_artifact_id", "preview_sha256", "preview_path")
+            )
+            or _SHA256.fullmatch(str(value["preview_sha256"])) is None
+            or "\\" in str(value["preview_path"])
+        ):
+            return unresolved
+        return OperatorOutcome("succeeded", value)
     if value["status"] != _OPERATOR_STATUS[kind] or value["model_or_editor_invoked"] is not False:
         return unresolved
     if type(value["created"]) is not bool:

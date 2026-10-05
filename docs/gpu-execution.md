@@ -1,5 +1,17 @@
 # Single-GPU and Multi-GPU Execution Design
 
+## SAM support preview before plural generation
+
+WP8 runs `fork`, `support-preview`, review of the frozen candidates/envelope, then `execute`. The preview phase owns only the configured managed SAM listener, closes the client, stops the listener and verifies resource return before proceeding. External SAM remains independently owned. Existing SAM topology, micro-batching, startup/inference/drain/cleanup and correction support deadline budgets are reused. Closing HTTP alone is not proof of VRAM release.
+
+PM GPU smoke, from the canonical environment with the candidate source selected:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/wp8_editor_comparison.py run-phase --project-root . --run-root runs/r2-editor-comparison/<new-run-id> --phase support-preview --confirm-live
+```
+
+Use a fresh freeze and refreshed single-route profiles declaring `correction.support_preview`. Record pinned SAM provenance, preview/mask/overlay/envelope hashes, unchanged child ETag, zero generation debits/editor calls, process exit and measured memory return. Repeat preview to verify idempotence. Verify timeout/partial response/cancellation/cap/policy/area/protected-overlap stops before generation. Additional composite dilation of an approved envelope currently refuses before debit. CPU doubles are separate evidence; Windows GPU, H200/Linux GPU, quality and performance remain `not_run` in this implementation lane.
+
 This is an implementation requirement, not a benchmark or a claim that distributed execution already exists. The current development and server profiles each use one GPU, while future deployments may expose multiple GPUs. Every offline/self-hosted VLM, segmentation, embedding and image-editing service must therefore scale to all explicitly selected compatible GPUs without source edits; current single-GPU evidence must not be presented as proof of that future topology.
 
 ## Configuration, not source edits
@@ -117,4 +129,4 @@ Failed launches retain ownership and cannot restore adapter health without done/
 
 ## WP8 matched evaluation run
 
-WP8 uses owned services, bounded resource admission, a debited generation ledger and a step watchdog for matched route evaluation. Use the [operator run sequence](../tests/CPU_GPU_TEST_PLAN.md#wp8-editor-comparison-operator-run), [architecture](architecture.md#wp8-matched-editor-evaluation-harness-r2-p7) and [strict example profile](../configs/evaluation/wp8.example.yaml). Each CLI live phase (`plan`, `fork`, `execute`, `candidate-review`) is `not_run` live in this acceptance; Windows CPU doubles and Linux static typing do not establish GPU or Linux live behavior. Resource/quality budgets in the example remain proposals, not measured SLAs. Do not reuse stale qualification, enable placement continuation, or credit reference-plus-width dilation as supported.
+WP8 uses owned services, bounded resource admission, a debited generation ledger and a step watchdog for matched route evaluation. Use the [operator run sequence](../tests/CPU_GPU_TEST_PLAN.md#wp8-editor-comparison-operator-run), [architecture](architecture.md#wp8-matched-editor-evaluation-harness-r2-p7) and [strict example profile](../configs/evaluation/wp8.example.yaml). Each CLI live phase (`plan`, `fork`, `support-preview`, `execute`, `candidate-review`) is `not_run` live in this acceptance; Windows CPU doubles and Linux static typing do not establish GPU or Linux live behavior. Resource/quality budgets in the example remain proposals, not measured SLAs. Do not reuse stale qualification, enable placement continuation, or credit reference-plus-width dilation as supported.

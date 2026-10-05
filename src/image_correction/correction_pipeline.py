@@ -72,6 +72,7 @@ from image_correction.result_gate import (
     ResultGateInput,
     apply_result_gate,
 )
+from image_correction.support_preview import EnvelopeSupportEvidence
 from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
@@ -147,6 +148,8 @@ class CorrectionPipelineInput(PipelineModel):
     requested_preservation_mode: Literal["semantic", "pixel_exact"]
     preservation_strategy: PreservationStrategyName
     deadline_monotonic: StrictFloat | None = None
+    support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+    support_preview_sha256: Sha256Digest | None = None
 
     @field_validator("deadline_monotonic")
     @classmethod
@@ -198,6 +201,7 @@ class PipelineReplayKey(PipelineModel):
     config_sha256: Sha256Digest
     capability_id: RegistryId | None
     compiler_template_sha256: Sha256Digest | None
+    support_preview_sha256: Sha256Digest | None = None
 
 
 class CompositeRecord(PipelineModel):
@@ -262,6 +266,7 @@ class CorrectionPipelineResult(PipelineModel):
     replay_key: PipelineReplayKey
     replay_disposition: ReplayDisposition
     preservation_strategy: PreservationStrategyName
+    support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     compiled_instruction: SkipValidation[CompiledEditorInstruction] | None = None
     editor_result: EditorResult | None = None
     # Under ``deterministic_composite`` this describes the composite final, never the raw.
@@ -1587,6 +1592,7 @@ def _replay_key(
         config_sha256=work.config_sha256,
         capability_id=None if request is None else request.capabilities.capability_id,
         compiler_template_sha256=(None if compiled is None else compiled.template_sha256),
+        support_preview_sha256=work.support_preview_sha256,
     )
 
 
@@ -1623,6 +1629,7 @@ def _result(
         replay_key=key,
         replay_disposition=disposition,
         preservation_strategy=work.preservation_strategy,
+        support_envelopes=work.support_envelopes,
         compiled_instruction=compiled,
         editor_result=editor_result,
         technical_report=technical,

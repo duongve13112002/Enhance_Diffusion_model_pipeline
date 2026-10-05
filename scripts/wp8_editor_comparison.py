@@ -5,8 +5,8 @@ Every step is a separate, resumable command on one create-only run root:
 1. ``prepare`` freezes the run from a validated evaluation profile. It verifies every
    fixture byte and runs the evidence-binding and composition checks on each generated
    route profile; any failure refuses the freeze.
-2. ``run-phase --phase plan|fork|execute|candidate-review --confirm-live`` runs one live
-   phase with the real owned services, operator CLI and probes.
+2. ``run-phase --phase plan|fork|support-preview|execute|candidate-review --confirm-live``
+   runs one live phase with the real owned services, operator CLI and probes.
 3. ``ground``, ``import-baseline``, ``select-dilation``, ``seal-families``,
    ``admit-qwen`` and ``seal`` record the gates between phases (decision 131: the Qwen
    phase is admitted only on fresh evidence, after the SDXL/FLUX family seal).

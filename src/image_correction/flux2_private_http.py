@@ -272,6 +272,7 @@ IMPLEMENTATION_FILES = (
     "reviewed_plan_lineage.py",
     "sam3_client.py",
     "support_assembly.py",
+    "support_preview.py",
     "technical_verifier.py",
     "verification_contracts.py",
     "visual_composition.py",

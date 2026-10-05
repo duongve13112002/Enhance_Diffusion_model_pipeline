@@ -1,5 +1,17 @@
 # CPU-Bounded Testing and GPU Smoke Plan
 
+## Plural support preview operator commands (decision 142)
+
+WP8 sequence: `plan`, `fork`, **`support-preview`**, inspect the frozen masks/envelope and author a v3 decision, `execute`, `candidate-review`. Preview issues decision requests after durable support exists; unforked/non-generation rows are skipped, with dynamically contiguous phase receipts. It debits no generation, starts no editor and integrity-checks reruns.
+
+```powershell
+.\.venv\Scripts\python.exe -m image_correction correction-support-preview --project-root . --config configs/evaluation/<single-route>.local.yaml --preview-request runs/<run>/support-preview-request.json --confirm-support-preview
+```
+
+The bounded request is `correction-support-preview-request-v1` with `job_id`, authenticated `actor_id`, `expected_job_etag` and `expected_bundle_sha256`. API equivalent: `POST /v1/correction/jobs/{job_id}/support-preview`, using existing service authentication. The response names the immutable artifact ID/digest and POSIX project-relative bundle path; retrieve it through the existing job artifact route. Canonical JSON contains actual mask/overlay PNG bytes as base64. WP8 materializes overlays as PNG files and includes candidate identities, response digest and envelope digest/area/bounds in decision requests. v3 approvals bind the exact region candidate set and approved envelope digest; legacy schemas refuse these fields.
+
+CPU delta tests use tiny synthetic images and labelled SAM/HTTP/process doubles, plus derandomized Hypothesis properties and focused mutations. They do not qualify SAM inference or edited-image quality. The [GPU smoke procedure](../docs/gpu-execution.md#sam-support-preview-before-plural-generation) requires fresh config/evidence binding; never rebind historical WP8 artifacts to this code.
+
 ## WP8 editor comparison operator run
 
 The [CLI](../scripts/wp8_editor_comparison.py) implements the commands below. **Every command below is `not_run` against a live WP8 run in this documentation acceptance.** GPU live, Linux live, quality/performance, CI and private publication are not established by CPU/source acceptance. Prepare approved project-local fixtures and current qualified single-route profiles before using an ignored copy of [wp8.example.yaml](../configs/evaluation/wp8.example.yaml); numeric budgets remain PM proposals. The CLI requires `--project-root` to equal its checkout and imports from that checkout's `src`. Use the canonical project interpreter read-only in a worktree; set `PYTHONPATH` to its `src`, disable user-site/bytecode writes and redirect temp/cache paths inside the checkout. On Linux select the corresponding approved project interpreter and use the same CLI arguments.
@@ -23,19 +35,20 @@ $env:TORCH_HOME = Join-Path $wp8Temp 'torch'
 $wp8Run = 'runs/r2-editor-comparison/wp8-final'
 ```
 
-Run one command at a time and inspect its receipt; this is not an unattended batch script. `prepare` refuses an existing run root and checks fixture bytes and generated-profile evidence/composition. `run-phase` requires `--confirm-live`; only `execute` accepts `--family` (`sdxl`, `flux2_klein`, `qwen_image_2_1`). Reviewer-authored fork packets and plan/candidate decisions must be supplied through the frozen run's review requests before advancing; the harness does not manufacture approvals. All four live phases below are **`not_run` live**.
+Run one command at a time and inspect its receipt; this is not an unattended batch script. `prepare` refuses an existing run root and checks fixture bytes and generated-profile evidence/composition. `run-phase` requires `--confirm-live`; only `execute` accepts `--family` (`sdxl`, `flux2_klein`, `qwen_image_2_1`). Reviewer-authored fork packets and plan/candidate decisions must be supplied through the frozen run's review requests before advancing; inspect the support preview before authoring the v3 plan decision. The harness does not manufacture approvals. All five live phases below are **`not_run` live**.
 
 ```powershell
 & $wp8Python scripts/wp8_editor_comparison.py prepare --project-root $wp8Root --evaluation-profile configs/evaluation/wp8.local.yaml --run-id wp8-final
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase plan --confirm-live
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase fork --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase support-preview --confirm-live
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase execute --family sdxl --confirm-live
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase execute --family flux2_klein --confirm-live
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase candidate-review --confirm-live
 & $wp8Python scripts/wp8_editor_comparison.py ground --project-root $wp8Root --run-root $wp8Run
 ```
 
-If `step_baseline_policy` is `imported_only`, import a verified source calibration report before execute using the baseline-import v2 envelope; its source path/digest and complete current identity must resolve, and timings are derived from that source. Import primary scores before `select-dilation`, then handle the new widths' reviewed forks, execute and candidate review using the same live commands. Widths 2/4 are new generations, never same-raw feather variants. Eligible W rows close as `reference_dilation_unsupported`; native selection remains independent. All these steps are **`not_run` live**:
+If `step_baseline_policy` is `imported_only`, import a verified source calibration report before execute using the baseline-import v2 envelope; its source path/digest and complete current identity must resolve, and timings are derived from that source. Import primary scores before `select-dilation`, then handle the new widths' reviewed forks, support previews, execute and candidate review using the same live commands. Widths 2/4 are new generations, never same-raw feather variants. Eligible W rows close as `reference_dilation_unsupported`; native selection remains independent. Approved interaction envelopes refuse extra composite dilation. All these steps are **`not_run` live**:
 
 ```powershell
 & $wp8Python scripts/wp8_editor_comparison.py import-baseline --project-root $wp8Root --run-root $wp8Run --baseline-file runs/wp8-inputs/baseline-import.json
@@ -49,6 +62,7 @@ Default `defer_stale` executes no Qwen editor calls. Only an independently appro
 ```powershell
 & $wp8Python scripts/wp8_editor_comparison.py admit-qwen --project-root $wp8Root --run-root $wp8Run
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase fork --confirm-live
+& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase support-preview --confirm-live
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase execute --family qwen_image_2_1 --confirm-live
 & $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root $wp8Run --phase candidate-review --confirm-live
 ```
