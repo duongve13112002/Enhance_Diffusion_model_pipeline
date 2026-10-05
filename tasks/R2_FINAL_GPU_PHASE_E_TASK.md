@@ -466,3 +466,61 @@ No configuration value changed. No source, test or contract change.
   - Process lesson: follow the `tests/CPU_GPU_TEST_PLAN.md` order. Primary scores come before `select-dilation`.
 - **Grounding.** `ground` exited 0 with `c2_grounding_gate_not_passed`, which closed the C02 and C05 placement rows. `approved_scope` in `configs/dev.yaml` stays unchanged (decision 124b).
 - **Next.** Run `seal-families`, then `admit-qwen` and the Qwen phases, then scoring, `seal`, `validate`, `select-pm-sample` and `report`.
+
+## Attempt 1 (round 6: seal-families, admit-qwen, Qwen fork request; stopped at the Qwen fork review gate)
+
+Host and model as before. HEAD `f62abe2`; `git diff --quiet HEAD -- src scripts configs` clean before and after. Preflight: VRAM 0 MiB, free RAM 20.3 GB, no listeners. Order checked against `tests/CPU_GPU_TEST_PLAN.md` (select-dilation frozen, then `seal-families`, then `admit-qwen`, then fork, support-preview, execute, candidate-review for Qwen).
+
+### Result
+
+| Step | Result |
+|---|---|
+| `seal-families` | exit 0; `family-seal.json` sha256 `184f6a32fc24d608ff390e4cbc8dde628988112770359ad7ed5c9819fa38f90b` |
+| `admit-qwen` | exit 0; status `admitted` (detail and reason_code null). It wrote the Qwen fork requests. Evidence bound: refs-0 report `runs/r2-final/20261005-140016/qwen-wp8-images-edit/images-edit-capability.json` (composition entries OK) |
+| `run-phase --phase fork --confirm-live` (Qwen) | exit 0, `forked` empty, `refused` empty, `invalid` empty: no packets exist yet, so nothing was forked. Light phase, no Qwen editor started |
+| Teardown | VRAM 0 MiB, no listener, no operator process. No model was loaded this round, so no telemetry CSV was produced (`qwen-resources-e.csv` is `not_run`) |
+
+### Pending Qwen fork requests (7 rows, same 7 parents as the SDXL and FLUX main rows)
+
+Requests: `runs/r2-editor-comparison/wp8-final-e/review-requests/main--<case>--N--qwen-image-images-edit--off--initial--0px.fork.json` (service `qwen-image-images-edit`, profile `qwen-image-images-edit-plan`, no explicit references). Packet to write: the request's `packet_path`, `runs/r2-editor-comparison/wp8-final-e/review/main--<case>--N--qwen-image-images-edit--off--initial--0px.fork.json`. Parent ETags all match the store. Deadlines (parent `deadline_at`, 2026-10-06 UTC):
+
+| Case | Packet schema | Allowed plan sources | Parent unit (state) | Deadline |
+|---|---|---|---|---|
+| C01 | v2 (ledger) | stronger_model_simulation, reviewer_corrected | needs_review | 16:41:52 |
+| C03 | v2 | same | needs_review | 16:42:45 |
+| C04 | v1 | stronger_model_simulation | needs_review | 16:42:54 |
+| C06 | v1 | qwen_live_parent, reviewer_corrected | awaiting_plan_review | 16:43:14 |
+| C07 | v2 | stronger_model_simulation, reviewer_corrected | needs_review | 16:43:27 |
+| C10 | v2 | same | needs_review | 16:43:50 |
+| C12 | v2 | same | needs_review | 16:44:07 |
+
+The format is the same `correction-reviewed-fork-v1` and `-v2` packet that the PM already filed for the SDXL and FLUX rows of these parents (see `review/main--<case>--N--sdxl-images-edit...fork.json`). Child-specific fields change: `child_job_id`, `child_idempotency_key`, `lineage_id`, `capability_id` `qwen21-references-8246d9953b37639530450db4`, `config_sha256`, `child_output_dir` and `packet_path` are in each request, so the earlier packets cannot be copied byte for byte.
+
+Consuming command (rerun after the 7 packets are filed):
+
+`& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-e --phase fork --confirm-live`
+
+Then, in order, each with a PM gate where needed: `support-preview` (v3 decisions for the rows that need approval), `execute --family qwen_image_2_1` with `sample_resources.ps1 -Out .tmp/wp8-operator/qwen-resources-e.csv` and the 5 minute and 17.5 GB gates, and `candidate-review` (decision file format `r2-wp8-candidate-review-v1`, as in round 4). Other agents' python processes should be listed by PID at the start of the Qwen execute so the RSS bound is clearer.
+
+### Scoring step (reached only after Qwen finishes), what it needs
+
+Not started. After Qwen `candidate-review`, the order is `seal`, `validate`, then Sol scoring and `import-scores` (primary scores, then `select-pm-sample`, PM scores). The scorer reads `candidates-e.json`-style row candidates (raw, composite, support mask, source) and the comparison contexts under `runs/r2-editor-comparison/wp8-final-e/comparisons/`, and the rubric `configs/evaluation/wp8-rubric.yaml`. The import command is `import-scores --score-file <json>`; the exact JSON shape is the `ScoreRecord` model in `src/image_correction/wp8_contracts.py` (coverage checked by `validate_score_context`). I have not read it in detail yet, so confirm before authoring the scoring brief.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+Qwen support-preview, Qwen execute with telemetry, Qwen candidate-review, `seal`, `validate`, scoring, `select-pm-sample`, `report`, delivery; dilation (`not_run` by PM decision, frozen empty).
+
+### Four labels
+
+- **Current status:** REVIEWING, blocked on the 7 Qwen fork packets.
+- **What was already done:** families sealed; Qwen admitted; Qwen fork requests written; teardown clean.
+- **What the next agent must do:** file the 7 packets, then run Qwen fork, support-preview (stop for decisions), execute, candidate-review; then seal, validate and scoring.
+- **What must not be repeated:** do not run `seal-families` or `admit-qwen` again; no dilation; do not rerun SDXL or FLUX phases.
+
+### Lessons
+
+None new.

@@ -3727,3 +3727,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - `r3-c07-20261005` (`b557f49`)
   - `r3-semantic-20261005` (`d48185e`)
 - **Cleanup pending the user's elevated takeown (decision 117):** `.tmp/worktrees/r3-semantic-20261005/.tmp/review-sem-sol-r3/baseline` and `.tmp/r3-resid-20261005/pytest-final`.
+
+### 2026-10-06: WP8 phase E, SDXL and FLUX settled (PM)
+
+- **SDXL and FLUX execution and candidate review are complete.** Families sealed (`family-seal.json`). Qwen-Image-2.1 is admitted on the refs-0 report, and its fork gate is next.
+- **FLUX accepted:** C10, tags-mug, vi-mug, xml-umbrella and zh-mug.
+- **Rejected:** every SDXL row; FLUX C01, C03, C06, C07, C12 and json-lake. The PM gate table is in `tasks/R2_FINAL_GPU_PHASE_E_TASK.md`.
+- **Harness residuals, for the R3 batch:**
+  - A row-level server refusal (SDXL vi-mug, HTTP 422 `prompt_too_long`) is classified as `watchdog_triggered telemetry_unavailable` and stops the whole phase.
+  - An HTTP 409 at candidate review stops the whole phase as an infrastructure failure.
+- **PM decisions pending user review (phase E):**
+  1. Dilation is `not_run` for wp8-final-e. `select-dilation` ran before scoring and froze an empty selection that cannot be redone.
+  2. C06 FLUX is rejected. It is a global edit with no composite under `deterministic_composite`, so the coordinator cannot certify an accept.
+  3. C01 and C12 use the `hat` alternative fork plans for every family, for consistency.
