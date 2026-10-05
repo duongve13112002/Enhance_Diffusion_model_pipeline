@@ -3555,3 +3555,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **PM decision pending user review:** the implementer widened the structure-name allowlist beyond the decision-143 list. It adds requirement, group, edit(s), target, preserve, weather and protocol keys used by the WP8 suite prompts. The reviewers check whether any added name can grant authority to denied content.
   - **Residual:** in C13 the tag `cap-version` falls outside the set, so a reviewed C13 ledger would be removal-only (fail-closed).
 - 2026-10-05 **User decision 144** (in chat): the user approves the widened structure-name allowlist from attempt 4. It adds requirement, group, edit(s), target, preserve, weather and the protocol keys. It is no longer pending, unless a reviewer shows that one of these names grants authority to denied content. The C13 `cap-version` removal-only residual is accepted. The user is away again.
+- 2026-10-05 PM: **ledgersim attempt-4 review: FAIL** from both reviewers.
+  - Opus 5.5 reported R4-F1 and R4-F2. A fresh Sol 6.1 reported S-F1, the same class as R4-F1.
+  - R4-F1/S-F1: a declared NEGATIVE `kind` is dropped when it is not an exact match, entity-encoded, on an ancestor, or a JSON list value.
+  - R4-F2: a structured prompt that fails to parse falls back to prose, and prose counts as affirmative.
+  - Sonnet's tier-2 budget is spent. Under decision 143 the task escalates to **tier 3, Opus 5.5, attempt 5**, now running.
+  - The attempt-5 invariant: a path-wide structural proof (every name and every declaration on the path is bound exactly or taints the segment), and strict parsing of declared formats with no prose fallback.
