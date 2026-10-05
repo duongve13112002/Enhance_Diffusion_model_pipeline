@@ -3599,3 +3599,14 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **C04:** `envelope_area_fraction_exceeded` before any debit, which is the expected A+C refusal.
   - **Multi-candidate:** C03, C07, C10 and json-lake (trees: 6 of a limit of 8) need a candidate choice.
   - **Decision gate:** packets in `correction-operator-review-v3` format are due 2026-10-06 11:51Z. The Opus drafter is preparing them, and the PM reviews the masks before filing.
+- 2026-10-05 PM: **WP8 phase D decision gate. 12 decisions filed, P1 codec defect found.**
+  - **Filed:** the PM checked the masks (C10 end shirts, C03 foreground water, C07 woman and umbrella) and filed 12 v3 decisions: C03 main and cancel probe, C06, C07, C10 and zh-mug. They are byte-identical to the Opus drafts.
+  - **Declined, not filed:**
+    - C01 and C12: `sam_no_candidates`.
+    - C04: `envelope_area_fraction_exceeded` at 0.4285 against the 0.4 bound.
+  - **P1 defect (reproduced):** `parse_operator_review_decision` validates in strict Python mode. That mode refuses the JSON array that `plural_candidates.candidate_ids` needs as a tuple, so **every** v3 decision with an `all` region is refused. This blocks 8 rows: json-lake, vi-mug, tags-mug and xml-umbrella. Tests missed it because they used `model_validate_json`.
+  - **C07 envelope:** C07 gets no interaction envelope. The contract builds one only for a multi-candidate `all` region, and C07 has two `one` regions. It is filed as a diagnostic.
+  - **PM decision pending user review:**
+    1. `wp8-final-d` executes the 12 filed rows as an early end-to-end smoke, so that any execute-stage defect is found before the next requalification.
+    2. In parallel, the codec fix (`tasks/R2_PLURAL_DECISION_CODEC_TASK.md`, Sol 6.1) adds a class sweep and real-bytes regression tests. It will be reviewed by Opus 5.5 and a fresh Sol. The pre-mortem is waived because the change is a decode-mode swap.
+    3. After that fix: one requalification of the affected scopes, then a full `wp8-final-e`. `wp8-final-d` will be superseded.
