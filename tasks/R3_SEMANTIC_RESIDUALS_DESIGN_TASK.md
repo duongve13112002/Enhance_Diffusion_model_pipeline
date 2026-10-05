@@ -66,7 +66,7 @@ Research/design only on `r3-semantic-20261005`, HEAD/base `3ca4dd933fb153496899b
 
 - **Note:** `docs/note/N056-semantic-negation-and-count-truth.md`; index updated. Includes file:line pipeline entry/caller/registry/verification paths, conditional counterexamples, all required options, selected-version SAM API, fail-closed invariants, grouped attack catalogue, test/evaluation plan, contract/hash scopes, prospective configuration audit and product questions.
 - **R-a:** start with complete-context conservative routing and a bounded table used for additional vetoes. Uncertified negatives or outside identity clauses remain non-executable review. Dictionary miss, low embedding similarity and a VLM `none` cannot prove unrelatedness. Include positive identity/pronoun siblings, not only NEGATIVE kinds; a bare F4 accept cannot waive them.
-- **Counts:** human-confirm SOURCE instances/count before an executable count-sensitive proposal, and confirm the displayed-final count separately. SAM and a blinded, genuinely distinct second VLM are optional cross-checks; agreement and box/count arithmetic never certify visual truth. Wrong-count correction needs a new proposal/hash and ordinary exact acceptance, not a new authority channel.
+- **Counts (scope clarified in attempt 2):** human-confirm SOURCE instances/count for every executable placement addition, including the implicit total of one, and confirm the displayed-final count separately. SAM and a blinded, genuinely distinct second VLM are optional cross-checks; agreement and box/count arithmetic never certify visual truth. Wrong-count correction needs a new proposal/hash and ordinary exact acceptance, not a new authority channel. Attempt 2 recommends local-only v1 and defers the second-VLM study.
 - **Product questions (recorded only, no user interruption):** acceptable autonomous-coverage reduction; mandatory source/final human counts and unavailable-review outcome; treatment/scope of real, depicted, toy, reflected and occluded subjects; local-only versus separately budgeted second VLM/cloud study; first supported languages and quality/review-rate criteria.
 - **Evidence limits:** C05 final-d records `planner_incomplete`/`needs_review` and no proposal, not an observed wrong-count pass. Historical F4 premortem's zero-count closure is not visual proof. No image pixels, candidate responses or reserved WP13 holdout fixtures were inspected for this research. Archived evidence was read in main only; nothing there was edited/rebound.
 
@@ -94,9 +94,75 @@ No new/changed service or backend; no ignored configuration field or hidden depl
 
 **not_run:** implementation/runtime repair, pytest/full suite/mutations, fresh independent agent review, model/service calls, visual pixel review, GPU/cloud/Linux live, resource benchmarks, install/download, requalification, commit/push. Product-policy questions block future implementation, not completion of this research. No user question was sent.
 
-### Final validation and cleanup blocker
+### Attempt 1 validation and historical cleanup blocker (superseded)
 
 - Documentation command: canonical Python `-B .tmp/r3-semantic-design-scratch/check_documents.py`, with the same worktree-only environment above. **3 documents, 75 relative links, 16 source citation ranges, failures 0; AGENTS/CLAUDE byte-identical.** Checks validate link existence/source bounds and required output/handoff sections; heading anchors and external-page availability were not rechecked by this script. Primary web sources were separately read during research.
 - `git diff --check` and `git diff --no-index --check -- NUL docs/note/N056-semantic-negation-and-count-truth.md` passed. The latter explicitly covers the untracked note. Manual self-review covered every brief output criterion, conditional counterexamples versus observed evidence, table/resource installation/licence/size limits, same-model independence, cap/no-detection semantics, all-clause/pronoun siblings, unknown-to-review, registry-only authority, prospective audit, requalification boundaries and truthful not_run.
-- **Cleanup BLOCKED:** automatic approval review rejected the contained native PowerShell removal of this attempt's two files and their empty scratch parent with **blocked by policy**, before command execution. No alternative deletion tool, retry, escalation or user question was attempted. A subsequent read-only inventory verified the resolved scratch is inside this worktree, the root and both children are regular/non-link entries. Reclaimed **0 bytes**; **2,728 logical bytes remain**: `.tmp/r3-semantic-design-scratch/check_documents.py` (2,005), `inspect_environment.py` (723). PM must remove these when policy permits. They contain only validation/metadata code, no credentials or images. No owned process remains to stop; no service/worker was started.
-- Final Git scope: modified `docs/note/README.md` and this brief; untracked `docs/note/N056-semantic-negation-and-count-truth.md`; no runtime/test/contract/config changes. Branch/HEAD unchanged at `r3-semantic-20261005` / `3ca4dd933fb153496899b13bf1536d167c04fdd2`. No commit/push. Research/design is delivered; cleanup is not complete and must not be reported as successful.
+- **Historical cleanup rejection:** automatic approval review rejected attempt 1's contained native PowerShell removal with **blocked by policy**, before execution; the author did not retry. The two scripts totalled 2,728 logical bytes, with zero reclaimed by that attempt. **Current correction (Opus G4 / attempt 2): removed by the PM.** Read-only `Test-Path .tmp/r3-semantic-design-scratch` is false. There is no remaining cleanup blocker at that path; no service/worker was started.
+- Historical attempt 1 Git scope: modified index/brief and untracked N056, HEAD then `3ca4dd933fb153496899b13bf1536d167c04fdd2`. Those observations describe attempt 1, not current status. Attempt 2 starts from `2e3ef04a0dfa77aeab043be6e3b1bd86fadc13ec`; no commit/push is authorized in this revision.
+
+## Design attempt 2 (2026-10-05)
+
+### Scope and result
+
+Docs-only revision under decision 146 on `r3-semantic-20261005`, starting HEAD `2e3ef04a0dfa77aeab043be6e3b1bd86fadc13ec`. Input read-only: `MAIN/.tmp/pm-archive/review-r3-designs-opus.md`, Opus 5.5. Revised [N056](../docs/note/N056-semantic-negation-and-count-truth.md) in place, its index row and this brief. The user's append destination was blank; this existing brief is used because it owns Design attempt 1. No central PM state, implementation notes or runtime files are changed. Recommendations are proposals awaiting user decisions; no runtime residual is repaired.
+
+### Finding-by-finding resolution and sibling sweep
+
+| Finding / class | Design resolution | Sibling sweep and evidence limit |
+|---|---|---|
+| G1, P2: quantity/visual truth, implicit totals | All recommendation, routing, audit and question scopes require SOURCE confirmation for **every** placement addition: `required_total - visible_count`, including implicit one. Added separate singular and A4 attack rows. | Singular/bare noun, already-present instance, cap one/two, `approved_scope`, exact F4 accept, bare plural/ambiguous total, named-place scope and displayed-final truth. `observation_audit.py:2444,3099-3105` source confirms arithmetic; `C2R:797` records A4. Human count cannot certify ambiguous prompt meaning. Counterexamples remain reasoned, not reproduced. |
+| G2, P3: autonomy cost | Plainly states that human SOURCE confirmation stops **all autonomous placement additions** in v1; uncertified outside context independently blocks most multi-clause prompts. Review is the proposed completion path. | Single-clause singular, no NEGATIVE, already certified context, unavailable reviewer, incomplete parsing/language and automatic final-completion profile: none bypass SOURCE/final gates. No measured review rate claimed. |
+| G3, P3: missing attestation producer/authority composition | Defined a named human producer; recommended versioned exact F4 decision carries complete per-clause verdicts and SOURCE instance list as data. Compared the separate annotation store and deferred it. Registry remains sole execution authority; final-image attestation is post-edit final-review evidence. | Missing/duplicate span or instance, clause/hash/actor/image/policy swap, legacy bare accept, negative-taint waiver, stale/import/recovery/replay and corrected count on old proposal. Changed inputs require new proposal/decision. Same-segment/dependency removal-only gate remains mandatory. New UI/codec/store/registry/tests are proposals, all unimplemented. |
+| G4, P3: count siblings and stale configuration/cleanup claims | Extended count-truth design to count-constrained REMOVE/reductions/mixed edits through their applicable review/registry route; no removal authority from F4. Corrected cap wording to profile-declared two, with no source default. Corrected cleanup to **removed by the PM**. | Removed/kept identity mistakes, add/remove cancellation, wrong named-place count, raw/composite/resize mismatch; ordinary non-count removals retain existing scope. `config.py:4582`, dev/h200/two example profiles checked read-only; scratch `Test-Path` false. Historical validation/Git claims marked historical rather than reused for attempt 2. No removal-runtime defect reproduction claimed. |
+
+### Updated user questions and PM-recommended options
+
+Questions stay neutral and recorded only; Opus recommendations are folded into the PM options, without treating them as user approval. Full wording is in N056's Questions for the user.
+
+| Question | PM-recommended option |
+|---|---|
+| 1. What initial autonomy scope should v1 offer? | Accept review-first additions: uncertified NEGATIVE/outside identity/pronoun context blocks autonomy, and mandatory SOURCE confirmation stops all autonomous placement additions, including single-clause singulars/`approved_scope`. |
+| 2. Require human SOURCE confirmation for every addition, including implicit one, plus displayed-final confirmation; what if unavailable? | Yes. Missing SOURCE confirmation means non-executable review/unsupported; missing final confirmation prevents count-truth acceptance. No singular/bare-plural exemption. |
+| 3. Which instances and image region contribute to a total? | Real physically present distinct instances, whole image or named place; exclude depictions/reflections/toys unless requested. Occlusion counts only when distinct identity is clear, otherwise unresolved; uncertain prompt quantity also unresolved. |
+| 4. Local services only for v1, or include a budgeted second-VLM/cloud study? | Local only for v1; a second-VLM study later with separate approved model/budget. Human gate remains; no cloud fallback. |
+| 5. Which languages/context forms and frozen-evaluation criteria? | English first; other languages/unsupported forms review. Zero unsafe executable permissions on frozen holdout; report review rate without gating it. No universal-correctness claim. |
+| 6. Versioned F4 decision or separate immutable annotation store? (new reviewer question) | Versioned exact F4 decision for clause/SOURCE attestations, data only, one registry/authority path. Displayed-final evidence is a separate post-edit final-review record. |
+| 7. Same truth gate for count-constrained removals/reductions/mixed edits? (sibling-sweep question) | Yes, through separately authorized extensions to their existing review/registry route. Placement acceptance never authorizes removal; ordinary non-count removal scope stays as it is. |
+
+### Configuration audit and checks
+
+**Configuration impact: none.** No runtime setting/schema/profile/default, service or backend changed. N056's prospective row-by-row audit now includes all-additions/removal scope, versioned F4 attestations and separate final-result evidence; future override/failure tests remain `not_run`.
+
+| Changed value/path | Validation | Example/profile | Override/failure test | Literal class |
+|---|---|---|---|---|
+| None: N056, note index and this brief only | Documentation diff scope, link/heading/table checks and whitespace/self-review | No profile edits; cap two attributed to inspected profiles, not a source default | Runtime override tests `not_run`: no implemented setting; prospective obligations in N056 | No runtime literals changed; counterexamples/test catalogue `test-only`, cited identities `artifact-bound`, proposed schema discriminants `protocol-bound`, unknown-to-review/registry-only invariants `safety-bound`; future choices explicitly `configurable` |
+
+Commands: bounded `Get-Content`/`rg -n` of the explicit Opus review, N056/brief/index, entrypoint docs/rules/lessons, count arithmetic, cap schema/profiles and F4 source; `git branch --show-current`, `git rev-parse HEAD`, `git status --short`, `Get-FileHash AGENTS.md, CLAUDE.md, MAIN/AGENTS.md` (identical); `Test-Path .tmp/r3-semantic-design-scratch` (false). Source reads verify reviewer claims without importing runtime, consuming images or rerunning unchanged reviewer probes. Current-byte documentation and final-diff results are recorded below.
+
+**not_run:** CPU runtime probe (source/path checks sufficient), pytest/full suite/Hypothesis/mutations/lint/mypy (docs only), implementation, fresh independent delta review, new web research, model/service/provider calls, visual pixels/quality/performance/resource benchmarks, GPU/cloud/Linux live, installs/downloads, requalification, commit/push. Existing Opus review read and addressed, not rerun. No scratch/process created; zero bytes reclaimed by attempt 2 and no owned scratch remains.
+
+### Handoff: four labels
+
+- **Current status:** design attempt 2 delivered for PM delta review; G1-G4 addressed in documentation as classes, product decisions and independent delta review pending; no runtime repair or release verdict.
+- **What was already done:** N056 revised, sibling sweeps/attestation option/cost/autonomy/removal scope documented, neutral questions plus recommendations updated, note index current, stale cap/cleanup/historical validation claims corrected.
+- **What the next agent must do:** review this delta and obtain PM-mediated product decisions; commission remaining required independent review/pre-mortem before separately authorized implementation with versioned contracts, full configuration audit and bounded tests/qualification.
+- **What must not be repeated:** implicit-one exemptions, count/box agreement as truth, bare F4 accept as semantic/count waiver, SOURCE proof as final-image proof, placement authority as removal authority, unknown/lookup-miss/low similarity/`none` as permission, stale proposal rebinding, unchanged review/probe replay, unapproved calls or forbidden state/runtime/evidence writes.
+
+### Attempt 2 final validation
+
+- In-memory PowerShell documentation checks: **3 documents, 76 relative links, 138 table rows, 19 local source citation ranges, 7 questions, 4 findings, zero failures**. Checked link existence, table column consistency, citation bounds in N056/brief, required headings/four labels, question/finding coverage, stale wording and exact three-file diff scope. Heading anchor resolution/external URLs and upstream citations in untouched index rows were not revalidated. The initial checker wrongly treated four N038 upstream filename citations as local; source-citation scope was corrected to N056/brief, without editing N038 or downloading upstream files. No Python probe or scratch file was needed.
+- Manual delta self-review: all-additions scope throughout note/brief/questions/audit; implicit-one and A4 distinction; autonomy cost; per-clause and per-instance producer, completeness and registry-only authority; non-executable draft versus executable approval; SOURCE versus displayed-final proof; count-removal scope and authority; profile cap/no hidden source default; current cleanup/Git/validation claims; proposed versus approved policy; failure/replay/legacy/lifecycle and prospective test obligations. No runtime, live quality or independent delta-review success is claimed.
+- Final whitespace/scope checks: `git diff --check`; `git status --short`; `git diff --stat`; branch/HEAD remain `r3-semantic-20261005` / `2e3ef04a0dfa77aeab043be6e3b1bd86fadc13ec`. Only N056, its index and this brief are modified, uncommitted; no commit/push. Whitespace command outcome is checked at handoff.
+
+## User decision 148 (2026-10-05): semantics answered
+
+The user chose every recommended option:
+- Accept reduced autonomy: unresolved negation, pronouns and generic or hypernym nouns route to review. The bounded synonym and hypernym table may only add vetoes.
+- A human confirms the SOURCE count for every placement addition, including the implicit total of 1, and confirms the final count before any count-truth claim. Without that, the outcome is review or unsupported.
+- Only real, physically present instances count. Depictions, reflections and toys are excluded unless the prompt names them. An occluded instance counts only if the reviewer can distinguish it; otherwise it is unresolved.
+- v1 uses local services only and English first; other languages go to review. Hard gate: zero unsafe executable permissions on the frozen holdout. Report the review rate.
+
+PM-adopted reviewer recommendation: per-clause and per-instance attestations live in a versioned F4 decision (one authority path).
+
+Implementation is authorized as R3 work on this branch. It merges only in the R3 batch after the R2 push (decision 146).
