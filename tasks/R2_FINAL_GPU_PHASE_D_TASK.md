@@ -271,3 +271,74 @@ No new configuration value this round. Profiles, settings and the freeze are unc
 - **What was already done:** fork accepted 26 of 26; support preview 26 of 26; previews and masks extracted for review; services stopped, VRAM 0 MiB.
 - **What the next agent must do:** the PM writes the v3 decisions to `review/<row_slug>.decision.json` before the deadlines (11:51Z onward on 2026-10-06, about 23 hours after this round), then run `execute --family sdxl`, then `--family flux2_klein`, with the cool-down and free-RAM wait before each, then `candidate-review` and `ground`.
 - **What must not be repeated:** do not rerun `fork` or `support-preview` (both done and receipt-bound), and do not rerun `prepare` or `plan`. Do not hand-edit anything under `forks/`, `support-previews/` or `store/`.
+
+## Attempt 1 (round 3: execute; stopped at the candidate-review gate)
+
+Host and model as before. HEAD is now `cdc9744`; `git diff --quiet HEAD -- src scripts configs` was clean. The 12 PM decisions were present in `review/` (5 cases, both families). Harness cool-down and free-RAM waits applied before each heavy job.
+
+### Result
+
+| Step | Command | Result |
+|---|---|---|
+| Preflight | nvidia-smi, RAM, listeners, processes | 0 MiB VRAM, 19.01 GB free RAM, no python, no listener on 8070/8090/8100-8102; last GPU use 19:06 (14 minutes earlier) |
+| SDXL | `run-phase --phase execute --family sdxl --confirm-live` | exit 0, 12 rows, `invalid` empty, `recovered` empty, about 37 minutes (19:20-19:57 local) |
+| Cool-down | | 5 minutes 15 s (19:57:31 to 20:02:45) before FLUX |
+| FLUX | `run-phase --phase execute --family flux2_klein --confirm-live` | exit 0, 12 rows, `invalid` and `recovered` empty, about 44 minutes (20:03-20:46) |
+| Teardown | after each family | no python, no listener, VRAM 0 MiB (baseline 0 MiB). The resource sampler I started stopped itself |
+
+No stop receipt, no `phase-stop`, no watchdog trigger on any generation row. The only watchdog trigger is the intended `cancel_probe` on the two C03 probe rows.
+
+### Outcomes per row (identical for SDXL and FLUX)
+
+| Rows | Outcome | Reason code |
+|---|---|---|
+| C03, C06, C07, C10, zh-mug (10 rows, 5 per family) | `candidate_pending_review` | `candidate_review_required` |
+| cancel_probe C03 (SDXL, FLUX) | `cancelled` | `cancellation_acknowledged` |
+| C01, C04, C12, json-lake, vi-mug, tags-mug, xml-umbrella (14 rows) | `decision_absent` | expected, no PM decision filed (the codec defect for the plural four, declines for C01, C12, C04) |
+
+### Candidates, durations, peaks
+
+Paths are under `runs/r2-editor-comparison/wp8-final-d/candidates/<row_slug>/`; full paths, watchdog fields and release data for every row are in `.tmp/wp8-operator/exec-d.json`, and each row's receipt is `receipts/<row_slug>/02-execute.json`. Steps are completed/total. Candidate seconds is the editor stage; total is the whole row job. Peak VRAM is board memory (whole GPU) and RSS is the summed working set of all python processes, both from my 5-second sampler (`.tmp/wp8-operator/flux-resources-d.csv`), which ran for the FLUX family only. SDXL peaks are `not_run` (not sampled; the harness receipt records only the post-teardown delta, 0 MiB).
+
+| Row (case, family) | Raw candidate | Final (composite) candidate | Steps | Candidate / total | Peak VRAM / RSS |
+|---|---|---|---|---|---|
+| C03 SDXL | `raw_candidate-6ff23fcfe9f9329d.png` | `composite_candidate-f598e569d96934f9.png` | 19/19 | 60 / 160 s | not sampled |
+| C03 FLUX | `raw_candidate-e32956b9664f7da8.png` | `composite_candidate-71eb430c81bbbecf.png` | 4/4 | 81 / 132 s | 3546 MiB / 3707 MB |
+| C06 SDXL | `raw_candidate-b3dcb5ca430da220.png` | none (global edit, no support mask) | 19/19 | 54 / 115 s | not sampled |
+| C06 FLUX | `raw_candidate-a6224db3f558b432.png` | none | 4/4 | 73 / 174 s | 3556 MiB / 3990 MB |
+| C07 SDXL | `raw_candidate-e22bb9f46d775091.png` | `composite_candidate-0cd1889fca2dd73d.png` | 19/19 | 60 / 118 s | not sampled |
+| C07 FLUX | `raw_candidate-896cb19b8daf50d0.png` | `composite_candidate-d89dae1d5c0fc50d.png` | 4/4 | 78 / 129 s | 3540 MiB / 3769 MB |
+| C10 SDXL | `raw_candidate-eb00190eaf0bda39.png` | `composite_candidate-2b41283d32c66aae.png` | 19/19 | 59 / 118 s | not sampled |
+| C10 FLUX | `raw_candidate-99ee9c18d8a8de97.png` | `composite_candidate-760e097477cede6f.png` | 4/4 | 88 / 140 s | 3546 MiB / 5781 MB |
+| zh-mug SDXL | `raw_candidate-69153731b8f73a8c.png` | `composite_candidate-aff13a9cc022714a.png` | 19/19 | 56 / 115 s | not sampled |
+| zh-mug FLUX | `raw_candidate-3bbccd7796c4da0b.png` | `composite_candidate-0c93333e80a5fc40.png` | 4/4 | 76 / 127 s | 3546 MiB / 3698 MB |
+| cancel_probe C03 SDXL | none | none | 2/19 at cancel | 28 / 87 s; cancel acknowledged in 1.48 s | not sampled |
+| cancel_probe C03 FLUX | none | none | 1/4 at cancel | 35 / 87 s | 3540 MiB / 3550 MB |
+
+All 20 candidate files exist. Each candidate row also has a `final_report-*.json` and (rows with a mask) a `support_mask-*.png` beside it. Every row's `release` shows `resources_returned: true`, GPU delta 0 MiB. Every watchdog baseline is `calibrating` on the first generation of its family and `frozen` after (the cancel-probe rows), as designed for `first_generation_calibrates`.
+
+### Harness or code defect check
+
+No defect found this round. Checked and not defects:
+
+- C06 has no composite candidate: it is a global edit with no support mask, so the deterministic composite does not apply. Its final image is the raw candidate. This is by design, not an editor-quality statement.
+- The 14 `decision_absent` rows left no `02-execute.json` and no candidate, as the PM said; no stop or watchdog receipt exists for them.
+- The earlier reproduced P1 (`parse_operator_review_decision` rejecting `plural_candidates` tuples) remains the cause for json-lake, vi-mug, tags-mug and xml-umbrella; I did not touch it.
+- HEAD moved twice during the batch (`fb9271d` to `f51b58b` to `cdc9744`) while the run froze `fb9271d` implementation hashes; both phases still ran. This is a freeze-binding observation for the PM: if the PM's commits changed hashed `src` files, this run is not bound to the new code.
+
+### Configuration audit
+
+No new configuration value this round; profiles and freeze are unchanged. Helper scripts (`summarize_exec_d.py`, `sample_resources.ps1`) have test-only literals. No source, test or contract file changed.
+
+### not_run
+
+- `candidate-review`, `ground`, dilation, `seal-families`, `admit-qwen` and the Qwen phases, scoring, `seal`, `validate`, `select-pm-sample`, `report`, delivery.
+- SDXL peak VRAM and RSS (not sampled; harness has no peak telemetry).
+- The 14 `decision_absent` rows (no decision filed).
+
+### Four labels
+
+- **Current status:** REVIEWING at the candidate-review gate. Nothing is running; this run is the early smoke before `wp8-final-e`.
+- **What was already done:** SDXL and FLUX execute finished with 10 candidates pending review and 2 cancel-probe rows cancelled; services stopped, VRAM 0 MiB.
+- **What the next agent must do:** the PM reviews candidates and files the candidate-review decisions; then `run-phase --phase candidate-review --confirm-live` and `ground` per the brief (or the PM abandons `wp8-final-d` for `wp8-final-e` after the codec fix and requalification).
+- **What must not be repeated:** do not rerun `execute` for `wp8-final-d` (receipts are chained and the generations are debited), and do not edit anything under `receipts/`, `candidates/` or `store/`.
