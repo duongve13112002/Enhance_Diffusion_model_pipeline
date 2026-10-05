@@ -347,6 +347,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "requirement_runtime.py",
     "result_gate.py",
     "reviewed_authorizations.py",
+    "reviewed_ledger.py",
     "reviewed_placement.py",
     "placement_authority.py",
     "reviewed_plan_lineage.py",

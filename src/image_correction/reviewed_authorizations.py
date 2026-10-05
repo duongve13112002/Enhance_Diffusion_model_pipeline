@@ -9,7 +9,10 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import MISSING, dataclass, fields
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Self, get_type_hints
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_type_hints
+
+if TYPE_CHECKING:
+    from image_correction.reviewed_plan_lineage import ReviewedPlanLineage
 
 from pydantic import (
     AwareDatetime,
@@ -656,6 +659,18 @@ class ReviewedExecutionRegistry:
         support = authorization.support_request
         replay = support.reviewed_plan
         provenance = replay.provenance
+        ledger_lineage = review_binding.get("ledger_lineage")
+        if ledger_lineage is not None and (
+            provenance.planner_provider_id != ledger_lineage.planner_provider_id
+            or provenance.planner_model_id != ledger_lineage.planner_model_id
+            or provenance.evidence_source is not ledger_lineage.plan_source.evidence_source
+            or provenance.reviewed_by != ledger_lineage.reviewer_id
+            or authorization.service_id != ledger_lineage.child.service_id
+            or authorization.capability_id != ledger_lineage.child.capability_id
+            or authorization.expires_at != ledger_lineage.child.expires_at
+            or authorization.created_at < ledger_lineage.reviewed_at
+        ):
+            raise ReviewedAuthorizationError("authorization ledger replay lineage changed")
         capabilities = support.capabilities
         if capabilities is None:
             raise ReviewedAuthorizationError("authorization requires an editor capability")
@@ -1010,6 +1025,8 @@ class ReviewedExecutionRegistry:
                 }:
                     _validate_sha256(value, key)
             self._bind_stored_request(job_id, result)
+            ledger_lineage = self._verify_stored_ledger_lineage(job_id, bundle, result["request"])
+            result["ledger_lineage"] = ledger_lineage
             request = result["request"]
             destination = (
                 bind_schema_06_request(
@@ -1024,12 +1041,208 @@ class ReviewedExecutionRegistry:
             expected_references = _validate_reference_requirement_scope(
                 plan, destination, audit_context
             )
+            if ledger_lineage is not None:
+                from image_correction.correction_review_operator import _lineage_references
+
+                if (
+                    ledger_lineage.child.reference_bundle_sha256 != destination.bundle_sha256
+                    or ledger_lineage.child.expires_at != destination.expires_at
+                    or ledger_lineage.references != _lineage_references(destination)
+                ):
+                    raise ReviewedAuthorizationError("ledger lineage reference binding changed")
             if audit_context.reference_ids != frozenset(expected_references):
                 raise ReviewedAuthorizationError("authorization reference identities changed")
             result["qwen_live_receipt"] = bundle.qwen_live_receipt
             return result
         except (KeyError, TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
+
+    def _verify_stored_ledger_lineage(
+        self,
+        job_id: str,
+        bundle: CorrectionReviewBundle,
+        request: CorrectionRequest | CorrectionRequestV06,
+    ) -> ReviewedPlanLineage | None:
+        """Recompute replacement evidence before every authority promotion/execution."""
+        from image_correction.config import ResolvedRuntimeSettings
+        from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+        from image_correction.correction_review_operator import _PARENT_NEEDS_REVIEW_REASON
+        from image_correction.requirement_ledger import ExtractionMethod
+        from image_correction.reviewed_ledger import (
+            construct_reviewed_ledger,
+            request_prompt_envelopes,
+            require_qwen_failure_proof,
+            require_reviewed_negative_operations,
+        )
+        from image_correction.reviewed_plan_lineage import (
+            LEDGER_LINEAGE_MEDIA_TYPE,
+            decode_lineage,
+            encode_lineage,
+            semantic_content_sha256,
+        )
+
+        records = tuple(
+            item
+            for item in self._store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        )
+        replacements = tuple(
+            item for item in records if item.media_type == LEDGER_LINEAGE_MEDIA_TYPE
+        )
+        replay_ledger = bundle.ledger.reviewed_proposal_sha256 is not None or any(
+            item.source.extraction_method is ExtractionMethod.REVIEWED_REPLAY
+            for item in bundle.ledger.requirements
+        )
+        if not replacements and not replay_ledger:
+            return None
+        if (
+            len(records) != 1
+            or len(replacements) != 1
+            or not isinstance(self._resolved, ResolvedRuntimeSettings)
+        ):
+            raise ReviewedAuthorizationError("ledger lineage or current settings are unavailable")
+        if (
+            self._resolved.settings.correction is None
+            or replacements[0].size_bytes
+            > self._resolved.settings.correction.service.max_metadata_bytes
+        ):
+            raise ReviewedAuthorizationError("ledger lineage metadata exceeds its bound")
+        payload, media_type = self._artifact_bytes(job_id, CorrectionArtifactKind.PLANNING_EVIDENCE)
+        if media_type != LEDGER_LINEAGE_MEDIA_TYPE:
+            raise ReviewedAuthorizationError("ledger lineage media type changed")
+        lineage = decode_lineage(payload)
+        review = lineage.ledger_review
+        job = self._store.get_job(job_id)
+        if (
+            review is None
+            or job is None
+            or encode_lineage(lineage) != payload
+            or lineage.child.job_id != job_id
+            or lineage.child.actor_id != job.actor_id
+            or lineage.child.request_sha256 != job.request_sha256
+            or lineage.child.config_sha256 != self._config_sha256
+            or lineage.child.policy_sha256 != bundle.policy_sha256
+            or lineage.plan_sha256 != bundle.audit_plan_sha256
+            or lineage.semantic_content_sha256 != semantic_content_sha256(bundle.audit_plan)
+            or lineage.admitted_ledger_sha256 != bundle.ledger.sha256
+            or lineage.admitted_ledger_id != bundle.ledger.ledger_id
+        ):
+            raise ReviewedAuthorizationError("ledger lineage child binding changed")
+        parent = self._store.get_job(lineage.parent.job_id)
+        if (
+            parent is None
+            or parent.etag != review.parent_expected_etag
+            or parent.actor_id != job.actor_id
+            or parent.state is not CorrectionJobState.NEEDS_REVIEW
+            or parent.reason_code != _PARENT_NEEDS_REVIEW_REASON
+            or parent.cancel_requested
+        ):
+            raise ReviewedAuthorizationError("ledger lineage parent binding changed")
+        parent_bytes, _ = self._artifact_bytes(parent.job_id, CorrectionArtifactKind.REQUEST)
+        source_bytes, _ = self._artifact_bytes(parent.job_id, CorrectionArtifactKind.SOURCE_IMAGE)
+        references, _ = self._artifact_bytes(
+            parent.job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
+        )
+        request_digest = hashlib.sha256(
+            b"correction-request-v1\0"
+            + parent_bytes
+            + b"\0"
+            + hashlib.sha256(source_bytes).digest()
+            + b"\0"
+            + hashlib.sha256(references).digest()
+        ).hexdigest()
+        if (
+            references
+            or request_digest != parent.request_sha256
+            or request_digest != lineage.parent.request_sha256
+        ):
+            raise ReviewedAuthorizationError("ledger lineage parent request changed")
+        raw_request = _strict_json(parent_bytes)
+        request_type = (
+            CorrectionRequestV06
+            if raw_request.get("schema_version") == "0.6"
+            else CorrectionRequest
+        )
+        parent_request = request_type.model_validate_json(parent_bytes, strict=True)
+        inherited_fields = {
+            "request_id",
+            "output_dir",
+            "explicit_reference_ids",
+            "reference_bundle",
+        }
+        if (
+            parent_request.model_dump(mode="json", exclude=inherited_fields)
+            != request.model_dump(mode="json", exclude=inherited_fields)
+            or parent_request.output_dir != lineage.parent.output_dir
+        ):
+            raise ReviewedAuthorizationError("ledger lineage inherited request changed")
+        original, enhanced = request_prompt_envelopes(parent_request)
+        child_original, child_enhanced = request_prompt_envelopes(request)
+        if (
+            original.raw_content != child_original.raw_content
+            or original.sha256 != child_original.sha256
+            or parent_request.enhanced_prompt != request.enhanced_prompt
+            or (
+                isinstance(parent_request, CorrectionRequestV06)
+                and (
+                    not isinstance(request, CorrectionRequestV06)
+                    or original != child_original
+                    or enhanced != child_enhanced
+                )
+            )
+            or parent_request.policy != request.policy
+        ):
+            raise ReviewedAuthorizationError("ledger lineage prompt or permission changed")
+        evidence_bytes, media_type = self._artifact_bytes(
+            parent.job_id, CorrectionArtifactKind.PLANNING_EVIDENCE
+        )
+        if (
+            media_type != "application/json"
+            or hashlib.sha256(evidence_bytes).hexdigest() != lineage.parent.evidence_sha256
+        ):
+            raise ReviewedAuthorizationError("ledger lineage parent evidence changed")
+        raw = _strict_json(evidence_bytes)
+        ledger = (
+            None if raw.get("ledger") is None else RequirementLedger.model_validate(raw["ledger"])
+        )
+        outcome = PreEditorOutcome.model_validate({**raw, "ledger": ledger})
+        attempts = outcome.planner_attempts if ledger is None else ledger.planner_attempts
+        if (
+            outcome.status is not PreEditorStatus.NEEDS_REVIEW
+            or outcome.request_id != parent.job_id
+            or outcome.review_bundle is not None
+            or outcome.placement_proposal is not None
+            or attempts != review.parent_attempts
+            or outcome.reason_codes != lineage.parent.failure_codes
+            or outcome.audit_plan_sha256 != lineage.parent.plan_sha256
+            or (None if ledger is None else ledger.sha256) != lineage.parent.ledger_sha256
+            or (None if ledger is None else ledger.ledger_id) != lineage.parent.ledger_id
+        ):
+            raise ReviewedAuthorizationError("ledger lineage parent proof changed")
+        planner = self._resolved.settings.requirement_planner
+        if planner is None or not planner.enabled:
+            raise ReviewedAuthorizationError("ledger planner settings are unavailable")
+        require_qwen_failure_proof(
+            reason_codes=outcome.reason_codes,
+            ledger=ledger,
+            attempts=attempts,
+            qwen_provider=planner.qwen_provider,
+            qwen_model=self._resolved.settings.require_vision().model_alias,
+        )
+        computed = construct_reviewed_ledger(
+            review.proposal,
+            original=original,
+            enhanced=enhanced,
+            settings=planner,
+            policy=parent_request.policy,
+            provider_id=review.planner_provider_id,
+        )
+        if computed != bundle.ledger:
+            raise ReviewedAuthorizationError("ledger lineage recomputation changed")
+        require_reviewed_negative_operations(
+            computed, bundle.audit_plan, original=original, settings=planner
+        )
+        return lineage
 
     def _placement_metadata_limit(self, job_id: str) -> int | None:
         from image_correction.config import ResolvedRuntimeSettings

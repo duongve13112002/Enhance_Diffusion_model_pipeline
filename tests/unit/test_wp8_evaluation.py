@@ -25,8 +25,16 @@ import yaml
 import image_correction
 from image_correction import wp8_grounding
 from image_correction.config import load_runtime_settings
+from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
 from image_correction.evaluation_cases import load_evaluation_suite
-from image_correction.prompts import PromptRole, build_prompt_envelope
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.requirement_ledger import (
+    QWEN_PLANNER_PROVIDER_ID,
+    PlannerAttemptEvidence,
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
+    build_structured_requirement_ledger,
+)
 from image_correction.wp8_contracts import (
     C2_BLOCKED_REASON,
     NO_VERIFICATION_REPLAY_SEAM,
@@ -371,6 +379,34 @@ def plan_unit(
         stored = run.store.create_bytes(f"plan/{unit_id}.bundle.json", bundle)
         bundle_path, bundle_sha = stored.relative_path, stored.sha256
     evidence_path = f"plan/{unit_id}.evidence.json"
+    if (
+        evidence_bytes is None
+        and state == "needs_review"
+        and reason == FORKABLE_REVIEW_REASON
+        and not reason_codes
+    ):
+        # Explicit labelled trusted-ledger/audit-failure input, rather than a
+        # success-shaped source offer based on an empty evidence object.
+        ledger = build_structured_requirement_ledger(
+            build_prompt_envelope(
+                prompt_id=f"{unit.job_id}-original",
+                role=PromptRole.ORIGINAL,
+                raw_content="entity:cup",
+                declared_format=PromptFormat.TAGS,
+            ),
+            max_atomic_excerpt_units=4,
+        )
+        evidence_bytes = (
+            PreEditorOutcome(
+                request_id=unit.job_id,
+                status=PreEditorStatus.NEEDS_REVIEW,
+                reason_codes=("audit_execution_failed",),
+                ledger=ledger,
+                ledger_sha256=ledger.sha256,
+            )
+            .model_dump_json()
+            .encode()
+        )
     evidence = (
         run.store.create_json(evidence_path, {"reason_codes": list(reason_codes)})
         if evidence_bytes is None
@@ -1569,6 +1605,140 @@ def test_debits_are_create_only_contiguous_and_bound_to_the_row_profile(wp8_root
     )
 
 
+@pytest.mark.parametrize(
+    "proof",
+    [
+        "complete",
+        "missing_attempt",
+        "nonplanner",
+        "bad_provider",
+        "single_terminal",
+        "repair_terminal",
+        "reevaluation_terminal",
+        "outage",
+        "unhashed",
+        "timeout",
+    ],
+)
+def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, proof: str) -> None:
+    run = prepare(wp8_root)
+    unit_id = main_unit("C03")
+    unit = run.unit(unit_id)
+    original = build_prompt_envelope(
+        prompt_id=f"{unit.job_id}-original",
+        role=PromptRole.ORIGINAL,
+        raw_content="red cup",
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    attempts = tuple(
+        PlannerAttemptEvidence(
+            provider_id=QWEN_PLANNER_PROVIDER_ID if proof != "bad_provider" else "other",
+            model_id=QWEN_MODEL,
+            attempt=kind,
+            outcome=PlannerAttemptOutcome.SCHEMA_FAILURE,
+            response_sha256="a" * 64,
+        )
+        for kind in (PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR)
+    )
+    if proof == "single_terminal":
+        attempts = (attempts[0].model_copy(update={"outcome": PlannerAttemptOutcome.SUCCEEDED}),)
+    elif proof in {"repair_terminal", "reevaluation_terminal"}:
+        attempts = (
+            attempts[0],
+            attempts[1].model_copy(update={"outcome": PlannerAttemptOutcome.SUCCEEDED}),
+        )
+    if proof in {"outage", "unhashed", "timeout", "reevaluation_terminal"}:
+        from image_correction.requirement_ledger import PlannerQwenFailureCode
+
+        attempts = tuple(
+            item.model_copy(
+                update={
+                    "attempt": PlannerAttemptKind.NORMAL
+                    if index == 0
+                    else PlannerAttemptKind.REEVALUATION,
+                    "outcome": PlannerAttemptOutcome.SUCCEEDED
+                    if proof == "reevaluation_terminal" and index == 1
+                    else PlannerAttemptOutcome.DEADLINE_EXCEEDED
+                    if proof == "timeout"
+                    else PlannerAttemptOutcome.RESPONSE_FAILURE,
+                    "response_sha256": "a" * 64 if proof == "reevaluation_terminal" else None,
+                    "qwen_failure_code": None
+                    if proof == "timeout" or (proof == "reevaluation_terminal" and index == 1)
+                    else PlannerQwenFailureCode.SERVICE_UNAVAILABLE
+                    if proof == "outage"
+                    else PlannerQwenFailureCode.INVALID_COMPLETION,
+                }
+            )
+            for index, item in enumerate(attempts)
+        )
+    if proof.endswith("terminal"):
+        from image_correction.requirement_ledger import (
+            ExtractionMethod,
+            RequirementPlannerPayload,
+            ledger_from_planner_payload,
+        )
+
+        ledger = ledger_from_planner_payload(
+            original=original,
+            enhanced=None,
+            payload=RequirementPlannerPayload.model_validate(
+                {
+                    "contract_version": "3",
+                    "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup"}],
+                }
+            ),
+            extraction_method=ExtractionMethod.QWEN,
+            provider_id=QWEN_PLANNER_PROVIDER_ID,
+            attempts=attempts,
+            max_atomic_excerpt_units=4,
+            min_blocking_uncovered_run_units=1,
+            max_uncovered_unit_fraction=0.34,
+        )
+    ledger = type(ledger).model_validate(
+        {
+            **ledger.model_dump(mode="python"),
+            "planner_attempts": attempts[:1] if proof == "missing_attempt" else attempts,
+        }
+    )
+    outcome = PreEditorOutcome(
+        request_id=unit.job_id,
+        status=PreEditorStatus.NEEDS_REVIEW,
+        reason_codes=("planner_incomplete",)
+        if proof != "nonplanner"
+        else ("source_image_corrupt",),
+        ledger=ledger,
+        ledger_sha256=ledger.sha256,
+    )
+    record = plan_unit(
+        run,
+        unit_id,
+        state="needs_review",
+        reason=FORKABLE_REVIEW_REASON,
+        bundle=None,
+        evidence_bytes=outcome.model_dump_json().encode(),
+    )
+    suite = load_evaluation_suite(wp8_root, run.settings.suite.suite_path)
+    expectation = fork_expectation(
+        run,
+        run.slot(slug("C03", SDXL)),
+        record,
+        case=suite.case("C03"),
+        capability_id=CAPABILITY,
+        qwen_provider_id=QWEN_PROVIDER,
+        qwen_model_id=QWEN_MODEL,
+    )
+    assert expectation["allowed_ledger_sources"] == (
+        ["stronger_model_simulation", "reviewer_corrected"]
+        if proof == "complete" or proof.endswith("terminal")
+        else []
+    )
+    if proof == "complete" or proof.endswith("terminal"):
+        assert expectation["packet_schema_version"] == "correction-reviewed-fork-v2"
+    else:
+        assert expectation["allowed_plan_sources"] == []
+
+
 def test_fork_and_decision_files_bind_to_the_frozen_row(wp8_root: Path) -> None:
     run = prepare(wp8_root)
     suite = load_evaluation_suite(wp8_root, run.settings.suite.suite_path)
@@ -1589,6 +1759,7 @@ def test_fork_and_decision_files_bind_to_the_frozen_row(wp8_root: Path) -> None:
         )
 
     n = expect(n_slot, record)
+    assert n["allowed_ledger_sources"] == []
     assert n["profile_id"] == f"{FLUX}-plan"
     assert n["child_job_id"] == row_job_id(run.run_id, n_slot.key.slug)
     assert n["child_output_dir"] == f"{run.run_root_relative}/jobs/{n_slot.key.slug}"
@@ -1627,6 +1798,7 @@ def test_fork_and_decision_files_bind_to_the_frozen_row(wp8_root: Path) -> None:
         run, main_unit("C03"), state="needs_review", reason=FORKABLE_REVIEW_REASON, bundle=None
     )
     simulated = expect(run.slot(slug("C03", SDXL)), failed)
+    assert simulated["allowed_ledger_sources"] == []
     assert simulated["parent_evidence_sha256"] == failed.planning_evidence_sha256
     assert simulated["allowed_plan_sources"] == ["stronger_model_simulation"]
     as_qwen = parse_fork_packet(

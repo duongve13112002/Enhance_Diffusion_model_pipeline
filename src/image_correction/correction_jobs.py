@@ -440,6 +440,7 @@ class CorrectionJobStore:
         idempotency_key: str,
         request_sha256: str,
         deadline_at: datetime,
+        reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
     ) -> tuple[DurableCorrectionJob, bool]:
         """Create a job or return the exact prior idempotent submission."""
 
@@ -452,6 +453,47 @@ class CorrectionJobStore:
         key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
         now = datetime.now(UTC)
         with self._write_transaction() as connection:
+            if reviewed_parent is not None:
+                parent_id, parent_etag, evidence_kind, evidence_sha256 = reviewed_parent
+                _validate_identifier(parent_id, "parent_job_id")
+                _validate_sha256(parent_etag, "parent_expected_etag")
+                _validate_sha256(evidence_sha256, "parent_evidence_sha256")
+                parent = self._load_job(connection, parent_id)
+                if (
+                    parent.etag != parent_etag
+                    or parent.actor_id != actor_id
+                    or parent.state
+                    not in {
+                        CorrectionJobState.NEEDS_REVIEW,
+                        CorrectionJobState.AWAITING_PLAN_REVIEW,
+                    }
+                    or parent.cancel_requested
+                ):
+                    raise CorrectionJobConflictError(
+                        "fork parent is not at the reviewed state and ETag"
+                    )
+                # Protocol-bound two-row sentinel proves that exactly one reviewed
+                # artifact still exists while holding the child-creation write lock.
+                evidence = connection.execute(
+                    "SELECT sha256 FROM correction_artifacts WHERE job_id = ? AND kind = ? LIMIT 2",
+                    (parent_id, evidence_kind.value),
+                ).fetchall()
+                if (
+                    len(evidence) != 1
+                    or str(evidence[0][0]) != evidence_sha256
+                    or (
+                        parent.state is CorrectionJobState.NEEDS_REVIEW
+                        and connection.execute(
+                            "SELECT 1 FROM correction_artifacts "
+                            "WHERE job_id = ? AND kind = ? LIMIT 1",
+                            (parent_id, CorrectionArtifactKind.PLAN_REVIEW_BUNDLE.value),
+                        ).fetchone()
+                        is not None
+                    )
+                ):
+                    raise CorrectionJobConflictError(
+                        "fork parent evidence changed before child creation"
+                    )
             prior = connection.execute(
                 "SELECT job_id, actor_id, request_sha256 FROM correction_jobs "
                 "WHERE idempotency_key_sha256 = ?",

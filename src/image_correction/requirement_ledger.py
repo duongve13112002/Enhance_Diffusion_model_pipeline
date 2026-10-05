@@ -35,6 +35,8 @@ from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, 
 LEDGER_CONTRACT_VERSION: Literal["2"] = "2"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
+# Protocol identity of the provider selected by requirement_planner.qwen_provider.
+QWEN_PLANNER_PROVIDER_ID = "qwen-requirement-planner"
 # Fixed schema-failure labels. The wire-v1 labels remain valid so that durable
 # evidence recorded before planner wire v2 can still be revalidated.
 PlannerSchemaCode = Literal[
@@ -86,6 +88,7 @@ class ExtractionMethod(StrEnum):
     STRUCTURED = "structured"
     QWEN = "qwen"
     GEMINI_FLASH_LITE = "gemini_flash_lite"
+    REVIEWED_REPLAY = "reviewed_replay"
 
 
 class PlannerAttemptKind(StrEnum):
@@ -248,6 +251,11 @@ class RequirementLedger(LedgerModel):
     planner_payload_version: Literal["3"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Recomputed replay marker makes a missing/downgraded lineage fail downstream,
+    # including when every proposal item was deterministically typed by the parser.
+    reviewed_proposal_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     stage: Literal["requirement_ledger"] = "requirement_ledger"
     ledger_id: RegistryId
     original_prompt_id: RegistryId
@@ -273,6 +281,7 @@ class RequirementLedger(LedgerModel):
                 "coverage_verdict",
                 "upgraded_from_version",
                 "planner_payload_version",
+                "reviewed_proposal_sha256",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")

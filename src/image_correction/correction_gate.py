@@ -30,7 +30,12 @@ from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
-from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    LedgerStatus,
+    PlannerAttemptEvidence,
+    RequirementLedger,
+)
 from image_correction.requirement_planner import (
     PlannerServiceDecision,
     RequirementPlannerService,
@@ -100,6 +105,10 @@ class PreEditorOutcome(GateModel):
     request_id: RegistryId
     ledger_sha256: Sha256Digest | None = None
     ledger: SkipValidation[RequirementLedger] | None = None
+    # Optional proof for a failed planner with no ledger; old outcome bytes stay unchanged.
+    planner_attempts: tuple[PlannerAttemptEvidence, ...] = Field(
+        default=(), max_length=3, exclude_if=lambda value: not value
+    )
     audit_plan_sha256: Sha256Digest | None = None
     review_bundle: CorrectionReviewBundle | None = None
     placement_proposal: PendingPlacementEvidence | None = None
@@ -112,6 +121,12 @@ class PreEditorOutcome(GateModel):
     def validate_terminal_shape(self) -> PreEditorOutcome:
         if len(self.reason_codes) != len(set(self.reason_codes)):
             raise ValueError("pre-editor reason codes must be unique")
+        if (
+            self.ledger is not None
+            and self.planner_attempts
+            and self.planner_attempts != self.ledger.planner_attempts
+        ):
+            raise ValueError("pre-editor planner attempts differ from ledger evidence")
         if (self.ledger is None) != (self.ledger_sha256 is None):
             raise ValueError("pre-editor ledger and digest must be supplied together")
         if self.ledger is not None and (

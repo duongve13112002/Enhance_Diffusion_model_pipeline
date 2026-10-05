@@ -1,5 +1,7 @@
 # Generative Image Correction: Agent Handoff Repository
 
+Decision 142 adds [reviewed ledger replacement](docs/upstream-integration.md#reviewed-ledger-replacement-decision-142) through fork packet v2 and lineage v3. The application computes prompt coverage and atomicity, verifies the parent's bounded Qwen failures, and rechecks the admitted child ledger during registry resolution. This is labelled replay/CPU contract evidence; independent review and affected phase A requalification remain pending. V1 plan-only packets and historical evidence retain their meaning.
+
 The [B3 cluster launcher](scripts/README.md#b3-cluster-launcher) provides a CPU dry-run and separately confirmed six-service loopback HTTPS smoke. CPU/source evidence does not qualify GPU inference or editing quality; live execution and independent review remain PM-owned.
 
 For WP8 matched editor evaluation, see the [harness architecture](docs/architecture.md#wp8-matched-editor-evaluation-harness-r2-p7) and [operator commands](tests/CPU_GPU_TEST_PLAN.md#wp8-editor-comparison-operator-run). CPU/source acceptance is pending final Opus review; all live phases are `not_run`.

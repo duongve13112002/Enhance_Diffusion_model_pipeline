@@ -1155,3 +1155,14 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **N1 symptom:** a perceptual allowlist still leaked kind changes.
 - **N1 root cause:** token membership is not semantic safety when meaning depends on the head.
 - **N1 prevention:** require head-independence for any context-free lexical allowlist.
+## 2026-10-05 Reviewed ledger strict JSON version guards
+
+- **Symptom:** a replacement lineage decoded from valid canonical JSON refused its tuple and datetime fields after a model-level before validator was added.
+- **Root cause:** the installed Pydantic strict JSON model boundary changed how the before-returned Python mapping was validated. Python construction passed, hiding the codec regression.
+- **Prevention:** keep version-field smuggling checks in the strict byte codec, preserve `model_validate_json(..., strict=True)`, and run positive canonical round-trips for every retained version before the larger delta suite. Verify test fixture signatures and store return shapes before using them; annotate new fixtures so mypy catches those mistakes.
+
+## 2026-10-05 Ledger simulation Attempt 2: typed fault dictionaries and provider fixtures
+
+- Symptom: focused provider harnesses omitted required coverage arguments; mypy inferred a mixed nested fault mapping as object even after annotating the selected value.
+- Root cause: test setup reused an incomplete constructor call, and heterogeneous dictionary literals were indexed before their nested mapping type was established.
+- Prevention: read the exact selected constructor signature before every new harness; type the complete nested fault table as dict[str, dict[str, Any]] before indexing it. Check these small fixtures before launching larger property/static runs. Setup failures are not production evidence.

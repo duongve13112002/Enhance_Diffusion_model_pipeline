@@ -652,7 +652,13 @@ class RequirementPlannerService:
             completion.provider_id != provider.descriptor.provider_id
             or completion.model_id != provider.descriptor.model_id
         ):
-            outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
+            # Identity mismatches cannot become configured-Qwen output proof merely
+            # because attempt records name the selected provider descriptor.
+            outcome = (
+                PlannerAttemptOutcome.RESPONSE_FAILURE
+                if provider is self._qwen
+                else PlannerAttemptOutcome.DOMAIN_FAILURE
+            )
             attempts.append(
                 PlannerAttemptEvidence(
                     provider_id=provider.descriptor.provider_id,
@@ -660,6 +666,9 @@ class RequirementPlannerService:
                     attempt=attempt,
                     outcome=outcome,
                     response_sha256=completion.sha256,
+                    qwen_failure_code=(
+                        PlannerQwenFailureCode.MODEL_MISMATCH if provider is self._qwen else None
+                    ),
                 )
             )
             return outcome, None, completion.content, ()

@@ -23,6 +23,8 @@ from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.evaluation_replay import HISTORICAL_LUNA_MODEL_ID, PlannerEvidenceSource
+from image_correction.requirement_ledger import PlannerAttemptEvidence
+from image_correction.reviewed_ledger import ReviewedLedgerProposal
 
 LINEAGE_SCHEMA_VERSION: Literal["reviewed-plan-lineage-v1"] = "reviewed-plan-lineage-v1"
 # Media type of the child job's PLANNING_EVIDENCE artifact; a child's planning evidence
@@ -31,6 +33,7 @@ LINEAGE_MEDIA_TYPE = "application/vnd.image-correction.reviewed-plan-lineage+jso
 PLACEMENT_LINEAGE_MEDIA_TYPE = (
     "application/vnd.image-correction.reviewed-plan-lineage+json;version=2"
 )
+LEDGER_LINEAGE_MEDIA_TYPE = "application/vnd.image-correction.reviewed-plan-lineage+json;version=3"
 # Protocol-bound domain separators for the two lineage digests.
 _SEMANTIC_PREFIX = b"reviewed-plan-semantic-v1\0"
 MAX_LINEAGE_BYTES = 1_048_576
@@ -72,8 +75,8 @@ class LineageParent(_LineageModel):
     evidence_kind: Literal["plan_review_bundle", "planning_evidence", "placement_proposal"]
     evidence_sha256: Sha256Digest
     output_dir: str = Field(min_length=1, max_length=4_096)
-    ledger_id: RegistryId
-    ledger_sha256: Sha256Digest
+    ledger_id: RegistryId | None
+    ledger_sha256: Sha256Digest | None
     plan_sha256: Sha256Digest | None
     semantic_content_sha256: Sha256Digest | None
     # The configured Qwen model that planned the parent: the receipt's model for a
@@ -84,6 +87,8 @@ class LineageParent(_LineageModel):
 
     @model_validator(mode="after")
     def validate_parent_shape(self) -> Self:
+        if (self.ledger_id is None) != (self.ledger_sha256 is None):
+            raise ValueError("parent ledger identity must be paired or explicitly absent")
         awaiting = self.state == "awaiting_plan_review"
         placement = self.evidence_kind == "placement_proposal"
         if awaiting != (self.evidence_kind == "plan_review_bundle"):
@@ -110,6 +115,22 @@ class LineageParent(_LineageModel):
         ):
             raise ValueError("parent Qwen receipt belongs to another job or plan")
         return self
+
+
+class ReviewedLedgerLineage(_LineageModel):
+    """Recomputable replay proposal bound to both parent proof and child ledger."""
+
+    source: Literal["stronger_model_simulation", "reviewer_corrected"]
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+    reviewer_id: RegistryId
+    parent_expected_etag: Sha256Digest
+    parent_attempts: Annotated[
+        tuple[PlannerAttemptEvidence, ...], Field(min_length=1, max_length=2)
+    ]
+    proposal: ReviewedLedgerProposal
+    child_ledger_id: RegistryId
+    child_ledger_sha256: Sha256Digest
 
 
 class LineageReference(_LineageModel):
@@ -146,7 +167,9 @@ class LineageChild(_LineageModel):
 class ReviewedPlanLineage(_LineageModel):
     """Immutable reviewed-fork record stored as the child's planning evidence."""
 
-    schema_version: Literal["reviewed-plan-lineage-v1", "reviewed-plan-lineage-v2"]
+    schema_version: Literal[
+        "reviewed-plan-lineage-v1", "reviewed-plan-lineage-v2", "reviewed-plan-lineage-v3"
+    ]
     lineage_id: RegistryId
     parent: LineageParent
     child: LineageChild
@@ -163,10 +186,34 @@ class ReviewedPlanLineage(_LineageModel):
     placement_decision_id: RegistryId | None = None
     placement_parent_etag: Sha256Digest | None = None
     placement_deadline_at: AwareDatetime | None = None
+    ledger_review: ReviewedLedgerLineage | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def admitted_ledger_sha256(self) -> str | None:
+        return (
+            self.parent.ledger_sha256
+            if self.ledger_review is None
+            else self.ledger_review.child_ledger_sha256
+        )
+
+    @property
+    def admitted_ledger_id(self) -> str | None:
+        return (
+            self.parent.ledger_id
+            if self.ledger_review is None
+            else self.ledger_review.child_ledger_id
+        )
 
     @model_validator(mode="after")
     def validate_lineage_semantics(self) -> Self:
         parent = self.parent
+        if (
+            self.schema_version != "reviewed-plan-lineage-v3"
+            and "ledger_review" in self.model_fields_set
+        ):
+            raise ValueError("ledger review requires lineage v3")
         if parent.job_id == self.child.job_id or parent.request_sha256 == self.child.request_sha256:
             raise ValueError("a reviewed fork requires a distinct child job and request")
         if parent.actor_id != self.child.actor_id:
@@ -177,6 +224,25 @@ class ReviewedPlanLineage(_LineageModel):
         if (not self.references) != (self.child.reference_bundle_sha256 is None):
             raise ValueError("lineage references require exactly the child reference bundle")
         receipt = parent.qwen_receipt
+        replacement = self.ledger_review
+        if replacement is not None:
+            if (
+                self.schema_version != "reviewed-plan-lineage-v3"
+                or parent.state != "needs_review"
+                or parent.evidence_kind != "planning_evidence"
+                or self.plan_source.value != replacement.source
+                or replacement.planner_provider_id != self.planner_provider_id
+                or replacement.planner_model_id != self.planner_model_id
+                or replacement.reviewer_id != self.reviewer_id
+                or replacement.planner_model_id == parent.qwen_model_id
+                or any(
+                    attempt.model_id != parent.qwen_model_id
+                    for attempt in replacement.parent_attempts
+                )
+            ):
+                raise ValueError("ledger lineage requires exact replay and parent identities")
+        elif self.schema_version == "reviewed-plan-lineage-v3" or parent.ledger_id is None:
+            raise ValueError("only ledger replacement may name an absent parent ledger")
         placement = self.plan_source is ReviewedPlanSource.ACCEPTED_PLACEMENT_PROPOSAL
         placement_fields = (
             self.placement_proposal_id,
@@ -199,7 +265,12 @@ class ReviewedPlanLineage(_LineageModel):
             ):
                 raise ValueError("placement lineage requires exact versioned proposal evidence")
         elif (
-            self.schema_version != "reviewed-plan-lineage-v1"
+            self.schema_version
+            != (
+                "reviewed-plan-lineage-v3"
+                if replacement is not None
+                else "reviewed-plan-lineage-v1"
+            )
             or any(item is not None for item in placement_fields)
             or parent.evidence_kind == "placement_proposal"
         ):
@@ -215,7 +286,9 @@ class ReviewedPlanLineage(_LineageModel):
                 raise ValueError("an unchanged Qwen fork requires the exact receipt-bound plan")
         elif self.plan_source is ReviewedPlanSource.REVIEWER_CORRECTED:
             # Only a reviewed parent stores the plan content a correction starts from.
-            if parent.state != "awaiting_plan_review" or self.plan_sha256 == parent.plan_sha256:
+            if replacement is None and (
+                parent.state != "awaiting_plan_review" or self.plan_sha256 == parent.plan_sha256
+            ):
                 raise ValueError("a corrected fork must change a reviewed parent plan")
         elif not placement:
             if parent.state != "needs_review":
@@ -270,7 +343,7 @@ def encode_lineage(lineage: ReviewedPlanLineage) -> bytes:
 
 def _lineage_payload(lineage: ReviewedPlanLineage) -> dict[str, Any]:
     payload = lineage.model_dump(mode="json")
-    if lineage.schema_version == "reviewed-plan-lineage-v1":
+    if lineage.schema_version in {"reviewed-plan-lineage-v1", "reviewed-plan-lineage-v3"}:
         for name in tuple(payload):
             if name.startswith("placement_"):
                 payload.pop(name)
@@ -295,6 +368,12 @@ def decode_lineage(payload: bytes) -> ReviewedPlanLineage:
         raise ValueError("lineage payload has non-finite data")
 
     raw = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    if (
+        isinstance(raw, dict)
+        and raw.get("schema_version") != "reviewed-plan-lineage-v3"
+        and "ledger_review" in raw
+    ):
+        raise ValueError("ledger review requires lineage v3")
     return ReviewedPlanLineage.model_validate_json(_canonical(raw), strict=True)
 
 

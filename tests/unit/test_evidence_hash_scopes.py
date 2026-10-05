@@ -383,16 +383,16 @@ def test_subprocess_entry_points_are_followed() -> None:
     for node in ast.walk(snippet):
         found |= _entry_targets(node)
     assert found == {"__main__", "editor_worker"}
-    assert _import_edges("images_edit_qualification")["__main__"] >= {"entry"}
+    assert _import_edges("images_edit_qualification")["owned_service_diagnostics"] >= {"entry"}
     assert "entry" in _import_edges("qwen21_qualification")["flux2_private_http"]
     assert "entry" in _import_edges("editor_process")["editor_worker"]
 
 
-def test_served_scopes_bind_the_package_entry_point_their_listener_runs() -> None:
-    # The served drivers start ``python -m image_correction editor-serve``, which runs
-    # __main__.py (derived by test_subprocess_entry_points_are_followed).
+def test_served_scopes_bind_the_owned_diagnostics_entry_point_their_listener_runs() -> None:
+    # The served driver uses the owned diagnostics wrapper, also present at e5937a5.
+    # Exact closure equality above prevents an obsolete __main__ assumption.
     for name in ("served", "capacity-one"):
-        assert "__main__.py" in TOP_SCOPES[name]
+        assert "owned_service_diagnostics.py" in TOP_SCOPES[name]
     served = images_edit_qualification.IMPLEMENTATION_FILES
     capacity_one = images_edit_capacity_one_qualification.IMPLEMENTATION_FILES
     assert TOP_SCOPES["served"] == served
