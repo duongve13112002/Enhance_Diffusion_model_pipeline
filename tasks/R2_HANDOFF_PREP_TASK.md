@@ -38,3 +38,14 @@ Append "Attempt 1" here with:
 - the open questions;
 - not_run;
 - the four labels.
+
+## Attempt 1
+
+- **Result:** drafted by `sonnet-implementer-low` (Sonnet 5.5); docs-only, uncommitted, no tests run.
+- **Files created:** `tasks/R2_FINAL_REPORT_DRAFT.md` (report skeleton, release-claim inventory with 15 rows, private artifact plan, open questions) and `tasks/R2_P8_ASTRA_AUDIT_TASK.md` (P8 Astra audit brief).
+- **Open questions:** listed at the end of section 8 of the draft (fixture image privacy, simulated ledger inclusion, quoted commit, Qwen rows in wp8-final-e, decision list length, decisions 102-104 unread, takeown for locked scratch).
+- **not_run:** tests, GPU, network, installs, commits, pushes; decisions 102-104 and the full wording of several decisions were not read; WP1, WP6 and WP11 merge commits not located.
+- **Current status:** REVIEWING (PM merge before the R2 push).
+- **What was already done:** both documents drafted; every unknown result is marked PENDING.
+- **What the next agent must do:** after wp8-final-e, the B3 rerun, the push and CI, replace each PENDING, apply the 15 claim rows, then run the P8 audit.
+- **What must not be repeated:** the evidence survey; the drafts hold no invented numbers.
