@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.metadata
 import json
 import os
 import re
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -184,11 +187,29 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-@pytest.fixture
-def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Path:
-    """Create a per-test directory below the ignored project-local temporary root."""
+def _remove_project_tmp(path: Path) -> None:
+    """Remove one test-owned scratch directory; tolerate an owner removing it first."""
 
-    node_digest = hashlib.sha256(request.node.nodeid.encode("utf-8")).hexdigest()[:12]
+    if path.exists():
+        shutil.rmtree(path)
+
+
+@contextlib.contextmanager
+def _project_tmp_scope(project_root: Path, node_id: str) -> Iterator[Path]:
+    """Own one per-test scratch directory and remove it when the scope ends."""
+
+    node_digest = hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:12]
     path = project_root / ".tmp" / "tests" / f"{node_digest}-{uuid4().hex[:8]}"
     path.mkdir(parents=True, exist_ok=True)
-    return path
+    try:
+        yield path
+    finally:
+        _remove_project_tmp(path)
+
+
+@pytest.fixture
+def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
+    """Create a per-test directory below the ignored project-local temporary root."""
+
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+        yield path

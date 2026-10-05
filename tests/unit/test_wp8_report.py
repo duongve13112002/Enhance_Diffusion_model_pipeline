@@ -17,6 +17,7 @@ import random
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
@@ -83,6 +84,13 @@ from image_correction.wp8_live import (
 
 ACCEPTED = wp8_report.EVALUATION_ACCEPTED_REASON
 LABELS = ("SDXL", "FLUX.2 Klein", "Qwen-Image-2.1 (1536x1024)")
+
+
+@dataclasses.dataclass(frozen=True)
+class _FinalReportArtifactDouble:
+    relative_path: str
+    byte_count: int
+    sha256: str
 
 
 def png(name: str, size: tuple[int, int] = (8, 6)) -> bytes:
@@ -183,6 +191,85 @@ def candidate(
             ),
         )
     return slot.key.slug
+
+
+def _build_model_with_summary(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
+    *,
+    digest: str | None = None,
+    decoder: Callable[[bytes], object] | None = None,
+) -> wp8_report._Model:
+    run = prepare(root)
+    candidate(run, "C04", SDXL)
+    seal_run(run, now=NOW)
+    summary_ref = _FinalReportArtifactDouble(
+        relative_path="jobs/test-owned-final-report.json",
+        byte_count=len(payload),
+        sha256=hashlib.sha256(payload).hexdigest() if digest is None else digest,
+    )
+    original_artifacts = wp8_report.candidate_artifacts
+    monkeypatch.setattr(
+        wp8_report,
+        "candidate_artifacts",
+        lambda chain: original_artifacts(chain) | {"final_report": summary_ref},
+    )
+    original_read_bytes = run.store.read_bytes
+
+    def read_bytes(path: str, *, max_bytes: int) -> bytes:
+        if path == summary_ref.relative_path:
+            assert max_bytes == len(payload)
+            return payload
+        return original_read_bytes(path, max_bytes=max_bytes)
+
+    monkeypatch.setattr(run.store, "read_bytes", read_bytes)
+    if decoder is not None:
+        monkeypatch.setattr(wp8_report, "json", SimpleNamespace(loads=decoder))
+    return wp8_report._build_model(run, validate_run(root, run.run_root_relative), NOW)
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (b"[" * 10_000 + b"]" * 10_000, "invalid"),
+        (b"{broken", "invalid"),
+        (b"\xff", "invalid"),
+    ],
+    ids=("deep-nesting", "invalid-json", "invalid-utf8"),
+)
+def test_build_model_refuses_invalid_final_report_summaries(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
+    message: str,
+) -> None:
+    with pytest.raises(WP8EvaluationError, match=message):
+        _build_model_with_summary(wp8_root, monkeypatch, payload)
+
+
+def test_build_model_checks_final_report_digest_before_decoding(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = b'{"support_envelopes":[] }'
+    decoder_calls: list[bytes] = []
+
+    def decode(value: bytes) -> object:
+        decoder_calls.append(value)
+        raise AssertionError("decoder ran before digest verification")
+
+    with pytest.raises(WP8EvaluationError, match="artifact changed"):
+        _build_model_with_summary(wp8_root, monkeypatch, payload, digest="0" * 64, decoder=decode)
+    assert decoder_calls == []
+
+
+def test_build_model_accepts_valid_final_report_object(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _build_model_with_summary(wp8_root, monkeypatch, b'{"support_envelopes":[]}')
+    assert any(row.support_envelopes == () for row in model.rows.values())
 
 
 def mandatory(run: FrozenRun, case_id: str) -> list[str]:

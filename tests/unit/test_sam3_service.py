@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
 from PIL import Image
 
@@ -240,6 +241,48 @@ def test_payload_limits_fail_before_adapter_creation() -> None:
         service.segment(work_item(1))
     assert created == 0
     service.close()
+
+
+@pytest.mark.asyncio
+async def test_endpoint_clamps_rounded_remaining_time_to_exact_service_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item = work_item(1)
+    selected: list[float] = []
+    endpoint_config = replace(
+        config(), request_deadline_seconds=1.0, worker_startup_timeout_seconds=1.0
+    )
+    service = Sam3ManagedService(endpoint_config, lambda _: FakeAdapter())
+
+    def segment(work: SamWorkItem, *, timeout_seconds: float) -> SamResponse:
+        selected.append(timeout_seconds)
+        return response(work)
+
+    monkeypatch.setattr(service, "segment", segment)
+    monkeypatch.setattr(
+        service_module,
+        "_remaining_seconds",
+        lambda _deadline: endpoint_config.end_to_end_deadline_seconds + 1e-9,
+    )
+    app = service_module.create_sam3_app(service, provenance=response(item).provenance)
+    request_metadata = item.request.model_copy(update={"timeout_seconds": 600.0})
+    files = {
+        "metadata": (
+            "metadata.json",
+            request_metadata.model_dump_json().encode("utf-8"),
+            "application/json",
+        ),
+        "image": ("source.png", item.image_bytes, "image/png"),
+    }
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            result = await client.post("/v1/segment", files=files)
+        assert result.status_code == 200
+        assert selected == [endpoint_config.end_to_end_deadline_seconds]
+    finally:
+        service.close()
 
 
 def test_direct_service_rejects_pixel_cap_and_digest_mismatch_before_adapter_creation() -> None:

@@ -60,6 +60,33 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+from tests.conftest import _project_tmp_scope, _remove_project_tmp
+
+
+def test_project_tmp_cleanup_is_deterministic_and_idempotent(tmp_path: Path) -> None:
+    owned = tmp_path / "operator-scratch"
+    owned.mkdir()
+    (owned / "fixture.json").write_text("test-owned", encoding="utf-8")
+
+    _remove_project_tmp(owned)
+    _remove_project_tmp(owned)
+
+    assert not owned.exists()
+
+
+def test_project_tmp_scope_removes_its_directory_on_success_and_failure(tmp_path: Path) -> None:
+    with _project_tmp_scope(tmp_path, "tests/unit/example.py::success") as owned:
+        (owned / "fixture.json").write_text("test-owned", encoding="utf-8")
+        assert owned.is_dir()
+    assert not owned.exists()
+
+    with (
+        pytest.raises(RuntimeError, match="test body failed"),
+        _project_tmp_scope(tmp_path, "tests/unit/example.py::failure") as failed,
+    ):
+        raise RuntimeError("test body failed")
+    assert not failed.exists()
+    assert list((tmp_path / ".tmp" / "tests").iterdir()) == []
 
 
 def _remove_test_run(run_dir: Path, expected_parent: Path) -> None:

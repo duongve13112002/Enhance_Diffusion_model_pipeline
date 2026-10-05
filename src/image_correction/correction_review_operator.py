@@ -139,6 +139,7 @@ from image_correction.support_preview import (
     PluralCandidateApproval,
     PreviewModel,
     SupportPreviewError,
+    canonical_json,
     create_support_preview,
     load_stored_preview,
     validate_frozen_preview,
@@ -165,8 +166,6 @@ class SupportPreviewRequestFile(PreviewModel):
 
 
 def parse_support_preview_request(payload: bytes, *, max_bytes: int) -> SupportPreviewRequestFile:
-    from .support_preview import canonical_json
-
     if not payload or len(payload) > max_bytes:
         raise OperatorReviewError("support preview packet exceeds the configured bound")
     return SupportPreviewRequestFile.model_validate_json(
@@ -1666,8 +1665,6 @@ def _strict_json(payload: bytes) -> Any:
 
 def parse_operator_review_decision(payload: bytes, *, max_bytes: int) -> HumanPlanReview:
     """Decode a bounded project-local human decision without trusting its claims."""
-
-    from .support_preview import canonical_json
 
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("operator decision byte limit is invalid")

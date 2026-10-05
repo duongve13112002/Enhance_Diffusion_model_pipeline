@@ -1002,7 +1002,7 @@ def test_pre_review_reports_input_refusal_and_preserves_route_order(
 
 
 @pytest.mark.parametrize("route_ids", [("cloud", "local"), ("local", "cloud")])
-def test_pre_review_reports_budget_when_another_route_reached_its_budget_check(
+def test_pre_review_preserves_input_refusal_when_another_route_is_over_budget(
     monkeypatch: pytest.MonkeyPatch, route_ids: tuple[str, ...]
 ) -> None:
     from image_correction.contracts import ImageSize
@@ -1029,6 +1029,6 @@ def test_pre_review_reports_budget_when_another_route_reached_its_budget_check(
         load_request_assets=load,
         counter_check=over_budget,
     )
-    # The local route loaded its inputs and failed only its budget, so the budget is the
-    # cause; the cloud input refusal must not mask it in either route order.
-    assert check() == "qwen_prompt_budget_unsupported"
+    # A separate route's prompt-budget failure must not erase the cloud route's
+    # original policy refusal, regardless of route order.
+    assert check() == InputRefusalCode.CLOUD_DISALLOWED.value
