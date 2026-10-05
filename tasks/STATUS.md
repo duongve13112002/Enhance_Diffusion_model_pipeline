@@ -3462,3 +3462,45 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Next:**
     - A CPU diagnosis of the correction child's setup refusal in the B3 overlay. Sol 6.1 handles it, and must stop before editing any hash-scoped or WP8-closure file.
     - In parallel, WP8 phase C starts on the new bindings.
+- 2026-10-05 PM: **B3 correction setup root cause found** (Sol 6.1, attempt 1, CPU). The launcher's correction overlay declares `extension_fields: [seed]`, but its keyed qualifier produced `[seed, strength]`. The binding validator correctly refuses the mismatch.
+  - **PM decision pending user review:** WP8's freeze hashes every package module, so the fix (attempt 2) stays in the worktree, is limited to `b3_cluster_smoke.py`, and is merged only after WP8 records delivery. B3 live then reruns once.
+  - The safe setup-reason code is a residual, because the diagnostics module sits in the bound evidence scopes.
+  - **No commits to `main` while WP8 runs,** in case its phases recheck the frozen commit. This STATUS text stays uncommitted until then.
+- 2026-10-05 PM: **b3corr attempt 2 reviewed: PASS** (Sonnet 5.5 cross-family, no P0-P3 findings, 189 passed and 2 POSIX-only skips in the delta tests, 3 of 3 reviewer mutants killed including a base-code restore). The fix is one removed line in `b3_cluster_smoke.py` plus `tests/unit/test_b3_correction_setup.py`; no `configs/dev.yaml` scope names the launcher. It is accepted and held in `.tmp/worktrees/b3corr-20261005` until WP8 records delivery. The opaque setup-refusal log reason stays a residual.
+- 2026-10-05 PM: **WP8 phase C, round 1 hand-back.** Prepare and plan for run `wp8-final-c` are done, with 26 fork requests (13 units x SDXL/FLUX). Teardown is clean.
+  - Runs `wp8-final` and `wp8-final-b` are abandoned and their evidence is kept:
+    - `wp8-final`: a 422, because the suite asks for pose, layout and global permissions that `dev.yaml` ceilings refuse.
+    - `wp8-final-b`: the parent deadline of 2400 s is too short for review.
+  - **PM decisions pending user review:**
+    1. Accept the evaluation-only ignored route profiles. Pose, layout and global ceilings are open, so the Sprint 4 requests can run at all. Cloud stays off, and `job_timeout_seconds` is 86400. The report must state that WP8 results come from these profiles, not from the `dev.yaml` ceilings.
+    2. The plans that Qwen 2B failed are simulated by a separate Opus 5.5 subagent (`planner_model_id` `claude-opus-5-5`, labelled `stronger_model_simulation` replay evidence). The PM reviews and files them as `pm-claude-opus-5-5-decision-141`.
+    3. Expected `admit-qwen` refusal `qwen_profile_invalid`: the WP8 Qwen base profile requires 0 references, but the Qwen evidence was recorded with 2. It is recorded truthfully as `not_run` and a residual, with no code change during the freeze.
+- 2026-10-04T23:58Z PM: **WP8 fork gate reviewed (decision 141).** 10 packets are filed in `runs/r2-editor-comparison/wp8-final-c/review/`. The PM viewed each source image and checked each plan:
+  - **C04:** an Opus 5.5 `stronger_model_simulation` plan, an `interaction` edit on the three children. Risk: the faces of the children are regenerated, so check identity drift at candidate review.
+  - **C06, tags-mug and xml-umbrella:** `qwen_live_parent`, unchanged.
+  - **vi-mug:** `reviewer_corrected`. Qwen wrongly marked the cup and the wooden table violated, so the plan now has one `attribute` colour edit on the cup.
+  - **The 16 rows for C01, C03 (main and cancel probe), C07, C10, C12, zh-mug and json-lake** get no packet. Their parent ledger from Qwen 2B is untrusted (incomplete or non-atomic coverage, or C10 schema failures), and the operator refuses such parents before any plan. They close as `review` with no candidate. This is a real finding about the 2B planner, not a harness fault.
+  - **Residual:** `fork_expectation` (`wp8_evaluation.py:2294-2296`) offers simulation to untrusted-ledger parents, and the operator then refuses them (fail-closed).
+- 2026-10-05T00:05Z PM: **WP8 decision gate.** 8 decision packets are filed for C06, tags-mug, xml-umbrella and vi-mug (SDXL and FLUX): v1, no references, empty `accepted_candidates` because every SAM region uses `selection: all`, and C06 is global. **C04 is not filed (PM decision pending user review).**
+  - Its frozen plan uses SAM `child` with `selection: all` on three children, and `support_assembly.py:578-581` stops a multi-candidate `all` with `all_instances_not_authorized` after the generation debit. C04 therefore closes as `review` with no candidate.
+  - **Residual:** there is no source-bound authorization for plural targets, so a local edit of every instance of a class is unreachable.
+  - Mask previews can exist only after live SAM, so the PM checks the support at candidate review.
+  - Execute SDXL, then FLUX, has been handed to the WP8 agent.
+- 2026-10-05T00:20Z **User decision 142** (the user is briefly back in chat):
+  1. The WP8 evaluation-only profiles are accepted.
+  2. Implement ledger-level stronger-model simulation in R2 now. When Qwen's planner ledger is untrusted, a reviewed simulated ledger may replace it, with lineage.
+  3. Plural targets get A + C:
+     - **A:** a SAM support preview before the generation debit, and a reviewer-approved exact candidate set bound to the SAM response hashes; a mismatch stops with no debit.
+     - **C:** an approved, dilated interaction envelope under the layout permission.
+     - Per-instance splitting is rejected.
+  4. Requalify Qwen-Image with 0 references now, and rebind `dev.yaml`.
+  5. `wp8-final-c` stops after SDXL execute; it is preliminary and superseded. WP8 reruns from prepare after the fixes.
+  - **Order:**
+    1. Gemini pre-mortems.
+    2. Sol 6.1 implementations, both high-risk.
+    3. Fresh Sol 6.1 plus Opus 5.5 reviews.
+    4. Merge, plus b3corr.
+    5. Requalify Qwen-Image and the affected phase A reports.
+    6. New WP8 run.
+    7. B3 live.
+    8. Push, CI and P8.
