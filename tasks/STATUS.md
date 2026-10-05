@@ -3610,3 +3610,22 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     1. `wp8-final-d` executes the 12 filed rows as an early end-to-end smoke, so that any execute-stage defect is found before the next requalification.
     2. In parallel, the codec fix (`tasks/R2_PLURAL_DECISION_CODEC_TASK.md`, Sol 6.1) adds a class sweep and real-bytes regression tests. It will be reviewed by Opus 5.5 and a fresh Sol. The pre-mortem is waived because the change is a decode-mode swap.
     3. After that fix: one requalification of the affected scopes, then a full `wp8-final-e`. `wp8-final-d` will be superseded.
+- 2026-10-05 PM: **Codec fix merged (`bb68894`); `wp8-final-d` smoke executed; requalification running.**
+  - **Codec:**
+    - Opus 5.5 PASS and fresh Sol 6.1 READY, both on attempt 1.
+    - The PM added the R1 deep-nesting refusal across the operator, authorization, stored-bundle, lineage, placement and WP8-report decoders. Fresh Sol round 1 found the sibling gap, and round 2 was READY.
+    - Post-merge: ruff, flake8 and mypy clean; delta tests 401 passed.
+    - `check_evidence_composition` reports the 7 expected stale reports: FLUX and Qwen HTTP, and 5 served routes.
+  - **`wp8-final-d` round 3 (execute, GPU live):**
+    - SDXL and FLUX each produced 5 candidates (C03, C06, C07, C10, zh-mug) pending review. Both C03 cancel probes ended `cancelled`, acknowledged in about 1.5 s with resources returned.
+    - No defect, stop or watchdog receipt.
+    - FLUX peak board VRAM was about 3.55 GB. SDXL peaks are `not_run`.
+    - Source was unchanged during the run.
+  - **PM smoke look (not a formal candidate review):**
+    - C10 (FLUX) recoloured both end shirts correctly, with a visible light fringe at the mask edges.
+    - C03 (FLUX) rendered the lake reflection plausibly.
+    - C07 failed the relation on both editors: the umbrella stands on the ground and is not in her hand. SDXL also redrew the woman from behind with a different coat and hat. This is the quality risk the decision sheet predicted.
+    - All of this is quality evidence for `wp8-final-e`, not a code defect.
+  - **Next:**
+    1. `tasks/R2_CODEC_REQUAL_TASK.md` (Sonnet GPU operator) regenerates only the stale reports and rebinds `configs/dev.yaml`.
+    2. Then the full `wp8-final-e` from prepare, including the 8 plural rows. `wp8-final-d` is superseded and its candidates are not filed.
