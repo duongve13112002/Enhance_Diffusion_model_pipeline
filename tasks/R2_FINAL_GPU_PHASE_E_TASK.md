@@ -101,3 +101,73 @@ fork, support-preview, execute (SDXL, FLUX, Qwen with telemetry), candidate-revi
   - **json-lake:** filed as a diagnostic. The local snow edit only approximates the global requirement, and no permission is expanded.
   - **`reviewed_at`** stays at the drafting time, `2026-10-05T17:20:00Z`. The PM review and filing followed at about 17:55Z. Changing it would invalidate the validated hashes.
 - **Next.** The operator runs `fork`, then `support-preview`, and stops at the preview approval gate.
+
+## Attempt 1 (round 2: fork and support preview; stopped at the support-preview approval gate)
+
+Host and model as in round 1. HEAD `b28c80a`; `git diff --quiet HEAD -- src scripts configs` clean. Run `wp8-final-e`.
+
+### Result
+
+| Phase | Result |
+|---|---|
+| Preflight | 26 packets in `review/`, VRAM 0 MiB, free RAM 19.3 GB, no listener on 8070/8090/8100-8102; last GPU use 00:16, fork started 00:28 |
+| `fork --confirm-live` | exit 0: forked 26, refused 0, invalid 0 (UTC 17:28) |
+| `support-preview --confirm-live` | exit 0: previewed 26, refused 0, failure_reasons none (about 00:31-00:45 local) |
+| Teardown | VRAM 0 MiB, no listener. Remaining python processes (pytest, mypy, stdin-exec) belong to other agents and were not touched |
+
+Preview reason codes are hints for the reviewer, not refusals. No generation debit, no editor started.
+
+### Per-row approval material
+
+- Table of all 26 rows (decision request, decision path, job ID, deadline, preview bundle and digest, `expected_bundle_sha256`, `expected_job_etag`, `approved_plan_sha256`, region and candidate IDs, mask and overlay paths): `.tmp/wp8-operator/previews-e.json`.
+- Decision request: `runs/r2-editor-comparison/wp8-final-e/review-requests/<row_slug>.decision.json`. Decision to write (v3 `correction-operator-review-v3`): `runs/r2-editor-comparison/wp8-final-e/review/<row_slug>.decision.json`.
+- Full-size overlays and masks for visual review: `.tmp/wp8-operator/support-masks-e/<row_slug>/` (84 files). Harness 256 px overlays: `runs/r2-editor-comparison/wp8-final-e/support-previews/<row_slug>/`.
+- Deadlines (UTC, 2026-10-06): C01 17:28:23, C03 17:28:39 (cancel_probe 17:31:05-:12), C04 17:28:52, C06 17:29:04, C07 17:29:16, C10 17:29:30, C12 17:29:41, vi-mug 17:29:54, json-lake 17:30:09, zh-mug 17:30:23, xml-umbrella 17:30:38, tags-mug 17:30:52 (SDXL row; the FLUX row of each is within seconds, exact values in the table).
+- Consuming command: `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-e --phase execute --family sdxl --confirm-live`, then `--family flux2_klein`. Wrap each with `.tmp/wp8-operator/sample_resources.ps1 -Out <csv>`.
+
+| Case (SDXL and FLUX rows alike) | Regions: candidates | Preview reason code |
+|---|---|---|
+| C01 | cap: 1 | none |
+| C12 | cap: 1 | none |
+| C03 and cancel_probe C03 (4 rows) | lake: 2 | `sam_review_required` |
+| C04 | children: 3 | `envelope_area_fraction_exceeded` (envelope not built) |
+| C06 | none (global edit) | none |
+| C07 | woman: 2, umbrella: 1 | `sam_review_required` (woman) |
+| C10 | left shirt: 2, right shirt: 2 | `sam_review_required` (both) |
+| json-lake | lawn: 1, trees: 6 | none |
+| vi-mug, zh-mug, xml-umbrella, tags-mug | 1 region, 1 candidate each | none |
+
+C01 and C12 now find one cap candidate each (the `hat` alternatives); C04 again carries the envelope-fraction hint; the plural limit 8 is not exceeded.
+
+### Configuration audit
+
+No new configuration value; profiles and freeze unchanged from round 1. No source, test or contract change.
+
+### not_run
+
+Decisions, execute (SDXL, FLUX, Qwen), candidate-review, ground, dilation, seal-families, admit-qwen, scoring, seal, validate, select-pm-sample, report, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING, blocked on the PM's 26 v3 decisions. Nothing is running.
+- **What was already done:** fork 26 of 26, support preview 26 of 26, masks extracted, teardown clean.
+- **What the next agent must do:** after decisions are filed, run `execute --family sdxl` then `flux2_klein` with telemetry sampling, cool-down and 17.5 GB free RAM before each, then `candidate-review` and `ground`.
+- **What must not be repeated:** do not rerun prepare, plan, fork or support-preview for `wp8-final-e`; do not hand-edit `forks/`, `support-previews/` or `store/`.
+
+### Lessons
+
+Redirected PowerShell output files are UTF-16; read them with `encoding='utf-16'`.
+
+## PM support-preview gate review (2026-10-05, decision 141)
+
+- **PM visual check.** The PM looked at the candidate masks at native resolution (`.tmp/wp8-operator/support-masks-e/`) and chose these candidates:
+  - C01 and C12: `region_cap` 0000. The `hat` query segments the whole cap.
+  - C03 (main and cancel_probe): `region_lake` 0000, the foreground water; 0001 declined.
+  - C06: plan only (global edit).
+  - C07: woman 0000 (full figure) and umbrella 0000.
+  - C10: left shirt 0000 `dcf86e…` (x 110-404) and right shirt 0001 `229f93…` (x 1168-1456). The right region's candidate 0000 is the far-left shirt and was not chosen.
+  - json-lake: lawn 0000, plus trees as a plural approval of all 6 candidates. The overlay shows only trees.
+  - vi-mug, zh-mug, tags-mug and xml-umbrella: the single candidate each.
+  - C04: no decision (`envelope_area_fraction_exceeded` at 0.4285 > 0.4, a truthful refusal).
+- **Drafts.** An Opus 5.5 agent drafted 24 v3 decisions. It validated them against the real chain on a scratch store copy; all 24 reached READY with the real store unchanged (`.tmp/wp8-operator/decision-drafts-e/DECISION_SHEET.md`). The PM confirmed the C10 IDs in the drafts and filed all 24 byte for byte into `review/`.
+- **Next.** `execute --family sdxl`, then `--family flux2_klein`, each wrapped in `sample_resources.ps1`. Then the operator stops at candidate review.
