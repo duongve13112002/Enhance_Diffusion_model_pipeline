@@ -547,3 +547,70 @@ None new.
 | C07 | `307bdd42fda89032` |
 | C10 | `cbd2ca3d17a09330` |
 | C12 | `29d121fc0dfc5500` |
+## Attempt 1 (round 7: Qwen fork and support preview; stopped at the Qwen support-preview approval gate)
+
+Host and model as before. HEAD `31d449d`; `git diff --quiet HEAD -- src scripts configs` clean. 7 Qwen fork packets present. Preflight: VRAM 0 MiB, free RAM 20.2 GB, no listeners. Run `wp8-final-e`.
+
+### Result
+
+| Phase | Result |
+|---|---|
+| `fork --confirm-live` | exit 0: forked 7 (C01, C03, C04, C06, C07, C10, C12), refused 0, invalid 0. All 7 children are `awaiting_plan_review` / `reviewed_fork_imported` in the store (read-only query) |
+| `support-preview --confirm-live` | exit 0: previewed 7, refused 0, `failure_reasons` empty (04:14-04:17 local). SAM owned by the harness, one heavy model at a time, no Qwen editor started, no generation debit |
+| Teardown | VRAM 0 MiB, no listener, no operator server process |
+
+### Per-row approval material (Qwen rows)
+
+Decision requests: `runs/r2-editor-comparison/wp8-final-e/review-requests/main--<case>--N--qwen-image-images-edit--off--initial--0px.decision.json`. Decision file to write (format `correction-operator-review-v3`, bound fields in the request): `runs/r2-editor-comparison/wp8-final-e/review/<row_slug>.decision.json`. Table with job IDs, ETags, bundle digests, candidate IDs, masks and overlays: `.tmp/wp8-operator/previews-eq.json`; full-size overlays and masks: `.tmp/wp8-operator/support-masks-e/main--<case>--N--qwen-image-images-edit--off--initial--0px/`. Deadlines are child `deadline_at`, 2026-10-06 UTC, 21:13:36 (C01), 21:13:40 (C03), 21:13:46 (C04), 21:13:51 (C06), 21:13:56 (C07), 21:14:02 (C10), 21:14:07 (C12).
+
+Comparison with the earlier SDXL and FLUX previews for the same parent: for all 7 cases the Qwen preview has **identical region IDs, candidate IDs (which embed the mask hash prefix), reason codes, mask areas and boxes** to both SDXL and FLUX previews. The SAM output is therefore reproducible across the three routes. C04 again carries `envelope_area_fraction_exceeded` (3 children; envelope not built).
+
+| Case | Regions: candidates (score, area px) | Reason code |
+|---|---|---|
+| C01 | cap: 1 (0.91, 277881) | none |
+| C03 | lake: 0000 (0.82, 362138), 0001 (0.55, 18045) | `sam_review_required` |
+| C04 | children: 3 (0.98, 137023), (0.98, 140357), (0.98, 159162) | `envelope_area_fraction_exceeded` |
+| C06 | none (global edit) | none |
+| C07 | woman: 0000 (0.98, 165424), 0001 (0.54, 2119); umbrella: 1 (0.98, 94106) | `sam_review_required` (woman) |
+| C10 | left shirt: 2 (0.98, 62003 and 57760); right shirt: 2 (0.99, 62125 and 57764) | `sam_review_required` (both) |
+| C12 | cap: 1 (0.91, 277881) | none |
+
+Consuming command for the decisions: `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-e --phase execute --family qwen_image_2_1 --confirm-live`, wrapped in `sample_resources.ps1 -Out .tmp/wp8-operator/qwen-resources-e.csv` (not run).
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+Qwen execute (with telemetry), Qwen candidate-review, `seal`, `validate`, scoring, `select-pm-sample`, `report`, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING, blocked on the PM's Qwen v3 decisions (6 rows need one; C04 will probably stay `decision_absent`).
+- **What was already done:** 7 Qwen children imported; 7 previews built; teardown clean.
+- **What the next agent must do:** after the decisions, run `execute --family qwen_image_2_1` with telemetry, 5 minutes cool-down and the 17.5 GB gate, then Qwen `candidate-review`.
+- **What must not be repeated:** do not rerun Qwen fork or support-preview.
+
+### Lessons
+
+None new.
+
+## Qwen-Image-2.1 support-preview gate (PM, 2026-10-05 21:25Z)
+
+- **Previews:** the 7 Qwen previews equal the SDXL and FLUX previews (operator round 7). C04 keeps `envelope_area_fraction_exceeded` and gets no decision, so it stays `decision_absent`.
+- **Drafter:** agent a51116168a9505e17. Each draft passed the v3 parser, `validate_plan_decision`, and the real `register_human_reviewed_plan` on an `immutable=1` scratch store copy (READY). The real store fingerprint was unchanged.
+- **PM review:**
+  - Each draft differs from the filed FLUX decision only in 12 identity fields.
+  - Every changed value appears in the Qwen request or the Qwen preview, except `support_evidence.evidence_id`. That one follows the filed convention, `support-` plus the job ID.
+  - The candidate choices, approvals and confirmations equal the filed SDXL and FLUX decisions.
+- **Filed byte for byte into `review/`:**
+
+| Case | SHA-256 prefix |
+|---|---|
+| C01 | `05bc5c20309f29d9` |
+| C03 | `57a35823b4809541` |
+| C06 | `56eaf5272ed05f03` |
+| C07 | `aa6ef8d6960405c9` |
+| C10 | `5d555c653ad9c486` |
+| C12 | `8ed5e049ab1aaafa` |
