@@ -3589,3 +3589,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - Untrusted parents get v2 reviewed-ledger proposals: C01, C03 (with the cancel probe), C07, C10, C12, json-lake and zh-mug (16 rows).
   - **Deadlines:** 2026-10-06 10:56Z to 10:59Z.
   - The phase-C drafts must not be reused, because their parent IDs and digests differ.
+- 2026-10-05 PM: **WP8 phase D fork gate passed.** Following the PM review under decision 141, all 26 packets are approved and filed byte for byte. Of these, 16 are v2 reviewed-ledger simulations by Opus 5.5 and 10 are v1. The PM judgements are recorded in `tasks/R2_FINAL_GPU_PHASE_D_TASK.md`, "PM fork-gate review".
+  - C04 is filed even though support-preview is likely to refuse it before any debit, because the envelope exceeds the 0.4 bound; the bound is not raised.
+  - C01 identity stays unverified, because no reference is used.
+  - json-lake is filed as a diagnostic: a local approximation of a global requirement.
+  - The operator is now running round 2: `fork`, then `support-preview`, stopping at the preview approval gate.

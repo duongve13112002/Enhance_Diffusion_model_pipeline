@@ -199,3 +199,15 @@ Same row set as phase C. Rows without a fork request (no generation phase): C02,
 ### Lessons
 
 - The Bash tool failed with `ENAMETOOLONG` in this session. PowerShell worked, and `Wait-Process -Timeout` served as the poll (a foreground `Start-Sleep` is blocked).
+
+## PM fork-gate review (2026-10-05, decision 141)
+
+- **Drafts.** An Opus 5.5 agent drafted all 26 packets: v1 for the 5 trusted parents and v2 reviewed-ledger proposals for the 7 untrusted ones. The simulating model is `claude-opus-5-5`. Every draft was validated read-only against the real operator chain, steps 1-12 (`.tmp/wp8-operator/fork-drafts-d/REVIEW_SHEET.md`).
+- **PM review.** The PM read the whole review sheet: each source observation, simulated ledger, plan edit and permission. **All 26 packets are approved and filed.** Each was copied byte for byte to `review/`; the PM checked that all 26 hashes match.
+- **Judgements:**
+  - **C01:** the requirement "with the approved" (identity) stays bound to the add edit. Without a reference the editor invents the design, so candidate review and scoring must record identity as unverified. The W row stays `not_run` (no FLUX reference profile).
+  - **C04:** filed even though support-preview will likely refuse with `envelope_area_fraction_exceeded` (estimated 0.42-0.47 > 0.4) before any debit. That refusal is a truthful A+C result. The 0.4 bound is not raised.
+  - **C07:** filed. An `interaction` edit gets the reviewed envelope (hull + 8 px) under the layout permission, which covers the arm path between the masks.
+  - **json-lake:** filed as a diagnostic. A local snow edit only approximates the global "snowy winter day" requirement, and policy forbids a global edit; no permission is expanded. A `tree` `all` result with more than 8 candidates refuses before any debit.
+  - **C10 and the C01/C12 boxes:** the ROI and host boxes are checked against the accepted SAM candidates at the support-preview gate.
+- **Next.** The operator runs `fork`, then `support-preview`, and stops at the preview approval gate.
