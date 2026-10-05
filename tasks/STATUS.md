@@ -3579,3 +3579,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Checks:** both evidence checkers exit 0, including a PM rerun. Every run exited 0 with no retry. VRAM returned to 0 MiB, the ports are free, and 1.29 GiB of scratch was removed. The agent ran 33 test files: 1,989 passed, 5 skipped, 1 failed.
   - **PM fix:** `test_qwen_route_overrides_are_consumed` now mirrors the prompt-contract overrides onto the second route that shares the listener; 24 tests pass.
   - **PM decision pending user review (D1):** `wp8_contracts.py` fixes the WP8 Qwen route id as `qwen-image-images-edit`. So the agent also qualified the same refs-0 binding under that id from a derived profile. The report is `91a2a8d3...` and the WP8 helper reads it from `.tmp/wp8-operator/qwen_wp8_evidence.json`. It is not bound in `configs/dev.yaml`; it is bound only in the ignored WP8 local profile. This avoids a source change in a frozen contract. The alternative was to let a WP8 route name a different dev route id.
+- 2026-10-05 **User decision 145** (in chat):
+  1. The ledgersim attempt-5/6 over-refusals are accepted. A malformed or OPAQUE structured prompt refuses. XML that contains comments, CDATA, processing instructions or DOCTYPE, or a declaration outside the closed form, is removal-only. So is an unbound `kind`.
+  2. D1 stands. The WP8-id Qwen refs-0 report is bound only in the ignored WP8 local profile, and `wp8_contracts.py` is not changed.
+- 2026-10-05 PM: **WP8 phase D round 1 done** (`wp8-final-d`, main `fb9271d`).
+  - `prepare` and `plan` covered 57/57 units. They wrote 26 fork requests for 12 parents, with no debit and no editor call. Teardown is clean.
+  - **Fork requests:**
+    - Trusted parents get v1 packets: C04, C06, vi-mug, xml-umbrella and tags-mug (10 rows).
+    - Untrusted parents get v2 reviewed-ledger proposals: C01, C03 (with the cancel probe), C07, C10, C12, json-lake and zh-mug (16 rows).
+  - **Deadlines:** 2026-10-06 10:56Z to 10:59Z.
+  - The phase-C drafts must not be reused, because their parent IDs and digests differ.

@@ -99,3 +99,103 @@ Append "Attempt 1" (and later rounds) to this file and write a one-page copy to 
 - the Configuration audit;
 - the not_run items;
 - the four labels.
+
+## Attempt 1 (round 1: prepare and plan; stopped at the fork review gate)
+
+Host and model: Claude Code, `sonnet-implementer-medium` (`claude-sonnet-5-5`, effort medium). Main `fb9271d`; `git diff --quiet HEAD -- src scripts configs` clean before and after (the regenerated profiles are ignored files).
+
+### Result
+
+`prepare` and `run-phase plan` succeeded for run **`wp8-final-d`** (`runs/r2-editor-comparison/wp8-final-d/`): 130 rows, freeze sha256 `1d19914688ddbac0c9a99adada458bd0820b9a6d898cda2cf4d03e5589baf877`, 57 planning units planned, 26 fork requests written for 12 parent jobs, no generation debit, no editor call, no stop receipt. Plan phases ran as three `job-begin`/`job-end` pairs (001-006). The plan phase took about 35 minutes of wall clock (17:55-18:30), including the harness cool-downs between jobs. Exit 0 for both commands. Teardown: no python or listener on 8070/8090/8100-8102 remained, VRAM 0 MiB (baseline 0 MiB). Pre-existing PIDs 4532, 39768 and 24072 were not running at the start, so none was touched.
+
+### Preflight
+
+| Item | Result |
+|---|---|
+| VRAM baseline | RTX 5070 Laptop, 0 MiB used |
+| Free RAM | 19.47 GB (need 17.5 GB) |
+| Cool-down | last GPU run 17:25:50, plan started 17:55 (about 30 min) |
+| Listeners | none on 8070, 8090, 8100-8102 |
+| `doctor --config configs/dev.yaml` | status ok |
+| `check_evidence_composition.py` on the three route profiles | failures 0, exit 0 |
+| `prepare` | accepted all route profiles |
+
+### Profiles regenerated (ignored, local)
+
+- `.tmp/wp8-operator/wp8_derive_route_profiles.py` rewrote `configs/evaluation/wp8-{sdxl,flux2,qwen}.local.yaml` from the bound `configs/dev.yaml`. Each now carries `correction.support_preview` (`envelope_dilation_px` 8, `max_envelope_fraction` 0.4, `max_plural_candidates` 8, `preview_max_side` 256, `expected_external_sam_provenance` null). The Qwen profile binds the WP8-ID refs-0 report `runs/r2-final/20261005-071500/qwen-wp8-images-edit/images-edit-capability.json` (sha256 `91a2a8d3...f5701`).
+- New helper `.tmp/wp8-operator/wp8_make_local_settings.py` rewrote `configs/evaluation/wp8.local.yaml` from the updated example with asserted single replacements: decision 131 include mode, Qwen route profile and owned services (`editor-serve` 8102, `sam3-serve` 8090, `correction-serve` 8070), `qwen_image_2_1` phase cap, `max_generation_invocations` 55, FLUX `reference_profile` null (no fresh FLUX reference evidence). The `sam3-serve` entry that the tracked example now has in the SDXL and FLUX routes was kept.
+
+### Configuration audit
+
+| Operational value | Configuration path | Validation | Profile | Evidence | Literal class |
+|---|---|---|---|---|---|
+| Qwen include mode, decision 131 | `wp8.local.yaml` `qwen_mode`, `authority.qwen_selection_decision` | `WP8Settings.cross_checks` | `wp8.local.yaml` | `prepare` accepted | configurable |
+| Phase and invocation caps | `budget.phase_caps.qwen_image_2_1`, `max_generation_invocations` 55 | `WP8Settings` | `wp8.local.yaml` | `prepare`; freeze `call_sheet.total` 53 | configurable |
+| Route profile paths and owned services (incl. `sam3-serve`) | `routes[*].runtime_profile`, `owned_services` | `validate_route_profile`, loopback-dependency preflight | `wp8.local.yaml`, three route profiles | `prepare` accepted | configurable |
+| FLUX reference profile | `routes[1].reference_profile: null` | route shape | `wp8.local.yaml` | freeze `reference_runnable` all false | configurable |
+| Support preview | `correction.support_preview.*` | `config.py` schema | three route profiles, from `dev.yaml` | composition checker 0 failures | configurable |
+| Qwen refs-0 evidence | `editor.openai_images_routes.qwen-image-images-edit.capability_evidence_*` | evidence composition | `wp8-qwen.local.yaml` | composition checker OK (`openai_images_edit_probe_v6`) | artifact-bound |
+| Deployment permission ceilings | `policy.allow_pose/layout/global` true, cloud off (phase C deviation, decision 142) | `_validate_request_policy` | route profiles | plan reached all 57 units | configurable |
+| Job deadline | `correction.service.job_timeout_seconds` 86400 | schema ceiling | route profiles | parent deadlines 2026-10-06 10:56-10:59Z | configurable |
+| Qwen candidate stage | `candidate_timeout_seconds` 1400 | `RuntimeSettings` cross-check | `wp8-qwen.local.yaml` | loads | configurable |
+
+No source, test or contract file changed. Scratch scripts have test-only literals.
+
+### Checks
+
+| Check | Label | Result |
+|---|---|---|
+| doctor, composition checker, `prepare`, `plan` | GPU live (plan: Qwen VLM and SAM planning calls, no editor) | pass, exit 0 |
+| Planned unit receipts | GPU live | 57 of 57 |
+| Teardown and VRAM | GPU live | clean, 0 MiB |
+| Pending requests table (`.tmp/wp8-operator/pending-d.json`) | read-only store and evidence read | 12 parents, 26 rows; parent ETags match the store |
+
+### Pending review requests (26 rows, 12 parents)
+
+All requests are `runs/r2-editor-comparison/wp8-final-d/review-requests/<row_slug>.fork.json`. The reviewer writes the packet to the request's `packet_path`, `runs/r2-editor-comparison/wp8-final-d/review/<row_slug>.fork.json`. The consuming command for all of them is:
+
+`& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-d --phase fork --confirm-live`
+
+Deadlines are the parents' `deadline_at` in the job store (read-only), all on 2026-10-06 UTC. Row slugs are `main--<case>--N--{sdxl-images-edit,flux2-klein-images-edit}--off--initial--0px` and `diagnostic--<case>--N--...` (C03 also has `cancel_probe--C03--N--...`).
+
+**Trusted parent ledger (v1 `correction-reviewed-fork-v1`, plan-only), 5 parents, 10 rows**
+
+| Parent unit | Rows | Allowed plan sources | Parent state | Deadline (UTC) |
+|---|---|---|---|---|
+| C04 | main SDXL, FLUX | `stronger_model_simulation` | needs_review / planning_requires_review | 10-06 10:57:10 |
+| C06 | main SDXL, FLUX | `qwen_live_parent`, `reviewer_corrected` | awaiting_plan_review | 10-06 10:57:29 |
+| vi-mug | diagnostic SDXL, FLUX | `qwen_live_parent`, `reviewer_corrected` | awaiting_plan_review | 10-06 10:58:44 |
+| xml-umbrella | diagnostic SDXL, FLUX | `qwen_live_parent`, `reviewer_corrected` | awaiting_plan_review | 10-06 10:59:10 |
+| tags-mug | diagnostic SDXL, FLUX | `qwen_live_parent`, `reviewer_corrected` | awaiting_plan_review | 10-06 10:59:21 |
+
+**Untrusted parent ledger (v2 `correction-reviewed-fork-v2`, reviewed-ledger proposal), 7 parents, 16 rows**
+
+Allowed sources for plan and ledger are `stronger_model_simulation`, `reviewer_corrected`. Every Qwen attempt used `qwen35-2b`. Ledger path is `runs/r2-editor-comparison/wp8-final-d/plan/<unit>.evidence.json` (key `ledger`); the unit ID is in the table.
+
+| Unit (rows) | Prompt (verbatim) | Prompt format | Qwen attempts (kind: outcome, failure code) | Diagnostics | Ledger | Deadline (UTC) |
+|---|---|---|---|---|---|---|
+| `plan--sprint4-c01-c14--C01` (main SDXL, FLUX) | A portrait of a uniformed person wearing a peaked cap with the approved gold circular eight-ray sun emblem centered on the cap front. | natural_language | normal: incomplete_coverage; repair: incomplete_coverage; no Qwen failure code | planner_segment_not_atomic, trusted_ledger_incomplete | needs_review, 1 requirement | 10-06 10:56:06 |
+| `plan--sprint4-c01-c14--C03` (main and cancel_probe, SDXL, FLUX: 4 rows) | `{"scene":"mountain lake","requirement":"mountains reflected clearly in the lake"}` | json | normal and repair: incomplete_coverage | planner_segment_not_atomic, trusted_ledger_incomplete | needs_review, 2 requirements | 10-06 10:57:03 |
+| `plan--sprint4-c01-c14--C07` (main SDXL, FLUX) | `{"subject":"person","object":"umbrella","relation":"person holding the umbrella handle"}` | json | normal and repair: incomplete_coverage | planner_segment_not_atomic, trusted_ledger_incomplete | needs_review, 3 requirements | 10-06 10:57:41 |
+| `plan--sprint4-c01-c14--C10` (main SDXL, FLUX) | `{"group":"exactly eight adults","edits":[{"target":"far-left light-gray shirt","color":"navy"},{"target":"far-right light-gray shirt","color":"red"}],"preserve":"the six middle people and their clothing"}` | json | normal and repair: schema_failure (payload_validation, `binding_target_kind`) | structured_semantics_unresolved, trusted_ledger_incomplete | needs_review, 0 requirements | 10-06 10:58:04 |
+| `plan--sprint4-c01-c14--C12` (main SDXL, FLUX) | `portrait, peaked_cap, centered_gold_eight_ray_sun_emblem, preserve_face` | tags | normal and repair: incomplete_coverage | planner_segment_not_atomic, trusted_ledger_incomplete | needs_review, 4 requirements | 10-06 10:58:21 |
+| `plan--wp9-diagnostic--json-lake` (diagnostic SDXL, FLUX) | `{"scene":"white house by a mountain lake","weather":"snowy winter day"}` | not recorded (schema 0.5 request; the text is JSON-shaped) | normal: succeeded (single attempt) | none recorded | status needs_review, coverage needs_review, 2 requirements | 10-06 10:58:58 |
+| `plan--wp9-diagnostic--zh-mug` (diagnostic SDXL, FLUX) | 一个蓝色的陶瓷杯子放在木桌上。 | not recorded (schema 0.5 request; natural language text) | normal and repair: incomplete_coverage | planner_segment_not_atomic, trusted_ledger_incomplete | needs_review, 1 requirement | 10-06 10:59:02 |
+
+Same row set as phase C. Rows without a fork request (no generation phase): C02, C05, C08, C09, C11, C13, C14.
+
+### not_run
+
+- `fork`, `support-preview`, `execute` (SDXL, FLUX, Qwen), `candidate-review`, `ground`, dilation, `seal-families`, `admit-qwen`, scoring, `seal`, `validate`, `select-pm-sample`, `report`, delivery: waiting on the PM gates above.
+- Cancel probe and W (reference) rows: reference rows close `reference_evidence_stale` (FLUX reference profile null); not touched this round.
+
+### Four labels
+
+- **Current status:** REVIEWING (blocked on the PM's fork packets). `wp8-final-d` is planned and frozen; nothing is running.
+- **What was already done:** profiles regenerated; `prepare` and `plan` done; 26 requests written; all processes and ports stopped, VRAM 0 MiB.
+- **What the next agent must do:** the PM files 26 packets (v1 for 10 rows, v2 for 16) before the deadlines, then the operator runs `fork`, then `support-preview`, and stops for the plan and envelope approvals (v3 decisions), then `execute --family sdxl` and `--family flux2_klein`, `candidate-review`, `ground`, and so on per the brief. Allow the harness cool-down and at least about 17.5 GB of free RAM before each heavy phase.
+- **What must not be repeated:** do not rerun `prepare` or `plan` for `wp8-final-d`, and do not reuse the ids `wp8-final`, `wp8-final-b`, `wp8-final-c`. Do not edit the PM drafts in `.tmp/wp8-operator/fork-drafts/` or `decision-drafts/`; they were drafted against `wp8-final-c` bytes (parent job IDs, ETags and digests differ in `wp8-final-d`).
+
+### Lessons
+
+- The Bash tool failed with `ENAMETOOLONG` in this session. PowerShell worked, and `Wait-Process -Timeout` served as the poll (a foreground `Start-Sleep` is blocked).
