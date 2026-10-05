@@ -3561,3 +3561,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - R4-F2: a structured prompt that fails to parse falls back to prose, and prose counts as affirmative.
   - Sonnet's tier-2 budget is spent. Under decision 143 the task escalates to **tier 3, Opus 5.5, attempt 5**, now running.
   - The attempt-5 invariant: a path-wide structural proof (every name and every declaration on the path is bound exactly or taints the segment), and strict parsing of declared formats with no prose fallback.
+- 2026-10-05 PM: **ledgersim attempt 5 (Opus 5.5, tier 3) complete.** Results: 828 delta tests pass, including 206 new; the explore profile passed 2000 examples; 11 of 12 mutants were killed (M12 is equivalent); lint and mypy pass. `prompt_segments.py` is unchanged.
+  - **Design:** a whole-path structural proof. In addition, XML comments, processing instructions and DOCTYPE make the prompt removal-only, and declared formats are parsed strictly (`ledger_structure_unparsed`).
+  - **Review is running** (single round): a fresh Sol 6.1 and a fresh Opus 5.5.
+  - **PM decision pending user review:** accept the new fail-closed over-refusals if the reviewers find no concrete wrong outcome. These are: malformed or OPAQUE structured prompts refuse; an unbound `kind` makes its segment removal-only; and XML with comments or processing instructions makes the prompt removal-only.
+  - **Cleanup needs the user:** four access-denied directories from the Codex sandbox remain under `ledgersim-20261005/.tmp/review-ledger-sol4/`. They need the user's elevated takeown (decision 117).
+- 2026-10-05 PM: **ledgersim accepted and merged** (`4073166`; branch commit `76809f8`). Attempt-5 review: Sol 6.1 READY, Opus 5.5 FAIL (F1, CDATA). Attempt 6 then passed the delta re-reviews: Opus 5.5 PASS and a fresh Sol 6.1 READY.
+  - **Ladder:** Sol used 2 attempts, Sonnet 2 and Opus 2 of 4.
+  - **PM decision pending user review:** the attempt-5 over-refusals are accepted as fail-closed, and both reviewers found them safe. Malformed or OPAQUE structured prompts refuse. XML containing comments, processing instructions, DOCTYPE or CDATA, or a declaration outside the closed form, is removal-only.
+  - **Merge conflicts:** the PM kept both sides in README, implementation-notes and LESSONS, and kept main's stronger `test_evidence_hash_scopes` assertions.
+  - **PM fix at integration:** `test_attempt2_import_origin` read `os.environ["PYTHONPATH"]`, which fails in CI. It now derives the checkout `src` from the test file path. No other test reads PYTHONPATH.
+  - **On `main`:** ruff, ruff format, flake8 and mypy (172 files) pass. The combined ledger and plural delta passes, 1,413 tests (`-n 2`). `verify_evidence_bindings` reports 0 failures.
+  - **Stale evidence:** `check_evidence_composition` still reports 7 stale entries, as expected. All R2 code for the WP8 rerun is now merged, so the single GPU requalification batch starts on this commit (`tasks/R2_QWEN_IMAGE_BASE_REQUAL_TASK.md`).
