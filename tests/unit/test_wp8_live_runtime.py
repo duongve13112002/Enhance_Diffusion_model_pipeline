@@ -200,12 +200,11 @@ def test_watchdog_requires_an_idle_start_and_valid_bounds() -> None:
     ("observed", "trigger"),
     [
         (None, "telemetry_unavailable"),
-        (snap(tw()), "telemetry_unavailable"),
         (snap(tw(generation=2), idle(1)), "telemetry_unavailable"),
         (snap(tw(), tw(slot=1)), "telemetry_unavailable"),
         (snap(tw(steps=5), idle(1)), "telemetry_unavailable"),
         (snap(tw(since=None), idle(1)), "telemetry_unavailable"),
-        (snap(tw(phase="starting", since=None), idle(1)), "telemetry_unavailable"),
+        (snap(tw(phase="starting", steps=1, since=None), idle(1)), "telemetry_unavailable"),
         (snap(tw(since=900.5), idle(1)), "generation_deadline"),
         (snap(tw(total=8, steps=1), idle(1)), "telemetry_unavailable"),
         (snap(tw(phase="loaded", steps=0, in_phase=6.5, first=None), idle(1)), "first_step_stall"),
@@ -216,7 +215,6 @@ def test_watchdog_requires_an_idle_start_and_valid_bounds() -> None:
     ],
     ids=[
         "unavailable",
-        "slot-missing",
         "generation-jump",
         "two-advanced",
         "steps-over-total",
@@ -360,56 +358,410 @@ def observations(draw: st.DrawFn) -> list[tuple[TelemetrySnapshot | None, float]
 
 
 @PROPERTY
-@given(
-    sequence=observations(),
-    with_baseline=st.booleans(),
-    trigger_choice=st.sampled_from([None, "step_stall", "telemetry_unavailable"]),
-    acknowledged=st.booleans(),
-)
-def test_watchdog_never_continues_past_a_structural_anomaly(
-    sequence: list[tuple[TelemetrySnapshot | None, float]],
-    with_baseline: bool,
-    trigger_choice: Any,
-    acknowledged: bool,
+@given(sequence=observations(), with_baseline=st.booleans())
+def test_watchdog_continuing_progress_has_one_bound_monotonic_worker(
+    sequence: list[tuple[TelemetrySnapshot | None, float]], with_baseline: bool
 ) -> None:
-    """Invariant (allowlist): continue/done only for one worker advanced by exactly one,
-    inside every deadline; everything else triggers a cancel."""
-
-    before = snap(idle(0), idle(1), idle(2))
-    dog = watchdog(baseline=BASELINE if with_baseline else None, before=before)
-    watched: int | None = None
+    """Generated adversarial snapshots cannot relax post-step identity/history."""
+    dog = watchdog(baseline=BASELINE if with_baseline else None)
+    previous: WorkerTelemetry | None = None
+    bound_slots: set[int] | None = None
     for observed, elapsed in sequence:
         decision = dog.observe(observed, elapsed)
         if decision.action == "trigger":
             break
-        assert elapsed <= 1_800.0 and observed is not None
-        assert {item.slot for item in observed.workers} == {0, 1, 2}
-        advanced = [item for item in observed.workers if item.generation == 1]
-        assert all(item.generation in {0, 1} for item in observed.workers)
-        assert len(advanced) <= 1
-        if advanced:
-            worker = advanced[0]
-            assert watched in {None, worker.slot}
-            watched = worker.slot
+        assert observed is not None and elapsed <= 1_800.0
+        worker = dog.last
+        if previous is not None:
+            assert worker is not None and worker.slot == previous.slot
+            assert worker.generation == previous.generation
+            assert worker.steps_completed >= previous.steps_completed
+            assert {item.slot for item in observed.workers} == bound_slots
+            if previous.total_steps is not None:
+                assert worker.total_steps == previous.total_steps
+        if worker is not None and worker.steps_completed > 0:
+            assert worker.seconds_since_start is not None
+            assert worker.seconds_since_start <= 900.0
             assert worker.total_steps is None or worker.steps_completed <= worker.total_steps
-            if decision.action == "continue":
-                assert worker.phase not in {"finishing", "idle"}
-                assert worker.seconds_since_start is not None
-                assert worker.seconds_since_start <= 900.0
-        else:
-            assert decision.action == "continue" and watched is None
+            if previous is not None and previous.seconds_since_start is not None:
+                assert worker.seconds_since_start >= previous.seconds_since_start
+            previous = worker
+            bound_slots = {item.slot for item in observed.workers}
         if decision.action == "done":
-            assert advanced and advanced[0].phase in {"finishing", "idle"}
+            assert worker is not None and worker.completed
+            assert worker.steps_completed == worker.total_steps
             break
-    # Whatever was observed, the row evidence is a valid WatchdogEvidence document.
     WatchdogEvidence.model_validate(
         dog.evidence(
             elapsed_seconds=sequence[-1][1],
-            trigger=trigger_choice,
-            cancel_acknowledged=acknowledged if trigger_choice else None,
-            escalated=bool(trigger_choice) and not acknowledged,
+            trigger=None,
+            cancel_acknowledged=None,
+            escalated=False,
         )
     )
+
+
+@given(
+    old_generation=st.integers(1, 100),
+    new_slot=st.integers(2, 100),
+    idle_generations=st.lists(st.integers(0, 100), min_size=1, max_size=10),
+    missing_clock=st.booleans(),
+    with_baseline=st.booleans(),
+)
+def test_legitimate_lifecycle_sequences_never_trigger(
+    old_generation: int,
+    new_slot: int,
+    idle_generations: list[int],
+    missing_clock: bool,
+    with_baseline: bool,
+) -> None:
+    """ci profile: unload/reload/reset and pre-step windows are monitor-only doubles."""
+    dog = watchdog(
+        before=snap(idle(0, old_generation)), baseline=BASELINE if with_baseline else None
+    )
+    elapsed = 0.0
+    for generation in idle_generations:
+        elapsed += 0.1
+        assert dog.observe(snap(), elapsed).action == "continue"
+        assert dog.observe(snap(idle(new_slot, generation)), elapsed).action == "continue"
+    start = tw(
+        slot=new_slot,
+        generation=1,
+        phase="starting",
+        steps=0,
+        call=None,
+        total=None,
+        first=None,
+        max_step=None,
+        since=None if missing_clock else 0.0,
+        in_phase=0.0,
+    )
+    elapsed += 0.1
+    assert dog.observe(snap(start), elapsed).action == "continue"
+    loaded = dataclasses.replace(
+        start, phase="loaded", seconds_in_phase=0.0, seconds_since_start=0.1
+    )
+    assert dog.observe(snap(loaded), elapsed + 0.1).action == "continue"
+    progress = tw(slot=new_slot, generation=1, since=1.0)
+    assert dog.observe(snap(progress), elapsed + 1.0).action == "continue"
+    done = tw(
+        slot=new_slot,
+        generation=1,
+        phase="idle",
+        steps=4,
+        call=4,
+        since=3.0,
+        tail=0.8,
+        completed=True,
+    )
+    assert dog.finalize(snap(done), elapsed + 3.0).action == "done"
+
+
+@given(
+    limit=st.floats(min_value=0.5, max_value=20, allow_nan=False),
+    kind=st.sampled_from(["dispatch", "generation", "first", "step", "tail"]),
+    lifecycle_slots=st.lists(st.integers(2, 20), min_size=1, max_size=5),
+)
+def test_each_stall_class_triggers_at_its_configured_deadline(
+    limit: float, kind: str, lifecycle_slots: list[int]
+) -> None:
+    baseline = StepBaseline("test", "f" * 64, limit, limit, limit, 4)
+    dog = GenerationWatchdog(
+        snap(idle()),
+        generation_timeout_seconds=limit,
+        dispatch_deadline_seconds=limit * 10,
+        slowdown_factor=2.0,
+        baseline=baseline,
+        cancel_after_seconds=None,
+    )
+    # Noise before dispatch work never buys more time or changes the deadline.
+    for slot in lifecycle_slots:
+        assert dog.observe(snap(), 0.0).action == "continue"
+        assert dog.observe(snap(idle(slot)), 0.0).action == "continue"
+    if kind == "dispatch":
+        assert dog.observe(snap(), limit * 10).action == "continue"
+        assert dog.observe(snap(), limit * 10 + 0.1).trigger == "dispatch_deadline"
+    elif kind == "generation":
+        start = tw(phase="starting", steps=0, since=None, first=None, max_step=None)
+        assert dog.observe(snap(start), 0.0).action == "continue"
+        # Reloads cannot reset the first observed startup clock.
+        assert dog.observe(snap(idle(2)), limit).action == "continue"
+        assert dog.observe(snap(idle(3)), limit + 0.1).trigger == "generation_deadline"
+    else:
+        dog = GenerationWatchdog(
+            snap(idle()),
+            generation_timeout_seconds=limit * 10,
+            dispatch_deadline_seconds=limit * 20,
+            slowdown_factor=2.0,
+            baseline=baseline,
+            cancel_after_seconds=None,
+        )
+        for slot in lifecycle_slots:
+            assert dog.observe(snap(), 0.0).action == "continue"
+            assert dog.observe(snap(idle(slot)), 0.0).action == "continue"
+        phase = {"first": "loaded", "step": "denoising", "tail": "decoding"}[kind]
+        steps = {"first": 0, "step": 1, "tail": 4}[kind]
+        worker = tw(
+            phase=phase,
+            steps=steps,
+            since=0.0,
+            in_phase=limit * 2,
+            first=None,
+            max_step=None,
+            call=None if steps == 0 else steps,
+        )
+        assert dog.observe(snap(worker), 0.0).action == "continue"
+        worker = dataclasses.replace(
+            worker, seconds_in_phase=limit * 2 + 0.1, seconds_since_start=0.1
+        )
+        expected = {"first": "first_step_stall", "step": "step_stall", "tail": "tail_stall"}
+        assert dog.observe(snap(worker), 0.1).trigger == expected[kind]
+
+
+@pytest.mark.parametrize("baseline", [None, BASELINE])
+def test_support_failure_idle_reconstruction_is_not_completed_generation(
+    baseline: StepBaseline | None,
+) -> None:
+    """Evidence-compatible reconstruction, not a recovered live telemetry snapshot.
+
+    vi-mug final report: needs_review/sam_execution_failed/support, no candidate.
+    All-idle slot 0/generation 0 is consistent with the fresh editor listener log.
+    Old finalize triggered at its last-is-None branch (runtime.py:196).
+    """
+    before = snap(idle(0, 0))
+    dog = watchdog(before=before, baseline=baseline)
+    assert dog.observe(before, 1.0).action == "continue"
+    assert dog.finalize(before, 2.984, allow_no_generation=True).action == "done"
+    assert dog.last is None
+    assert watchdog(before=before).finalize(before, 2.984).trigger == "telemetry_unavailable"
+
+
+@pytest.mark.parametrize("kind", ["generation", "first"])
+def test_repeated_pre_step_reloads_cannot_extend_deadlines(kind: str) -> None:
+    dog = watchdog()
+    phase = "starting" if kind == "generation" else "loaded"
+    limit = 900.0 if kind == "generation" else 6.0
+    trigger = "generation_deadline" if kind == "generation" else "first_step_stall"
+    worker = tw(
+        phase=phase, steps=0, call=None, since=None, in_phase=0.0, first=None, max_step=None
+    )
+    assert dog.observe(snap(worker), 0.0).action == "continue"
+    reloaded = dataclasses.replace(worker, slot=4)
+    assert dog.observe(snap(reloaded), limit).action == "continue"
+    assert dog.observe(snap(reloaded), limit + 0.1).trigger == trigger
+
+
+@pytest.mark.parametrize("observed", [None, snap(), snap(idle(2))])
+def test_terminal_shortcut_never_hides_previously_observed_generation(
+    observed: TelemetrySnapshot | None,
+) -> None:
+    dog = watchdog()
+    assert dog.observe(snap(tw(), idle(1)), 1.0).action == "continue"
+    assert dog.finalize(observed, 2.0, allow_no_generation=True).trigger == "telemetry_unavailable"
+
+
+@pytest.mark.parametrize("baseline", [None, BASELINE])
+@pytest.mark.parametrize(
+    ("old_generation", "slot", "generation", "completed"),
+    [
+        (0, 0, 1, False),  # a generation can start and crash between two polls
+        (0, 0, 2, False),  # multiple unobserved generations
+        (3, 0, 0, False),  # reset to zero
+        (3, 0, 2, False),  # rollback while still nonzero
+        (0, 7, 1, False),  # a replaced slot with compute history
+        (0, 7, 9, True),  # completed flag alone is not completed history
+    ],
+)
+def test_pre_step_idle_generation_changes_survive_rebase_and_terminal(
+    baseline: StepBaseline | None,
+    old_generation: int,
+    slot: int,
+    generation: int,
+    completed: bool,
+) -> None:
+    dog = watchdog(before=snap(idle(0, old_generation)), baseline=baseline)
+    changed = dataclasses.replace(
+        idle(slot, generation), seconds_since_start=0.4, completed=completed
+    )
+    assert dog.observe(snap(changed), 1.0).action == "continue"
+    # Removal, re-addition and a return to the original counter cannot erase history.
+    assert dog.observe(snap(), 1.1).action == "continue"
+    assert dog.observe(snap(idle(0, old_generation)), 1.2).action == "continue"
+    assert dog.finalize(snap(), 2.0, allow_no_generation=True).trigger == "telemetry_unavailable"
+    evidence = WatchdogEvidence.model_validate(
+        dog.evidence(
+            elapsed_seconds=2.0,
+            trigger="telemetry_unavailable",
+            cancel_acknowledged=None,
+            escalated=False,
+        )
+    )
+    assert evidence.telemetry_generation == (generation or None)
+    assert evidence.generation_seconds == 0.4 and evidence.steps_completed == 0
+
+
+@pytest.mark.parametrize("old_generation", [0, 1])
+@pytest.mark.parametrize("final", [snap(), snap(idle(7)), snap(idle(0, 1))])
+def test_pre_step_observed_start_cannot_use_terminal_shortcut(
+    old_generation: int, final: TelemetrySnapshot
+) -> None:
+    dog = watchdog(before=snap(idle(0, old_generation)))
+    starting = tw(phase="starting", steps=0, total=None, since=0.1, first=None, max_step=None)
+    assert dog.observe(snap(starting), 1.0).action == "continue"
+    assert dog.observe(snap(idle(0, 1)), 1.1).action == "continue"
+    assert dog.finalize(final, 2.0, allow_no_generation=True).trigger == "telemetry_unavailable"
+    assert (
+        dog.evidence(
+            elapsed_seconds=2.0,
+            trigger="telemetry_unavailable",
+            cancel_acknowledged=None,
+            escalated=False,
+        )["telemetry_generation"]
+        == 1
+    )
+
+
+def test_pre_step_generation_jump_of_two_triggers_before_progress() -> None:
+    dog = watchdog(before=snap(idle(0, 4)))
+    starting = tw(
+        generation=6, phase="starting", steps=0, total=None, since=0.4, first=None, max_step=None
+    )
+    assert dog.observe(snap(starting), 1.0).trigger == "telemetry_unavailable"
+    assert (
+        dog.evidence(
+            elapsed_seconds=1.0,
+            trigger="telemetry_unavailable",
+            cancel_acknowledged=None,
+            escalated=False,
+        )["telemetry_generation"]
+        == 6
+    )
+
+
+def test_pre_step_worker_switch_keeps_last_observed_generation_after_unload() -> None:
+    dog = watchdog(before=snap(idle()))
+    first = tw(phase="starting", steps=0, total=None, since=0.1, first=None, max_step=None)
+    second = dataclasses.replace(first, slot=7, generation=2, seconds_since_start=0.2)
+    assert dog.observe(snap(first), 1.0).action == "continue"
+    assert dog.observe(snap(idle(0, 1), second), 1.1).action == "continue"
+    assert dog.observe(snap(), 1.2).action == "continue"
+    assert dog.finalize(snap(), 2.0, allow_no_generation=True).trigger == "telemetry_unavailable"
+    evidence = dog.evidence(
+        elapsed_seconds=2.0,
+        trigger="telemetry_unavailable",
+        cancel_acknowledged=None,
+        escalated=False,
+    )
+    assert evidence["telemetry_generation"] == 2 and evidence["generation_seconds"] == 0.2
+
+
+def test_unchanged_pre_dispatch_generation_after_readd_can_finish_without_compute() -> None:
+    stale = tw(phase="idle", generation=3, steps=4, call=4, tail=0.8, completed=True)
+    dog = watchdog(before=snap(stale))
+    assert dog.observe(snap(), 0.1).action == "continue"
+    assert dog.observe(snap(stale), 0.2).action == "continue"
+    assert dog.observe(snap(idle(7)), 0.3).action == "continue"
+    assert dog.finalize(snap(stale), 0.4, allow_no_generation=True).action == "done"
+    assert dog.last is None
+    assert (
+        dog.evidence(elapsed_seconds=0.4, trigger=None, cancel_acknowledged=None, escalated=False)[
+            "telemetry_generation"
+        ]
+        is None
+    )
+
+
+@st.composite
+def pre_step_window(
+    draw: st.DrawFn,
+) -> tuple[TelemetrySnapshot, list[TelemetrySnapshot]]:
+    """Bounded pre-step snapshots, including stale/partial completed=True history."""
+    before = snap(idle(0, draw(st.integers(0, 3))), idle(1, draw(st.integers(0, 3))))
+    sequence = []
+    for _ in range(draw(st.integers(1, 8))):
+        workers = []
+        for slot in draw(st.sampled_from([(), (0,), (1,), (0, 1), (7,)])):
+            workers.append(
+                dataclasses.replace(
+                    idle(slot, draw(st.integers(0, 4))),
+                    phase=draw(st.sampled_from(["idle", "starting", "loaded"])),
+                    seconds_since_start=0.4,
+                    seconds_in_phase=0.0,
+                    completed=draw(st.booleans()),
+                )
+            )
+        sequence.append(snap(*workers))
+    return before, sequence
+
+
+@given(window=pre_step_window(), with_baseline=st.booleans())
+def test_pre_step_finalize_shortcut_requires_no_observed_generation(
+    window: tuple[TelemetrySnapshot, list[TelemetrySnapshot]], with_baseline: bool
+) -> None:
+    before, sequence = window
+    original = before.by_slot()
+    dog = watchdog(before=before, baseline=BASELINE if with_baseline else None)
+    no_generation = True
+    for index, observed in enumerate(sequence):
+        # Zero on a fresh slot is the protocol's no-generation sentinel.
+        for worker in observed.workers:
+            initial = original.get(worker.slot)
+            same_counter = worker.generation == (0 if initial is None else initial.generation)
+            no_generation = no_generation and same_counter and worker.phase == "idle"
+        elapsed = (index + 1) * 0.1
+        if index == len(sequence) - 1:
+            decision = dog.finalize(observed, elapsed, allow_no_generation=True)
+            assert (decision.action == "done") == no_generation
+        else:
+            decision = dog.observe(observed, elapsed)
+        if decision.action == "trigger":
+            assert not no_generation
+            break
+
+
+@pytest.mark.parametrize("change", ["slot", "generation", "steps", "total", "clock", "multiple"])
+def test_post_progress_sibling_anomalies_remain_fail_closed(change: str) -> None:
+    dog = watchdog(baseline=None)
+    original = tw(steps=2)
+    assert dog.observe(snap(original, idle(1)), 1.0).action == "continue"
+    changes: dict[str, Any] = {
+        "slot": 2,
+        "generation": 0,
+        "steps_completed": 1,
+        "total_steps": 5,
+        "seconds_since_start": 9.0,
+    }
+    field = {
+        "slot": "slot",
+        "generation": "generation",
+        "steps": "steps_completed",
+        "total": "total_steps",
+        "clock": "seconds_since_start",
+    }
+    if change == "multiple":
+        observed = snap(original, tw(slot=1))
+    else:
+        key = field[change]
+        observed = snap(dataclasses.replace(original, **{key: changes[key]}), idle(1))
+    assert dog.observe(observed, 2.0).trigger == "telemetry_unavailable"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "completed",
+        "total_steps",
+        "first_step_seconds",
+        "max_step_seconds",
+        "tail_seconds",
+        "seconds_since_start",
+    ],
+)
+def test_final_history_siblings_never_certify_incomplete_candidates(field: str) -> None:
+    done = tw(phase="finishing", steps=4, call=4, completed=True, tail=0.8)
+    missing: dict[str, Any] = {field: False if field == "completed" else None}
+    incomplete = dataclasses.replace(done, **missing)
+    assert watchdog().finalize(snap(incomplete, idle(1)), 2.0).trigger == "telemetry_unavailable"
 
 
 def test_baseline_identity_is_bound_to_route_and_components() -> None:

@@ -7,9 +7,10 @@ labelled doubles and the production adapters live in ``wp8_live_process``.
 
 Fail-closed invariants kept here:
 
-- the watchdog triggers a cancel on any structural telemetry anomaly, on the absolute
-  generation deadline, on the dispatch deadline and, with a frozen baseline, on a step
-  slower than ``step_slowdown_factor`` times the frozen step;
+- the watchdog tolerates bounded pre-step lifecycle rebasing, retains observed
+  generations across it, and permits only a non-success terminal job with no observed
+  generation to omit completed history. Candidates and post-progress structural
+  anomalies fail closed; dispatch, generation and frozen-baseline step deadlines hold;
 - a service session stops every child it started on every exit path and refuses to
   report success unless each owned tree is verified gone and each port is released;
 - admission waits only within the configured resource bound; release compares the
@@ -104,8 +105,11 @@ class WatchdogDecision:
 class GenerationWatchdog:
     """Decision 53: per-generation live step observation of one dispatched row.
 
-    ``before`` is the all-idle snapshot taken just before dispatch. Exactly one worker
-    slot may advance its generation by exactly one; that worker is the watched one.
+    Idle lifecycle snapshots rebase slots/counters until this row makes progress.
+    Rebasing never erases generation changes relative to the fixed dispatch snapshot
+    or the last observed worker retained for evidence.
+    Startup may reload before the first step, but never resets the row's deadlines.
+    After progress, the slot, generation and monotonic history are immutable.
     """
 
     def __init__(
@@ -124,13 +128,19 @@ class GenerationWatchdog:
             if not math.isfinite(value) or value <= 0:
                 raise WP8LiveError("watchdog bounds must be positive and finite")
         self._before = before.by_slot()
+        self._dispatch_before = before.by_slot()
+        self._generation_changed = False
         self._timeout = generation_timeout_seconds
         self._dispatch = dispatch_deadline_seconds
         self._factor = slowdown_factor
         self._baseline = baseline
         self._cancel_after = cancel_after_seconds
         self._watched: int | None = None
+        self._progress = False
+        self._generation_seen_at: float | None = None
+        self._loaded_seen_at: float | None = None
         self.last: WorkerTelemetry | None = None
+        self._evidence_worker: WorkerTelemetry | None = None
 
     def observe(
         self, snapshot: TelemetrySnapshot | None, elapsed_seconds: float
@@ -140,40 +150,103 @@ class GenerationWatchdog:
         if snapshot is None:
             return WatchdogDecision("trigger", "telemetry_unavailable")
         current = snapshot.by_slot()
-        if set(current) != set(self._before):
-            return WatchdogDecision("trigger", "telemetry_unavailable")
-        advanced: list[int] = []
+        # Safety-bound: rebasing may change comparison state, never terminal eligibility.
+        # A fresh slot's zero counter is the protocol's no-generation sentinel.
         for slot, worker in current.items():
-            delta = worker.generation - self._before[slot].generation
-            if delta not in {0, 1}:
+            original = self._dispatch_before.get(slot)
+            changed = worker.generation != (0 if original is None else original.generation)
+            self._generation_changed = self._generation_changed or changed
+            if (
+                changed
+                or worker.phase != "idle"
+                or (slot == self._watched and self.last is not None)
+            ):
+                self._evidence_worker = worker
+        advanced: list[WorkerTelemetry] = []
+        for slot, worker in current.items():
+            if worker.phase != "idle" and worker.generation < 1:
                 return WatchdogDecision("trigger", "telemetry_unavailable")
-            if delta == 1:
-                advanced.append(slot)
+            before = self._before.get(slot)
+            delta = None if before is None else worker.generation - before.generation
+            if self._progress and (before is None or (slot != self._watched and delta != 0)):
+                return WatchdogDecision("trigger", "telemetry_unavailable")
+            # Idle completion from an unchanged generation belongs to an earlier row.
+            if worker.phase == "idle" and not (
+                (delta == 1 and worker.completed) or (self._progress and slot == self._watched)
+            ):
+                continue
+            # A reset/same counter is legitimate only in a pre-step startup.
+            if (
+                not self._progress
+                and delta is not None
+                and (delta > 1 or (delta != 1 and not self._pre_step(worker)))
+                and not (
+                    self.last is not None
+                    and slot == self._watched
+                    and worker.generation == self.last.generation
+                )
+            ):
+                return WatchdogDecision("trigger", "telemetry_unavailable")
+            advanced.append(worker)
         if len(advanced) > 1:
             return WatchdogDecision("trigger", "telemetry_unavailable")
-        if self._watched is not None and advanced != [self._watched]:
-            # The watched worker switched or its generation rolled back.
+        if self._progress and (
+            set(current) != set(self._before)
+            or len(advanced) != 1
+            or advanced[0].slot != self._watched
+            or self.last is None
+            or advanced[0].generation != self.last.generation
+            or any(
+                worker.generation != self._before[slot].generation
+                for slot, worker in current.items()
+                if slot != self._watched
+            )
+        ):
             return WatchdogDecision("trigger", "telemetry_unavailable")
         if not advanced:
-            # Planning/support may still run before the editor child starts; the
-            # dispatch deadline bounds that wait.
-            return WatchdogDecision("continue")
-        worker = current[advanced[0]]
+            # Lifecycle comparison may rebase; generation/evidence memory stays sticky.
+            self._before = current
+            self._watched = None
+            self.last = None
+            return self._waiting(elapsed_seconds)
+        worker = advanced[0]
         previous = self.last
-        if previous is not None and worker.steps_completed < previous.steps_completed:
+        if (
+            self._progress
+            and previous is not None
+            and (
+                worker.steps_completed < previous.steps_completed
+                or (previous.total_steps is not None and worker.total_steps != previous.total_steps)
+                or (
+                    previous.seconds_since_start is not None
+                    and worker.seconds_since_start is not None
+                    and worker.seconds_since_start < previous.seconds_since_start
+                )
+            )
+        ):
             return WatchdogDecision("trigger", "telemetry_unavailable")
         if worker.total_steps is not None and worker.steps_completed > worker.total_steps:
             return WatchdogDecision("trigger", "telemetry_unavailable")
-        if worker.seconds_since_start is None:
+        if worker.seconds_since_start is None and not self._pre_step(worker):
             return WatchdogDecision("trigger", "telemetry_unavailable")
-        self._watched = advanced[0]
+        self._watched = worker.slot
         self.last = worker
-        assert worker.seconds_since_start is not None
-        if worker.seconds_since_start > self._timeout:
+        if not self._progress and worker.steps_completed > 0:
+            self._before = current
+        self._progress = self._progress or worker.steps_completed > 0
+        if self._generation_seen_at is None:
+            self._generation_seen_at = elapsed_seconds - (worker.seconds_since_start or 0.0)
+        if worker.phase == "loaded" and self._loaded_seen_at is None:
+            self._loaded_seen_at = elapsed_seconds - (worker.seconds_in_phase or 0.0)
+        waiting = self._waiting(elapsed_seconds)
+        if waiting.action == "trigger":
+            return waiting
+        if worker.seconds_since_start is not None and worker.seconds_since_start > self._timeout:
             return WatchdogDecision("trigger", "generation_deadline")
         if (
             self._cancel_after is not None
             and worker.phase == "denoising"
+            and worker.seconds_since_start is not None
             and worker.seconds_since_start >= self._cancel_after
         ):
             return WatchdogDecision("trigger", "cancel_probe")
@@ -185,16 +258,49 @@ class GenerationWatchdog:
         return comparison
 
     def finalize(
-        self, snapshot: TelemetrySnapshot | None, elapsed_seconds: float
+        self,
+        snapshot: TelemetrySnapshot | None,
+        elapsed_seconds: float,
+        *,
+        allow_no_generation: bool = False,
     ) -> WatchdogDecision:
-        """A durable stable state cannot bypass the same completed-history checks."""
+        """Require completed history for candidates; permit a proven pre-editor stop."""
 
         decision = self.observe(snapshot, elapsed_seconds)
         if decision.action == "trigger":
             return decision
         if self.last is None:
+            # Only non-success terminal jobs may stop before any editor invocation.
+            # This does not certify generation or permit a candidate without history.
+            if (
+                allow_no_generation
+                and self._generation_seen_at is None
+                and not self._generation_changed
+            ):
+                return WatchdogDecision("done")
             return WatchdogDecision("trigger", "telemetry_unavailable")
         return self._final_history(self.last)
+
+    @staticmethod
+    def _pre_step(worker: WorkerTelemetry) -> bool:
+        return worker.phase in {"starting", "loaded"} and worker.steps_completed == 0
+
+    def _waiting(self, elapsed_seconds: float) -> WatchdogDecision:
+        # Telemetry lifecycle changes never buy additional generation/first-step time.
+        if (
+            self._generation_seen_at is not None
+            and elapsed_seconds - self._generation_seen_at > self._timeout
+        ):
+            return WatchdogDecision("trigger", "generation_deadline")
+        if (
+            not self._progress
+            and self._baseline is not None
+            and self._loaded_seen_at is not None
+            and elapsed_seconds - self._loaded_seen_at
+            > self._factor * self._baseline.first_step_seconds
+        ):
+            return WatchdogDecision("trigger", "first_step_stall")
+        return WatchdogDecision("continue")
 
     def _final_history(self, worker: WorkerTelemetry) -> WatchdogDecision:
         if (
@@ -251,7 +357,7 @@ class GenerationWatchdog:
     ) -> dict[str, object]:
         """The row's WatchdogEvidence payload (validated by the row model)."""
 
-        worker = self.last
+        worker = self._evidence_worker
         total = None if worker is None else worker.total_steps
         steps = 0 if worker is None else worker.steps_completed
         if total is not None and steps > total:

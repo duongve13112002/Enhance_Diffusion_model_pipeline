@@ -931,6 +931,176 @@ def test_fork_phase_stops_on_an_unresolved_operator_result(wp8_root: Path) -> No
 # Execute phase.
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+@pytest.mark.parametrize("terminal", ["needs_review", "failed", "cancelled", "timed_out"])
+def test_support_stop_without_generation_keeps_reason_debit_and_calibration(
+    wp8_root: Path,  # noqa: F811
+    frozen: bool,
+    terminal: str,
+) -> None:
+    """Labelled reconstruction of vi-mug's pre-editor support stop (no live replay)."""
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    if frozen:
+        import_sdxl_baseline(env)
+    env.sim.dispatch = [("candidate_running", None), (terminal, "sam_execution_failed")]
+    env.sim.candidate_artifacts = [
+        (
+            CorrectionArtifactKind.FINAL_REPORT,
+            "application/json",
+            b'{"status":"needs_review","terminal_stage":"support",'
+            b'"reason_codes":["sam_execution_failed"],"candidate":null}',
+        ),
+    ]
+    env.sim.telemetry = [snap(idle(0, 0))]
+    expected = "review" if terminal == "needs_review" else terminal
+    assert run_live_phase(env.run, "execute", env.ctx, env.inputs)["executed"] == {C03: expected}
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome.value == expected and row.reason_code == "sam_execution_failed"
+    assert row.generation_calls == 1 and debit_for_row(env.run, C03) is not None
+    assert row.watchdog is not None and not row.watchdog.triggered
+    assert row.watchdog.telemetry_generation is None and row.watchdog.steps_completed == 0
+    assert row.release is not None and row.release.resources_returned
+    assert not row.release.cancel_requested
+    assert f"POST /v1/correction/jobs/{fork.child_job_id}/cancel" not in env.sim.calls
+    status = load_baseline(env.run, *sdxl_identity(env))
+    assert status.state == ("frozen" if frozen else "unusable")
+    assert status.reason_code == (None if frozen else CALIBRATION_INTERRUPTED)
+    # No failed row is retried and no completed baseline is rebound.
+    calls = len(env.sim.calls)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {}
+    assert len(env.sim.calls) == calls
+
+
+@pytest.mark.parametrize("terminal", ["awaiting_candidate_review", "completed"])
+def test_missing_generation_history_still_stops_candidate_state(
+    wp8_root: Path,  # noqa: F811
+    terminal: str,
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.dispatch = [(terminal, None)]
+    env.sim.telemetry = [snap(idle())]
+    with pytest.raises(InfrastructureStopError, match="watchdog_triggered"):
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    row = receipts(env.run, C03)[-1]
+    assert row.watchdog is not None and row.watchdog.trigger_reason == "telemetry_unavailable"
+    assert row.generation_calls == 1
+
+
+def test_support_stop_allows_next_independent_row_in_same_phase(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = live(wp8_root)
+    first = fork_row(env, C03)
+    next_row = slug("C06", SDXL)
+    fork_row(env, next_row)
+    import_sdxl_baseline(env)
+    original = env.sim._plan_review
+
+    def dispatch(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        if job.job_id == first.child_job_id:
+            env.sim.dispatch = [("needs_review", "sam_execution_failed")]
+            env.sim.candidate_artifacts = []
+            env.sim.telemetry = [snap(idle())]
+        else:
+            env.sim.dispatch = [("candidate_running", None), ("awaiting_candidate_review", None)]
+            env.sim.candidate_artifacts = [(CorrectionArtifactKind.RAW_CANDIDATE, "image/png", PNG)]
+            env.sim.telemetry = calibrating_telemetry()[1:]
+        return original(job, payload)
+
+    monkeypatch.setattr(env.sim, "_plan_review", dispatch)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: "review",
+        next_row: "candidate_pending_review",
+    }
+    for row_slug in (C03, next_row):
+        row = receipts(env.run, row_slug)[-1]
+        assert row.generation_calls == 1 and row.watchdog is not None
+        assert not row.watchdog.triggered
+        assert row.release is not None and row.release.resources_returned
+
+
+@pytest.mark.parametrize("observed_start", [False, True])
+@pytest.mark.parametrize("frozen", [False, True])
+@pytest.mark.parametrize("poll_seconds", [1.0, 60.0])
+def test_pre_step_editor_crash_stops_phase_and_retains_generation_evidence(
+    wp8_root: Path,  # noqa: F811
+    observed_start: bool,
+    frozen: bool,
+    poll_seconds: float,
+) -> None:
+    """Tracked Opus F1 probes: producer-shaped idle crash, with/without a startup poll."""
+
+    def mutate(raw: dict[str, Any]) -> None:
+        raw["resources"]["progress_poll_interval_seconds"] = poll_seconds
+
+    write_settings(wp8_root, mutate)
+    env = live(wp8_root)
+    fork_row(env, C03)
+    next_row = slug("C06", SDXL)
+    fork_row(env, next_row)
+    if frozen:
+        import_sdxl_baseline(env)
+    env.sim.candidate_artifacts = []
+    env.sim.dispatch = [("candidate_running", None), ("failed", "editor_failed")]
+    crashed = dataclasses.replace(idle(0, 1), seconds_since_start=0.4)
+    env.sim.telemetry = [snap(idle(0, 0))]
+    if observed_start:
+        env.sim.telemetry.append(
+            snap(tw(phase="starting", steps=0, total=None, since=0.1, first=None, max_step=None))
+        )
+    env.sim.telemetry.append(snap(crashed))
+    with pytest.raises(InfrastructureStopError, match="watchdog_triggered"):
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.FAILED and row.reason_code == "watchdog_triggered"
+    assert row.watchdog is not None and row.watchdog.trigger_reason == "telemetry_unavailable"
+    assert row.watchdog.telemetry_generation == 1 and row.watchdog.generation_seconds == 0.4
+    assert row.watchdog.steps_completed == 0
+    assert row.watchdog.elapsed_seconds == poll_seconds
+    assert row.generation_calls == 1 and debit_for_row(env.run, C03) is not None
+    assert debit_for_row(env.run, next_row) is None
+    assert row.release is not None and row.release.resources_returned
+    status = load_baseline(env.run, *sdxl_identity(env))
+    assert status.state == ("frozen" if frozen else "unusable")
+    assert status.reason_code == (None if frozen else CALIBRATION_INTERRUPTED)
+
+
+def test_fresh_slot_after_previous_row_calibrates_then_reuses_baseline(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.telemetry = calibrating_telemetry()
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: "candidate_pending_review"
+    }
+    next_row = slug("C06", SDXL)
+    fork_row(env, next_row)
+    dispatch: list[tuple[str, str | None]] = [("candidate_running", None)] * 3
+    env.sim.dispatch = [*dispatch, ("awaiting_candidate_review", None)]
+    done = tw(
+        slot=7,
+        phase="finishing",
+        steps=4,
+        call=4,
+        since=6.0,
+        first=1.0,
+        max_step=0.5,
+        tail=0.8,
+        completed=True,
+    )
+    env.sim.telemetry = [snap(idle(0, 1)), snap(), snap(idle(7)), snap(done), snap(done)]
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        next_row: "candidate_pending_review"
+    }
+    row = receipts(env.run, next_row)[-1]
+    assert row.watchdog is not None and row.watchdog.baseline_status == "frozen"
+    assert row.watchdog.telemetry_generation == 1 and not row.watchdog.triggered
+
+
 def calibrating_telemetry(generation: int = 1) -> list[TelemetrySnapshot | int]:
     return [
         snap(idle(0, generation - 1)),

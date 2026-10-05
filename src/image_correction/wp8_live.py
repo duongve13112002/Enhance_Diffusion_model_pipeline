@@ -1123,7 +1123,12 @@ def _dispatch_and_watch(
         current = _try_status(jobs, child)
         if current is not None and current.state in CANDIDATE_STABLE_STATES:
             final = _telemetry(ctx, run, editor)
-            decision_w = watchdog.finalize(final, elapsed)
+            decision_w = watchdog.finalize(
+                final,
+                elapsed,
+                allow_no_generation=current.state in TERMINAL_STATES
+                and current.state != "completed",
+            )
             state.trigger = decision_w.trigger
             state.settled_seconds = elapsed
             return
