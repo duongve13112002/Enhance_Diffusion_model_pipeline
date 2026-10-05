@@ -3662,3 +3662,11 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - Design attempt 2 (Sol) is addressing the Opus review findings (`.tmp/pm-archive/review-r3-designs-opus.md`).
   - **R2 handoff drafts** merged (`d0f15b4`).
   - **Locked scratch** needing the user's takeown: `.tmp/worktrees/r3-resid-20261005/.tmp/r3-resid-20261005/pytest-final`, plus the earlier ledgersim dirs.
+
+### 2026-10-05: R3 C07 implementation attempt 1 triage (PM)
+
+- Sol and Opus reviews both FAIL attempt 1. The merged list is T1-T6 in `tasks/R3_C07_INTERACTION_ENVELOPE_DESIGN_TASK.md` on branch `r3-c07-20261005`, and attempt 2 is running with the same Opus implementer.
+- **PM decision pending user review (T2):** the 0.4 per-group area cap stays configurable. Validation rejects any value above 0.4, and lowering it is allowed. Reason: decision 148 says "keep the 0.4 cap".
+- **PM decision pending user review (T3):** v1 refuses `held_object_motion = fixed_footprint` with the relation envelope until a mechanical footprint check exists. The person-unchanged clauses need a human attestation, or the result ends `review_required`. Reason: Opus reproduced a moved object passing under the `fixed_footprint` label.
+- The R3 branches still merge only after the R2 push and green CI (decision 146).
+- `wp8-final-e` was started on `4f1d763`, after both evidence checkers returned exit 0.
