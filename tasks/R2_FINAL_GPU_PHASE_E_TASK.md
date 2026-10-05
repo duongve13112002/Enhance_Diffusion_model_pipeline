@@ -680,3 +680,52 @@ Qwen candidate-review (no row is pending), `seal`, `validate`, scoring, `select-
 
 - Resuming a family after a stop on its first row terminally closes every other row (`step_baseline_missing`). Before any resume, check that the family's baseline is frozen.
 - Host available memory is a weak release proof after a heavy model on Windows.
+
+## Attempt 1 (round 9: Qwen candidate-review (empty), seal, validate, emitted-image list)
+
+Host and model as before. HEAD `41be2db`; `git diff --quiet HEAD -- src scripts configs` clean. VRAM 0 MiB throughout (no GPU phase).
+
+### Pre-check (create-only commands)
+
+- `seal` writes the create-only manifest, which digests `profiles`, `plan`, `forks`, `comparisons`, `review-requests`, `review`, `phases` and `baselines` (`SEALED_DIRECTORIES`, `wp8_evaluation.py:202`); it does not digest the score directory. `import_scores` (`wp8_report.py:343`) states that primary scores may arrive before the seal and that every PM score needs the sealed run, and the test plan lists `seal`, `validate`, then `import-scores` for remaining primary scores. So sealing does not freeze anything scoring needs. The one thing it forbids is any later phase receipt (`require_unsealed`), which is why `candidate-review` ran first. I proceeded.
+
+### Results
+
+| Step | JSON line (verbatim) | Exit |
+|---|---|---|
+| `candidate-review --confirm-live` | `{"command":"run-phase","result":{"invalid":[],"logs":".tmp/wp8-wp8-final-e/logs/candidate-review-20261005T213918026602Z","phase":"candidate-review","reviewed":{}},"status":"ok"}` | 0 (no requests, nothing reviewed, as expected) |
+| `seal` | `{"command":"seal","result":{"manifest":"runs/r2-editor-comparison/wp8-final-e/manifest.json","sha256":"0db450d054112e06259ae61ae2594e20a86b0b40e8598d10c5e5f567da8e1b39"},"status":"ok"}` | 0 |
+| `validate` | `{"command":"validate","result":{"generation_debits":25,"manifest_sha256":"0db450d054112e06259ae61ae2594e20a86b0b40e8598d10c5e5f567da8e1b39","qwen_phase_status":"ran","rows":130,"run_id":"wp8-final-e","status":"valid"},"status":"ok"}` | 0 |
+
+No warnings or refusals were printed. Manifest: `runs/r2-editor-comparison/wp8-final-e/manifest.json`, sha256 `0db450d054112e06259ae61ae2594e20a86b0b40e8598d10c5e5f567da8e1b39`. Note `qwen_phase_status` is `ran` (so the manifest's delivery label is `three_editor`) although Qwen has one row with a candidate and five rows closed `step_baseline_missing`; the PM should decide how the report words this.
+
+### Emitted images (read-only, via `wp8_report.emitted_images`)
+
+File: `.tmp/wp8-operator/emitted-images-e.json` (every `row_slug`, `role`, full `candidate_sha256`, artifact path and family; script `.tmp/wp8-operator/list_emitted_e.py`). **42 images**:
+
+| Family | Raw | Final | Total |
+|---|---|---|---|
+| sdxl-images-edit | 10 | 9 | 19 |
+| flux2-klein-images-edit | 11 | 10 | 21 |
+| qwen-image-images-edit | 1 | 1 | 2 |
+
+The Qwen C01 raw (`523dab2e9899cec3...`) and final (`82704d126f67c3f6...`) are included. C06 has a raw but no final for both SDXL and FLUX (global edit, no composite); the cancel_probe rows and the SDXL vi-mug failure emit no image. First 16 hex characters of each digest are listed in this round's console output; the full values are in the JSON.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+`import-scores`, `select-pm-sample`, PM score import, `report`, delivery (as instructed).
+
+### Four labels
+
+- **Current status:** REVIEWING; the run is sealed and valid, and scoring is the next step.
+- **What was already done:** the run is sealed (manifest above) and validated; the emitted-image list exists.
+- **What the next agent must do:** Sol scores the 42 images (role raw and final) and the PM imports them with `import-scores --score-file <json>` (schema from `wp8_report.py`), then `select-pm-sample`, the PM score import and `report`.
+- **What must not be repeated:** do not rerun `seal`; the run records no further phase, execute or review receipt.
+
+### Lessons
+
+None new.

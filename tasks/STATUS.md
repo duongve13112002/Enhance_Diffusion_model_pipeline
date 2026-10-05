@@ -3753,3 +3753,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - **PM decisions pending user review:**
   1. **No Qwen rerun in R2.** A rerun needs a new run id plus fixes for defects 1 and 2. The R2 report states Qwen as partial: one candidate and five `not_run` rows, each with its truthful reason.
   2. **C01 stays a review-state candidate.** It has no candidate-review request, so it gets no accept or reject. It is scored like every emitted image.
+### 2026-10-05 22:05Z: WP8 wp8-final-e scored and reported (PM)
+
+- **Seal and validate:** `seal` manifest `0db450d0…`, and `validate` returns valid (130 rows, 25 generation debits). The emitted images are SDXL 19, FLUX 21 and Qwen 2.
+- **Primary scores (Codex Sol 6.1, `wp8-primary-sol`):** 42 of 42 imported. Their source files are `runs/wp8-inputs/wp8-final-e-primary-scores-{base,qwen}.json`. 11 images are visually acceptable, all FLUX: C06 raw; C10 raw and final; json-lake raw; tags-mug, vi-mug and zh-mug raw and final; xml-umbrella final.
+- **PM sample (`wp8-pm-opus`):** 15 images (7 random, plus best case C10 and worst case C07), all scored by the PM.
+  - The PM agrees with the primary scorer on 13 images.
+  - The 2 json-lake FLUX images are adjudicated not visually acceptable. Snow appears only on the island; the hills, sky and light stay summer, so "snowy winter day" is unmet.
+- **Report v001:** `scoring: true`, `run_accounting: false`, `lifecycle: false`, `comparison_complete: false`.
+  - The 15 unprocessed rows are 6 Qwen rows (C01 `review`, 5 `step_baseline_missing`) and 9 thinking-arm planner-only rows at `plan_ready`, which lack per-stage measurements.
+  - Lifecycle is incomplete because of the Qwen `resource_release_unverified` phase stop.
+  - The manifest's delivery label is `three_editor`, but the R2 report must call Qwen partial.
+- **PM decision pending user review:** keep v001 as the truthful R2 report with these gaps stated, rather than reopening the run. Delivery to the private artifact follows (decision 141).
