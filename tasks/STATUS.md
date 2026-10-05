@@ -3717,3 +3717,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   1. Non-spatial edits on a host subregion are refused. A missing detail on a visible host is an ADD and goes through F4. `prompts/vlm/audit-plan.md` is unchanged, because it is inside evidence-hashed scopes.
   2. An unknown visibility or region kind counts as introducing content.
   3. `R&D`, `AT&T` and similar bare `&name` forms are refused (uncertified reference).
+
+### 2026-10-06: R3 semantic accepted (PM)
+
+- **Accepted for the R3 batch.** Branch `r3-semantic-20261005` is committed at `d48185e` after 3 attempts, the last a redesign to invariants I1-I3. Sol round 3 and Opus round 3 both returned READY.
+- **Residuals and pending decisions:** listed in the branch task file. Consequence of decision 1: the stored Luna-simulated C01, C08 and C12 `attribute`-on-host-subregion emblem plans are now refused unless re-planned as ADD through F4.
+- **R3 batch ready to merge after the R2 push and green CI:**
+  - `r3-resid-20261005` (`a3c4847`)
+  - `r3-c07-20261005` (`b557f49`)
+  - `r3-semantic-20261005` (`d48185e`)
+- **Cleanup pending the user's elevated takeown (decision 117):** `.tmp/worktrees/r3-semantic-20261005/.tmp/review-sem-sol-r3/baseline` and `.tmp/r3-resid-20261005/pytest-final`.
