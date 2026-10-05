@@ -3629,3 +3629,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Next:**
     1. `tasks/R2_CODEC_REQUAL_TASK.md` (Sonnet GPU operator) regenerates only the stale reports and rebinds `configs/dev.yaml`.
     2. Then the full `wp8-final-e` from prepare, including the 8 plural rows. `wp8-final-d` is superseded and its candidates are not filed.
+- 2026-10-05 **User decision 146 (user present): parallel branches per task.**
+  - Independent work gets its own worktree branch and agent, running in parallel with the serial GPU lane.
+  - CPU branches merge into `main` only after the R2 push and green CI, as one R3 batch. This keeps the R2 freeze and its evidence valid. R2 delivery-prep docs may land before the push.
+  - At most 4 agents at once (1 GPU lane plus up to 3 CPU branches), pytest at most 2 workers.
+  - **Launched from `3ca4dd9`:**
+    - `r3-resid-20261005`: residual code bundle, Luna tier 1, Sonnet review. Brief: `tasks/R3_RESIDUAL_CODE_TASK.md`.
+    - `r3-c07-20261005`: design of the C07 person-object interaction envelope, Sol 6.1, docs only. Note N055.
+    - `r3-semantic-20261005`: design for hypernym/synonym negation and visual-count truth, Sol 6.1, docs only. Note N056.
+  - **Queued for the next free CPU slot:** R2 handoff preparation.
+  - **GPU lane:** the post-codec requalification (`tasks/R2_CODEC_REQUAL_TASK.md`) is running; then `wp8-final-e`.
