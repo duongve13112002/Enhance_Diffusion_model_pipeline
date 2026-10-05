@@ -7,13 +7,12 @@ Prepared 2026-10-05 against main `981bd53` (local; `origin/main` is `05aa1d8`). 
 | Item | State |
 |---|---|
 | Main HEAD at drafting | `981bd53` (local, unpushed) |
-| `origin/main` | `05aa1d8` (the push of the R2 code and evidence is PENDING: PM push after `wp8-final-e`) |
-| Uncommitted at drafting | `configs/dev.yaml` rebinding from the post-codec requalification, still in flight |
-| Final commit hash of R2 | PENDING: PM merge and commit after `wp8-final-e` and the requalification rebinding |
-| Local full suite (code freeze) | PENDING: `.tmp/pm-scripts/full_suite.ps1` result at the final commit (an earlier full run on `84bd13d` was 7071 passed, 47 skipped, 88.21% coverage; it is not evidence for the final commit) |
-| Windows plus Ubuntu CI | PENDING: one dispatch after the push, read once (decisions 118, 124, 141c) |
+| R2 push | `05aa1d8..06830a2` pushed to `origin/main` on 2026-10-06 (161 commits; outgoing diff checked: no `.secrets/`, `models/`, `runs/`, `.tmp/` path, weight or image file, no blob over 1 MB) |
+| Final commit hash of R2 | `06830a2` (code and evidence); the source, configs, prompts, scripts and contracts are unchanged since the rebinding commit `4f1d763`; later commits are records and two test-only fixes |
+| Local full suite (code freeze) | On `65d748a`: 13067 passed, 49 skipped, 3 failed, coverage 88.66% (gate 85), 55 min, one worker. Two failures were stale test expectations behind decisions 139 and 142, fixed test-only in `06830a2` (164 affected tests pass); one is a timing-sensitive B3 test double that passes in isolation (residual R3-T1). See `tasks/STATUS.md` "R2 code freeze". |
+| Windows plus Ubuntu CI | Run `37387858647` (workflow dispatch on `06830a2`; the push-triggered Ubuntu run `37387860203` was cancelled by the concurrency group). Conclusion: PENDING: read once when it finishes. |
 | P8 Astra audit | PENDING: `tasks/R2_P8_ASTRA_AUDIT_TASK.md` run after CI is green |
-| Private comparison artifact | PENDING: see section 8 |
+| Private comparison artifact | WP8 report v001 published privately: https://claude.ai/artifact/KDXwv5bfdmvDY5jV8gZfRz (receipt `fd53ddce…`). The R2 report artifact (decision 147): PENDING: after P8. |
 
 ## 2. Work packages: what is merged, and on which commit
 
@@ -29,7 +28,7 @@ Commits are the merge or integration commits on local main. "Not located" means 
 | WP5 worker startup deadlines, FLUX at 1536x1024 | yes | `1b214b1` | requalified in the final batches |
 | WP6 capability table | yes | not located | table in `docs/editors.md` needs the claim updates in section 7 |
 | WP7 external OpenAI Images Edit routes | yes | `b5c934e` | CPU/contract only unless a served route report is cited |
-| WP8 matched-editor harness (P7) | yes | `9ba5d14` (merge), docs `33b68e8` | PENDING: `wp8-final-e` report and verdict |
+| WP8 matched-editor harness (P7) | yes | `9ba5d14` (merge), docs `33b68e8` | GPU live in `wp8-final-e`: report v001, scoring complete, run accounting and lifecycle incomplete (see section 6) |
 | WP9 Gemini VLM diagnostic arm | yes | `9d9b787`, ceiling `66f46bc` | cloud live, diagnostic only |
 | WP10 VLM runtime settings and live requalification | yes (settings `9f68930`) | `9f68930`; live record `4683630` | GPU live: job `r2-wp10-final-20261004-1650-c`, outcome `not_completed` (truthful rejection); manifest `runs/wp10-final3/evidence-manifest.json` |
 | WP11 deterministic composite | yes | not located | GPU live earlier under `runs/r2-wp11-live/` |
@@ -47,17 +46,17 @@ Commits are the merge or integration commits on local main. "Not located" means 
 | P4b live requalification | yes | `84bd13d` (pushed earlier, CI green) | superseded by the final-batch rebinding |
 | R-F1 deadline accounting | yes | `890e7ad` | CPU |
 | P3 residual bundle | yes | `40b5696` | CPU |
-| P6 B3 launcher | yes | `a9729ce` | B3 live failed once on the correction child; fix `e5937a5` merged; PENDING: final B3 live rerun |
-| C2 missing-object placement and C2R residuals | yes | `c817263`, `e5d7119` | CPU; V08 grounding live check is part of WP8 (PENDING) |
+| P6 B3 launcher | yes | `a9729ce` | B3 live failed twice: first on the correction child (fixed in `e5937a5`, proven live), then at the probe stage (`probe_refused`, VLM model load refused on one 8 GB GPU); not qualified |
+| C2 missing-object placement and C2R residuals | yes | `c817263`, `e5d7119` | CPU; the live grounding gate in `wp8-final-e` returned `c2_grounding_gate_not_passed` and closed the C02 and C05 placement rows, so `approved_scope` stays unchanged in dev (decision 124b) |
 | N1 placement modifiers | yes | `11f80c6` | CPU |
 | F4 reviewed placement decisions | yes | `eb2c0e4` | CPU; live flows `not_run` |
-| B3 ACL and qualifier-child key fixes | yes | `b089714`, `3c20b22` | CPU; fresh B3 live PENDING |
+| B3 ACL and qualifier-child key fixes | yes | `b089714`, `3c20b22` | proven live in the final B3 rerun (all six services passed the keyed TLS boundary checks) |
 | WP8 watchdog telemetry, SAM service ownership | yes | `f7d87a7`, `56bc795` | live proof inside WP8 runs |
 | Plural support preview (decision 142 A+C) | yes | `70fee65` | live proof: `wp8-final-d` support-preview, 26 of 26 rows |
 | Ledger-level stronger-model simulation (decision 142) | yes | `4073166` | replay evidence only; see N054 |
 | Plural decision codec fix | yes | `bb68894` | `wp8-final-d` execute smoke, 12 rows |
-| Post-codec requalification | PENDING: `tasks/R2_CODEC_REQUAL_TASK.md` Attempt 1 and PM rebinding commit | PENDING | in flight under `runs/r2-final/20261005-140016/` (SDXL served, FLUX HTTP and FLUX served had finished; Qwen HTTP was running when this draft was written) |
-| `wp8-final-e` full comparison | PENDING: WP8 operator run from `prepare` | PENDING | PENDING: report, candidate review, scores, delivery gate |
+| Post-codec requalification | yes | `4f1d763` (rebinding) | GPU live PASS: 8 stale reports regenerated under `runs/r2-final/20261005-140016/`, both checkers exit 0 (`tasks/R2_CODEC_REQUAL_TASK.md`) |
+| `wp8-final-e` full comparison | yes (records) | `c4beeec`, `41be2db`, `4f3b618`, `f398d2b`, `6fe6b52` | GPU live: report v001 delivered privately; see section 6 |
 
 ## 3. Evidence roots
 
@@ -69,16 +68,17 @@ All paths are under the ignored `runs/`. Nothing below may be rebound or rewritt
 | `runs/r2-final/20261004-000830/` | phase A partial requalification | superseded |
 | `runs/r2-final/20261004-191554/` | phase B3 requalification of 9 reports | superseded |
 | `runs/r2-final/20261005-071500/` | single GPU requalification batch (Qwen 1536 chain, Qwen 2048, new `qwen-image-base-images-edit` route, FLUX/SDXL served) | bound for the Qwen reports |
-| `runs/r2-final/20261005-140016/` | post-codec requalification (SDXL served, FLUX HTTP, FLUX served, Qwen HTTP) | in flight; PENDING: `chain-status.txt` final line and PM checker reruns |
+| `runs/r2-final/20261005-140016/` | post-codec requalification (8 reports: SDXL served, FLUX HTTP and served, Qwen HTTP, refs-2, refs-0 base, WP8-id refs-0, 2048) | bound for the regenerated reports except the WP8-id report (ignored WP8 local profile only, decision 145 D1); both checkers exit 0 on `06830a2` |
 | `runs/r2-final-b/`, `runs/r2-final-b2/`, `runs/r2-final-b3/` | phase B, B2 diagnostics and B3 live diagnostics | historical; B3 live failed once (correction child) |
+| `runs/r2-final-b3r/20261005T220556Z/` and `runs/b3-20261005t220639-a75514dcc1a3ddf4/` | final B3 live rerun (service and HTTP qualification reports, VLM and correction logs) | failed `probe_refused`; report `.tmp/b3l/reports/final-b3r-live-20261005T220556Z.json` (`c74f268b…`); hashes in `tasks/R2_FINAL_GPU_PHASE_B_TASK.md` Part 3 |
 | `runs/wp10-final/`, `wp10-final2/`, `wp10-final3/`, `wp10-final-pl/`, `wp10-reauth/` | WP10 attempts; `wp10-final3` is the completed run | `wp10-final3/evidence-manifest.json` (`c30f9e9f...`, 42 files) |
 | `runs/d2-reference/diagonal-two/` | D2 two-reference Gemini experiment | not bound |
 | `runs/r2-editor-comparison/wp8-final/` | abandoned (422, ceilings) | kept as evidence |
 | `runs/r2-editor-comparison/wp8-final-b/` | abandoned (parent deadline too short) | kept as evidence |
 | `runs/r2-editor-comparison/wp8-final-c/` | preliminary; stopped after SDXL execute (decision 142) | superseded, kept |
 | `runs/r2-editor-comparison/wp8-final-d/` | prepare, plan, fork, support-preview, 12-row execute smoke | superseded by `wp8-final-e`, candidates not filed |
-| `runs/r2-editor-comparison/wp8-final-e/` | the full comparison | PENDING: does not exist yet |
-| `runs/r2-final-wp8/` or other final report root | WP8 `report` and `comparison.html` | PENDING: path chosen by the WP8 operator |
+| `runs/r2-editor-comparison/wp8-final-e/` | the full comparison: sealed manifest `0db450d0…`, 130 rows, 25 generation debits, scores (57) and adjudications (2), `reports/v001/` (`report.json`, `comparison.html`, `artifact-packet/`, `delivery-receipt.json` `fd53ddce…`) | the R2 WP8 result |
+| `runs/wp8-inputs/` | primary score imports (`…-base.json` `ee8ce042…`, `…-qwen.json` `024a6b8a…`) and the PM sample scores and adjudications | input records for `wp8-final-e` |
 
 ## 4. Open residuals (recorded, none hidden)
 
@@ -92,7 +92,10 @@ From `tasks/STATUS.md` and task acceptance sections at the base commit. Severity
 - **Earlier residuals:** R-F1 is fixed; D7b pending-tuple loss on asset switch and conflict-create key reset; SAM exact-budget test; UNC and CA F2; Opus RESID3 notes; hash-scope test caching task chip; `dice`/`cacti` compound plurals (resolved by C2R G3, verify in `R2_C2R_RESIDUALS_TASK.md#acceptance`).
 - **Environment:** ACL-locked Codex scratch directories under several `.tmp/worktrees/*` need the user's elevated takeown (decision 117); a partial list is in STATUS.
 - **Not run:** Linux live, multi-GPU, real multi-host, container build and start (decision 23), H200 measurements, Qwen N = 3 at 1536 on 8 GB (failed admission, do not repeat), `qwen-image-2048` WP8 rows.
-- PENDING: new residuals from `wp8-final-e` and the P8 audit.
+- **From `wp8-final-e` (R3 batch):** a row-level server refusal (HTTP 422 `prompt_too_long`) is classified as `watchdog_triggered telemetry_unavailable` and stops the phase; an HTTP 409 at candidate review stops the phase; the release check fails with an empty board when host available memory drops 1.13 GB for 60 s; a first-row stop leaves the step baseline `calibrating`, so a resume closes the family; the Qwen job-level deadline has no slack for about 283 s of generation on 8 GB; `select-dilation` ran before scoring and froze an empty selection (dilation `not_run`).
+- **From the final B3 rerun:** VLM model load refused with six services on one 8 GB GPU (reasoned; no per-service VRAM trace); the redacted `probe_refused` hides which probe failed (N5: add a per-probe sub-reason).
+- **From the code freeze:** R3-T1, the B3 test double `test_probe_setting_override_applied` is timing-sensitive under full-suite load (5-250 ms fixture deadlines).
+- PENDING: residuals from the P8 audit.
 
 ## 5. User decisions 101 to 146 that shaped scope
 
@@ -144,22 +147,23 @@ Source: `tasks/STATUS.md` at the base commit and the PM memory index. The drafti
 | 145 | 10-05 | Over-refusals accepted; D1 stands | read |
 | 146 | 10-05 | Parallel branches per task; CPU branches merge after the R2 push and green CI as one R3 batch | read |
 
-## 6. Results the final step must insert (all PENDING)
+## 6. Results
 
-| Result | Produced by |
+| Result | Value and source |
 |---|---|
-| Post-codec requalification table (report, SHA-256, wall time, peak VRAM, peak RSS) | PENDING: `tasks/R2_CODEC_REQUAL_TASK.md` Attempt 1 |
-| `check_evidence_composition` and `verify_evidence_bindings` exit codes on the final `configs/dev.yaml` | PENDING: PM rerun after rebinding |
-| Final B3 live outcome (six services, teardown) | PENDING: B3 rerun on the merged correction fix |
-| `wp8-final-e` accounting, scoring, lifecycle and delivery gates | PENDING: WP8 `report`, PM sample scoring |
-| Per-case candidate verdicts for SDXL, FLUX and Qwen-Image (14 cases plus plural rows) | PENDING: `wp8-final-e` candidate review |
-| V08 grounding check result and the `approved_scope` decision for dev | PENDING: `wp8-final-e` (set only if it passes, decision 124b) |
-| Qwen-Image WP8 rows | PENDING: include-mode run after the SDXL and FLUX families are sealed (decision 141b) |
-| Local full-suite result at the final commit | PENDING: PM full suite |
-| CI run id and conclusion on Windows and Ubuntu | PENDING: PM dispatch |
-| Astra audit verdict and findings | PENDING: P8 run |
-| Gemini calls used (R2 total against the cap of 50) | PENDING: ledger read by project Python, never by opening `.secrets/` |
-| GiB reclaimed and cleanup leftovers | PENDING: PM cleanup after CI is green |
+| Post-codec requalification | PASS, 8 reports regenerated under `runs/r2-final/20261005-140016/` (table with SHA-256, wall time, peak board MiB and peak RSS in `tasks/R2_CODEC_REQUAL_TASK.md`, "Result"). Peak board MiB ranged 5172-7254; board 0 MiB after every run. |
+| Evidence checkers on the final `configs/dev.yaml` | PM rerun on `06830a2` (2026-10-06): `verify_evidence_bindings` exit 0, failures 0; `check_evidence_composition` exit 0, failures 0. |
+| Final B3 live outcome | FAILED, `probe_refused`, exit 3, 537 s. All six services started and passed the keyed TLS boundary checks; SDXL service concurrency and Images Edit qualification passed; no job ran. Teardown proven (children reaped, ports free, VRAM 0 MiB, scratch removed). Not rerun (PM decision pending user review). `tasks/R2_FINAL_GPU_PHASE_B_TASK.md` Part 3. |
+| `wp8-final-e` gates | Report v001: `scoring: true`, `run_accounting: false` (9 thinking-arm planner-only rows at `plan_ready` without per-stage measurements; 6 Qwen rows), `lifecycle: false` (Qwen `resource_release_unverified` phase stop), `comparison_complete: false`. `validate`: 130 rows, 25 generation debits. Emitted images: SDXL 19, FLUX 21, Qwen 2. Delivery recorded (receipt `fd53ddce…`). |
+| Candidate verdicts (PM gate, decision 141) | FLUX accepted: C10, tags-mug, vi-mug, xml-umbrella, zh-mug. FLUX rejected: C01 and C12 (about 16 rays, not eight), C03 (mountains not reflected), C06 (global edit, no certifiable composite), C07 (relation unmet), json-lake (winter unmet). Every SDXL row rejected. Qwen: C01 generated and stays a review-state candidate; C03, C06, C07, C10, C12 `step_baseline_missing`; C04 `decision_absent`. Table: `tasks/R2_FINAL_GPU_PHASE_E_TASK.md`. |
+| Scoring | Primary Codex Sol 6.1 (`wp8-primary-sol`), 42 of 42 images: 11 visually acceptable, all FLUX. PM sample (`wp8-pm-opus`) 15 images: agreement on 13; the 2 json-lake FLUX images adjudicated not acceptable. |
+| Grounding check and `approved_scope` | `ground` exit 0, `c2_grounding_gate_not_passed`; C02 and C05 placement rows closed; `approved_scope` unchanged in dev (decision 124b). |
+| Qwen-Image WP8 rows | Partial: one candidate (C01). No Qwen rerun in R2 (PM decision pending user review). |
+| Local full suite at freeze | 13067 passed, 49 skipped, 3 failed (2 stale expectations fixed test-only, 1 timing-sensitive double), 88.66% coverage. |
+| CI on Windows and Ubuntu | Run `37387858647`: PENDING: conclusion, read once. |
+| Astra audit | PENDING: P8 run. |
+| Gemini calls in R2 (cap 50) | 3 live calls recorded, all D2 (1 on 2026-10-02, 2 in the final batch; "D2 used 3 of 6"), from `tasks/STATUS.md`. WP13 was replay only (0 calls); WP8 used no Gemini call. The ledger itself was not reread. |
+| GiB reclaimed and cleanup leftovers | PENDING: PM cleanup after CI is green and the R3 merge. |
 
 ## 7. Release-claim inventory (README and docs, checked at `981bd53`)
 
@@ -185,6 +189,8 @@ Each row is a sentence that states or implies an R2 result. "Evidence" is what t
 
 Checked and not changing: `README.md:42-45` (D5 Linux live `not_run` remains true), `docs/upstream-integration.md:27` (correctly says `wp8-final-c` must not be rewritten), `docs/deployment.md` container `not_run` lines (decision 23 unchanged), `docs/gpu-execution.md:5` and `:13` (describe the preview contract, not a result).
 
+Applied on 2026-10-06: the WP8 rows (1, 4, 6, 8, 12 to 15) in `6fe6b52` and row 3 (B3) in `65d748a`. P8 checks the remaining rows against the files.
+
 Count: 15 rows. Rows 5 and 7 can be applied now; rows 2 and 9 to 11 after the rebinding commit; rows 1, 3, 4, 6, 8, 12 to 15 after `wp8-final-e`, the B3 rerun and publication.
 
 Not checked: other `docs/note/*.md` and `tasks/*.md` records (history, not release claims) and `docs/editors.md` figures from earlier runs that are labelled historical or superseded.
@@ -204,8 +210,10 @@ It must not contain secrets or anything from `.secrets/`, model weights or cache
 
 ### Open questions (recorded, not asked)
 
-1. Are the WP8 fixture source images and the generated candidates private images, or may a comparison page embed downsized candidates? Default proposal: tables and hashes only, no images, until the user approves.
-2. Should the artifact include the Opus 5.5 simulated ledgers and decision packets verbatim (they contain prompt text) or only their hashes and lineage?
+Questions 1 and 2 were answered by user decision 147 (2026-10-05): the artifact contains the candidate images, the tables and hashes, and the simulated ledgers verbatim.
+
+1. (Answered, decision 147.) Are the WP8 fixture source images and the generated candidates private images, or may a comparison page embed downsized candidates?
+2. (Answered, decision 147.) Should the artifact include the Opus 5.5 simulated ledgers and decision packets verbatim?
 3. Which commit hash is quoted as "R2": the push commit, or a docs-only commit after CI?
 4. Should Qwen-Image WP8 rows run in `wp8-final-e` (decision 141b says yes) if the post-codec requalification leaves any Qwen report stale?
 5. Does the user want the Vietnamese chat report to list all 146 decisions or only those shaping scope (this draft lists all with effect)?
