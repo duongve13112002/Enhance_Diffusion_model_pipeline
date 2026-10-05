@@ -185,3 +185,149 @@ user's behalf. No evidence required for the design was missing.
   rebind historical decisions/freezes, fake an `all` region, treat a hash/schema/
   area check as permission or quality, silently alter the cap/pose/placement scope,
   or repeat unchanged source probes merely to restate their results.
+
+## Design attempt 2
+
+Date: 2026-10-05. Branch `r3-c07-20261005`; starting HEAD
+`d94e406561fd93faf842a9452f2bc450c7ab2e6c`, source base `3ca4dd9`.
+Scope: docs only under decision 146. The blank hand-back destination in the
+revision assignment is interpreted as this existing task handoff. Applied
+[handoff-report](../.claude/skills/handoff-report/SKILL.md); no separate agent/model
+was launched. Review input: main-checkout
+`.tmp/pm-archive/review-r3-designs-opus.md` (read-only), Opus 5.5 agent review under
+user delegation, not human approval. Its attempt 1 verdict was NEEDS-REVISION.
+
+### Completion report
+
+- **Work completed:** revised [N055](../docs/note/N055-interaction-envelope-for-relations.md)
+  in place, updated its note index row, and appended this handoff. No runtime or
+  continuity-file change. User recommendations remain pending, not approved.
+- **Result and evidence:** read-only source inspection confirmed the empty ordinary
+  operator protection path, future-footprint placement gate, mechanical negative
+  checks, Qwen base/service scope membership and full-package F4 proposal hash.
+  Reused the reviewer's CPU geometry finding: the plain C07 hull encloses all
+  2,119 excluded pedestrian pixels, with none in the original union. No probe
+  rerun, inference or new quality result. Actual inspection commands included
+  `Get-Content <main-checkout>/.tmp/pm-archive/review-r3-designs-opus.md`, focused
+  `rg -n`/`Get-Content` on the cited source files, and `git show --stat --oneline HEAD`.
+- **Important changes/reasons:** use strict overlap refusal first; defer subtractive
+  geometry and drawing until separately versioned/verified. Relocation needs exact
+  placement composition; existing F4 addition evidence does not establish it.
+  Nine local reports is the qualification planning floor, not an approved budget.
+- **Problems/remaining work:** the original plain hull cannot safely run C07.
+  Arm-only motion cannot meet its lift criterion. Relocation composition and a
+  safe method need a future runtime design/assignment and user decisions. Fresh
+  delta/high-risk reviews and the pre-implementation attack catalogue are pending.
+- **Self-review:** checked each finding and note, sibling geometry/authority entry
+  points, exclusion completeness, pose/placement composition, negative dependency
+  closure, proposed audit/test map, current versus historical evidence, questions,
+  qualification cost, open proposal invalidation and the allowed three-file scope.
+- **Lessons learned:** selected-mask hulls can grant permission over excluded
+  detections even without unioning them; the inherited plural-`all` rule did not
+  need that distinction. Future geometry designs must check the entire finalized
+  mask against complete exclusions, independently of optional protected masks.
+  This task records the lesson here; project-wide lesson updates remain PM-owned.
+
+### Finding-by-finding resolution and sibling sweep
+
+| Finding / class | Resolution in N055 | Sibling sweep / proposed oracle | Evidence status |
+|---|---|---|---|
+| F1, P2 — permission expansion through geometry | Sections 1–3, 6–8: plain C07 hull refused; `E intersection X = empty` for every unselected frozen candidate and non-group support. Ordinary empty `protected_masks` is explicitly insufficient. Native review and enumerated overlap counts required. | All methods, overlap already in `U`, dilation/resize, missing/truncated masks, group overlap, rehashed exclusions, membership laundering, unqueried objects and thumbnail hiding. Missing required exclusion or any overlap refuses. Subtraction deferred and never silent. B3/P2/F1 map the future tests. | Opus reproduced 2,119/2,119 overlap; source inspected; new tests `not_run`. |
+| F2, P2 — placement/envelope authorization composition | Sections 3–5, 7–8: layout and pose required unconditionally; existing-object future footprint is placement regardless of operation label. Require exact placement authority and footprint inside `E`, atomically composed with the envelope. Current F4 addition proposals are no relocation waiver. | Translation, rotation, scale, component movement, asserted arm-only, footprint escape, stale/declined/mismatched/partial approval, separate executable seals, policy and reviewed-authority paths. Arm-only cannot pass C07; v1 body reorientation forbidden. B4/F1 cover the class. | `audit_plan.py:644–667` and placement source inspected; composition proposed, tests `not_run`. |
+| F3, P3 — transitive evidence invalidation/cost | Section 4: at least nine local reports, including certain Qwen base/service reruns for the proposed scope-list edit; plus conditional WP8-ID, active capacity-one, other moved scopes and separately budgeted Gemini evidence. All open F4 proposals stale after package source changes. | Unchanged tuple membership with changed member bytes; new imports/subprocess roots, prompts/config, full package hash and concurrent open proposals. Exact closure verification and source-freeze recreation; no historical rebinding. F3 attack row. | Scope tuples, `reviewed_placement.py:316–327` and F4 task scope report inspected; requalification `not_run`. |
+| F4, P3 — mechanical negative-taint gate | Sections 1, 3, 5–8 name `reviewed_negative_scope` and `require_reviewed_negative_operations`; repeat at proposal, v4 import/registration, resolution and dispatch. Refuse any group ID in removal-only scope, including participant/component dependencies. | Same-segment taint, overlapping spans, split groups, dependency propagation, replaced ledgers, operator-asserted affirmative labels and all new entry points. Whole-plan gate remains mandatory; certificate cannot waive it. N1 test family. | Existing definitions/callers inspected; future calls/tests `not_run`. |
+| Note — citation drift | Section 1 uses `support_preview.py:57` and `:139`. | Checked the actual definitions, not just range validity. | Source inspected. |
+| Note — file-count/continuity claim | N055 continuity correction and this handoff supersede attempt 1's landed-file claim: `d94e406` contains exactly N055, its index and this task brief. | No claim that STATUS, PLAN, PROJECT_CONTEXT or implementation-notes landed; no unsupported attribution of who dropped edits or why. Historical attempt 1 preserved. | `git show --stat --oneline HEAD`: three files. |
+| Note — semantic certifier identity | Section 3 and question 7 state that the named operator alone certifies open-language `manual_hold`; mechanical gates remain mandatory. | Wrong labels, reverse roles, unsupported ledger kinds and assumed automatic certification; no allowlist over raw ledger text. | Proposal clarified, no new certifier or authority implemented. |
+
+### Updated user questions and PM-recommended options
+
+Questions are neutral choices, recorded for PM review, not live requests or user
+decisions. N055 section 8 holds the full wording and qualifications.
+
+| Question | PM-recommended option incorporating Opus |
+|---|---|
+| 1. Permit pixels outside original masks, or leave insufficient support unsupported? | Permit only disabled-by-default reviewed mode, exact v4 approval and the exclusion/refusal gate. |
+| 2. Start with manual holding, or expand relation meanings/actors? | One person manually holding one existing object only; further meanings need separate matrices. |
+| 3. Compose moved-object footprints with placement approval, or restrict to arm-only; what body movement is permitted? | Treat new footprint as placement and compose exact authority. If unavailable, arm-only with fixed object footprint, which cannot pass C07 lift. Keep woman position/identity/view/clothing fixed, forbid body reorientation, always require pose permission. |
+| 4. Use reviewed hull, drawn region or neither; what follows decline/unsafe support? | Hull as proposal only, mechanical overlap refusal and native review; decline refuses. Subtractive recipe separately versioned later, never silent. Drawing only after drawing/protected-mask integration is verified. |
+| 5. Which features need hard protection versus semantic preservation? | Mechanically exclude every unselected candidate and non-group support; selected actor face/clothing remain semantic obligations until verified protection. Hard guarantee without that integration is unsupported. Unqueried required exclusions without masks refuse. |
+| 6. Retain or change the 0.4 cap? | Retain per group, aggregate relation and final editable support; cap never overrides exclusion. |
+| 7. Who certifies meaning: named operator or qualified automatic certifier? | Named operator alone through v4; no automatic certifier exists. IDs, ledger kinds, negative-taint and placement composition remain mandatory mechanical checks. |
+| 8. On excluded/non-group overlap, refuse or offer a versioned subtractive recipe? | Refusal in v1. Defer subtraction; future recipe must not touch `U`, disconnect required support or violate footprint containment. |
+
+All eight are **PM decision pending user review**. The new certifier question and
+explicit excluded-candidate policy supplement the reworded placement question.
+
+### Configuration impact and audit
+
+None installed: docs only; no operational setting, schema, profile, example,
+default, service/backend, dependency or runtime literal changed. N055 section 5
+updates the future audit with exclusion, negative and composed-placement invariants
+and required override/failure tests; every future test remains `not_run`.
+
+| Changed value | Path / validation | Example/profile | Override/failure test | Literal class |
+|---|---|---|---|---|
+| None — docs-only revision | No runtime path changed; proposed audit in N055 section 5 | None changed | Runtime tests `not_run`; source/document inspection only | No runtime literal added; historical hashes artifact-bound, measurements test-only, proposed config/protocol/safety categories recorded in note |
+
+### not_run
+
+- CPU geometry/protected-overlap probe rerun: unchanged evidence reused from Opus;
+  no scratch or canonical-interpreter invocation in attempt 2.
+- Pytest/full suite, mutants, Hypothesis, lint/mypy: design-only, no implementation.
+- Live SAM/editors, GPU, cloud/provider/network, Linux/H200, quality/performance:
+  outside scope; no model/service/worker started.
+- Runtime implementation, source-freeze qualification, F4 proposal recreation,
+  fresh delta/remaining high-risk review, independent pre-implementation catalogue
+  and integration: future PM-owned work after semantic decision/authorization.
+- Installs, downloads, commits/pushes, main-checkout edits, secret access and writes
+  under `runs/`: prohibited and not performed.
+
+### Documentation checks, cleanup and Git state
+
+| Check / actual command | Result / class |
+|---|---|
+| `git diff --check` | Exit 0, no whitespace errors; documentation integrity only. |
+| Read-only PowerShell relative-link validation on the three changed Markdown files | 71 relative file links resolve; no scratch or Python invocation. |
+| PowerShell regex count of N055 section 8 | Eight questions and eight PM-recommended options. |
+| `Get-FileHash AGENTS.md` and `Get-FileHash CLAUDE.md` comparison | Byte-identical; both unchanged. Canonical parent AGENTS also matches. |
+| `git status --short`, `git branch --show-current`, `git rev-parse HEAD` | Only N055, note index and this task handoff modified; branch `r3-c07-20261005`, HEAD `d94e406561fd93faf842a9452f2bc450c7ab2e6c`. No commit/push. |
+| `Test-Path -LiteralPath .tmp/r3-c07-design` | False; attempt 1 scratch absent. Attempt 2 created no scratch, so cleanup is not needed and 0 bytes were reclaimed. No task-owned process was started. |
+
+These are documentation/source checks, not runtime acceptance. The geometry result
+belongs to earlier CPU geometry evidence; inference/quality/performance remain
+`not_run`. No prohibited file is in the revision diff.
+
+### Handoff — four labels
+
+- **Current status:** REVIEWING. Design attempt 2 delivered; revised design awaits
+  delta/high-risk review and user semantics. Runtime remains unauthorized.
+- **What was already done:** N055/index revised for all Opus findings and notes,
+  class-level sibling sweeps and test map, eight neutral questions with recommended
+  options, corrected qualification cost and historical file-count claim.
+- **What the next agent must do:** review the delta, resolve semantic questions,
+  obtain the pre-implementation cross-family catalogue, and write the future
+  runtime task with explicit exclusion/protection and atomic relocation composition.
+  Freeze R3 source before report requalification, recreate stale F4 proposals and
+  budget a new C07 condition only if a safe supported method exists.
+- **What must not be repeated:** do not rerun unchanged hull/citation probes,
+  approve the pedestrian-enclosing plain hull, depend on empty protected masks,
+  relabel relocation to bypass placement or negative checks, treat the operator
+  certificate as an automatic semantic oracle, or rebind/re-execute `wp8-final-d`.
+  No runtime/test/config/contract or prohibited continuity edits belong here.
+
+## User decision 148 (2026-10-05): semantics answered
+
+The user chose every recommended option:
+- Relation support beyond both masks is allowed only in an off-by-default mode with explicit v4 approval.
+- Mechanical refusal when the support overlaps any unselected SAM candidate or out-of-group support. Review at native resolution.
+- v1 scope: one person manually holding one existing object. Moving the object composes with placement approval.
+- The person's position, identity, view and clothes stay fixed; no body reorientation in v1.
+- The hull plus 8 px is a proposal only. A decline refuses the job. Drawn support comes later.
+- Keep the 0.4 area cap per group, in aggregate and on the final support.
+
+PM-adopted reviewer recommendations:
+- hard-protect every unselected candidate and out-of-group support;
+- the operator certifies relation meaning through the v4 certificate plus mechanical checks (IDs, ledger kinds, negative taint via `require_reviewed_negative_operations`, placement composition).
+
+Implementation is authorized as R3 work on this branch. It merges only in the R3 batch after the R2 push (decision 146).
