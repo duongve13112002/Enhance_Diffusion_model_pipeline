@@ -524,3 +524,26 @@ Qwen support-preview, Qwen execute with telemetry, Qwen candidate-review, `seal`
 ### Lessons
 
 None new.
+
+## Qwen-Image-2.1 fork gate (PM, 2026-10-05 21:13Z)
+
+- **Drafter:** agent a51116168a9505e17. Each draft was validated by the real `fork_reviewed_child` on an immutable scratch copy of the store, and the real store fingerprint was unchanged.
+- **PM review:**
+  - Each draft differs from the filed FLUX packet for the same parent only in `capability_id`, `child_idempotency_key`, `child_job_id`, `child_output_dir`, `lineage_id`, `service_id` and `reviewed_at`.
+  - Every one of those identity values appears in the matching Qwen request.
+  - The plan, ledger, sources and confirmations are unchanged. C01 and C12 keep the `hat` alternative.
+- **Route facts from the capability evidence:** no references (`max_reference_images: 0`) and `mask_transport: none`.
+  - For local rows, only `deterministic_composite` confines the change to the approved mask.
+  - C06 keeps the raw global result.
+- **Residual (non-blocking):** an earlier drafter attempt opened the real store read-only without `immutable=1`, which touched `jobs.sqlite3-shm`. The database and the write-ahead log were not written.
+- **Filed byte for byte into `review/`:**
+
+| Case | SHA-256 prefix |
+|---|---|
+| C01 | `e6e3d0b6cf65b51a` |
+| C03 | `bb5557eb592c6b7d` |
+| C04 | `02de443b8c6d0c30` |
+| C06 | `2d92f4b9ba68b520` |
+| C07 | `307bdd42fda89032` |
+| C10 | `cbd2ca3d17a09330` |
+| C12 | `29d121fc0dfc5500` |
