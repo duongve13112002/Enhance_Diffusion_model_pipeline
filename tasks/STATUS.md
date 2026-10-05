@@ -3687,3 +3687,17 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   3. T1 binds the resulting support identity, a digest of every pixel-permission fact, not an authorization digest.
   4. The final cap and the out-of-group exclusions stay as defence in depth, although v1 cannot reach them.
 - **Observation (not a defect yet):** `tests/unit/test_reviewed_fork.py:187` stores prompt evidence with `parser_revision` `prompt-envelope-v1`, while the current tags parser reports `prompt-envelope-tags-v2`. To be checked at the R3 merge.
+
+### 2026-10-06: R3 semantic implementation attempt 2 (PM)
+
+- Attempt 2 fixes S1-S8.
+  - S1: the gate now keys on the ADD operation at assembly, at the registry and at candidate review. Non-ADD `reshape_pose` and `relation` edits keep `approved_scope`.
+  - S2: the decoded view is structure-complete.
+  - S3: the SOURCE attestation is re-checked at final count and at ACCEPT.
+- Checks: 8/8 mutants killed, lint and mypy clean.
+- The round-2 delta re-review is running with a fresh Sol 6.1. A fresh Opus 5.5 follows when an agent slot frees.
+- **PM decisions pending user review**, added in this attempt:
+  1. A missing or unreadable route authorization at candidate review blocks ACCEPT, and the operator must reject.
+  2. Backslash sequences in prose, such as Windows paths, may be refused. XML namespaces and comments are refused (deliberate over-refusal).
+  3. 35 transport and geometry tests moved to a non-ADD `footprint` fixture kind.
+- WP8 phase E: fork 26/26 and support-preview 26/26. 24 PM decisions are filed; C04 is a truthful envelope-cap refusal. SDXL and FLUX execution is running.
