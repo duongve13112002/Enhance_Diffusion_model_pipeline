@@ -166,3 +166,26 @@ The user chose every recommended option:
 PM-adopted reviewer recommendation: per-clause and per-instance attestations live in a versioned F4 decision (one authority path).
 
 Implementation is authorized as R3 work on this branch. It merges only in the R3 batch after the R2 push (decision 146).
+
+## Implementation assignment (R3, PM 2026-10-05)
+
+- **Host and agent:** Claude Code, `opus-implementer-high` (`claude-opus-5-5`, tier 3, high-risk: authorization and evidence binding).
+- **Design:** N056 as revised in design attempt 2, plus user decision 148 above.
+- **Scope:**
+  - review routing for unresolved negation, pronouns and generic or hypernym nouns;
+  - the bounded veto-only synonym and hypernym table, in configuration;
+  - mandatory human SOURCE-count and final-count attestations for every placement addition, carried in a versioned F4 decision;
+  - English-first language routing, with other languages going to review;
+  - the holdout gate test (zero unsafe executable permissions).
+
+- **Before any runtime edit:** copy `tasks/AGENT_TASK_TEMPLATE.md` into this file as "Implementation attempt 1" and complete its **Configuration impact** section. Every new setting goes in validated configuration, `configs/dev.yaml` or the relevant example, with an override test. New modes default to off.
+- **Invariant:** design to the stated fail-closed invariant in the note. Turn the note's pre-mortem attack catalogue into a tracked test table, with Hypothesis property tests for every parser, binding or validation invariant (decision 130).
+- **Contract versioning:**
+  - Add new decision or schema versions without changing the meaning of v1, v2 or v3 bytes.
+  - Existing authorizations, evidence and WP8 freezes must keep loading, or be refused exactly as before.
+- **Evidence:** do not rebind or regenerate evidence. List the hash scopes your change stales; requalification happens once, after the R3 merge.
+- **Python:** the canonical `.venv` read-only, with `PYTHONPATH=<worktree>\src`, `PYTHONNOUSERSITE=1` and `PYTHONDONTWRITEBYTECODE=1`. Assert the import origin.
+- **Testing:** pytest at most 2 workers, delta tests only, basetemp under the worktree `.tmp/`. Run targeted mutants (3-10).
+- **Never:** GPU, network, installs, `.secrets/`, writes under `runs/`, commits.
+- **Cleanup:** delete scratch with Python (`pathlib` or `shutil`).
+- **Handoff:** append the checks table, the Configuration audit (one row per value), the stale-scope list, not_run and the four labels.
