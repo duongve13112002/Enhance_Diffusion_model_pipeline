@@ -31,6 +31,7 @@ from image_correction.audit_plan import (
     ObservationType,
     Recommendation,
     RegionKind,
+    RegionSelection,
     RequirementKind,
     RequirementStatus,
 )
@@ -43,6 +44,7 @@ from image_correction.config import (
     ConfigurationError,
     PlacementPlanningSettings,
     RuntimeSettings,
+    SupportPreviewSettings,
     load_runtime_settings,
     placement_host_contact_fraction,
     runtime_settings_profile_payload,
@@ -105,6 +107,11 @@ from image_correction.support_assembly import (
     SupportAssemblyEvidence,
     SupportAssemblyRequest,
     assemble_correction_pipeline_input,
+)
+from image_correction.support_preview import (
+    FrozenSupportPreview,
+    PluralCandidateApproval,
+    create_support_preview,
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
@@ -2485,6 +2492,50 @@ def _support_request(
     )
 
 
+def _frozen_support_request(
+    placement_box: tuple[float, float, float, float],
+    mask: MaskTransport,
+    host_masks: tuple[bytes, ...],
+) -> SupportAssemblyRequest:
+    """Production path: a frozen support preview plus a plural approval of the exact host set."""
+    request = replace(
+        _support_request(placement_box, mask),
+        support_preview_settings=SupportPreviewSettings(
+            envelope_dilation_px=0,
+            max_envelope_fraction=1.0,
+            max_plural_candidates=8,
+            preview_max_side=6,
+            expected_external_sam_provenance=None,
+        ),
+    )
+    assert request.evidence is not None
+    # A private double builds the preview; the assembly below must not call SAM again.
+    payload = create_support_preview(
+        request,
+        SamExecutor(host_masks, status="detected" if host_masks else "not_detected"),
+        max_bytes=1_000_000,
+    )
+    preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
+    approvals = {
+        region.region_id: PluralCandidateApproval(
+            region_id=region.region_id,
+            candidate_ids=region.candidate_ids,
+            sam_response_sha256=preview.sam_response_sha256,
+            approve_envelope=False,
+            envelope_sha256=None,
+        )
+        for region in preview.regions
+        if region.candidate_ids
+    }
+    evidence = replace(
+        request.evidence,
+        preview_artifact_id="preview-c2",
+        preview_sha256=hashlib.sha256(payload).hexdigest(),
+        plural_candidates=approvals,
+    )
+    return replace(request, evidence=evidence, frozen_support_preview=payload)
+
+
 ON_TABLE = (0.25, 0.375, 0.625, 0.75)  # 3 x 3 = 9 pixels on the 8 x 8 fixture
 # dev.yaml's configured placement_planning.min_host_contact_fraction.
 DEV_HOST_CONTACT = 0.2
@@ -2496,8 +2547,9 @@ def _assemble(
     executor: SamExecutor,
     contact: float | None = DEV_HOST_CONTACT,
 ) -> Any:
+    # The frozen preview carries the host masks; the live executor must stay unused.
     return assemble_correction_pipeline_input(
-        _support_request(placement_box, mask),
+        _frozen_support_request(placement_box, mask, executor.masks),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         min_host_contact_fraction=contact,
@@ -2508,7 +2560,7 @@ def test_native_mask_editor_gets_only_the_placement_footprint() -> None:
     executor = SamExecutor((_mask((0, 4, 8, 8)),))
     work = _assemble(ON_TABLE, MaskTransport.NATIVE_MASK, executor)
 
-    assert work.support_status is SupportStatus.READY and executor.calls == 1
+    assert work.support_status is SupportStatus.READY and executor.calls == 0
     request = work.edit_request
     assert request is not None and request.native_mask is not None
     assert request.native_mask.region_ids == ("region_place_0_0",)
@@ -2588,6 +2640,22 @@ def test_hosted_placement_without_configured_contact_routes_to_review_before_sam
     assert executor.calls == 0
 
 
+def test_hosted_placement_with_an_all_host_and_no_frozen_preview_refuses_before_sam() -> None:
+    executor = SamExecutor((_mask((0, 4, 8, 8)),))
+    request = _support_request(ON_TABLE, MaskTransport.NATIVE_MASK)
+    assert request.evidence is not None and request.evidence.preview_artifact_id is None
+    assert any(item.selection is RegionSelection.ALL for item in request.reviewed_plan.plan.regions)
+    work = assemble_correction_pipeline_input(
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        min_host_contact_fraction=DEV_HOST_CONTACT,
+    )
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert work.support_reason_code == "sam_frozen_preview_missing"
+    assert work.edit_request is None and executor.calls == 0
+
+
 @pytest.mark.parametrize("contact", [0.05, 0.0, 1.5, True, math.nan])
 def test_host_contact_below_the_safety_floor_is_refused(contact: Any) -> None:
     with pytest.raises(ValueError, match="host contact fraction"):
@@ -2606,7 +2674,8 @@ def test_reviewed_composer_passes_its_configured_host_contact() -> None:
             min_host_contact_fraction=contact,
         )
         return composer.compose(
-            "execution-c2", _support_request(ON_TABLE, MaskTransport.NATIVE_MASK)
+            "execution-c2",
+            _frozen_support_request(ON_TABLE, MaskTransport.NATIVE_MASK, (_mask((2, 3, 3, 4)),)),
         ).work
 
     assert compose(DEV_HOST_CONTACT).support_reason_code == "support_insufficient_host_contact"

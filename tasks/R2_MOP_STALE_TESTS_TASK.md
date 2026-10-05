@@ -53,3 +53,23 @@ Append "Attempt 1" with:
 - the checks (ruff, flake8, ruff format on changed tests; the delta pytest);
 - not_run;
 - the four labels.
+
+
+## Attempt 1 (Sonnet 5.5, sonnet-implementer-medium)
+
+**Tests changed (test-only, no src change):**
+- `tests/unit/test_missing_object_placement.py`: new `_frozen_support_request` builds a real frozen support preview (`create_support_preview` on a private SAM double) plus a plural approval of the exact host candidate set. `_assemble` and `test_reviewed_composer_passes_its_configured_host_contact` use it. The 8 stale tests keep every assertion; the one live-SAM count in the native-mask test changed from 1 to 0 (frozen path makes no live call). Added `test_hosted_placement_with_an_all_host_and_no_frozen_preview_refuses_before_sam` (`sam_frozen_preview_missing`, 0 SAM calls).
+- `tests/unit/test_wp12_service_profiles.py::test_outbound_key_files_are_never_shared_between_listeners`: keys now set on every dev.yaml Images Edit route whose listener matches a keyed runner (derived by listener, not hardcoded), so the test reaches "must not be shared by bindings to different service listeners".
+
+**Sweep:** 33 other unit files importing support_assembly, support_preview or correction_review_operator: 1832 passed, no other stale failure.
+
+**Checks (unit):** test_missing_object_placement.py 3591 passed; test_wp12_service_profiles.py 34 passed; ruff check, ruff format --check, flake8 clean on both files.
+
+**not_run:** full suite, mypy, GPU, network. **Labels:** Status TESTING (ready for review); done: above; next: PM review and merge before R2 push; do not repeat: live-SAM path for `all` regions.
+
+## PM acceptance (2026-10-05)
+
+Accepted: the fresh Sol 6.1 review is READY.
+- Archive: `.tmp/pm-archive/review-mop-sol.md`.
+- Result: 3625 passed. The reviewer's mutant, which removed the ALL/no-preview guard, was killed.
+- Scope: test-only, so there is no evidence impact. Merged into `main` before the R2 push.
