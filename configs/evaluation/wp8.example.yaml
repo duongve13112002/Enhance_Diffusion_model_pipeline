@@ -59,6 +59,8 @@ routes:
     reference_capability: unsupported
     # The editor-serve service ID is the listener's ``service.service_id`` in the route
     # profile; both origins must equal that profile's listener and correction origins.
+    # The sam3-serve readiness origin must equal the profile's segmentation endpoint
+    # origin (scheme, host and port); the preflight refuses any mismatch before a debit.
     owned_services:
       - command: editor-serve
         service_id: sdxl-editor

@@ -1161,3 +1161,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **N1 symptom:** a perceptual allowlist still leaked kind changes.
 - **N1 root cause:** token membership is not semantic safety when meaning depends on the head.
 - **N1 prevention:** require head-independence for any context-free lexical allowlist.
+
+## Stale scope tests after an entry-point change (2026-10-05)
+
+- **Symptom:** two `tests/unit/test_evidence_hash_scopes.py` tests failed on `main` after b3key. The failure surfaced only during the samsvc review, because every b3key attempt and review ran delta tests that excluded the scope suite.
+- **Root cause:** b3key moved the served listener launch from `python -m image_correction` to the `image_correction.owned_service_diagnostics` wrapper and removed `__main__.py` from the served scope. The tests that pin the entry point still expected `__main__.py`.
+- **Prevention:** when a change edits an evidence scope list, an `IMPLEMENTATION_FILES` constant or a subprocess `-m` entry point, its delta tests always include `tests/unit/test_evidence_hash_scopes.py`.

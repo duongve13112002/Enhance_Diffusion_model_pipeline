@@ -383,16 +383,21 @@ def test_subprocess_entry_points_are_followed() -> None:
     for node in ast.walk(snippet):
         found |= _entry_targets(node)
     assert found == {"__main__", "editor_worker"}
-    assert _import_edges("images_edit_qualification")["__main__"] >= {"entry"}
+    # The served qualifier starts its listener through the diagnostics wrapper (B3 key fix).
+    assert _import_edges("images_edit_qualification")["owned_service_diagnostics"] >= {"entry"}
+    assert "__main__" not in _import_edges("images_edit_qualification")
     assert "entry" in _import_edges("qwen21_qualification")["flux2_private_http"]
     assert "entry" in _import_edges("editor_process")["editor_worker"]
 
 
 def test_served_scopes_bind_the_package_entry_point_their_listener_runs() -> None:
-    # The served drivers start ``python -m image_correction editor-serve``, which runs
-    # __main__.py (derived by test_subprocess_entry_points_are_followed).
+    # The served drivers start ``python -m image_correction.owned_service_diagnostics ...
+    # editor-serve``, which runs the wrapper and then ``cli.main`` (derived by
+    # test_subprocess_entry_points_are_followed); the package __main__.py is not run.
     for name in ("served", "capacity-one"):
-        assert "__main__.py" in TOP_SCOPES[name]
+        assert "owned_service_diagnostics.py" in TOP_SCOPES[name]
+        assert "cli.py" in TOP_SCOPES[name]
+        assert "__main__.py" not in TOP_SCOPES[name]
     served = images_edit_qualification.IMPLEMENTATION_FILES
     capacity_one = images_edit_capacity_one_qualification.IMPLEMENTATION_FILES
     assert TOP_SCOPES["served"] == served
