@@ -3639,3 +3639,26 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - `r3-semantic-20261005`: design for hypernym/synonym negation and visual-count truth, Sol 6.1, docs only. Note N056.
   - **Queued for the next free CPU slot:** R2 handoff preparation.
   - **GPU lane:** the post-codec requalification (`tasks/R2_CODEC_REQUAL_TASK.md`) is running; then `wp8-final-e`.
+- 2026-10-05 **User decisions 147-148 (user present).**
+  - **147: R2 private artifact.** It contains both the candidate images and the tables and hashes, and the simulated ledgers verbatim.
+  - **148: R3 designs.** The user chose every recommended option.
+  - **C07 (N055):**
+    - Relation support beyond both masks is allowed only in an off-by-default mode with explicit v4 approval.
+    - The job is refused mechanically when the support overlaps an unselected SAM candidate or out-of-group support. Review is at native resolution.
+    - v1 scope: one person holding one existing object. Moving the object needs placement approval. The person's position, identity, view and clothes stay fixed.
+    - The hull plus 8 px is a proposal only, and a decline refuses the job.
+    - The 0.4 area cap is kept.
+  - **Semantics (N056):**
+    - Unresolved negation, pronouns and generic nouns go to review. The bounded table may only add vetoes.
+    - A human confirms the source count for every addition (including an implicit 1) and the final count.
+    - Only real, physically present instances count.
+    - v1 is local only and English first. Gate: zero unsafe permissions on the holdout.
+  - **PM-adopted reviewer recommendations:**
+    - hard-protect unselected candidates and out-of-group support;
+    - the v4 certificate plus mechanical checks;
+    - attestations in a versioned F4 decision.
+  - **Branches:**
+    - `r3-resid-20261005` committed `a3c4847`: Sonnet READY, PM F1 fix. It merges in the R3 batch.
+    - Design attempt 2 (Sol) is addressing the Opus review findings (`.tmp/pm-archive/review-r3-designs-opus.md`).
+  - **R2 handoff drafts** merged (`d0f15b4`).
+  - **Locked scratch** needing the user's takeown: `.tmp/worktrees/r3-resid-20261005/.tmp/r3-resid-20261005/pytest-final`, plus the earlier ledgersim dirs.
