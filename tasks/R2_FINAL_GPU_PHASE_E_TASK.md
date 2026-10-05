@@ -414,3 +414,55 @@ An accept on a row whose report says `deterministic_composite` but has no compos
 - **PM change.** The C06 FLUX decision file is rewritten to `reject`. Nothing had been consumed, and the ETag was unchanged. The rationale states the truth: visually acceptable, but not certifiable under this profile. The evaluation therefore records no unverified preservation claim.
 - **Harness residual (record for the R3 batch; do not change code now).** `wp8_live` turns a 409 review conflict into an `InfrastructureStopError` (`job_status_unavailable`) that halts the whole phase, instead of a per-row `reviewer_packet_invalid` result. The vi-mug SDXL editor refusal is the same class of problem: a row-level refusal classified as an infrastructure stop.
 - **Next.** Rerun `candidate-review`. The 5 settled rows are skipped.
+
+## Attempt 1 (round 5b: candidate-review rerun, ground, select-dilation; stopped before seal-families)
+
+Host and model as before. HEAD `4faebd5`; `git diff --quiet HEAD -- src scripts configs` clean before and after. Preflight: VRAM 0 MiB, free RAM 20.2 GB, no listeners. The C06 FLUX decision file now reads `reject`.
+
+### Result
+
+- `candidate-review --confirm-live` (04:00-04:02 local): **exit 0**, `invalid` empty. It reviewed 16 rows (16 owned correction-serve launches); the 5 rows settled in round 5 (C01 S/F, C03 S/F, C06 S) were skipped, not re-posted (no new `03-review` for them, 16 service logs for 16 rows). No accept was refused this time.
+- `ground`: exit 0, `status: not_passed`, `reason_code: c2_grounding_gate_not_passed`; it closed the 4 placement rows (C02 and C05, SDXL and FLUX, continuation) with their own receipts. No grounding review request was written, so this is not a PM gate.
+- `select-dilation`: exit 0, but **my sequencing error**: the CPU_GPU_TEST_PLAN says primary scores are imported before `select-dilation`. I ran it before scoring, so the create-only `dilation-selection.json` froze with **zero rows** (every main row excluded as `score_missing`, C04 `no_generation`, C06 `no_local_mask_candidate`). `select_dilation` refuses a second run ("the dilation subset is already frozen"), so no 2/4-px dilation rows can exist for `wp8-final-e`. This is a real consequence; I did not try to work around it or edit any file. I stopped before `seal-families`.
+- Teardown: VRAM 0 MiB, no listener, no operator process. Everything in this round was state-only (reviews through correction-serve, no model loaded).
+
+### Settled state of all 21 rows (receipt outcome / job state)
+
+| Row | Decision | Receipt | Job |
+|---|---|---|---|
+| main C01 S, C01 F, C03 S, C03 F, C06 S, C06 F, C07 S, C07 F, C10 S, C12 S, C12 F | reject | rejected (`candidate_rejected_by_review`) | needs_review / candidate_routes_exhausted |
+| main C10 F | accept | completed (`candidate_accepted_by_review`) | completed |
+| diag json-lake S, json-lake F, tags-mug S, xml-umbrella S, zh-mug S | reject | rejected | needs_review / candidate_routes_exhausted |
+| diag tags-mug F, vi-mug F, xml-umbrella F, zh-mug F | accept | completed | completed |
+
+Totals: 6 `completed`, 15 `rejected`. Per-row detail was queried read-only (receipts and store).
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+`seal-families`, `admit-qwen`, Qwen phases (fork, support-preview, execute with telemetry, candidate-review), scoring, `seal`, `validate`, `select-pm-sample`, `report`, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING; the next gates are the scoring import and a PM decision on the frozen-empty dilation selection.
+- **What was already done:** candidate-review settled for all 21 rows; ground closed the 4 placement rows as not_passed; dilation selection frozen empty (premature); teardown clean.
+- **What the next agent must do:** the PM decides whether the empty dilation freeze is acceptable (dilation `not_run`, reason `score_missing` in the frozen receipt, a residual) or needs a fresh run id; the primary Sol scorer scores the 21 candidates (6 completed, 15 rejected) plus the rows the plan names; then `seal-families`, `admit-qwen` and the Qwen phases.
+- **What must not be repeated:** do not run `select-dilation` again (create-only, already frozen); do not rerun `candidate-review` for settled rows; do not run `seal-families` before the PM answers the dilation question.
+
+### Lessons
+
+- Run the operator commands in the order of `tests/CPU_GPU_TEST_PLAN.md`, including its "import primary scores before `select-dilation`" ordering: a create-only freeze cannot be redone. Preventive rule: before any create-only command, read the plan's preconditions for it.
+
+### PM decision after round 5b (2026-10-06)
+
+- **Dilation is `not_run` for `wp8-final-e`. This is a PM decision pending user review.**
+  - The operator ran `select-dilation` before importing the primary scores. The create-only `dilation-selection.json` froze with zero rows (all `score_missing`), and it cannot be re-frozen.
+  - A new run id would repeat about 3 GPU hours and every PM gate.
+  - The dilation study only matters for main rows that pass, and C10 FLUX is the only accepted main row.
+  - The frozen receipt records the reason. The final report must state dilation as `not_run` with this cause, never as measured.
+  - Process lesson: follow the `tests/CPU_GPU_TEST_PLAN.md` order. Primary scores come before `select-dilation`.
+- **Grounding.** `ground` exited 0 with `c2_grounding_gate_not_passed`, which closed the C02 and C05 placement rows. `approved_scope` in `configs/dev.yaml` stays unchanged (decision 124b).
+- **Next.** Run `seal-families`, then `admit-qwen` and the Qwen phases, then scoring, `seal`, `validate`, `select-pm-sample` and `report`.
