@@ -511,7 +511,20 @@ def _preflight(
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
     if global_ids != evidence.approved_global_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "global_evidence_missing")
-    if placement_ids and request.policy.placement_approval != "approved_scope":
+    # R3 invariant I1 (user decision 148): an edit that introduces content (a declared ADD,
+    # or any edit touching an entity that SOURCE does not show) executes only under the
+    # registry authority that an attested v2 F4 decision mints, whatever its label or
+    # region family; ``approved_scope`` never exempts it. A placement footprint or host
+    # subregion is otherwise usable only by a spatial edit (reshape_pose, relation,
+    # interaction) of observed content, which keeps its pre-R3 ``approved_scope`` route.
+    from .placement_authority import plan_content, plan_edit_facts
+
+    content = plan_content(plan_edit_facts(plan))
+    if content == "forbidden":
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
+    if content == "introduces" or (
+        placement_ids and request.policy.placement_approval != "approved_scope"
+    ):
         from .placement_authority import RegistryResolvedPlacement, placement_authorizes_plan
 
         if not placement_authorizes_plan(placement_authority, plan, request.policy):

@@ -19,6 +19,7 @@ from test_correction_pipeline import (
 )
 
 from image_correction.candidate_coordinator import (
+    PLACEMENT_FINAL_COUNT_REQUIRED,
     CandidateCoordinator,
     CandidateCoordinatorError,
     CandidateCoordinatorSettings,
@@ -35,6 +36,7 @@ from image_correction.correction_jobs import (
     CorrectionJobLimitError,
     CorrectionJobState,
     CorrectionJobStore,
+    CorrectionJobStoreError,
     CorrectionStoreLimits,
 )
 from image_correction.correction_pipeline import (
@@ -79,8 +81,49 @@ def job_store(project_tmp) -> CorrectionJobStore:
     )
 
 
+def _authorization_payload(
+    service_id: str,
+    operation: str = "replace",
+    *,
+    visibility: str = "visible",
+    region_kind: str = "existing",
+) -> bytes:
+    """Test-only stand-in for stored authorization bytes, carrying only the plan
+    entities, regions and edits the coordinator's shared I1 content predicate reads to
+    decide whether a final count is required."""
+
+    plan = {
+        "entities": [{"id": "e1", "visibility": visibility}],
+        "regions": [
+            {
+                "id": "r1",
+                "kind": region_kind,
+                "target_entity_ids": [] if region_kind == "global" else ["e1"],
+            }
+        ],
+        "edits": [
+            {
+                "operation": operation,
+                "target_entity_ids": [] if region_kind == "global" else ["e1"],
+                "region_ids": ["r1"],
+            }
+        ],
+    }
+    return json.dumps(
+        {"service": service_id, "support_request": {"reviewed_plan": {"plan": plan}}}
+    ).encode()
+
+
+def _raw_plan_payload(plan: dict[str, object]) -> bytes:
+    return json.dumps({"support_request": {"reviewed_plan": {"plan": plan}}}).encode()
+
+
 def queue_candidate(
-    store: CorrectionJobStore, job_id: str, *service_ids: str, capability_id: str | None = None
+    store: CorrectionJobStore,
+    job_id: str,
+    *service_ids: str,
+    capability_id: str | None = None,
+    authorization_payload: bytes | None = None,
 ):
     job = store.create_job(
         job_id,
@@ -101,7 +144,7 @@ def queue_candidate(
             job_id,
             CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
             "application/json",
-            f'{{"service":"{service_id}"}}'.encode(),
+            authorization_payload or _authorization_payload(service_id),
         )
         store.register_authorization(
             CorrectionAuthorizationRecord(
@@ -724,6 +767,182 @@ async def test_automatic_review_completes_only_eligible_passed_candidate(
     assert len(store.candidates_for_job(job.job_id)) == 1
 
 
+@pytest.mark.parametrize(
+    ("payload", "requires_count"),
+    [
+        (_authorization_payload("sdxl", "replace"), False),
+        (_authorization_payload("sdxl", "global", region_kind="global"), False),
+        (_authorization_payload("sdxl", "reshape_pose", region_kind="placement"), False),
+        (_authorization_payload("sdxl", "relation", region_kind="host_subregion"), False),
+        (_authorization_payload("sdxl", "add"), True),
+        (_authorization_payload("sdxl", "ADD"), True),
+        (_authorization_payload("sdxl", "replace", visibility="not_observed"), True),
+        (
+            _authorization_payload(
+                "sdxl", "relation", visibility="not_observed", region_kind="placement"
+            ),
+            True,
+        ),
+        (_authorization_payload("sdxl", "attribute", visibility="out_of_frame"), True),
+        (_authorization_payload("sdxl", "replace", visibility="Visible"), True),
+        (_authorization_payload("sdxl", "replace", region_kind="placement"), True),
+        (_authorization_payload("sdxl", "attribute", region_kind="host_subregion"), True),
+        (_authorization_payload("sdxl", "replace", region_kind="Existing"), True),
+        (b'{"service":"sdxl"}', True),
+        (b"not json", True),
+        (
+            b'{"support_request":{"reviewed_plan":{"plan":{"edits":'
+            b'[{"operation":"replace","operation":"add"}]}}}}',
+            True,
+        ),
+        (_raw_plan_payload({"entities": [], "regions": [], "edits": []}), True),
+        (_raw_plan_payload({"edits": [{"operation": "replace"}]}), True),
+        (
+            _raw_plan_payload(
+                {
+                    "entities": [],
+                    "regions": [],
+                    "edits": [{"operation": 1, "target_entity_ids": [], "region_ids": []}],
+                }
+            ),
+            True,
+        ),
+        (
+            _raw_plan_payload(
+                {
+                    "entities": [
+                        {"id": "e1", "visibility": "visible"},
+                        {"id": "e1", "visibility": "not_observed"},
+                    ],
+                    "regions": [],
+                    "edits": [
+                        {"operation": "replace", "target_entity_ids": ["e1"], "region_ids": []}
+                    ],
+                }
+            ),
+            True,
+        ),
+        (
+            _raw_plan_payload(
+                {
+                    "entities": [],
+                    "regions": [],
+                    "edits": [
+                        {"operation": "replace", "target_entity_ids": ["e9"], "region_ids": []}
+                    ],
+                }
+            ),
+            True,
+        ),
+        (
+            _raw_plan_payload(
+                {
+                    "entities": [],
+                    "regions": [],
+                    "edits": [
+                        {"operation": "replace", "target_entity_ids": [], "region_ids": ["r9"]}
+                    ],
+                }
+            ),
+            True,
+        ),
+    ],
+    ids=[
+        "replace-observed",
+        "global",
+        "observed-spatial-placement-footprint",
+        "observed-spatial-host-subregion",
+        "add",
+        "unknown-operation",
+        "replace-unobserved-target",
+        "relation-unobserved-footprint",
+        "attribute-out-of-frame",
+        "unknown-visibility",
+        "replace-on-placement-footprint",
+        "attribute-on-host-subregion",
+        "unknown-region-kind",
+        "no-plan",
+        "unreadable",
+        "duplicate-key",
+        "no-edits",
+        "no-entities-or-regions",
+        "non-string-operation",
+        "duplicate-entity-id",
+        "unknown-target-entity",
+        "unknown-region-id",
+    ],
+)
+@pytest.mark.asyncio
+async def test_r3_final_count_keys_on_the_shared_content_predicate(
+    project_tmp, payload: bytes, requires_count: bool
+) -> None:
+    """R3 invariant I1: a candidate that introduces content can never complete uncounted.
+
+    Neither automatic completion nor a human ACCEPT is available when the stored route
+    authorization introduces content (a declared ADD, or any edit touching an entity
+    SOURCE does not show), uses a footprint without being an observed spatial edit, or
+    cannot be read with certainty; only an ordinary plan keeps the pre-R3 behaviour.
+    """
+
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "addition-job", authorization_payload=payload)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("sdxl", lambda context: passed_result(context.job_id), lambda: None),),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    if not requires_count:
+        assert outcome.state is CorrectionJobState.COMPLETED
+        return
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert outcome.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED
+    with pytest.raises(CandidateCoordinatorError, match=PLACEMENT_FINAL_COUNT_REQUIRED):
+        coordinator.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=outcome.etag
+        )
+    rejected = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=outcome.etag
+    )
+    assert rejected.state is not CorrectionJobState.COMPLETED
+
+
+@pytest.mark.parametrize("lookup", ["missing", "store_error"])
+@pytest.mark.asyncio
+async def test_r3_unreadable_route_authorization_at_review_requires_the_final_count(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, lookup: str
+) -> None:
+    """R3 S1: a route authorization that vanishes or cannot be read at review fails closed.
+
+    The candidate ran under a non-ADD authorization; if the record is missing or the
+    store cannot read it when the human ACCEPTs, the coordinator cannot prove the plan
+    has no ADD, so it demands the final count instead of completing.
+    """
+
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "lost-authorization-job")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("sdxl", lambda context: passed_result(context.job_id), lambda: None),),
+        settings=settings("sdxl"),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert outcome.reason_code != PLACEMENT_FINAL_COUNT_REQUIRED
+
+    def lost(*_args: object, **_kwargs: object) -> None:
+        if lookup == "store_error":
+            raise CorrectionJobStoreError("authorization index is unreadable")
+        return None
+
+    monkeypatch.setattr(store, "authorization_for_job_route", lost)
+    with pytest.raises(CandidateCoordinatorError, match=PLACEMENT_FINAL_COUNT_REQUIRED):
+        coordinator.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=outcome.etag
+        )
+    assert store.get_job(job.job_id).state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+
+
 @pytest.mark.asyncio
 async def test_candidate_rejects_result_bound_to_another_job(project_tmp) -> None:
     store = job_store(project_tmp)
@@ -902,7 +1121,7 @@ async def test_route_progression_requires_a_separate_exact_authorization(project
         job.job_id,
         CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
         "application/json",
-        b'{"service":"flux"}',
+        _authorization_payload("flux"),
     )
     store.register_authorization(
         CorrectionAuthorizationRecord(

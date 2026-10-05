@@ -52,7 +52,11 @@ from image_correction.reviewed_placement import (
     strict_placement_json,
     validate_stored_proposal,
 )
-from tests.unit.reviewed_placement_fixtures import persist_placement_fixture, placement_fixture
+from tests.unit.reviewed_placement_fixtures import (
+    persist_placement_fixture,
+    placement_fixture,
+    valid_attestation,
+)
 from tests.unit.test_reviewed_placement import integrated
 
 DataPath = tuple[str | int, ...]
@@ -376,11 +380,13 @@ def test_t03_generated_full_w2_lifecycle_is_single_use_after_replay_cancel_and_r
         def acceptance_packet(
             self, choice: Literal["accept", "reject"]
         ) -> PlacementAcceptancePacket:
+            # R3: an accept carries the complete test-owned human attestation (v2).
             return PlacementAcceptancePacket(
-                schema_version="correction-placement-decision-v1",
+                schema_version="correction-placement-decision-v2",
                 proposal_id=self.proposal.proposal_id,
                 proposal_sha256=proposal_sha256(self.proposal),
                 decision=choice,
+                attestation=valid_attestation(self.proposal) if choice == "accept" else None,
             )
 
         @rule(

@@ -21,7 +21,11 @@ from threading import Lock
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import QwenAuditService
-from image_correction.config import PlacementPlanningSettings, ResolvedRuntimeSettings
+from image_correction.config import (
+    PlacementPlanningSettings,
+    PlacementSemanticGuardSettings,
+    ResolvedRuntimeSettings,
+)
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.gemini_call_ledger import (
     GEMINI_IMAGE_EDIT_CALL_LIMIT,
@@ -33,7 +37,11 @@ from image_correction.gemini_flash_lite_planner import (
     GeminiFlashLitePlannerSettings,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
-from image_correction.observation_audit import PlacementLimits
+from image_correction.observation_audit import (
+    EMPTY_SEMANTIC_VETOES,
+    PlacementLimits,
+    SemanticVetoTable,
+)
 from image_correction.qwen_client import (
     AsyncManagedClientContextBuilder,
     AsyncManagedQwenClientPool,
@@ -273,7 +281,15 @@ def requirement_audit_runtime_from_settings(
         renderer=VlmPromptRenderer(resolved.project_paths.root),
         client_context=client_context,
         protocol=planner_settings.audit_protocol,
-        placement=placement_limits_from_settings(settings.placement_planning),
+        # R3 S8: without a semantic guard no proposal can ever be attested, so the
+        # placement call is not spent; the stop keeps ``placement_not_configured``.
+        placement=(
+            None
+            if settings.placement_semantic_guard is None
+            else placement_limits_from_settings(
+                settings.placement_planning, settings.placement_semantic_guard
+            )
+        ),
     )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
@@ -287,14 +303,33 @@ def requirement_audit_runtime_from_settings(
     )
 
 
+def semantic_vetoes_from_settings(
+    guard: PlacementSemanticGuardSettings | None,
+) -> SemanticVetoTable:
+    """Map the validated veto table; an absent guard adds no veto (it can only add)."""
+
+    if guard is None:
+        return EMPTY_SEMANTIC_VETOES
+    return SemanticVetoTable(
+        hypernyms=tuple((item.term, item.covers) for item in guard.veto_hypernyms),
+        synonyms=guard.veto_synonyms,
+    )
+
+
 def placement_limits_from_settings(
     settings: PlacementPlanningSettings | None,
+    semantic_guard: PlacementSemanticGuardSettings | None = None,
 ) -> PlacementLimits | None:
-    """Map validated placement settings; absent or disabled keeps added objects in review."""
+    """Map validated placement settings; absent or disabled keeps added objects in review.
+
+    The runtime composition always passes the configured ``placement_semantic_guard``;
+    omitting it equals a profile without that section (no extra veto).
+    """
 
     if settings is None or not settings.enabled:
         return None
     return PlacementLimits(
+        semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
         max_placements_per_audit=settings.max_placements_per_audit,
         max_added_instances=settings.max_added_instances,
         min_box_area_fraction=settings.min_box_area_fraction,

@@ -14,7 +14,11 @@ from PIL import Image
 
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
 from image_correction.audit_service import QwenAuditExecutionReceipt
-from image_correction.config import PlacementPlanningSettings
+from image_correction.config import (
+    PlacementPlanningSettings,
+    PlacementSemanticGuardSettings,
+    SemanticHypernymRelation,
+)
 from image_correction.contracts import CorrectionRequest, ImageSize
 from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
 from image_correction.correction_jobs import (
@@ -37,11 +41,14 @@ from image_correction.observation_audit import (
     validate_placement,
 )
 from image_correction.reviewed_placement import (
+    COUNT_POLICY_ID,
     PLACEMENT_PROPOSAL_MEDIA_TYPE,
+    SOURCE_ATTESTATION_SCHEMA,
     PendingPlacementEvidence,
     PlacementProposal,
     data_plan_sha256,
     encode_proposal,
+    placement_clause_checklist,
     placement_implementation_sha256,
     proposal_sha256,
 )
@@ -49,6 +56,12 @@ from tests.unit import test_missing_object_placement as fixture
 
 CPU_RESPONSE = b'{"label":"CPU synthetic Qwen response"}'
 CPU_RESPONSE_SHA = hashlib.sha256(CPU_RESPONSE).hexdigest()
+# Test-only guard: a small veto table that relates neither fixture target.
+TEST_GUARD = PlacementSemanticGuardSettings(
+    supported_languages=("en",),
+    veto_hypernyms=(SemanticHypernymRelation(term="animal", covers=("dog", "cat")),),
+    veto_synonyms=(("sofa", "couch"),),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +72,12 @@ class PlacementFixture:
 
 
 def placement_fixture(
-    case: Literal["C02", "C05"] = "C02", *, max_added_instances: int | None = None
+    case: Literal["C02", "C05"] = "C02",
+    *,
+    max_added_instances: int | None = None,
+    schema_version: Literal["placement-proposal-v1", "placement-proposal-v2"] = (
+        "placement-proposal-v2"
+    ),
 ) -> PlacementFixture:
     """Replay actual C02/C05 requirement texts; image/verdict/receipt data are CPU doubles.
 
@@ -170,7 +188,7 @@ def placement_fixture(
     )
     now = datetime.now(UTC)
     proposal = PlacementProposal(
-        schema_version="placement-proposal-v1",
+        schema_version=schema_version,
         proposal_id="placement-proposal",
         parent_job_id=request.request_id,
         parent_actor_id="placement-actor",
@@ -188,7 +206,11 @@ def placement_fixture(
         evidence=evidence,
         plan_payload=candidate,
         plan_sha256=data_plan_sha256(candidate),
-        placement_settings=PlacementPlanningSettings(enabled=True, **asdict(limits)),
+        placement_settings=PlacementPlanningSettings(
+            enabled=True,
+            **{key: value for key, value in asdict(limits).items() if key != "semantic_vetoes"},
+        ),
+        semantic_guard=TEST_GUARD if schema_version == "placement-proposal-v2" else None,
         config_sha256="a" * 64,
         implementation_sha256=placement_implementation_sha256(),
         service_id="sdxl",
@@ -292,3 +314,35 @@ def persist_placement_fixture(
         )
     )
     return store, value
+
+
+def valid_attestation(proposal: PlacementProposal, **changes: object) -> dict[str, object]:
+    """A complete, test-owned human attestation of the frozen proposal (labelled double).
+
+    It stands in for a reviewer's judgment in CPU tests only; it is not quality evidence.
+    """
+    reply = proposal.evidence.reply_payload
+    visible = reply["visible_count"]
+    assert isinstance(visible, int)
+    attestation: dict[str, object] = {
+        "schema_version": SOURCE_ATTESTATION_SCHEMA,
+        "proposal_id": proposal.proposal_id,
+        "proposal_sha256": proposal_sha256(proposal),
+        "prompt_language": "en",
+        "count_policy": COUNT_POLICY_ID,
+        "required_total": reply["required_total"],
+        "clause_verdicts": [
+            {
+                "clause_id": clause.clause_id,
+                "text_sha256": clause.text_sha256,
+                "verdict": "compatible",
+            }
+            for clause in placement_clause_checklist(proposal)
+        ],
+        "source_instances": [
+            {"existing_index": index, "verdict": "real_instance"} for index in range(visible)
+        ],
+        "unlisted_source_instances": 0,
+    }
+    attestation.update(changes)
+    return attestation

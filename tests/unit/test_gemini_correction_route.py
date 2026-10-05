@@ -192,7 +192,7 @@ def test_second_read_report_substitution_cannot_mint_concurrency(
 def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTransport) -> None:
     capabilities = gemini_editor_capabilities_from_settings(_profile(), mask_transport=mode)
     work = assemble_correction_pipeline_input(
-        _request(kind="placement", capabilities=capabilities),
+        _request(kind="footprint", capabilities=capabilities),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status.value == "ready"

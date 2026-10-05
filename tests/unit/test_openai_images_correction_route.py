@@ -250,7 +250,7 @@ class Registry:
             return None
         if job_id not in self.authorizations:
             support = _request(
-                kind="placement", capabilities=self.capabilities, editor_seed=self.seed
+                kind="footprint", capabilities=self.capabilities, editor_seed=self.seed
             )
             self.authorizations[job_id] = SimpleNamespace(
                 job_id=job_id,
@@ -363,7 +363,7 @@ def build_executor(
 
 def support_box(capabilities: Any) -> tuple[int, int, int, int]:
     work = assemble_correction_pipeline_input(
-        _request(kind="placement", capabilities=capabilities),
+        _request(kind="footprint", capabilities=capabilities),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.diagnostic_support_mask_png is not None

@@ -1186,3 +1186,15 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - Symptom: focused provider harnesses omitted required coverage arguments; mypy inferred a mixed nested fault mapping as object even after annotating the selected value.
 - Root cause: test setup reused an incomplete constructor call, and heterogeneous dictionary literals were indexed before their nested mapping type was established.
 - Prevention: read the exact selected constructor signature before every new harness; type the complete nested fault table as dict[str, dict[str, Any]] before indexing it. Check these small fixtures before launching larger property/static runs. Setup failures are not production evidence.
+
+## 2026-10-06 R3: delta tests missed consumers of a shared test fixture
+
+- **Symptom:** R3 attempt 1 changed what `test_support_assembly._request(kind="placement")` may do, and its 32-file delta passed. Attempt 2's wider delta then found 35 transport and geometry tests in five other files that reuse that fixture failing since attempt 1; both first reviews had missed them. Separately, a `-o pythonpath=D:\...` override produced an import-origin failure.
+- **Root cause:** the delta was chosen by changed source modules, not by importers of changed test fixtures. Pytest splits ini override values shell-style, which drops Windows backslashes.
+- **Prevention:** when a change alters behaviour a shared test fixture exercises, the delta includes every test file that imports that fixture module (search for `from test_<module> import`). Pass `-o pythonpath=` with forward slashes, and have mutant runners assert the import origin in every pytest process.
+
+## 2026-10-06 R3: an authorization gate keyed on an author-chosen label
+
+- **Symptom:** three R3 attempts closed the "absent object enters without F4 authority" class one label at a time: attempt 1 gated the placement region kind, attempt 2 the ADD operation, and each review then reached the same wrong authorization through another label (`replace`, `relation` and others on an unobserved entity).
+- **Root cause:** every gate trusted a field the plan author chooses instead of the observable fact that the edit introduces content absent from SOURCE, and each gate carried its own copy of the check.
+- **Prevention:** state the invariant over observed facts (operation and SOURCE visibility of every target and region entity), implement it once as a shared predicate and call it at every gate, and generate operation x visibility x region-family cases with Hypothesis against an independent oracle. A review finding about one label is fixed for all labels.

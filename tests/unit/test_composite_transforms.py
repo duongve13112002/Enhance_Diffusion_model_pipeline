@@ -204,7 +204,7 @@ def large_source(monkeypatch: pytest.MonkeyPatch) -> bytes:
 def _compose(
     strategy: PreservationStrategy,
     *,
-    kind: str = "placement",
+    kind: str = "footprint",
     mask: MaskTransport = MaskTransport.NATIVE_MASK,
     bounds: SourceGeometryBounds | None = BOUNDS,
 ) -> tuple[Any, SizedEditor, Visual]:
@@ -344,7 +344,7 @@ def test_a_source_within_max_resolution_is_sent_unchanged(large_source: bytes) -
 
 def _compose_with(strategy: PreservationStrategy, editor: Any, bounds: SourceGeometryBounds) -> Any:
     capability = _capabilities(MaskTransport.NATIVE_MASK)
-    request = replace(_request("placement", capabilities=capability), max_image_pixels=PIXELS)
+    request = replace(_request("footprint", capabilities=capability), max_image_pixels=PIXELS)
     route = CorrectionEditorRoute(
         capabilities=capability,
         editor=adapt_contract_editor(editor),

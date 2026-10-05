@@ -24,7 +24,7 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import pairwise
@@ -1505,13 +1505,81 @@ def _unit_fraction(value: object, *, low_open: bool) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class SemanticVetoTable:
+    """Configured synonym groups and directed hypernym edges that may only add vetoes.
+
+    R3 (N056 invariant 2): a term related to the object to add, through synonyms and the
+    hypernym closure in either direction, is treated as naming that object. A NEGATIVE
+    that names a related term forbids the addition, and any other requirement that names
+    one must certify as the object itself, so "three animals" no longer hides beside an
+    added dog. A missing edge proves nothing; matching is deliberately broad (any shared
+    content word, plural tolerant), which can only add refusals. The configuration schema
+    bounds and validates the table (acyclic, unique terms).
+    """
+
+    # ``(term, covered terms)`` pairs and synonym groups; tuples keep the limits hashable.
+    hypernyms: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    synonyms: tuple[tuple[str, ...], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "hypernyms",
+            tuple((str(term), tuple(covers)) for term, covers in self.hypernyms),
+        )
+        object.__setattr__(self, "synonyms", tuple(tuple(group) for group in self.synonyms))
+
+    def _terms(self) -> frozenset[str]:
+        return frozenset(
+            (
+                *(term for term, _ in self.hypernyms),
+                *(term for _, covers in self.hypernyms for term in covers),
+                *(term for group in self.synonyms for term in group),
+            )
+        )
+
+    def related_terms(self, target: str) -> frozenset[str]:
+        """Every configured term that may name the object ``target`` names, or contain it."""
+
+        seeds = {term for term in self._terms() if _shares_word(term, target)}
+        if not seeds:
+            return frozenset()
+        groups = {term: group for group in self.synonyms for term in group}
+        children: dict[str, set[str]] = {}
+        parents: dict[str, set[str]] = {}
+        for parent, covers in self.hypernyms:
+            for covered in covers:
+                children.setdefault(parent, set()).add(covered)
+                parents.setdefault(covered, set()).add(parent)
+
+        def closure(edges: Mapping[str, Iterable[str]]) -> set[str]:
+            found = set(seeds)
+            pending = list(seeds)
+            while pending:
+                term = pending.pop()
+                for neighbour in (*groups.get(term, ()), *edges.get(term, ())):
+                    if neighbour not in found:
+                        found.add(neighbour)
+                        pending.append(neighbour)
+            return found
+
+        # Ancestors ("no animals" forbids an added dog) and descendants ("no dogs" forbids
+        # an added animal), never siblings: a cat is not a dog.
+        return frozenset(closure(parents) | closure(children))
+
+
+EMPTY_SEMANTIC_VETOES = SemanticVetoTable()
+
+
+@dataclass(frozen=True, slots=True)
 class PlacementLimits:
     """Validated placement settings, mapped from ``placement_planning`` configuration.
 
     ``max_placements_per_audit`` is checked against the wire ceiling only. Planning admits
     ``MAX_AUTONOMOUS_PLACEMENT_GROUPS`` groups whatever it says, and the configuration
     schema accepts no other value, so a loaded profile never carries a number planning
-    would ignore.
+    would ignore. ``semantic_vetoes`` comes from ``placement_semantic_guard``; the empty
+    table adds no veto, which is the behaviour of a profile without that section.
     """
 
     max_placements_per_audit: int
@@ -1524,8 +1592,11 @@ class PlacementLimits:
     max_instance_scale_ratio: float
     max_schema_repairs: int
     request_timeout_seconds: float
+    semantic_vetoes: SemanticVetoTable = EMPTY_SEMANTIC_VETOES
 
     def __post_init__(self) -> None:
+        if not isinstance(self.semantic_vetoes, SemanticVetoTable):
+            raise ValueError("placement semantic vetoes are invalid")
         for name, upper in (
             ("max_placements_per_audit", MAX_PLACEMENT_GROUPS),
             ("max_added_instances", MAX_ADDED_INSTANCES),
@@ -2322,6 +2393,8 @@ def _bind_group(
     ledger: RequirementLedger,
     indices: tuple[int, ...],
     target: str,
+    *,
+    vetoes: SemanticVetoTable,
 ) -> _Binding | PlacementCode:
     """Bind the model-named target, count and relation to the trusted ledger text.
 
@@ -2352,12 +2425,22 @@ def _bind_group(
 
     Every grouped requirement must name the target itself, so a merged proposal cannot
     ride on its sibling's text.
+
+    - R3: ``vetoes`` widens "names the target" to every configured synonym and hypernym
+      relative (``SemanticVetoTable.related_terms``). It only adds refusals: a NEGATIVE
+      naming a relative conflicts, and any other requirement naming one must certify as
+      the target itself or the binding refuses.
     """
 
     nominal = _certified_nominal(target)
     if nominal is None:
         return PlacementCode.COUNT_UNESTABLISHED
     target = unicodedata.normalize("NFKC", target).casefold()
+    related = vetoes.related_terms(target)
+
+    def names_relative(text: str) -> bool:
+        return _shares_word(target, text) or any(_shares_word(term, text) for term in related)
+
     requirements = [ledger.requirements[index] for index in indices]
     if not all(_closed_alphabet(item.text) for item in requirements):
         return PlacementCode.COUNT_UNESTABLISHED
@@ -2369,8 +2452,7 @@ def _bind_group(
     # Every NEGATIVE of the ledger applies, whichever indices the caller names.
     negatives = [item for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE]
     if any(
-        _shares_word(target, unicodedata.normalize("NFKC", item.text).casefold())
-        for item in negatives
+        names_relative(unicodedata.normalize("NFKC", item.text).casefold()) for item in negatives
     ):
         return PlacementCode.CONFLICTS_WITH_NEGATION
     # H4: an uncertain text could be a quantity or name the target, so it refuses before
@@ -2395,7 +2477,7 @@ def _bind_group(
         text = unicodedata.normalize("NFKC", item.text).casefold()
         in_group = position in indices
         quantified = item.kind is RequirementKind.COUNT or _carries_quantity(item.text)
-        names_target = in_group or _shares_word(target, text)
+        names_target = in_group or names_relative(text)
         if not (quantified or names_target):
             continue
         if not quantified:
@@ -2508,7 +2590,13 @@ def placement_groups(
     policy: CorrectionPolicy,
     limits: PlacementLimits | None,
 ) -> PlacementPlan:
-    """Group executable placements only when the request already approves scope."""
+    """Group placements under the C2 binder only when the request approves scope.
+
+    R3 (user decision 148): these groups are binding evidence, never permission. Every
+    addition needs the human SOURCE-count attestation that only a versioned F4 decision
+    carries, so the audit service routes them to review without a placement call and
+    support assembly refuses placement support without registry authority.
+    """
 
     return _placement_groups(
         ledger=ledger,
@@ -2620,7 +2708,8 @@ def _placement_groups(
         return PlacementPlan((), failures)
     (indices,) = by_target.values()
     target = proposals[indices[0]].target
-    bound = _bind_group(ledger, tuple(indices), target)
+    assert limits is not None  # ``blocked`` is set whenever placement is unconfigured.
+    bound = _bind_group(ledger, tuple(indices), target, vetoes=limits.semantic_vetoes)
     if isinstance(bound, PlacementCode):
         failures.update(dict.fromkeys(indices, bound))
         return PlacementPlan((), failures)
@@ -3071,10 +3160,11 @@ def validate_placement(
         return PlacementDecision(group=group, code=code)
 
     # Rebinding repeats every trusted-text refusal, including lexical overlap against
-    # every NEGATIVE in the ledger regardless of group.forbidden_indices. Hypernym
-    # conflicts remain a semantic residual; this does not prove semantic negation.
+    # every NEGATIVE in the ledger regardless of group.forbidden_indices and the
+    # configured veto table. An unlisted hypernym remains a semantic residual that only
+    # the human F4 attestation can resolve; this does not prove semantic negation.
     # A caller-built group cannot carry another total, relation or anchor.
-    bound = _bind_group(ledger, group.indices, group.target)
+    bound = _bind_group(ledger, group.indices, group.target, vetoes=limits.semantic_vetoes)
     if isinstance(bound, PlacementCode):
         return reject(bound)
     if bound.total != group.required_total:

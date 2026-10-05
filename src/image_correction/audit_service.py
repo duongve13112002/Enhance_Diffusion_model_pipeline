@@ -440,7 +440,11 @@ class QwenAuditService:
         responses: list[OwnedRawResponse],
         prompt: RenderedVlmPrompt,
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
-        """Spend one call, plus at most the configured repair, per object to add."""
+        """Spend one proposal call, plus at most the configured repair, per object to add.
+
+        Only ``review_required`` requests reach the call; their accepted reply becomes a
+        frozen, non-executable F4 proposal. Every other policy routes to review.
+        """
 
         request = invocation.request
         limits = self._placement
@@ -453,6 +457,15 @@ class QwenAuditService:
             policy=request.policy,
             limits=limits,
         )
+        if not proposal_only:
+            # R3 (user decision 148): every addition, including an implicit total of one,
+            # needs a human SOURCE-count and clause attestation that only a versioned F4
+            # decision carries. No request policy places autonomously, so ``approved_scope``
+            # spends no placement call and routes each bindable addition to review.
+            blocked = dict(plan.failures)
+            for group in plan.groups:
+                blocked.update(dict.fromkeys(group.indices, PlacementCode.NOT_PERMITTED))
+            return PlacementOutcome(failures=blocked), prompt, None
         decisions: list[PlacementDecision] = []
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
@@ -508,9 +521,6 @@ class QwenAuditService:
             assert captured_payload is not None
             reply_payloads.append(captured_payload)
         outcome = finalize_placements(plan, tuple(decisions), limits)
-        if not proposal_only:
-            return outcome, prompt, None
-
         evidence = None
         # Safety-bound single-group admission: no partially resolved audit becomes a
         # reviewable exact proposal, and no non-ADD operation inherits its acceptance.

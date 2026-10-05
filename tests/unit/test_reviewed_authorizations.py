@@ -755,6 +755,35 @@ def test_qa6_index_created_at_only_probe_is_refused():
         registry.resolve_authority(authorization)
 
 
+@pytest.mark.parametrize("kind", ["visible", "host"])
+def test_r3_stored_addition_without_attested_placement_authority_is_refused(kind):
+    """R3 S1: an ADD authorization on EXISTING or HOST_SUBREGION support never loads.
+
+    The registry rechecks it on every load, so bytes stored before R3 (or forged with
+    matching digests) refuse instead of being silently upgraded; the same plan with a
+    non-ADD operation still resolves.
+    """
+
+    from test_support_assembly import SamExecutor, _approved, _mask, with_operation
+
+    from image_correction.reviewed_placement import authorization_requires_final_count
+
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    control_support = _approved(_request(kind), executor)
+    store, registry, authorization, _ = _stored_review_probe(control_support)
+    assert registry.resolve_authority(authorization)
+    assert authorization_requires_final_count(store.payloads["authorization"]) is False
+    addition = with_operation(control_support, "add")
+    store, registry, authorization, _ = _stored_review_probe(addition)
+    assert authorization_requires_final_count(store.payloads["authorization"]) is True
+    with pytest.raises(
+        ReviewedAuthorizationError, match="addition requires attested placement authority"
+    ):
+        registry.resolve_authority(authorization)
+    with pytest.raises(ReviewedAuthorizationError):
+        registry.resolve_manifest(store.payloads["authorization"])
+
+
 def test_qa6_bogus_upgrade_marker_probe_is_refused():
     store, registry, authorization, _ = _stored_review_probe()
     raw = json.loads(store.payloads["authorization"])

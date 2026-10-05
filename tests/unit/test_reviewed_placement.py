@@ -61,6 +61,7 @@ from tests.unit.reviewed_placement_fixtures import (
     PlacementFixture,
     persist_placement_fixture,
     placement_fixture,
+    valid_attestation,
 )
 from tests.unit.test_candidate_coordinator import passed_result
 from tests.unit.test_candidate_coordinator import settings as candidate_settings
@@ -80,6 +81,8 @@ def integrated(
     resolved = _resolved(project_root)
     data = resolved.settings.model_dump(mode="python")
     data["placement_planning"] = fixture.proposal.placement_settings.model_dump()
+    guard = fixture.proposal.semantic_guard
+    data["placement_semantic_guard"] = None if guard is None else guard.model_dump()
     data["vision"]["model_alias"] = fixture.proposal.planner_model_id
     data["correction"]["review"]["placement_editor_seed"] = seed
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(data), project_root)
@@ -249,7 +252,10 @@ def test_review_display_shows_source_overlay_and_negation_residual() -> None:
     assert "data:image/png;base64," in display
     assert "<rect " in display
     assert "Negative requirements" in display
-    assert "no animals" in display and "kitten" in display
+    assert "no mammals" in display and "kitten" in display
+    # R3: the attestation checklist and a fail-closed template are displayed.
+    assert "Attestation checklist" in display and "unresolved" in display
+    assert proposal_sha256(fixture.proposal) in display
     assert fixture.proposal.plan_sha256 in display
     assert "<script" not in display
 
@@ -393,13 +399,21 @@ def test_c2_geometry_is_reentered_even_for_caller_constructed_typed_proposal() -
 
 
 def packet(
-    fixture: PlacementFixture, decision: Literal["accept", "reject"] = "accept"
+    fixture: PlacementFixture,
+    decision: Literal["accept", "reject"] = "accept",
+    **attestation_changes: object,
 ) -> PlacementAcceptancePacket:
+    # R3: an accept carries the complete (test-owned) human attestation in a v2 packet.
     return PlacementAcceptancePacket(
-        schema_version="correction-placement-decision-v1",
+        schema_version="correction-placement-decision-v2",
         proposal_id=fixture.proposal.proposal_id,
         proposal_sha256=proposal_sha256(fixture.proposal),
         decision=decision,
+        attestation=(
+            valid_attestation(fixture.proposal, **attestation_changes)
+            if decision == "accept"
+            else None
+        ),
     )
 
 
