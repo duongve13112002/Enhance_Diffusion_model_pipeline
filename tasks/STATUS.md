@@ -3534,3 +3534,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Under decision 130 (second round, a wrong authorization blocks), the task returns for a **redesign as attempt 3** with a stated allowlist invariant: a recognition view (format decode, NFKC, casefold) mapped to raw offsets, a script allowlist, a closed absence lexicon, and segment-level taint that makes every requirement in the segment removal-only. The registry revalidates with the same proof.
   - Attempt 3 goes to Sonnet 5.5 (tier 2; Sol used both attempts) and is running. Review afterwards: Sol 6.1 plus a fresh Opus 5.5.
   - The GPU requalification waits for the ledgersim merge so that it runs once (`tasks/R2_QWEN_IMAGE_BASE_REQUAL_TASK.md`, scope extension).
+- 2026-10-05 PM: **ledgersim attempt 3 (Sonnet 5.5, redesign) is complete.** Results: 312 delta tests pass; 118 new tests, including 28 at operator and registry level; 10/10 mutants killed; the explore profile ran once; lint and mypy pass. The review is running: a fresh Sol 6.1 plus a fresh Opus 5.5, in the single round for this attempt.
+  - **PM decision pending user review:** a negation cue taints only its own segment, not neighbouring segments. In "Add a logo. It must not appear." the first sentence keeps edit authority, because it comes from genuinely affirmative user text. Prose-wide taint was rejected because it would make every multi-sentence prompt that contains any cue removal-only.
+  - **Fail-closed residuals, recorded in N054:**
+    - obfuscated spellings (`n o t`, `n0t`) are not detected;
+    - over-refusals: `cordless`, `nothing else changes`, Chinese words that contain 不, and any non-allowlisted script.
+- 2026-10-05 PM: **ledgersim attempt-3 review: FAIL.**
+  - **Opus 5.5:** three P2 findings, each reproduced end to end. F1: structure keys such as `negative` and `negative_prompt` are not in the lexicon. F2: a cue next to CJK text or a digit has no boundary. F3: bidi controls are stripped, and small capitals pass as Latin.
+  - **Sol 6.1:** the provider's content filter cut the review off. Its partial log reproduced the bidi bypass and is archived.
+  - **PM diagnosis:** the invariant is sound, but the implementation strayed from the allowlist.
+  - **Next:** attempt 4 (Sonnet 5.5, its last tier-2 attempt) applies the closed code-point, boundary and structure-name allowlists. If it fails, the task escalates to tier 3 (Opus 5.5).
