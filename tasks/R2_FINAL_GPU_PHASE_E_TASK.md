@@ -357,3 +357,60 @@ Reviewer: PM (Claude Opus 5.5). Method: source beside composite at 384 px height
 | zh-mug sdxl | reject | Blue smudges and handle artefact instead of blue glaze |
 
 **Result:** 21 decisions filed in `review/<row_slug>.candidate.json`: 6 accepted (all FLUX: C06, C10, tags-mug, vi-mug, xml-umbrella, zh-mug) and 15 rejected. Each was parsed with `parse_candidate_review` and bound to its request's job ID and ETag. vi-mug SDXL has no candidate: SDXL refused the Vietnamese instruction (`openai_images_server_code_prompt_too_long`), and the harness recorded it as `watchdog_triggered` (`telemetry_unavailable`) because the editor's generation counter advanced before the refusal. That counter behaviour is recorded as a harness residual.
+
+## Attempt 1 (round 5: candidate-review; stopped by an infrastructure stop on the 6th row)
+
+Host and model as before. HEAD `e31cf85`; `git diff --quiet HEAD -- src scripts configs` clean. 21 candidate decisions present. Preflight: VRAM 0 MiB, free RAM 20.2 GB, no listeners. Run `wp8-final-e`.
+
+### Result
+
+`run-phase --phase candidate-review --confirm-live` (03:56 local): **exit 1, `status: refused`, `InfrastructureStopError: job_status_unavailable: the candidate review was not acknowledged`**, after 5 rows were settled and 1 row failed (`phases/170-job-begin.json` label `review:main--C06--N--flux2-klein...`, `171-phase-stop.json` stopped_phase candidate-review). Teardown: VRAM 0 MiB, no listener, no operator process. Later phases (`ground`, dilation, `seal-families`, `admit-qwen`, Qwen) not started: the review phase did not complete, and the rows after C06 FLUX were not reached.
+
+| Row | PM decision | Settled state after this phase |
+|---|---|---|
+| main C01 sdxl | reject | receipt `rejected` (`candidate_rejected_by_review`), job `needs_review` / `candidate_routes_exhausted` |
+| main C01 flux | reject | same |
+| main C03 sdxl | reject | same |
+| main C03 flux | reject | same |
+| main C06 sdxl | reject | same |
+| **main C06 flux** | **accept** | **not settled**: receipt still `candidate_pending_review`; job still `awaiting_candidate_review`, ETag unchanged (the POST was refused, nothing applied) |
+| the other 15 rows (C07 S/F, C10 S/F, C12 S/F, vi-mug F, json-lake S/F, zh-mug S/F, xml-umbrella S/F, tags-mug S/F) | per file | not reached: still `candidate_pending_review`, jobs `awaiting_candidate_review`, ETags unchanged |
+
+Note on rejected state: the brief expected "rejected (`candidate_rejected_by_review`)": the receipt records exactly that; the job itself ends `needs_review` / `candidate_routes_exhausted` because the single-route cursor is exhausted (harness design, not a defect).
+
+### Root cause (reasoned from code and stored evidence; the live HTTP error body is not recorded by the harness, so not reproduced)
+
+- The accept on C06 FLUX is refused by `CandidateCoordinator.review_candidate` (`src/image_correction/candidate_coordinator.py:703-709`): the stored final report of that candidate has `preservation_strategy: deterministic_composite` but `composite: null`, and the job has no composite or support-mask artifact (C06 is a global edit with no support region, so there is no mask to composite into). The coordinator treats a `deterministic_composite` strategy without durable composite integrity as `COMPOSITE_EVIDENCE_UNBOUND` ("a reviewer cannot waive durable artifact integrity"), which the API turns into HTTP 409 `candidate_review_conflict` (`correction_jobs_api.py:891-892`), and the harness converts into the stop above (`wp8_live.py:2021-2024`).
+- Sibling sweep: of the 6 accept decisions only C06 FLUX has no composite; the other 5 accepts (tags-mug, vi-mug, xml-umbrella, zh-mug, C10, all FLUX) have `composite` and a support mask. The SDXL C06 report likewise has `deterministic_composite` with no composite, but it was rejected, and rejects do not take this path.
+- Same bytes would stop again: rerunning `candidate-review` will process the same rows in order and stop at the same accept again. I did not rerun, edit any decision or touch code.
+
+### Options for the PM (not decided by me)
+
+1. Change the C06 FLUX decision to `reject` (the harness reads the file; a decision file with a new `reviewed_at` is the PM's act) and rerun; the other 15 rows are then processed in order.
+2. Keep accept and record this as a harness/evaluation-profile defect (a global edit cannot satisfy `deterministic_composite`), which needs a code change outside my scope.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+`candidate-review` for the 16 unsettled rows (C06 FLUX and the 15 after it), `ground`, dilation, `seal-families`, `admit-qwen` and Qwen phases (including Qwen telemetry), scoring, `seal`, `validate`, `select-pm-sample`, `report`, delivery.
+
+### Four labels
+
+- **Current status:** BLOCKED on a PM decision (infrastructure stop at the C06 FLUX accept).
+- **What was already done:** 5 rejects settled (C01 S/F, C03 S/F, C06 S) with receipts; teardown clean.
+- **What the next agent must do:** after the PM resolves C06 FLUX (option 1 or 2), rerun `candidate-review` (it skips settled rows), then `ground`, dilation, `seal-families`, `admit-qwen`, Qwen phases.
+- **What must not be repeated:** do not rerun `candidate-review` with the C06 FLUX accept unchanged; do not re-execute any row; the 5 settled rows must not be re-reviewed.
+
+### Lessons
+
+An accept on a row whose report says `deterministic_composite` but has no composite (a global edit) is refused by the service: candidate decisions should be checked against the stored `composite` evidence before filing.
+
+### PM decision after round 5 (2026-10-06)
+
+- **What happened.** C06 FLUX `accept` was refused with HTTP 409 `candidate_review_conflict`. `candidate_coordinator.py` lines 703-709 refuse acceptance when the stored report declares `deterministic_composite` but there is no durable composite. A global edit has no support mask or composite, so it cannot be certified under this profile. This is the intended fail-closed invariant: under `deterministic_composite`, preservation outside the edit must be proven.
+- **PM change.** The C06 FLUX decision file is rewritten to `reject`. Nothing had been consumed, and the ETag was unchanged. The rationale states the truth: visually acceptable, but not certifiable under this profile. The evaluation therefore records no unverified preservation claim.
+- **Harness residual (record for the R3 batch; do not change code now).** `wp8_live` turns a 409 review conflict into an `InfrastructureStopError` (`job_status_unavailable`) that halts the whole phase, instead of a per-row `reviewer_packet_invalid` result. The vi-mug SDXL editor refusal is the same class of problem: a row-level refusal classified as an infrastructure stop.
+- **Next.** Rerun `candidate-review`. The 5 settled rows are skipped.
