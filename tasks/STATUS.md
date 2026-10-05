@@ -3701,3 +3701,19 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   2. Backslash sequences in prose, such as Windows paths, may be refused. XML namespaces and comments are refused (deliberate over-refusal).
   3. 35 transport and geometry tests moved to a non-ADD `footprint` fixture kind.
 - WP8 phase E: fork 26/26 and support-preview 26/26. 24 PM decisions are filed; C04 is a truthful envelope-cap refusal. SDXL and FLUX execution is running.
+
+### 2026-10-06: R3 progress (PM)
+
+- **C07 accepted for the R3 batch.**
+  - Branch `r3-c07-20261005` is committed at `b557f49` after 4 attempts.
+  - Final reviews: Sol round 4 READY, Opus round 3 READY.
+  - It merges only after the R2 push and a green CI run.
+- **R3 semantic attempt 3 is a redesign to stated invariants:**
+  - I1: one shared introduces-content predicate, independent of the operation label;
+  - I2: a decoded fixed-point view;
+  - I3: the store's COMPLETED transition checks the SOURCE proof.
+  - Delta re-review by a fresh Sol 6.1 and a fresh Opus 5.5 is running.
+- **PM decisions pending user review (attempt 3):**
+  1. Non-spatial edits on a host subregion are refused. A missing detail on a visible host is an ADD and goes through F4. `prompts/vlm/audit-plan.md` is unchanged, because it is inside evidence-hashed scopes.
+  2. An unknown visibility or region kind counts as introducing content.
+  3. `R&D`, `AT&T` and similar bare `&name` forms are refused (uncertified reference).
