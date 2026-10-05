@@ -3544,3 +3544,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Sol 6.1:** the provider's content filter cut the review off. Its partial log reproduced the bidi bypass and is archived.
   - **PM diagnosis:** the invariant is sound, but the implementation strayed from the allowlist.
   - **Next:** attempt 4 (Sonnet 5.5, its last tier-2 attempt) applies the closed code-point, boundary and structure-name allowlists. If it fails, the task escalates to tier 3 (Opus 5.5).
+- 2026-10-05 **User decision 143** (the user is briefly back in chat):
+  1. Negation taint is per segment: a cue taints only its own segment. This confirms the PM decision that was pending review.
+  2. If ledgersim attempt 4 fails review, it escalates to tier 3 (Opus 5.5).
+  3. If the provider filter blocks the Sol 6.1 reviewer again, Gemini (agy-runner) replaces Sol as the second-family reviewer.
+  4. The affirmative structure-name allowlist is approved as proposed: subject, description, prompt, scene, style, object(s), item(s), attribute(s), color/colour, background, foreground, setting, composition, lighting, text, caption and request.
