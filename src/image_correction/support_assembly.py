@@ -21,9 +21,10 @@ from .audit_plan import (
     RegionKind,
     RegionProposal,
     RegionSelection,
+    RequirementKind,
     RequirementStatus,
 )
-from .config import SupportPreviewSettings
+from .config import RELATION_ENVELOPE_FRACTION_CEILING, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
 from .deterministic_composite import PreservationStrategy
@@ -78,7 +79,13 @@ from .support_preview import (
     LAYOUT_CHANGING_OPERATIONS,
     EnvelopeSupportEvidence,
     PluralCandidateApproval,
+    RelationEnvelopeApproval,
+    RelationEnvelopeEvidence,
+    RelationEnvelopeGeometry,
+    RelationEnvelopeSelection,
+    SupportPreviewError,
     interaction_envelope,
+    relation_envelope_geometry,
     validate_frozen_preview,
 )
 from .verification_contracts import FrozenPreservationGoal, FrozenRequirement
@@ -87,6 +94,11 @@ _DEFAULT_DENY_TRANSFER = "all properties not explicitly allowed"
 _REGISTRY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 # Protocol-bound ceiling shared by SamQuery and SamQueryResult wire validation.
 _SAM_CANDIDATE_PROTOCOL_MAX = 128
+# Safety-bound v1 relation scope (user decision 148): one reviewed group per job.
+_MAX_RELATION_GROUPS = 1
+# Safety-bound closed allowlist: participant dependencies a relation group may bind.
+# Counts, negatives, events, attributes and global obligations never join a group.
+_RELATION_DEPENDENCY_KINDS = frozenset({RequirementKind.ENTITY, RequirementKind.IDENTITY})
 
 
 class SamSupportExecutor(Protocol):
@@ -131,6 +143,29 @@ class ReferenceImageEvidence:
             raise ValueError("reference image evidence must contain bytes")
 
 
+def _owned_approval[ApprovalT: (PluralCandidateApproval, RelationEnvelopeApproval)](
+    item: object, kind: type[ApprovalT], message: str
+) -> ApprovalT:
+    """Return an evidence-owned, strictly revalidated snapshot of one approval.
+
+    ``model_copy(update=...)`` and ``model_construct`` build the exact class without
+    validation (C07 attempt 3), and a caller keeps its own reference after validation
+    (C07 attempt 4, Sol R3-F1 / Opus R3-1). The evidence therefore stores only this
+    rebuilt copy, built from the current content with plain ``str`` values, never the
+    caller's object; a false confirmation, coerced token or hostile ``str`` subclass
+    refuses here or loses its behaviour in the copy.
+    """
+    if type(item) is not kind:
+        raise ValueError(message)
+    try:
+        rebuilt = kind.model_validate_json(item.model_dump_json(warnings=False))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError(message) from None
+    if rebuilt != item:
+        raise ValueError(message)
+    return rebuilt
+
+
 @dataclass(frozen=True, slots=True)
 class SupportAssemblyEvidence:
     """Reviewed non-model decisions needed to turn geometry into edit permission."""
@@ -154,16 +189,36 @@ class SupportAssemblyEvidence:
     plural_candidates: Mapping[str, PluralCandidateApproval] = MappingProxyType({})
     preview_artifact_id: str | None = None
     preview_sha256: str | None = None
+    # N055 v4 relation certificates; empty keeps every earlier meaning unchanged.
+    relation_envelopes: tuple[RelationEnvelopeApproval, ...] = ()
 
     def __post_init__(self) -> None:
         accepted = dict(self.accepted_candidates)
         images = dict(self.reference_images)
-        plural = dict(self.plural_candidates)
-        if any(
-            not isinstance(value, PluralCandidateApproval) or key != value.region_id
-            for key, value in plural.items()
-        ):
-            raise ValueError("plural approval region binding is invalid")
+        if type(self.relation_envelopes) is not tuple:
+            raise ValueError("relation envelope approvals are invalid")
+        relations = tuple(
+            _owned_approval(
+                item, RelationEnvelopeApproval, "relation envelope approvals are invalid"
+            )
+            for item in self.relation_envelopes
+        )
+        # Only the owned snapshots are stored and read by assembly (C07 attempt 4).
+        object.__setattr__(self, "relation_envelopes", relations)
+        if len({item.group_id for item in relations}) != len(relations):
+            raise ValueError("relation envelope groups must be unique")
+        if relations and self.preview_artifact_id is None:
+            raise ValueError("relation approvals require a frozen preview")
+        plural: dict[str, PluralCandidateApproval] = {}
+        for key, value in dict(self.plural_candidates).items():
+            owned = _owned_approval(
+                value, PluralCandidateApproval, "plural approval region binding is invalid"
+            )
+            # The key must be a plain ``str`` equal to the owned region ID; the stored
+            # mapping is re-keyed by that owned ID so no caller key object survives.
+            if type(key) is not str or key != owned.region_id or owned.region_id in plural:
+                raise ValueError("plural approval region binding is invalid")
+            plural[owned.region_id] = owned
         if (self.preview_artifact_id is None) != (self.preview_sha256 is None):
             raise ValueError("preview identity and digest must be supplied together")
         if self.preview_artifact_id is not None and (
@@ -378,7 +433,7 @@ def assemble_correction_pipeline_input(
             references.reason,
             None,
         )
-    region_masks = _resolve_regions(
+    resolved_support = _resolve_regions(
         request,
         source,
         sam_executor,
@@ -386,16 +441,29 @@ def assemble_correction_pipeline_input(
         monotonic=monotonic,
         min_host_contact_fraction=min_host_contact_fraction,
     )
-    if isinstance(region_masks, _SupportFailure):
+    if isinstance(resolved_support, _SupportFailure):
         return _pipeline_input(
             request,
             strategy,
             requirements,
             frozen_preservation,
-            region_masks.status,
-            region_masks.reason,
+            resolved_support.status,
+            resolved_support.reason,
             None,
         )
+    region_masks, frozen_response = resolved_support
+    relation = _relation_support(request, source.descriptor.size, region_masks, frozen_response)
+    if isinstance(relation, _SupportFailure):
+        return _pipeline_input(
+            request,
+            strategy,
+            requirements,
+            frozen_preservation,
+            relation.status,
+            relation.reason,
+            None,
+        )
+    relation_masks = tuple(mask.png for _, mask in relation)
     try:
         edit_request = _edit_request(
             request,
@@ -405,12 +473,17 @@ def assemble_correction_pipeline_input(
             preservation_by_text,
             references,
             region_masks,
+            relation_masks=relation_masks,
         )
-        diagnostic_support_mask_png = combine_masks(
-            tuple(region_masks[region_id].png for region_id in _effective_region_ids(plan)),
+        diagnostic_support = combine_masks(
+            (
+                *(region_masks[region_id].png for region_id in _effective_region_ids(plan)),
+                *relation_masks,
+            ),
             width=source.descriptor.size.width,
             height=source.descriptor.size.height,
-        ).png
+        )
+        diagnostic_support_mask_png = diagnostic_support.png
     except ValueError:
         return _pipeline_input(
             request,
@@ -421,6 +494,23 @@ def assemble_correction_pipeline_input(
             "edit_request_binding_invalid",
             None,
         )
+    if relation:
+        # Decision 148: the configured cap also bounds the final combined support, so
+        # small relation and ordinary masks cannot launder a large edit together.
+        assert request.support_preview_settings is not None
+        size = source.descriptor.size
+        if diagnostic_support.area_pixels > (
+            request.support_preview_settings.max_envelope_fraction * size.width * size.height
+        ):
+            return _pipeline_input(
+                request,
+                strategy,
+                requirements,
+                frozen_preservation,
+                SupportStatus.NEEDS_REVIEW,
+                "relation_support_area_exceeded",
+                None,
+            )
     return _pipeline_input(
         request,
         strategy,
@@ -430,6 +520,7 @@ def assemble_correction_pipeline_input(
         None,
         edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
+        relation_envelopes=tuple(evidence for evidence, _ in relation),
         support_envelopes=tuple(
             EnvelopeSupportEvidence(
                 region_id=region_id,
@@ -485,6 +576,9 @@ def _preflight(
     ):
         # A second downstream dilation is outside the approved envelope boundary.
         return _SupportFailure(SupportStatus.UNSUPPORTED, "envelope_transform_unqualified")
+    relation_problem = _relation_preflight(request, strategy)
+    if relation_problem is not None:
+        return relation_problem
     if (
         any(item.selection is RegionSelection.ALL for item in plan.regions)
         and evidence.preview_artifact_id is None
@@ -555,10 +649,12 @@ def _resolve_regions(
     cancel_requested: Callable[[], bool],
     monotonic: Callable[[], float],
     min_host_contact_fraction: float | None,
-) -> dict[str, ValidatedMask] | _SupportFailure:
+) -> tuple[dict[str, ValidatedMask], SamResponse | None] | _SupportFailure:
+    """Resolve every region; also return the frozen response when one is bound."""
     plan = request.reviewed_plan.plan
     size = source.descriptor.size
     assert request.evidence is not None
+    frozen_response: SamResponse | None = None
     region_by_id = {item.id: item for item in plan.regions}
     hosted_placements = {
         region_id
@@ -610,6 +706,7 @@ def _resolve_regions(
                 ).response
                 if response is None:
                     return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
+                frozen_response = response
             else:
                 # Legacy ONE/ROI retain the live, exact single-candidate approval path.
                 assert sam_executor is not None
@@ -847,7 +944,316 @@ def _resolve_regions(
         height=size.height,
     ):
         return _SupportFailure(SupportStatus.CONFLICT, "protected_support_conflict")
-    return resolved
+    return resolved, frozen_response
+
+
+def _relation_preflight(
+    request: SupportAssemblyRequest, strategy: PreservationStrategy
+) -> _SupportFailure | None:
+    """Policy, mode, scope and identity gates for v4 relation approvals (N055 gates 1-3).
+
+    Runs before any segmentation. Geometry, exclusion and digest gates follow in
+    ``_relation_support`` once the frozen response and every region are resolved.
+    """
+    evidence = request.evidence
+    assert evidence is not None
+    approvals = evidence.relation_envelopes
+    if not approvals:
+        return None
+    settings = request.support_preview_settings
+    if settings is None:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_preview_unconfigured")
+    if settings.relation_envelope_mode != "reviewed_hull":
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_mode_disabled")
+    if not 0 < settings.max_envelope_fraction <= RELATION_ENVELOPE_FRACTION_CEILING:
+        # Settings validation already refuses this; an unvalidated copy cannot widen it.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_cap_exceeded")
+    if len(approvals) > _MAX_RELATION_GROUPS:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_group_limit_exceeded")
+    approval = approvals[0]
+    if approval.decision != "approve":
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "relation_envelope_declined")
+    if evidence.preview_artifact_id is None:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
+    if approval.certifier_id != evidence.reviewed_by:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "relation_envelope_certifier_mismatch")
+    return relation_selection_preflight(request, approval, strategy)
+
+
+def relation_selection_preflight(
+    request: SupportAssemblyRequest,
+    selection: RelationEnvelopeSelection,
+    strategy: PreservationStrategy | None,
+) -> _SupportFailure | None:
+    """Policy, scope and identity gates shared by proposal and approval.
+
+    ``strategy`` is None only for the non-authoritative proposal, which has no route
+    yet; registration and every registry resolution pass the selected route.
+    """
+    evidence = request.evidence
+    assert evidence is not None
+    policy = request.policy
+    # N055 gate 3: relation support always needs both layout and pose permission.
+    if not (policy.allow_layout_change and policy.allow_pose_change):
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_permission_missing")
+    if strategy is not None and strategy.mask_dilation_px:
+        # A downstream dilation would add pixels outside the approved envelope.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_transform_unqualified")
+    plan = request.reviewed_plan.plan
+    if any(region.kind is RegionKind.GLOBAL for region in plan.regions) or any(
+        edit.operation is EditOperationKind.GLOBAL for edit in plan.edits
+    ):
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_global_mixed")
+    if selection.held_object_motion != "relocate":
+        # C07 attempt 2 (Opus O1): nothing downstream checks that a held object stays on
+        # its footprint, so a ``fixed_footprint`` label would grant the same envelope as
+        # an unapproved relocation. v1 refuses every motion claim it cannot enforce.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_motion_unverifiable")
+    if policy.placement_approval != "approved_scope":
+        # Registry F4 placement authorizes single additions only; it is never
+        # relocation authority for an existing object (N055 gate 3).
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_relocation_unsupported")
+    if evidence.plural_candidates or evidence.approved_global_region_ids:
+        # N055 gate 3: the envelope is never shared with another support kind.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_mixed_edit")
+    if len(plan.edits) != 1:
+        # N055 gate 3 (Opus O2): the editor binds one native mask to every edit, so an
+        # unrelated edit would share the envelope. v1 refuses a mixed job instead.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "relation_envelope_mixed_edit")
+    problem = relation_binding_problem(plan, selection)
+    if problem is not None:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, problem)
+    for region_id, candidate_id in (
+        (selection.holder_region_id, selection.holder_candidate_id),
+        (selection.held_object_region_id, selection.held_object_candidate_id),
+    ):
+        accepted = evidence.accepted_candidates.get(region_id)
+        if (
+            accepted is None
+            or accepted.candidate_id != candidate_id
+            or accepted.sam_response_sha256 != selection.sam_response_sha256
+        ):
+            return _SupportFailure(
+                SupportStatus.NEEDS_REVIEW, "relation_envelope_candidate_mismatch"
+            )
+    return None
+
+
+def relation_binding_problem(plan: AuditPlan, selection: RelationEnvelopeSelection) -> str | None:
+    """Mechanical identity and ledger-kind gates for one relation group (N055 gate 2).
+
+    The operator certificate supplies the ``manual_hold`` meaning and directed roles;
+    this check only allows the exact closed shape of user decision 148: one edit over
+    exactly the two existing participant regions (plus the footprint of a relocation),
+    relation requirements only, and entity or identity participant dependencies.
+    """
+    edits = [edit for edit in plan.edits if edit.id == selection.edit_id]
+    if len(edits) != 1:
+        return "relation_envelope_edit_mismatch"
+    edit = edits[0]
+    if edit.operation not in LAYOUT_CHANGING_OPERATIONS:
+        return "relation_envelope_operation_unsupported"
+    region_by_id = {region.id: region for region in plan.regions}
+    members = {selection.holder_region_id, selection.held_object_region_id}
+    expected = members | (
+        set()
+        if selection.future_footprint_region_id is None
+        else {selection.future_footprint_region_id}
+    )
+    if set(edit.region_ids) != expected:
+        return "relation_envelope_region_mismatch"
+    if any(
+        set(other.region_ids) & expected or set(other.requirement_ids) & set(edit.requirement_ids)
+        for other in plan.edits
+        if other.id != edit.id
+    ):
+        return "relation_envelope_region_shared"
+    if any(
+        region.parent_region_id in expected for region in plan.regions if region.id not in expected
+    ):
+        return "relation_envelope_region_shared"
+    for region_id, entity_id in (
+        (selection.holder_region_id, selection.holder_entity_id),
+        (selection.held_object_region_id, selection.held_object_entity_id),
+    ):
+        region = region_by_id.get(region_id)
+        if (
+            region is None
+            or region.kind is not RegionKind.EXISTING
+            or region.selection not in {RegionSelection.ONE, RegionSelection.ROI}
+            or region.target_entity_ids != (entity_id,)
+        ):
+            return "relation_envelope_participant_mismatch"
+    if sorted(edit.target_entity_ids) != sorted(
+        (selection.holder_entity_id, selection.held_object_entity_id)
+    ):
+        return "relation_envelope_participant_mismatch"
+    if selection.future_footprint_region_id is not None:
+        footprint = region_by_id.get(selection.future_footprint_region_id)
+        if (
+            footprint is None
+            or footprint.kind is not RegionKind.PLACEMENT
+            or footprint.target_entity_ids != (selection.held_object_entity_id,)
+            or footprint.parent_region_id is not None
+        ):
+            return "relation_envelope_footprint_mismatch"
+    requirement_by_id = {item.id: item for item in plan.requirements}
+    relation_ids = set(selection.relation_requirement_ids)
+    if len(edit.requirement_ids) != len(relation_ids) or set(edit.requirement_ids) != relation_ids:
+        return "relation_envelope_requirement_mismatch"
+    if any(requirement_by_id[item].kind is not RequirementKind.RELATION for item in relation_ids):
+        return "relation_envelope_requirement_kind"
+    closure: set[str] = set()
+    stack = [
+        dependency for item in relation_ids for dependency in requirement_by_id[item].depends_on
+    ]
+    while stack:
+        dependency = stack.pop()
+        if dependency in closure:
+            continue
+        closure.add(dependency)
+        stack.extend(requirement_by_id[dependency].depends_on)
+    bound = {item.requirement_id for item in selection.role_requirement_bindings}
+    if closure - relation_ids != bound:
+        return "relation_envelope_dependency_mismatch"
+    if any(requirement_by_id[item].kind not in _RELATION_DEPENDENCY_KINDS for item in bound):
+        return "relation_envelope_requirement_kind"
+    return None
+
+
+def relation_exclusion_masks(
+    plan: AuditPlan,
+    selection: RelationEnvelopeSelection,
+    response: SamResponse,
+    resolved: Mapping[str, ValidatedMask],
+) -> tuple[tuple[str, bytes], ...]:
+    """Complete inventory of masks outside the group (N055 gate 4, user decision 148).
+
+    Every frozen candidate except the two accepted participant candidates, and the
+    resolved support of every region outside the group. Unknown detections are not
+    claimed protected: the operator still reviews unqueried objects at native size.
+    """
+    members = {
+        (selection.holder_region_id, selection.holder_candidate_id),
+        (selection.held_object_region_id, selection.held_object_candidate_id),
+    }
+    items: list[tuple[str, bytes]] = []
+    for result in response.results:
+        for candidate in result.candidates:
+            if (result.query_id, candidate.candidate_id) in members:
+                continue
+            items.append(
+                (
+                    f"candidate:{result.query_id}/{candidate.candidate_id}",
+                    base64.b64decode(candidate.mask_png_base64, validate=True),
+                )
+            )
+    group = {
+        selection.holder_region_id,
+        selection.held_object_region_id,
+        selection.future_footprint_region_id,
+    }
+    items.extend(
+        (f"region:{region.id}", resolved[region.id].png)
+        for region in plan.regions
+        if region.id not in group
+    )
+    return tuple(items)
+
+
+def relation_geometry(
+    plan: AuditPlan,
+    selection: RelationEnvelopeSelection,
+    response: SamResponse,
+    resolved: Mapping[str, ValidatedMask],
+    settings: SupportPreviewSettings,
+) -> RelationEnvelopeGeometry:
+    """Recompute the deterministic hull proposal from frozen evidence only."""
+    if (
+        _sam_response_sha256(response) != selection.sam_response_sha256
+        or resolved.get(selection.holder_region_id) is None
+        or resolved.get(selection.held_object_region_id) is None
+    ):
+        raise SupportPreviewError("relation_envelope_binding_invalid")
+    return relation_envelope_geometry(
+        resolved[selection.holder_region_id],
+        resolved[selection.held_object_region_id],
+        relation_exclusion_masks(plan, selection, response, resolved),
+        dilation_px=settings.envelope_dilation_px,
+        max_fraction=settings.max_envelope_fraction,
+    )
+
+
+def _relation_support(
+    request: SupportAssemblyRequest,
+    size: ImageSize,
+    resolved: Mapping[str, ValidatedMask],
+    response: SamResponse | None,
+) -> tuple[tuple[RelationEnvelopeEvidence, ValidatedMask], ...] | _SupportFailure:
+    """Rebuild and check the approved relation envelope (N055 gates 4-5)."""
+    evidence = request.evidence
+    assert evidence is not None
+    if not evidence.relation_envelopes:
+        return ()
+    approval = evidence.relation_envelopes[0]
+    settings = request.support_preview_settings
+    assert settings is not None
+    if response is None:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_frozen_preview_missing")
+    try:
+        geometry = relation_geometry(
+            request.reviewed_plan.plan, approval, response, resolved, settings
+        )
+    except SupportPreviewError as error:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, error.code)
+    except ValueError:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "relation_envelope_binding_invalid")
+    if geometry.overlapping:
+        # Hard protection: never subtract, never promote an excluded candidate.
+        return _SupportFailure(SupportStatus.CONFLICT, "relation_envelope_exclusion_overlap")
+    envelope = geometry.envelope
+    if (
+        envelope.sha256 != approval.envelope_sha256
+        or envelope.area_pixels != approval.envelope_area_pixels
+        or geometry.added_area_pixels != approval.added_area_pixels
+        or geometry.exclusion_set_sha256 != approval.exclusion_set_sha256
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "relation_envelope_digest_mismatch")
+    protected = _protected_mask(evidence.protected_masks, size)
+    if protected is not None and masks_overlap(
+        envelope.png, protected.png, width=size.width, height=size.height
+    ):
+        return _SupportFailure(SupportStatus.CONFLICT, "protected_support_conflict")
+    if approval.future_footprint_region_id is not None:
+        footprint = resolved[approval.future_footprint_region_id]
+        inside = intersect_masks(
+            (footprint.png, envelope.png), width=size.width, height=size.height
+        )
+        if inside is None or inside.area_pixels != footprint.area_pixels:
+            return _SupportFailure(
+                SupportStatus.NEEDS_REVIEW, "relation_footprint_outside_envelope"
+            )
+    record = RelationEnvelopeEvidence(
+        schema_version="correction-relation-envelope-evidence-v1",
+        group_id=approval.group_id,
+        relation_type=approval.relation_type,
+        method=approval.method,
+        edit_id=approval.edit_id,
+        holder_region_id=approval.holder_region_id,
+        holder_candidate_id=approval.holder_candidate_id,
+        held_object_region_id=approval.held_object_region_id,
+        held_object_candidate_id=approval.held_object_candidate_id,
+        relation_requirement_ids=approval.relation_requirement_ids,
+        held_object_motion=approval.held_object_motion,
+        future_footprint_region_id=approval.future_footprint_region_id,
+        envelope_sha256=envelope.sha256,
+        area_pixels=envelope.area_pixels,
+        added_area_pixels=geometry.added_area_pixels,
+        box_xyxy=(envelope.box.x0, envelope.box.y0, envelope.box.x1, envelope.box.y1),
+        exclusion_set_sha256=geometry.exclusion_set_sha256,
+        certifier_id=approval.certifier_id,
+    )
+    return ((record, envelope),)
 
 
 def _sam_work_item(
@@ -1020,6 +1426,8 @@ def _edit_request(
     preservation_by_text: Mapping[str, str],
     references: tuple[EditorReferenceBinding, ...],
     region_masks: Mapping[str, ValidatedMask],
+    *,
+    relation_masks: tuple[bytes, ...] = (),
 ) -> EditRequest:
     plan = request.reviewed_plan.plan
     assert request.capabilities is not None
@@ -1075,8 +1483,13 @@ def _edit_request(
     region_guide = None
     if request.capabilities.mask_transport is not MaskTransport.NONE:
         effective_region_ids = _effective_region_ids(plan)
+        # An approved relation envelope adds support for its own edit's regions; the
+        # per-region masks stay unchanged for every other caller.
         union = combine_masks(
-            tuple(region_masks[region_id].png for region_id in effective_region_ids),
+            (
+                *(region_masks[region_id].png for region_id in effective_region_ids),
+                *relation_masks,
+            ),
             width=source.descriptor.size.width,
             height=source.descriptor.size.height,
         )
@@ -1273,6 +1686,7 @@ def _pipeline_input(
     *,
     diagnostic_support_mask_png: bytes | None = None,
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = (),
+    relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = (),
 ) -> CorrectionPipelineInput:
     return CorrectionPipelineInput(
         job_id=request.job_id,
@@ -1283,6 +1697,7 @@ def _pipeline_input(
         edit_request=edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
         support_envelopes=support_envelopes,
+        relation_envelopes=relation_envelopes,
         support_preview_sha256=(
             request.evidence.preview_sha256 if request.evidence is not None else None
         ),

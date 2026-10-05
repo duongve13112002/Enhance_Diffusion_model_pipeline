@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
+
 from image_correction.correction_jobs import (
     CandidateAttemptRecord,
     CorrectionArtifactKind,
@@ -80,6 +82,60 @@ class CandidateReviewMode(StrEnum):
 class CandidateReviewDecision(StrEnum):
     ACCEPT = "accept"
     REJECT = "reject"
+
+
+# Protocol-bound job reasons for a reviewed relation envelope candidate (N055).
+RELATION_CANDIDATE_REVIEW_REQUIRED = "relation_candidate_review_required"
+RELATION_ATTESTATION_REQUIRED = "relation_candidate_attestation_required"
+RELATION_ATTESTATION_UNEXPECTED = "relation_candidate_attestation_unexpected"
+RELATION_ATTESTATION_INVALID = "relation_candidate_attestation_invalid"
+
+
+class RelationCandidateAttestation(BaseModel):
+    """A reviewer's explicit native-resolution check of one relation candidate.
+
+    User decision 148 keeps the person's position, identity, view and clothes fixed,
+    and a relocation must land on the approved footprint; nothing mechanical checks
+    these inside the envelope (C07 attempt 2, Opus O1). Acceptance therefore needs
+    every attestation as a strict ``True``; omission, ``False`` or a truthy string
+    never accepts.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    holder_position_preserved: StrictBool
+    holder_identity_preserved: StrictBool
+    holder_view_preserved: StrictBool
+    holder_clothing_preserved: StrictBool
+    held_object_on_approved_footprint: StrictBool
+
+    @model_validator(mode="after")
+    def require_every_attestation(self) -> RelationCandidateAttestation:
+        if not all(getattr(self, name) for name in type(self).model_fields):
+            raise ValueError("a relation candidate needs every reviewer attestation")
+        return self
+
+
+def _revalidated_attestation(value: object) -> RelationCandidateAttestation:
+    """Rebuild an attestation from its current content through full strict validation.
+
+    ``model_copy(update=...)`` and ``model_construct`` produce the exact class without
+    validation (C07 attempt 3, Sol R2-F1), so the type alone is never authority. The
+    returned copy is owned by the gate, and every field must be strictly ``True``.
+    """
+    if type(value) is not RelationCandidateAttestation:
+        raise CandidateCoordinatorError(RELATION_ATTESTATION_UNEXPECTED)
+    try:
+        rebuilt = RelationCandidateAttestation.model_validate_json(
+            value.model_dump_json(warnings=False)
+        )
+    except (ValueError, TypeError, AttributeError):
+        raise CandidateCoordinatorError(RELATION_ATTESTATION_INVALID) from None
+    if rebuilt != value or not all(
+        getattr(rebuilt, name) is True for name in RelationCandidateAttestation.model_fields
+    ):
+        raise CandidateCoordinatorError(RELATION_ATTESTATION_INVALID)
+    return rebuilt
 
 
 @dataclass(frozen=True, slots=True)
@@ -602,6 +658,15 @@ class CandidateCoordinator:
                     reason_code=COMPOSITE_EVIDENCE_UNBOUND,
                 )
             if _is_reviewable(result):
+                if result.relation_envelopes:
+                    # A relation candidate is never accepted automatically: its holder
+                    # pose and object footprint need the reviewer's attestations.
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
+                    )
                 if (
                     self._settings.review_mode is CandidateReviewMode.AUTOMATIC
                     and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -667,11 +732,22 @@ class CandidateCoordinator:
         *,
         decision: CandidateReviewDecision,
         expected_etag: str,
+        relation_attestation: RelationCandidateAttestation | None = None,
     ) -> DurableCorrectionJob:
-        """Accept or reject only the current reviewable immutable candidate."""
+        """Accept or reject only the current reviewable immutable candidate.
+
+        Accepting a candidate whose stored summary carries a relation envelope needs
+        ``relation_attestation`` whose current content revalidates with every field
+        strictly ``True``; any other use of an attestation is refused. Every refusal
+        happens before the store changes.
+        """
 
         if not isinstance(decision, CandidateReviewDecision):
             raise TypeError("candidate review decision is invalid")
+        if relation_attestation is not None:
+            if decision is not CandidateReviewDecision.ACCEPT:
+                raise CandidateCoordinatorError(RELATION_ATTESTATION_UNEXPECTED)
+            relation_attestation = _revalidated_attestation(relation_attestation)
         job = self._store.get_job(job_id)
         if job is None or job.etag != expected_etag:
             raise CorrectionJobConflictError("candidate review ETag is stale")
@@ -699,6 +775,13 @@ class CandidateCoordinator:
                 strategy = PreservationStrategyName(stored_strategy)
             except (CorrectionJobStoreError, ValueError, TypeError, OSError):
                 raise CandidateCoordinatorError(COMPOSITE_EVIDENCE_UNBOUND) from None
+            # The hash-bound summary, not the caller, says whether the candidate used a
+            # relation envelope; a present key of any shape needs the attestations.
+            if "relation_envelopes" in summary:
+                if relation_attestation is None:
+                    raise CandidateCoordinatorError(RELATION_ATTESTATION_REQUIRED)
+            elif relation_attestation is not None:
+                raise CandidateCoordinatorError(RELATION_ATTESTATION_UNEXPECTED)
             # Persisted evidence determines integrity obligations even after a route change.
             if (
                 strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
@@ -1418,6 +1501,16 @@ def _result_summary(
         "job_id": result.job_id,
         "preservation_strategy": result.preservation_strategy.value,
         "support_envelopes": [item.model_dump(mode="json") for item in result.support_envelopes],
+        # N055: present only for a reviewed relation, so earlier summaries keep shape.
+        **(
+            {
+                "relation_envelopes": [
+                    item.model_dump(mode="json") for item in result.relation_envelopes
+                ]
+            }
+            if result.relation_envelopes
+            else {}
+        ),
         "status": result.status.value,
         "terminal_stage": result.terminal_stage.value,
         "reason_codes": list(result.reason_codes),
@@ -1475,6 +1568,10 @@ __all__ = [
     "CANDIDATE_REVIEW_ROUTE_MISMATCH",
     "COMPOSITE_EMPTY_MASK_JOB_REASON",
     "COMPOSITE_EVIDENCE_UNBOUND",
+    "RELATION_ATTESTATION_INVALID",
+    "RELATION_ATTESTATION_REQUIRED",
+    "RELATION_ATTESTATION_UNEXPECTED",
+    "RELATION_CANDIDATE_REVIEW_REQUIRED",
     "CandidateAdmissionError",
     "CandidateCoordinator",
     "CandidateCoordinatorError",
@@ -1485,6 +1582,7 @@ __all__ = [
     "CandidateReviewMode",
     "CandidateRoute",
     "CandidateRouteCallbacks",
+    "RelationCandidateAttestation",
     "StoredCompositeError",
     "candidate_routes_from_runtime",
     "candidate_settings_from_runtime",

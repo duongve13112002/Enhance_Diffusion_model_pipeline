@@ -781,6 +781,9 @@ correction:
     max_envelope_fraction: 0.4
     max_plural_candidates: 8
     preview_max_side: 256
+    # N055 / decision 148: reviewed relation support stays off until a profile
+    # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
+    relation_envelope_mode: disabled
     expected_external_sam_provenance: null
   service:
     enabled: true

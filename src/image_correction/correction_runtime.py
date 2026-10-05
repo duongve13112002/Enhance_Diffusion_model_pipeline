@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateReviewDecision,
+    RelationCandidateAttestation,
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.correction_gate import (
@@ -1272,11 +1273,13 @@ class DurableCorrectionRuntime:
         *,
         decision: CandidateReviewDecision,
         expected_etag: str,
+        relation_attestation: RelationCandidateAttestation | None = None,
     ) -> DurableCorrectionJob:
         return self._candidates.review_candidate(
             job_id,
             decision=decision,
             expected_etag=expected_etag,
+            relation_attestation=relation_attestation,
         )
 
     def request_cancel(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:

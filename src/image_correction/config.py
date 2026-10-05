@@ -4336,6 +4336,11 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
     retry_ambiguous_outcomes: Literal[False]
 
 
+# Safety-bound (user decision 148): the largest per-group, aggregate and final support
+# fraction a reviewed relation envelope may use; profiles may configure a lower value.
+RELATION_ENVELOPE_FRACTION_CEILING = 0.4
+
+
 class SupportPreviewSettings(FrozenConfigModel):
     """Explicit budgets for frozen SAM previews and interaction support."""
 
@@ -4344,6 +4349,25 @@ class SupportPreviewSettings(FrozenConfigModel):
     max_plural_candidates: StrictInt = Field(ge=1, le=128)
     preview_max_side: StrictInt = Field(ge=1, le=4096)
     expected_external_sam_provenance: SamProvenance | None
+    # N055 / user decision 148: reviewed relation support beyond both participant masks.
+    # Required, no source default. ``disabled`` refuses every relation approval;
+    # ``reviewed_hull`` only makes the v4 operator approval gate reachable.
+    relation_envelope_mode: Literal["disabled", "reviewed_hull"]
+
+    @model_validator(mode="after")
+    def relation_cap_within_ceiling(self) -> SupportPreviewSettings:
+        # Decision 148 (PM decision pending user review, C07 attempt 2): with relation
+        # support enabled the configured cap may only be lowered, never raised past the
+        # approved ceiling, because the same value bounds the group and final support.
+        if (
+            self.relation_envelope_mode == "reviewed_hull"
+            and self.max_envelope_fraction > RELATION_ENVELOPE_FRACTION_CEILING
+        ):
+            raise ValueError(
+                "max_envelope_fraction exceeds the relation envelope ceiling "
+                f"{RELATION_ENVELOPE_FRACTION_CEILING}"
+            )
+        return self
 
 
 class CorrectionSettings(FrozenConfigModel):

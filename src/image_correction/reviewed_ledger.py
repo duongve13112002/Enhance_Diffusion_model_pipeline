@@ -1247,3 +1247,33 @@ def require_reviewed_negative_operations(
             and edit.operation is not EditOperationKind.REMOVE
         ):
             raise ReviewedLedgerError("ledger_negative_operation_not_allowed")
+
+
+def require_affirmative_relation_group(
+    ledger: RequirementLedger,
+    plan: AuditPlan,
+    group_requirement_ids: Sequence[str],
+    *,
+    original: PromptEnvelope,
+    settings: RequirementPlannerSettings,
+) -> None:
+    """Mechanical negative gate for a reviewed relation envelope (N055 gate 2).
+
+    Every group requirement, including participant and component dependencies, must
+    be outside the removal-only scope recomputed from the raw prompt, and the whole
+    plan must still pass the negative-operation gate. An operator's affirmative
+    certificate never overrides either check. The plan's requirement identities and
+    kinds must equal the admitted ledger's exactly.
+    """
+
+    if tuple((item.id, item.kind) for item in plan.requirements) != tuple(
+        (item.id, item.kind) for item in ledger.requirements
+    ):
+        raise ReviewedLedgerError("relation_envelope_ledger_mismatch")
+    known = {item.id for item in ledger.requirements}
+    if not group_requirement_ids or not set(group_requirement_ids) <= known:
+        raise ReviewedLedgerError("relation_envelope_ledger_mismatch")
+    scope = reviewed_negative_scope(ledger, original=original, settings=settings)
+    if scope.intersection(group_requirement_ids):
+        raise ReviewedLedgerError("relation_envelope_negative_scope")
+    require_reviewed_negative_operations(ledger, plan, original=original, settings=settings)

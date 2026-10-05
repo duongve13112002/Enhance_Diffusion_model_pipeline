@@ -495,6 +495,16 @@ def _build_parser() -> argparse.ArgumentParser:
     correction_preview.add_argument("--preview-request", type=Path, required=True)
     correction_preview.add_argument("--confirm-support-preview", action="store_true")
 
+    relation_proposal = subparsers.add_parser(
+        "correction-relation-envelope-proposal",
+        help="Write a non-authoritative reviewed relation hull proposal from a frozen preview",
+    )
+    relation_proposal.add_argument("--project-root", type=Path, default=Path.cwd())
+    relation_proposal.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    relation_proposal.add_argument("--proposal-request", type=Path, required=True)
+    relation_proposal.add_argument("--output-dir", type=Path, required=True)
+    relation_proposal.add_argument("--confirm-relation-proposal", action="store_true")
+
     correction_fork = subparsers.add_parser(
         "correction-review-fork",
         help="Import one reviewed plan into a new child job for one route or reference variant",
@@ -1765,6 +1775,86 @@ def _correction_support_preview(args: argparse.Namespace) -> int:
     return 0
 
 
+def _correction_relation_envelope_proposal(args: argparse.Namespace) -> int:
+    """Write review material only; nothing here registers, debits or calls a model."""
+    from .correction_review_operator import (
+        RelationProposalRefusedError,
+        parse_relation_proposal_request,
+        propose_relation_envelope,
+    )
+    from .support_preview import SupportPreviewError, canonical_json
+
+    try:
+        if not args.confirm_relation_proposal:
+            raise OperatorReviewError("relation proposal confirmation is required")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        correction = resolved.settings.correction
+        if correction is None or correction.service.development_actor_id is None:
+            raise OperatorReviewError("local proposal requires a loopback development actor")
+        path = resolved.project_paths.resolve(
+            args.proposal_request, approved_directories={"runs"}, require_exists=True
+        )
+        with path.open("rb") as handle:
+            data = handle.read(correction.service.max_metadata_bytes + 1)
+        packet = parse_relation_proposal_request(
+            data, max_bytes=correction.service.max_metadata_bytes
+        )
+        if packet.actor_id != correction.service.development_actor_id:
+            raise OperatorReviewError("proposal actor differs from local service actor")
+        output = resolved.project_paths.resolve(args.output_dir, approved_directories={"runs"})
+        composition = correction_production_from_settings(resolved)
+        try:
+            proposal = propose_relation_envelope(
+                composition, packet, evaluated_at=datetime.now(UTC)
+            )
+        finally:
+            asyncio.run(composition.runtime.close())
+        # Create-only: an existing directory is never reused or overwritten.
+        output.mkdir(parents=True, exist_ok=False)
+        for name, content in sorted(proposal.images.items()):
+            with (output / name).open("xb") as destination:
+                destination.write(content)
+        with (output / "proposal.json").open("xb") as destination:
+            destination.write(canonical_json(proposal.report))
+    except (RelationProposalRefusedError, SupportPreviewError) as error:
+        print(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "reason": "correction_relation_envelope_proposal",
+                    "reason_code": error.code,
+                }
+            )
+        )
+        return 2
+    except (
+        ConfigurationError,
+        CorrectionProductionError,
+        OperatorReviewError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "correction_relation_envelope_proposal"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": proposal.report["status"],
+                "reason_code": proposal.report["reason_code"],
+                "job_id": packet.job_id,
+                "output_dir": output.relative_to(resolved.project_paths.root).as_posix(),
+                "envelope_sha256": proposal.report["envelope_sha256"],
+                "overlap_count": proposal.report["overlap_count"],
+                "authority": "none",
+                "editor_invoked": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _correction_review_fork(args: argparse.Namespace) -> int:
     try:
         if not args.confirm_reviewed_fork:
@@ -2008,6 +2098,8 @@ def main(
         return _correction_review_fork(args)
     if args.command == "correction-support-preview":
         return _correction_support_preview(args)
+    if args.command == "correction-relation-envelope-proposal":
+        return _correction_relation_envelope_proposal(args)
     if args.command == "correction-placement-show":
         return _correction_placement_show(args)
     if args.command == "correction-retention-plan":

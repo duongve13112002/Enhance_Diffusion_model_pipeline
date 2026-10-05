@@ -8,6 +8,7 @@ import io
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -16,7 +17,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from .audit_plan import EditOperationKind, RegionKind, RegionSelection
 from .config import SupportPreviewSettings
 from .contracts import RegistryId, Sha256Digest
-from .masking import ValidatedMask, encode_binary_mask, validate_mask_png
+from .masking import (
+    ValidatedMask,
+    combine_masks,
+    encode_binary_mask,
+    intersect_masks,
+    validate_mask_png,
+)
 from .sam3_contracts import SamRequest, SamResponse
 
 if TYPE_CHECKING:
@@ -50,8 +57,15 @@ SUPPORT_PREVIEW_REASON_CODES = frozenset(
         "support_preview_artifact_mismatch",
         "support_preview_invalid",
         "support_preview_conflict",
+        "relation_envelope_mode_disabled",
+        "relation_envelope_binding_invalid",
+        "relation_envelope_exclusion_overlap",
+        "relation_envelope_negative_scope",
+        "relation_envelope_unavailable",
     }
 )
+# Protocol-bound domain separators for the reviewed relation digests (N055).
+_RELATION_EXCLUSION_DOMAIN = b"correction-relation-exclusions-v1\0"
 
 
 def load_stored_preview(store: CorrectionJobStore, request: SupportAssemblyRequest) -> bytes:
@@ -136,6 +150,117 @@ class EnvelopeSupportEvidence(PreviewModel):
     box_xyxy: tuple[int, int, int, int]
 
 
+class RelationRoleBinding(PreviewModel):
+    """One participant dependency of a reviewed relation, bound to a directed role."""
+
+    requirement_id: RegistryId
+    role: Literal["holder", "held_object"]
+
+
+class RelationEnvelopeSelection(PreviewModel):
+    """An operator-chosen relation group (N055); data only, never authority.
+
+    Safety-bound v1 scope (user decision 148): one person manually holding one
+    existing object, a hull proposal, and an optional future footprint that only
+    ``relocate`` may name. Protocol tokens are exact closed enums; nothing here is
+    normalized or inferred from text.
+    """
+
+    group_id: RegistryId
+    relation_type: Literal["manual_hold"]
+    method: Literal["hull"]
+    edit_id: RegistryId
+    holder_region_id: RegistryId
+    holder_entity_id: RegistryId
+    holder_candidate_id: RegistryId
+    held_object_region_id: RegistryId
+    held_object_entity_id: RegistryId
+    held_object_candidate_id: RegistryId
+    relation_requirement_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=64)
+    role_requirement_bindings: tuple[RelationRoleBinding, ...] = Field(min_length=2, max_length=64)
+    held_object_motion: Literal["fixed_footprint", "relocate"]
+    future_footprint_region_id: RegistryId | None
+    sam_response_sha256: Sha256Digest
+
+    @model_validator(mode="after")
+    def distinct_roles(self) -> RelationEnvelopeSelection:
+        bound = tuple(item.requirement_id for item in self.role_requirement_bindings)
+        if (
+            len(self.relation_requirement_ids) != len(set(self.relation_requirement_ids))
+            or len(bound) != len(set(bound))
+            or set(bound) & set(self.relation_requirement_ids)
+            or {item.role for item in self.role_requirement_bindings} != {"holder", "held_object"}
+        ):
+            raise ValueError("relation requirement bindings are ambiguous")
+        # Candidate IDs are query-scoped, so two distinct regions may each accept a
+        # candidate with the same ID; distinct regions and entities suffice here.
+        if (
+            self.holder_region_id == self.held_object_region_id
+            or self.holder_entity_id == self.held_object_entity_id
+        ):
+            raise ValueError("relation participants must be distinct")
+        if (self.held_object_motion == "relocate") != (self.future_footprint_region_id is not None):
+            raise ValueError("only a relocation names a future footprint")
+        if self.future_footprint_region_id in {self.holder_region_id, self.held_object_region_id}:
+            raise ValueError("a future footprint cannot be a participant region")
+        return self
+
+    def group_requirement_ids(self) -> tuple[str, ...]:
+        """Relation obligations plus every bound participant dependency."""
+        return (
+            *self.relation_requirement_ids,
+            *(item.requirement_id for item in self.role_requirement_bindings),
+        )
+
+
+class RelationEnvelopeApproval(RelationEnvelopeSelection):
+    """The named operator's v4 certificate for one finalized relation proposal.
+
+    The certificate supplies the reviewed ``manual_hold`` meaning and role bindings;
+    the application still checks every identity, ledger kind, negative scope,
+    exclusion and placement gate mechanically, and recomputes the geometry digests.
+    """
+
+    envelope_sha256: Sha256Digest
+    envelope_area_pixels: int = Field(gt=0)
+    added_area_pixels: int = Field(ge=0)
+    exclusion_set_sha256: Sha256Digest
+    decision: Literal["approve", "decline"]
+    certifier_id: RegistryId
+    native_resolution_reviewed: StrictBool
+    unqueried_objects_absent_confirmed: StrictBool
+
+    @model_validator(mode="after")
+    def require_native_review(self) -> RelationEnvelopeApproval:
+        # Thumbnail approval is insufficient; omission or false never means approval.
+        if not (self.native_resolution_reviewed and self.unqueried_objects_absent_confirmed):
+            raise ValueError("relation approval requires native-resolution review")
+        return self
+
+
+class RelationEnvelopeEvidence(PreviewModel):
+    """Versioned result metadata for one executed reviewed relation envelope."""
+
+    schema_version: Literal["correction-relation-envelope-evidence-v1"]
+    group_id: RegistryId
+    relation_type: Literal["manual_hold"]
+    method: Literal["hull"]
+    edit_id: RegistryId
+    holder_region_id: RegistryId
+    holder_candidate_id: RegistryId
+    held_object_region_id: RegistryId
+    held_object_candidate_id: RegistryId
+    relation_requirement_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=64)
+    held_object_motion: Literal["fixed_footprint", "relocate"]
+    future_footprint_region_id: RegistryId | None
+    envelope_sha256: Sha256Digest
+    area_pixels: int = Field(gt=0)
+    added_area_pixels: int = Field(ge=0)
+    box_xyxy: tuple[int, int, int, int]
+    exclusion_set_sha256: Sha256Digest
+    certifier_id: RegistryId
+
+
 class FrozenSupportPreview(PreviewModel):
     schema_version: Literal["correction-support-preview-v1"]
     job_id: RegistryId
@@ -208,6 +333,114 @@ def interaction_envelope(
     if validated.area_pixels > max_fraction * mask.width * mask.height:
         raise SupportPreviewError("envelope_area_fraction_exceeded")
     return validated
+
+
+@dataclass(frozen=True, slots=True)
+class RelationExclusion:
+    """One mask the relation envelope must not touch, with its measured overlap."""
+
+    exclusion_id: str
+    mask_sha256: str
+    area_pixels: int
+    overlap_pixels: int
+
+
+@dataclass(frozen=True, slots=True)
+class RelationEnvelopeGeometry:
+    """Deterministic, non-authoritative relation geometry on the native canvas."""
+
+    union: ValidatedMask
+    envelope: ValidatedMask
+    exclusions: tuple[RelationExclusion, ...]
+    exclusion_set_sha256: str
+    added_area_pixels: int
+
+    @property
+    def overlapping(self) -> tuple[RelationExclusion, ...]:
+        return tuple(item for item in self.exclusions if item.overlap_pixels)
+
+
+def relation_exclusion_set_sha256(items: tuple[tuple[str, str], ...]) -> str:
+    """Digest of the complete ``(exclusion_id, mask_sha256)`` inventory, order-free."""
+    return hashlib.sha256(
+        _RELATION_EXCLUSION_DOMAIN
+        + canonical_json([{"exclusion_id": key, "mask_sha256": value} for key, value in items])
+    ).hexdigest()
+
+
+def relation_envelope_geometry(
+    holder: ValidatedMask,
+    held_object: ValidatedMask,
+    exclusions: tuple[tuple[str, bytes], ...],
+    *,
+    dilation_px: int,
+    max_fraction: float,
+) -> RelationEnvelopeGeometry:
+    """Hull of both participant masks plus dilation, measured against every exclusion.
+
+    ``exclusions`` is the complete inventory of masks outside the group: every
+    unselected frozen candidate and every out-of-group support. Overlaps are counted,
+    never subtracted; the caller refuses on any nonzero count.
+    """
+    width, height = holder.width, holder.height
+    if (held_object.width, held_object.height) != (width, height):
+        raise SupportPreviewError("relation_envelope_binding_invalid")
+    keys = tuple(key for key, _ in exclusions)
+    if len(keys) != len(set(keys)):
+        raise SupportPreviewError("relation_envelope_binding_invalid")
+    union = combine_masks((holder.png, held_object.png), width=width, height=height)
+    envelope = interaction_envelope(union, dilation_px=dilation_px, max_fraction=max_fraction)
+    inside = intersect_masks((union.png, envelope.png), width=width, height=height)
+    if inside is None or inside.area_pixels != union.area_pixels:
+        # U must lie inside E; the hull construction guarantees it, so this is a guard.
+        raise SupportPreviewError("relation_envelope_binding_invalid")
+    measured: list[RelationExclusion] = []
+    for key, data in sorted(exclusions):
+        mask = validate_mask_png(data, width=width, height=height)
+        overlap = intersect_masks((envelope.png, mask.png), width=width, height=height)
+        measured.append(
+            RelationExclusion(
+                exclusion_id=key,
+                mask_sha256=mask.sha256,
+                area_pixels=mask.area_pixels,
+                overlap_pixels=0 if overlap is None else overlap.area_pixels,
+            )
+        )
+    return RelationEnvelopeGeometry(
+        union=union,
+        envelope=envelope,
+        exclusions=tuple(measured),
+        exclusion_set_sha256=relation_exclusion_set_sha256(
+            tuple((item.exclusion_id, item.mask_sha256) for item in measured)
+        ),
+        added_area_pixels=envelope.area_pixels - union.area_pixels,
+    )
+
+
+def relation_review_overlay(
+    source_bytes: bytes, geometry: RelationEnvelopeGeometry, exclusion_masks: tuple[bytes, ...]
+) -> bytes:
+    """Native-resolution review image: envelope tinted green, then exclusions red.
+
+    Protocol-bound colours at half opacity, lossless PNG and never thumbnailed, so the
+    reviewer can inspect unqueried objects inside the envelope (N055 gate 6). Exact
+    membership comes from the separate native mask files, not from this picture.
+    """
+    with Image.open(io.BytesIO(source_bytes)) as decoded:
+        canvas = decoded.convert("RGB")
+    if canvas.size != (geometry.envelope.width, geometry.envelope.height):
+        raise SupportPreviewError("relation_envelope_binding_invalid")
+    layers = [(geometry.envelope.png, (0, 200, 0))]
+    layers.extend((item, (255, 0, 0)) for item in exclusion_masks)
+    for mask_png, colour in layers:
+        with Image.open(io.BytesIO(mask_png)) as decoded_mask:
+            alpha = decoded_mask.convert("L").point(lambda pixel: pixel // 2)
+        if alpha.size != canvas.size:
+            raise SupportPreviewError("relation_envelope_binding_invalid")
+        canvas.paste(Image.new("RGB", canvas.size, colour), (0, 0), alpha)
+    with io.BytesIO() as output:
+        canvas.save(output, format="PNG", optimize=False, compress_level=9)
+        return output.getvalue()
 
 
 def _region_overlay(source_bytes: bytes, masks: tuple[bytes, ...], max_side: int) -> bytes:
@@ -303,8 +536,6 @@ def create_support_preview(
                 if not request.policy.allow_layout_change:
                     reason = "layout_change_not_permitted"
                 else:
-                    from .masking import combine_masks
-
                     size = _size(request)
                     try:
                         envelope = interaction_envelope(

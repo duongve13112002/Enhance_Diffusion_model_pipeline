@@ -402,8 +402,11 @@ async def test_operator_v3_opt_in_and_legacy_versions_keep_single_candidate_shap
                 expected_sam_provenance=SAM.model_dump(mode="json"),
             )
             evidence = review.support_evidence
+            # v1-v3 documents never carry the v4-only relation field (N055).
             value["support_evidence"] = {
-                key: getattr(evidence, key) for key in _SupportDecisionFile.model_fields
+                key: getattr(evidence, key)
+                for key in _SupportDecisionFile.model_fields
+                if key != "relation_envelopes"
             }
             for key in ("accepted_candidates", "plural_candidates"):
                 value["support_evidence"][key] = {

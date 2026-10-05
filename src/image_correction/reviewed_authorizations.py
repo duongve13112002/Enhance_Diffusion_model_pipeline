@@ -82,7 +82,11 @@ from image_correction.support_assembly import (
     assemble_correction_pipeline_input,
     policy_sha256,
 )
-from image_correction.support_preview import PluralCandidateApproval, load_stored_preview
+from image_correction.support_preview import (
+    PluralCandidateApproval,
+    RelationEnvelopeApproval,
+    load_stored_preview,
+)
 from image_correction.visual_composition import ReviewedVisualContext, _ParsedVisualContext
 
 _BYTES_MARKER = "$correction_bytes_v1"
@@ -118,8 +122,12 @@ class _AuthorizationWire(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
+    # v3 (N055) differs from v2 only by carrying reviewed relation approvals; the
+    # codec writes v3 exactly when approvals exist and refuses them under v1/v2.
     schema_version: Literal[
-        "reviewed-execution-authorization-v1", "reviewed-execution-authorization-v2"
+        "reviewed-execution-authorization-v1",
+        "reviewed-execution-authorization-v2",
+        "reviewed-execution-authorization-v3",
     ]
     authorization_id: RegistryId
     actor_id: RegistryId
@@ -143,6 +151,11 @@ class _AuthorizationWire(BaseModel):
             and "upgraded_from_version" in self.model_fields_set
         ):
             raise ValueError("v1 authorization contains a v2 upgrade marker")
+        if (
+            self.schema_version == "reviewed-execution-authorization-v3"
+            and self.upgraded_from_version is not None
+        ):
+            raise ValueError("a relation authorization is never an upgraded v1 record")
         if self.expires_at is not None and self.expires_at <= self.created_at:
             raise ValueError("authorization expiry must follow creation")
         return self
@@ -205,6 +218,7 @@ _EvidenceWire = _dataclass_wire(
     preview_artifact_id=RegistryId | None,
     preview_sha256=Sha256Digest | None,
     reference_images=dict[RegistryId, _ReferenceImageWire],
+    relation_envelopes=tuple[RelationEnvelopeApproval, ...],
 )
 _SupportWire = _dataclass_wire(
     SupportAssemblyRequest,
@@ -229,6 +243,7 @@ def _authorization_index(
     prefix = {
         "reviewed-execution-authorization-v1": b"reviewed-authorization-v1\0",
         "reviewed-execution-authorization-v2": b"reviewed-authorization-v2\0",
+        "reviewed-execution-authorization-v3": b"reviewed-authorization-v3\0",
     }[version]
     derived = {
         "payload_artifact_id": artifact_id,
@@ -339,10 +354,12 @@ class ReviewedExecutionRegistry:
                 raise ReviewedAuthorizationError(
                     "placement authorization metadata exceeds its bound"
                 )
+            relation = _has_relation_envelopes(authorization)
             artifact, _ = self._store.add_artifact(
                 authorization.job_id,
                 CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
-                "application/vnd.image-correction.reviewed-authorization+json;version=2",
+                "application/vnd.image-correction.reviewed-authorization+json;version="
+                + ("3" if relation else "2"),
                 payload,
             )
             return self._store.register_authorization(
@@ -750,6 +767,8 @@ class ReviewedExecutionRegistry:
             evidence is None or evidence.preview_artifact_id is None
         ):
             raise ReviewedAuthorizationError("authorization frozen support preview is missing")
+        if evidence is not None and evidence.relation_envelopes:
+            self._validate_relation_negative_scope(plan, evidence, binding)
         if evidence is not None and evidence.preview_artifact_id is not None:
             try:
                 payload = load_stored_preview(self._store, support)
@@ -877,6 +896,37 @@ class ReviewedExecutionRegistry:
         if authorization.audit_context.reference_ids != frozenset(expected):
             raise ReviewedAuthorizationError("authorization reference identities changed")
         _validate_destination_references(support, destination)
+
+    def _validate_relation_negative_scope(
+        self, plan: AuditPlan, evidence: SupportAssemblyEvidence, binding: dict[str, Any]
+    ) -> None:
+        """Recompute the relation negative gates from stored evidence on every load."""
+        from image_correction.reviewed_ledger import (
+            ReviewedLedgerError,
+            request_prompt_envelopes,
+            require_affirmative_relation_group,
+        )
+
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            raise ReviewedAuthorizationError("relation negative-scope settings are unavailable")
+        planner = self._resolved.settings.requirement_planner
+        if planner is None or not planner.enabled:
+            raise ReviewedAuthorizationError("relation negative-scope settings are unavailable")
+        if canonical_plan_sha256(plan) != canonical_plan_sha256(binding["audit_plan"]):
+            raise ReviewedAuthorizationError("relation plan differs from the stored review")
+        try:
+            # Stored prompt evidence that no longer verifies refuses here too.
+            original, _ = request_prompt_envelopes(binding["request"])
+            for approval in evidence.relation_envelopes:
+                require_affirmative_relation_group(
+                    binding["ledger"],
+                    plan,
+                    approval.group_requirement_ids(),
+                    original=original,
+                    settings=planner,
+                )
+        except (ReviewedLedgerError, ValueError) as error:
+            raise ReviewedAuthorizationError("relation envelope negative scope refused") from error
 
     def _artifact_bytes(
         self, job_id: str, kind: CorrectionArtifactKind, *, required: bool = True
@@ -1099,6 +1149,9 @@ class ReviewedExecutionRegistry:
             if audit_context.reference_ids != frozenset(expected_references):
                 raise ReviewedAuthorizationError("authorization reference identities changed")
             result["qwen_live_receipt"] = bundle.qwen_live_receipt
+            # The admitted ledger, for the relation negative-scope gate (N055 gate 2).
+            result["ledger"] = bundle.ledger
+            result["audit_plan"] = plan
             return result
         except (KeyError, TypeError, ValueError, RecursionError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
@@ -1408,8 +1461,17 @@ def _encode_authorization(
         mode="python",
         warnings=False,
     )
+    relation = _has_relation_envelopes(authorization)
+    evidence = support.get("evidence")
+    if isinstance(evidence, dict) and not relation:
+        # Without relation approvals the payload stays byte-identical to v2.
+        evidence.pop("relation_envelopes", None)
     payload = {
-        "schema_version": "reviewed-execution-authorization-v2",
+        "schema_version": (
+            "reviewed-execution-authorization-v3"
+            if relation
+            else "reviewed-execution-authorization-v2"
+        ),
         "upgraded_from_version": authorization.upgraded_from_version,
         "authorization_id": authorization.authorization_id,
         "actor_id": authorization.actor_id,
@@ -1430,6 +1492,11 @@ def _encode_authorization(
     encoded = _canonical_json(payload)
     _decode_authorization(encoded, placement_authority=placement_authority)
     return encoded
+
+
+def _has_relation_envelopes(authorization: ReviewedExecutionAuthorization) -> bool:
+    evidence = authorization.support_request.evidence
+    return evidence is not None and bool(evidence.relation_envelopes)
 
 
 def _decode_authorization(
@@ -1454,6 +1521,17 @@ def _decode_authorization(
         )
         wire = _AuthorizationWire.model_validate_json(_canonical_json(raw), strict=True)
         legacy = wire.schema_version == "reviewed-execution-authorization-v1"
+        raw_evidence = wire.support_request.get("evidence")
+        relation_field = (
+            raw_evidence.get("relation_envelopes", None) if isinstance(raw_evidence, dict) else None
+        )
+        has_relation_field = isinstance(raw_evidence, dict) and "relation_envelopes" in raw_evidence
+        if wire.schema_version == "reviewed-execution-authorization-v3":
+            if not has_relation_field or not relation_field:
+                raise ValueError("a v3 authorization requires relation envelope approvals")
+        elif has_relation_field:
+            # Older versions never carried the field, not even empty or null.
+            raise ValueError("relation envelope approvals require the v3 authorization")
         audit_context = AuditPlanValidationContext.model_validate_json(
             _canonical_json(wire.audit_context), strict=True, extra="forbid"
         )

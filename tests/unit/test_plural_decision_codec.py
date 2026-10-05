@@ -93,7 +93,12 @@ def decision_document(
         }
         value["reviewed_at"] = review.reviewed_at.isoformat()
         evidence = review.support_evidence
-        support = {key: getattr(evidence, key) for key in _SupportDecisionFile.model_fields}
+        # v1-v3 documents never carry the v4-only relation field (N055).
+        support = {
+            key: getattr(evidence, key)
+            for key in _SupportDecisionFile.model_fields
+            if key != "relation_envelopes"
+        }
         support["accepted_candidates"] = {
             key: {
                 "candidate_id": approval.candidate_id,
