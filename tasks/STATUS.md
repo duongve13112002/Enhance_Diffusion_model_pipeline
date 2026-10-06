@@ -4073,7 +4073,7 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 
 ## R3-A1 accepted with residuals (2026-10-07, PM)
 
-- **Review.** One fresh opus-qa-high reviewer gave ACCEPT WITH RESIDUALS: no P0-P2, six P3s. The triage is in the A1 task file at commit `e` on `r3-auto-retrieval`.
+- **Review.** One fresh opus-qa-high reviewer gave ACCEPT WITH RESIDUALS: no P0-P2, six P3s. The triage is in the A1 task file at commit `6be0760` on `r3-auto-retrieval`.
 - **Fixes at integration:**
   - F2: a coordinator test for `editor_prompt`.
   - F4: a separate reason code for compiler refusals.
