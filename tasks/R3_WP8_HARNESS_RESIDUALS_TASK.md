@@ -243,3 +243,23 @@ Branch remains `r3-wp8-resid-20261006`; no commit or push. Intended diff is two 
 - **What was already done:** Durable execute classification, exact reasons, continuation/resume, baseline guards, report rendering/accounting, tracked table/property, sibling sweep, six mutation kills, importer and static checks described above.
 - **What the next agent must do:** Verify final hashes and reports, perform the assigned fresh review, then let PM decide the generic review-409 residual/API follow-up, integration and Git delivery. Update shared docs/state only at acceptance.
 - **What must not be repeated:** Never classify generic `candidate_review_conflict` as non-retryable, recalibrate/refund/re-dispatch refused rows, rebind historical evidence, broaden tests to non-importers, inspect credentials, touch main's active run or replay unchanged mutants.
+
+## PM triage of the Sonnet 5.5 review of attempt 1 (2026-10-06)
+
+The review is `.tmp/r3-wp8-io/review-sonnet.md` (main repo). Both P2s are confirmed. Fix this whole list in attempt 2, in one pass, with a sibling sweep for each class.
+
+1. **F1 (P2): the candidate-review refusal is distinguishable.**
+   - `CandidateCoordinatorError` is a plain `RuntimeError`, so `correction_jobs_api` maps a coordinator refusal (including `composite_evidence_unbound`) to **422 `candidate_review_invalid`**. Only a stale ETag or a conflict maps to 409 `candidate_review_conflict`.
+   - Implement requirement 3 on that basis. A 422 `candidate_review_invalid` settles the row only after a store re-read shows the job unchanged: same job ID, same state `awaiting_candidate_review`, same ETag as the request. The row then gets a durable receipt (for example `review_refused`, keeping the service code) and the phase continues.
+   - Any other outcome stays an infrastructure stop: a 409, a changed job, a failed re-read, 5xx, or a transport error.
+   - 422 is also the API catch-all, so the receipt must not claim a specific cause. It records only the code and the unchanged-job proof.
+   - Replace the tautological test with tests against the real `create_correction_jobs_app`: a coordinator refusal gives 422 and the row settles; a stale ETag gives 409 and the phase stops; a 422 with a changed job gives a stop.
+   - Correct the wording in the code comments and the handoff. Remove `REVIEW_REFUSAL_CODES = frozenset()` (N4).
+2. **F2 (P2): no stop before the durable receipt after a debit.**
+   - A terminal `failed` job whose stored code is not in the allowlist keeps the pre-R3-W row-level mapping: `failed` with its raw stored reason, never labelled `editor_input_refused`. This removes the N1 asymmetry.
+   - Sweep every post-debit stop so that the receipt is written before the raise, and so that `_recover_debited` settles the row on resume.
+   - Add the two-run regression from the review: an `unsupported` code; the first run settles; the second run skips.
+3. **N3 (P3):** when a genuine watchdog trigger happened, keep the watchdog label. Record the stored refusal code as secondary evidence, not as the row reason.
+4. **N2 (P3):** add a test for the transport-ambiguous branch where the dispatch did land. Keep the conservative cancel-and-stop behaviour only if the test shows that the receipt is written and the stop is truthful.
+5. **N5 (P3):** strengthen the property's strategy with near-miss strings: case variants, the prefix only, a suffix, Unicode confusables and whitespace. Exercise the dispatch-loop path, not only the classifier.
+- **Not changed:** the allowlist contents and the baseline rules. Do not resume or touch any `runs/` tree.
