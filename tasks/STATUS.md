@@ -4070,3 +4070,14 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **D7:** byte and pixel limits drop only that candidate, while integrity faults fail the request with 409.
   - **Facets and applicability:** revisions stay tolerated (residual T1-r).
 - **Attempt 2.** Opus 5.5, tier 3, attempt 2 of 4, is running.
+
+## R3-A1 accepted with residuals (2026-10-07, PM)
+
+- **Review.** One fresh opus-qa-high reviewer gave ACCEPT WITH RESIDUALS: no P0-P2, six P3s. The triage is in the A1 task file at commit `e` on `r3-auto-retrieval`.
+- **Fixes at integration:**
+  - F2: a coordinator test for `editor_prompt`.
+  - F4: a separate reason code for compiler refusals.
+  - F2 and F4 together get one fresh reviewer.
+  - The PM fixes the F3 wording and the F6 literal rows.
+- **Residuals.** F1 and F1b: the plan-text index guard is a denylist. They are revisited with A3, and raised in severity if plan text can arrive unreviewed.
+- **Operator action at the R3 merge (F5).** Twelve ignored local Qwen profiles `configs/evaluation/*.local.yaml` still use `edit_instruction_v06`; they must be updated or they refuse to load.
