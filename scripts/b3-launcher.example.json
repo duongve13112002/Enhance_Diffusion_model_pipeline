@@ -1,6 +1,13 @@
 {
   "bind_host": "127.0.0.1",
-  "ports": {"vlm": 18443, "sam3": 18090, "editor": 18100, "embedding": 18093, "knowledge": 18092, "correction": 18070},
+  "ports": {
+    "vlm": 18443,
+    "sam3": 18090,
+    "editor": 18100,
+    "embedding": 18093,
+    "knowledge": 18092,
+    "correction": 18070
+  },
   "vlm_private_port_base": 18080,
   "profile_paths": {
     "vlm": "configs/services/vlm-b3.example.yaml",
@@ -22,14 +29,34 @@
   "gpu_probe_seconds": 5.0,
   "gpu_memory_tolerance_mib": 32,
   "lease_timeout_seconds": 480.0,
-  "service_lease_timeout_seconds": {"vlm": 480.0, "sam3": 480.0, "editor": 420.0, "embedding": 480.0},
+  "service_lease_timeout_seconds": {
+    "vlm": 30.0,
+    "sam3": 240.0,
+    "editor": 240.0,
+    "embedding": 30.0
+  },
   "observation_window_seconds": 300.0,
   "observation_interval_seconds": 0.05,
   "concurrency": 2,
   "job_count": 2,
   "jobs": [],
-  "sam_probe": {"request_count": 1, "width": 512, "height": 512, "deadline_seconds": 420.0, "prompt": "object"},
-  "editor_probe": {"request_count": 1, "width": 512, "height": 512, "deadline_seconds": 300.0, "prompt": "A red cube on a plain white background", "seed": 7, "strength": 0.8},
+  "sam_probe": {
+    "request_count": 1,
+    "width": 512,
+    "height": 512,
+    "deadline_seconds": 420.0,
+    "prompt": "object"
+  },
+  "editor_probe": {
+    "request_count": 1,
+    "width": 512,
+    "height": 512,
+    "deadline_seconds": 300.0,
+    "prompt": "A red cube on a plain white background",
+    "seed": 7,
+    "strength": 0.8
+  },
   "qualification": null,
-  "report_path": ".tmp/b3l/reports/dry-run.json"
+  "report_path": ".tmp/b3l/reports/dry-run.json",
+  "lease_budget_policy": "guaranteed"
 }

@@ -1,6 +1,6 @@
 # B3 uses distinct GPUs: SAM 0, editor 1, VLM 2, embedding 3.
 # Waits stay below own deadlines; only holders on a common GPU impose hold budgets.
-# These values do not satisfy the pairwise invariant if all services move to GPU 0.
+# Shared GPU layouts require explicit best_effort; use the tracked single-GPU profiles.
 # Standalone managed Qwen3 embedding service (GPU 3).
 # R2 WP12-A1 example: start it with the matching serve command. It validates only
 # its own section plus paths and model setup. Key, certificate and private-key files

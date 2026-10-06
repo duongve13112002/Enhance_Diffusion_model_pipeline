@@ -77,6 +77,10 @@ def root(tmp_path: Path, project_root: Path) -> Path:
         "sam3-b3",
         "editor-sdxl-b3",
         "embedding-b3",
+        "vlm-b3-single-gpu",
+        "sam3-b3-single-gpu",
+        "editor-sdxl-b3-single-gpu",
+        "embedding-b3-single-gpu",
     ):
         shutil.copyfile(
             project_root / "configs/services" / f"{name}.example.yaml",
@@ -103,7 +107,7 @@ def settings(root: Path) -> driver.LauncherSettings:
         observation_window_seconds=0.06,
         observation_interval_seconds=0.005,
         request_seconds=0.05,
-        lease_timeout_seconds=30.0,
+        lease_timeout_seconds=0.01,
         service_lease_timeout_seconds=None,
         sam_probe={
             "request_count": 1,
@@ -256,7 +260,9 @@ class RuntimeDouble:
                 if self.active_requests[service] and not self.miss
                 else []
             )
-            return 200, {"gpu_lease": {"mode": "host_lease", "held_gpu_ids": held}}
+            return 200, {
+                "gpu_lease": {"mode": "host_lease", "held_gpu_ids": held, "timeouts_total": 0}
+            }
         if method == "POST" and service == "correction":
             self.posts += 1
             count = self.posts
@@ -482,7 +488,7 @@ def test_b3_disjoint_devices_do_not_require_global_wait_to_cover_probes(
 ) -> None:
     raw = settings.model_dump()
     raw[service]["deadline_seconds"] = 300.0
-    raw["lease_timeout_seconds"] = 30.0
+    raw["lease_timeout_seconds"] = 0.01
     selected = driver.LauncherSettings.model_validate(raw)
     driver.load_launcher_profiles(selected, root)
 
@@ -518,11 +524,12 @@ def test_b3_cli_refuses_unsatisfiable_shared_gpu_before_runtime_start(
     monkeypatch.setattr(driver, "run_cluster", forbidden)
     monkeypatch.setattr(driver.OwnedScratch, "create", forbidden)
     assert driver.main(["--project-root", str(root), "--settings", str(path), "--dry-run"]) == 2
-    assert json.loads(capsys.readouterr().out) == {
-        "outcome": "failed",
-        "reason": "shared_gpu_lease_budget_unsatisfiable",
-        "services": ["vlm", "embedding"],
-    }
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["outcome"] == "failed"
+    assert summary["reason"] == "shared_gpu_lease_budget_unsatisfiable"
+    assert summary["services"] == ["vlm", "sam3"]
+    assert summary["lease_budget"] == "not_evaluated"
+    assert summary["uncovered_pair_count"] == 6
 
 
 @given(
@@ -542,19 +549,17 @@ def test_b3_pairwise_lease_invariant_property(
             driver.GPU_SERVICES, ids, holds, waits, deadlines, strict=True
         )
     }
-    feasible = all(
-        other.hold_seconds < budget.deadline_seconds
-        for waiter, budget in budgets.items()
-        for holder, other in budgets.items()
-        if waiter != holder and set(budget.gpu_ids) & set(other.gpu_ids)
-    )
-    valid = feasible and all(
-        budget.wait_seconds < budget.deadline_seconds
-        and all(
-            budget.wait_seconds >= other.hold_seconds
+    totals = {
+        waiter: sum(
+            other.hold_seconds
             for holder, other in budgets.items()
             if holder != waiter and set(budget.gpu_ids) & set(other.gpu_ids)
         )
+        for waiter, budget in budgets.items()
+    }
+    feasible = all(totals[waiter] < budget.deadline_seconds for waiter, budget in budgets.items())
+    valid = feasible and all(
+        budget.wait_seconds < budget.deadline_seconds and budget.wait_seconds >= totals[waiter]
         for waiter, budget in budgets.items()
     )
     if valid:
@@ -793,7 +798,7 @@ def test_qwen_unknown_readiness_failure_never_claims_a_deadline_expired(
 def test_b3_success_reports_every_probe_separately(root: Any, settings: Any) -> None:
     report, _runtime = run_double(root, job_inputs(root, settings))
     assert report.outcome == "boundary_observed"
-    assert len(report.probes) == settings.job_count + 1 + (
+    assert len(report.probes) == settings.job_count + 2 + (
         settings.sam_probe.request_count + settings.editor_probe.request_count
     )
     assert len({probe.probe_id for probe in report.probes}) == len(report.probes)
@@ -1816,7 +1821,7 @@ def test_idle_checks_mode_and_empty_holders_only(
 
     def request(instance: Any, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
         if service == "sam3" and path == "/v1/service-info" and not kwargs.get("wrong_key"):
-            return 200, {"gpu_lease": {"mode": mode, "held_gpu_ids": held}}
+            return 200, {"gpu_lease": {"mode": mode, "held_gpu_ids": held, "timeouts_total": 0}}
         return original(instance, service, method, path, **kwargs)
 
     monkeypatch.setattr(RuntimeDouble, "request", request)
@@ -2202,7 +2207,7 @@ def test_embedding_abort_does_not_wait_for_probe(
         ("request_count", 2),
         ("width", 80),
         ("height", 96),
-        ("deadline_seconds", 0.15),
+        ("deadline_seconds", 1.5),
         ("prompt", "A blue sphere"),
     ],
 )
@@ -2210,6 +2215,20 @@ def test_probe_setting_override_applied(
     root: Any, settings: Any, service: Any, field: Any, value: Any
 ) -> None:
     raw = settings.model_dump()
+    # Test-only margins allow loaded runners to schedule the labelled CPU doubles.
+    raw.update(
+        readiness_seconds=5.0,
+        request_seconds=2.0,
+        jobs_seconds=5.0,
+        graceful_seconds=2.0,
+        kill_seconds=2.0,
+        port_release_seconds=2.0,
+        gpu_return_seconds=2.0,
+        observation_window_seconds=2.0,
+        observation_interval_seconds=0.005,
+    )
+    raw["sam_probe"]["deadline_seconds"] = 2.0
+    raw["editor_probe"]["deadline_seconds"] = 2.0
     raw[service][field] = value
     current = driver.LauncherSettings.model_validate(raw)
     report, runtime = run_double(root, job_inputs(root, current))
@@ -3084,10 +3103,10 @@ def test_b3_holds_use_server_deadlines_and_cleanup_not_client_budgets(root: Path
     profiles = driver.load_launcher_profiles(selected, root)
     budgets = driver.server_lease_budgets(selected, profiles)
     assert {name: b.hold_seconds for name, b in budgets.items()} == {
-        "vlm": 740.0,
+        "vlm": None,
         "sam3": 424.0,
         "editor": 490.0,
-        "embedding": 620.0,
+        "embedding": None,
     }
     # Tiny caller/job/probe values cannot shorten these three server-owned holds.
     changed = selected.model_copy(update={"jobs_seconds": 0.1, "request_seconds": 0.1})
@@ -3115,11 +3134,14 @@ def test_b3_holds_use_server_deadlines_and_cleanup_not_client_budgets(root: Path
     profiles["correction"] = replace(profiles["correction"], settings=correction)
     profiles["knowledge"] = replace(profiles["knowledge"], settings=knowledge)
     again = driver.server_lease_budgets(changed, profiles)
-    assert all(again[name] == budgets[name] for name in ("vlm", "editor", "embedding"))
+    assert all(
+        again[name].hold_seconds == budgets[name].hold_seconds
+        for name in ("vlm", "editor", "embedding")
+    )
 
 
 @pytest.mark.parametrize(
-    "holder,expected", [("vlm", 760.0), ("sam3", 440.0), ("editor", 500.0), ("embedding", 630.0)]
+    "holder,expected", [("vlm", None), ("sam3", 440.0), ("editor", 500.0), ("embedding", None)]
 )
 def test_b3_server_cleanup_nondefault_override(root: Path, holder: str, expected: float) -> None:
     selected = driver.LauncherSettings.model_validate_json(
@@ -3145,15 +3167,15 @@ def test_b3_server_cleanup_nondefault_override(root: Path, holder: str, expected
 @pytest.mark.parametrize(
     "service,field,value,hold,deadline",
     [
-        ("vlm", "vision.service.request_timeout_seconds", 740.0, 760.0, 600.0),
-        ("sam3", "segmentation.request_deadline_seconds", 380.0, 424.0, 560.0),
-        ("sam3", "segmentation.worker_startup_timeout_seconds", 160.0, 424.0, 580.0),
-        ("sam3", "segmentation.worker_kill_seconds", 10.0, 432.0, 600.0),
-        ("editor", "editor.local.worker_kill_seconds", 10.0, 495.0, 480.0),
-        ("editor", "editor.local.worker_startup_timeout_seconds", 160.0, 470.0, 460.0),
-        ("embedding", "knowledge.embedding_service.request_timeout_seconds", 620.0, 635.0, 600.0),
-        ("embedding", "knowledge.embedding_service.cleanup_timeout_seconds", 15.0, 630.0, 600.0),
-        ("embedding", "knowledge.embedding.idle_timeout_seconds", 10.0, 630.0, 600.0),
+        ("vlm", "vision.service.request_timeout_seconds", 740.0, None, 60.0),
+        ("sam3", "segmentation.request_deadline_seconds", 380.0, 424.0, 300.0),
+        ("sam3", "segmentation.worker_startup_timeout_seconds", 160.0, 424.0, 300.0),
+        ("sam3", "segmentation.worker_kill_seconds", 10.0, 432.0, 300.0),
+        ("editor", "editor.local.worker_kill_seconds", 10.0, 495.0, 300.0),
+        ("editor", "editor.local.worker_startup_timeout_seconds", 160.0, 470.0, 300.0),
+        ("embedding", "knowledge.embedding_service.request_timeout_seconds", 620.0, None, 60.0),
+        ("embedding", "knowledge.embedding_service.cleanup_timeout_seconds", 15.0, None, 60.0),
+        ("embedding", "knowledge.embedding.idle_timeout_seconds", 10.0, None, 60.0),
     ],
 )
 def test_b3_effective_server_budget_field_overrides(
@@ -3197,7 +3219,7 @@ def test_b3_single_gpu_is_unsatisfiable_and_dry_run_names_conflict(
         driver.LauncherError, match="shared_gpu_lease_budget_unsatisfiable"
     ) as caught:
         driver.load_launcher_profiles(selected, root)
-    assert "vlm" in caught.value.services and len(caught.value.services) == 2
+    assert caught.value.services == (("vlm",) if shorter_vlm else ("vlm", "sam3"))
     report = driver.run_cluster(
         selected,
         root,
@@ -3237,33 +3259,15 @@ def test_b3_shared_gpu_pairwise_boundaries(wait: float, deadline: float, expecte
         assert caught.value.code == expected
 
 
-@pytest.mark.parametrize("short_waiter", [None, "vlm", "sam3"])
-def test_b3_feasible_shared_gpu_profile_inclusive_holds_and_short_wait_refusal(
-    root: Path, short_waiter: str | None
-) -> None:
-    raw = json.loads((root / "scripts/b3-launcher.example.json").read_text())
-    raw["lease_timeout_seconds"] = 800.0
-    raw["service_lease_timeout_seconds"].update(vlm=424.0, sam3=540.0)
-    if short_waiter:
-        raw["service_lease_timeout_seconds"][short_waiter] -= 1.0
-    selected = driver.LauncherSettings.model_validate(raw)
+def test_b3_shared_vlm_sam_fails_closed_for_chains_and_queue(root: Path) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
     _share_gpu_zero(root, selected, ("vlm", "sam3"))
-    path = root / selected.profile_paths["vlm"]
-    document = yaml.safe_load(path.read_text())
-    document["vision"].update(startup_timeout_seconds=500.0, request_timeout_seconds=20.0)
-    document["vision"]["service"]["request_timeout_seconds"] = 520.0
-    path.write_text(yaml.safe_dump(document), encoding="utf-8")
-    if short_waiter:
-        with pytest.raises(driver.LauncherError) as caught:
-            driver.load_launcher_profiles(selected, root)
-        assert caught.value.code == "lease_timeout_below_probe_hold"
-        assert caught.value.services == (short_waiter, "sam3" if short_waiter == "vlm" else "vlm")
-    else:
-        profiles = driver.load_launcher_profiles(selected, root)
-        budgets = driver.server_lease_budgets(selected, profiles)
-        assert budgets["vlm"].wait_seconds == budgets["sam3"].hold_seconds == 424.0
-        assert budgets["sam3"].wait_seconds == budgets["vlm"].hold_seconds == 540.0
-        assert budgets["sam3"].deadline_seconds == 600.0
+    with pytest.raises(driver.LauncherError) as caught:
+        driver.load_launcher_profiles(selected, root)
+    assert caught.value.code == "shared_gpu_lease_budget_unsatisfiable"
+    assert {gap.kind for gap in caught.value.uncovered_pairs} == {"hold_unbounded", "pair_hold"}
 
 
 def test_shipped_distinct_gpu_waits_fit_own_deadlines(root: Path) -> None:
@@ -3284,12 +3288,12 @@ def test_shipped_distinct_gpu_waits_fit_own_deadlines(root: Path) -> None:
         assert sam is not None and sam.gpu_sharing is not None
         lease = sam.gpu_sharing.lease_timeout_seconds
         assert lease is not None
-        assert selected.editor_probe.deadline_seconds <= lease < sam.end_to_end_deadline_seconds
-        assert lease >= selected.sam_probe.deadline_seconds
+        assert lease == 240.0
+        assert lease < min(selected.sam_probe.deadline_seconds, 300.0)
         assert selected.sam_probe.deadline_seconds > selected.editor_probe.deadline_seconds
         editor = overlays["editor"].resolved.settings.editor.local
         assert editor is not None and editor.gpu_sharing is not None
-        assert editor.gpu_sharing.lease_timeout_seconds == 420.0
+        assert editor.gpu_sharing.lease_timeout_seconds == 240.0
         assert editor.gpu_sharing.lease_timeout_seconds < editor.end_to_end_deadline_seconds
     finally:
         owned.remove()
@@ -3626,16 +3630,6 @@ def test_b3_service_lease_must_be_strictly_below_own_deadline(
 
     selected = driver.LauncherSettings.model_validate_json(
         (root / "scripts/b3-launcher.example.json").read_bytes()
-    ).model_copy(
-        update={
-            "lease_timeout_seconds": 500.0,
-            "service_lease_timeout_seconds": {
-                "vlm": 500.0,
-                "sam3": 500.0,
-                "editor": 420.0,
-                "embedding": 500.0,
-            },
-        }
     )
     owned = driver.OwnedScratch.create(root)
     try:
@@ -3644,13 +3638,18 @@ def test_b3_service_lease_must_be_strictly_below_own_deadline(
         raw = overlays[service].raw
         if service == "vlm":
             raw["vision"]["startup_timeout_seconds"] = 500.0
+            raw["vision"]["gpu_sharing"]["lease_timeout_seconds"] = 500.0
         elif service == "sam3":
             raw["segmentation"]["request_deadline_seconds"] = 320.0
+            raw["segmentation"]["gpu_sharing"]["lease_timeout_seconds"] = 500.0
         elif service == "editor":
             raw["editor"]["local"]["request_deadline_seconds"] = 240.0
             raw["editor"]["local_services"]["sdxl"]["request_deadline_seconds"] = 240.0
+            raw["editor"]["local"]["gpu_sharing"]["lease_timeout_seconds"] = 420.0
+            raw["editor"]["local_services"]["sdxl"]["gpu_sharing"]["lease_timeout_seconds"] = 420.0
         else:
             raw["knowledge"]["embedding"]["request_timeout_seconds"] = 500.0
+            raw["knowledge"]["embedding"]["gpu_sharing"]["lease_timeout_seconds"] = 500.0
         with pytest.raises(ValidationError, match="lease timeout must be shorter"):
             RuntimeSettings.model_validate(raw)
     finally:
@@ -3678,7 +3677,10 @@ def test_service_wait_map_requires_exact_bounded_values(settings: Any, changed: 
 def test_every_service_wait_map_value_reaches_overlay(root: Path, settings: Any) -> None:
     selected = driver.LauncherSettings.model_validate(
         settings.model_dump()
-        | {"service_lease_timeout_seconds": dict.fromkeys(driver.GPU_SERVICES, 20.0)}
+        | {
+            "lease_timeout_seconds": 0.03,
+            "service_lease_timeout_seconds": dict.fromkeys(driver.GPU_SERVICES, 0.02),
+        }
     )
     owned = driver.OwnedScratch.create(root)
     try:
@@ -3691,7 +3693,7 @@ def test_every_service_wait_map_value_reaches_overlay(root: Path, settings: Any)
             "embedding": overlays["embedding"].raw["knowledge"]["embedding"],
         }
         assert all(
-            section["gpu_sharing"]["lease_timeout_seconds"] == 20.0 for section in sections.values()
+            section["gpu_sharing"]["lease_timeout_seconds"] == 0.02 for section in sections.values()
         )
     finally:
         owned.remove()
