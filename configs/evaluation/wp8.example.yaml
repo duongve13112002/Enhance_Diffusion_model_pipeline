@@ -136,7 +136,9 @@ resources:
   cancel_release_timeout_seconds: 60.0
   release_poll_interval_seconds: 1.0
   gpu_return_tolerance_mib: 64
-  host_ram_return_tolerance_bytes: 536870912
+  # Windows available RAM includes unrelated OS activity and the page cache. This
+  # explicit 2 GiB allowance never waives owned-tree/port teardown or GPU return.
+  host_ram_return_tolerance_bytes: 2147483648
   service_readiness_timeout_seconds: 240.0
   service_stop_timeout_seconds: 60.0
   operator_command_timeout_seconds: 600.0
@@ -147,6 +149,12 @@ generation:
   quality_generations_per_row: 1
   images_edit_retries: 0
   generation_timeout_seconds: 900.0
+  # Qwen route profiles must cover support + reference + max(this generation ceiling,
+  # Images Edit request_timeout_seconds) + vision.request_timeout_seconds (verification)
+  # + cleanup in candidate_timeout_seconds.
+  # job_timeout_seconds covers planning + candidate + cleanup + local_http_timeout_seconds.
+  # The pre-debit check uses the actual remaining durable job deadline. Short profiles
+  # are refused at freeze/admission; these budgets are never silently extended.
   step_slowdown_factor: 3.0
   # PM decision pending user review: the first generation of each baseline identity is
   # its one calibration call (900 s bound only); imported_only requires imported receipts.

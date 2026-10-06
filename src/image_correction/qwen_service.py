@@ -19,10 +19,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from image_correction.gpu_lease import GpuLease, GpuLeaseManager, gpu_lease_manager_from_settings
+from image_correction.gpu_lease import (
+    GpuLease,
+    GpuLeaseConflictError,
+    GpuLeaseManager,
+    GpuLeaseTimeoutError,
+    gpu_lease_manager_from_settings,
+)
 from image_correction.paths import ProjectPaths
 
-from .owned_service_events import emit_failure
+from .owned_service_events import StartupReason, emit_failure
 
 
 class QwenServiceError(RuntimeError):
@@ -354,13 +360,13 @@ class QwenServerSupervisor:
             if self.running:
                 return
             if cancel_event is not None and cancel_event.is_set():
-                emit_failure("model_load", descendant=True)
+                emit_failure("model_load", descendant=True, reason="startup_cancelled")
                 raise QwenServiceError("Qwen service startup was cancelled")
             if self._process is not None:
                 try:
                     self._stop_locked(deadline=shutdown_deadline)
                 except BaseException:
-                    emit_failure("model_load", descendant=True)
+                    emit_failure("model_load", descendant=True, reason="owned_cleanup_failed")
                     raise
             try:
                 self._require_available_port()
@@ -372,22 +378,27 @@ class QwenServerSupervisor:
             except BaseException:
                 emit_failure("configuration", descendant=True)
                 raise
+            startup_reason: StartupReason = "gpu_lease_failed"
             try:
                 self._acquire_gpu_lease(deadline)
+                startup_reason = "child_spawn_failed"
                 self._process = self._process_factory(
                     self._config.command(),
                     env=environment,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+                startup_reason = "model_load_failed"
                 configured_deadline = self._clock() + self._config.startup_timeout_seconds
                 effective_deadline = (
                     configured_deadline if deadline is None else min(configured_deadline, deadline)
                 )
                 while self._clock() < effective_deadline:
                     if cancel_event is not None and cancel_event.is_set():
+                        startup_reason = "startup_cancelled"
                         raise QwenServiceError("Qwen service startup was cancelled")
                     if self._process.poll() is not None:
+                        startup_reason = "child_exited_before_ready"
                         raise QwenServiceError("Qwen service exited before readiness")
                     remaining = effective_deadline - self._clock()
                     if remaining <= 0:
@@ -401,9 +412,14 @@ class QwenServerSupervisor:
                     remaining = effective_deadline - self._clock()
                     if remaining > 0:
                         self._wait(min(self._config.poll_interval_seconds, remaining))
+                startup_reason = "readiness_deadline_exceeded"
                 raise QwenServiceError("Qwen service did not become ready before its deadline")
-            except BaseException:
-                emit_failure("model_load", descendant=True)
+            except BaseException as error:
+                if isinstance(error, GpuLeaseTimeoutError):
+                    startup_reason = "gpu_lease_timeout"
+                elif isinstance(error, GpuLeaseConflictError):
+                    startup_reason = "gpu_lease_conflict"
+                emit_failure("model_load", descendant=True, reason=startup_reason)
                 self._stop_locked(deadline=shutdown_deadline)
                 raise
 

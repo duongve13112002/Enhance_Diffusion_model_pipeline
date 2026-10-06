@@ -449,6 +449,28 @@ def test_store_reader_and_route_facts_fail_closed(wp8_root: Path) -> None:  # no
         production_route_facts(resolved, run.settings.route(SDXL))
 
 
+def test_production_facts_preserve_the_configured_candidate_window(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import correction_production
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+
+    run = prepare(wp8_root)
+    original = load_runtime_settings(ROUTE_PROFILES[SDXL], wp8_root)
+    raw = original.settings.model_dump(mode="python")
+    raw["correction"]["service"]["candidate_timeout_seconds"] = 1000.0
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), wp8_root)
+    monkeypatch.setattr(
+        correction_production,
+        "_load_route_capabilities",
+        lambda *_args: SimpleNamespace(capability_id="labelled-capability-double"),
+    )
+    facts = production_route_facts(resolved, run.settings.route(SDXL))
+    assert facts.candidate_timeout_seconds == 1000.0
+    assert facts.dispatch_timeout_seconds == 1420.0
+
+
 def test_production_context_passes_the_configured_resource_probe_timeout(
     wp8_root: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

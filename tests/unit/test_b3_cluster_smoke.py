@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -65,7 +66,18 @@ def labelled_windows_acl_double(
 def root(tmp_path: Path, project_root: Path) -> Path:
     for directory in ("configs/services", "scripts"):
         (tmp_path / directory).mkdir(parents=True)
-    for name in ("vlm", "sam3", "editor-sdxl", "embedding", "knowledge", "correction"):
+    for name in (
+        "vlm",
+        "sam3",
+        "editor-sdxl",
+        "embedding",
+        "knowledge",
+        "correction",
+        "vlm-b3",
+        "sam3-b3",
+        "editor-sdxl-b3",
+        "embedding-b3",
+    ):
         shutil.copyfile(
             project_root / "configs/services" / f"{name}.example.yaml",
             tmp_path / "configs/services" / f"{name}.example.yaml",
@@ -91,6 +103,8 @@ def settings(root: Path) -> driver.LauncherSettings:
         observation_window_seconds=0.06,
         observation_interval_seconds=0.005,
         request_seconds=0.05,
+        lease_timeout_seconds=30.0,
+        service_lease_timeout_seconds=None,
         sam_probe={
             "request_count": 1,
             "width": 64,
@@ -460,6 +474,362 @@ def test_overlay_identity_devices_and_shared_lease(root: Any, settings: Any) -> 
 def test_settings_refuse_unsafe_values(settings: Any, field: Any, value: Any) -> None:
     with pytest.raises(ValidationError):
         driver.LauncherSettings.model_validate(settings.model_dump() | {field: value})
+
+
+@pytest.mark.parametrize("service", ["sam_probe", "editor_probe"])
+def test_b3_disjoint_devices_do_not_require_global_wait_to_cover_probes(
+    root: Path, settings: Any, service: str
+) -> None:
+    raw = settings.model_dump()
+    raw[service]["deadline_seconds"] = 300.0
+    raw["lease_timeout_seconds"] = 30.0
+    selected = driver.LauncherSettings.model_validate(raw)
+    driver.load_launcher_profiles(selected, root)
+
+
+def _share_gpu_zero(
+    root: Path, selected: driver.LauncherSettings, services: tuple[str, ...]
+) -> None:
+    for service in services:
+        path = root / selected.profile_paths[service]
+        raw = yaml.safe_load(path.read_text())
+        if service == "vlm":
+            raw["vision"].update(server_device="CUDA0", server_gpu_devices=["CUDA0"])
+        elif service == "embedding":
+            raw["knowledge"]["embedding"]["device_ids"] = ["CUDA0"]
+        elif service == "sam3":
+            raw["segmentation"]["gpu_ids"] = [0]
+        else:
+            raw["editor"]["local"]["gpu_ids"] = [0]
+            raw["editor"]["local_services"]["sdxl"]["gpu_ids"] = [0]
+        path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+
+def test_b3_cli_refuses_unsatisfiable_shared_gpu_before_runtime_start(
+    root: Path, settings: Any, monkeypatch: Any, capsys: Any
+) -> None:
+    _share_gpu_zero(root, settings, ("vlm", "embedding"))
+    path = root / "scripts/shared-lease.json"
+    path.write_text(settings.model_dump_json(), encoding="utf-8")
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("a refused lease must never create scratch or start runtime")
+
+    monkeypatch.setattr(driver, "run_cluster", forbidden)
+    monkeypatch.setattr(driver.OwnedScratch, "create", forbidden)
+    assert driver.main(["--project-root", str(root), "--settings", str(path), "--dry-run"]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "outcome": "failed",
+        "reason": "shared_gpu_lease_budget_unsatisfiable",
+        "services": ["vlm", "embedding"],
+    }
+
+
+@given(
+    ids=st.lists(st.sets(st.integers(0, 3), min_size=1, max_size=3), min_size=4, max_size=4),
+    holds=st.lists(st.integers(1, 1000), min_size=4, max_size=4),
+    waits=st.lists(st.integers(1, 1000), min_size=4, max_size=4),
+    deadlines=st.lists(st.integers(1, 1000), min_size=4, max_size=4),
+)
+def test_b3_pairwise_lease_invariant_property(
+    ids: list[set[int]], holds: list[int], waits: list[int], deadlines: list[int]
+) -> None:
+    budgets = {
+        name: driver.ServiceLeaseBudget(
+            tuple(sorted(gpus)), float(hold), float(deadline), float(wait)
+        )
+        for name, gpus, hold, wait, deadline in zip(
+            driver.GPU_SERVICES, ids, holds, waits, deadlines, strict=True
+        )
+    }
+    feasible = all(
+        other.hold_seconds < budget.deadline_seconds
+        for waiter, budget in budgets.items()
+        for holder, other in budgets.items()
+        if waiter != holder and set(budget.gpu_ids) & set(other.gpu_ids)
+    )
+    valid = feasible and all(
+        budget.wait_seconds < budget.deadline_seconds
+        and all(
+            budget.wait_seconds >= other.hold_seconds
+            for holder, other in budgets.items()
+            if holder != waiter and set(budget.gpu_ids) & set(other.gpu_ids)
+        )
+        for waiter, budget in budgets.items()
+    )
+    if valid:
+        driver.validate_shared_gpu_budgets(budgets)
+    else:
+        with pytest.raises(driver.LauncherError) as caught:
+            driver.validate_shared_gpu_budgets(budgets)
+        assert caught.value.services
+        assert caught.value.code == (
+            "shared_gpu_lease_budget_unsatisfiable"
+            if not feasible or any(b.wait_seconds >= b.deadline_seconds for b in budgets.values())
+            else "lease_timeout_below_probe_hold"
+        )
+
+
+def test_b3_report_retains_per_probe_service_reasons_memory_and_redaction(
+    root: Any,
+    settings: Any,
+    monkeypatch: Any,
+) -> None:
+    original = RuntimeDouble.request
+    hostile = "UNTRUSTED-PUBLIC-DUMMY-KEY /outside-project/path"
+
+    def refuse(self, service, method, path, **kwargs):
+        if service == "editor" and method == "POST":
+            log = driver.owned_child_log(self.owned.root, self.owned.run.name, "vlm")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_bytes(
+                (
+                    "descendant_startup_model_load_refused\n"
+                    "descendant_reason_gpu_lease_timeout\n" + hostile + "\n"
+                ).encode("ascii"),
+            )
+            return 503, {"error": {"reason": hostile}}
+        return original(self, service, method, path, **kwargs)
+
+    monkeypatch.setattr(RuntimeDouble, "request", refuse)
+    report, runtime = run_double(root, job_inputs(root, settings))
+    assert report.reason == "probe_refused"
+    probe = next(item for item in report.probes if item.service == "editor")
+    assert probe.outcome == "refused" and probe.reason == "service_http_refused"
+    assert set(probe.services) == set(driver.GPU_SERVICES)
+    for name, observation in probe.services.items():
+        assert observation.before.status == observation.after.status == "observed"
+        assert (
+            observation.before.used_mib
+            == observation.after.used_mib
+            == dict.fromkeys(runtime.overlays[name].gpu_ids, 0)
+        )
+    assert "descendant_reason_gpu_lease_timeout" in probe.services["vlm"].events_after
+    assert hostile not in report.model_dump_json()
+    assert report.scratch_removed and all(child.tree_reaped for child in report.children)
+
+
+@pytest.mark.parametrize("failure", ["transport", "invalid", "deadline", "settings", "budget"])
+def test_b3_each_probe_failure_has_fixed_subreason_and_unknown_memory(
+    root: Any,
+    settings: Any,
+    monkeypatch: Any,
+    failure: str,
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        runtime.overlays = overlays
+
+        def no_memory(*args, **kwargs):
+            raise OSError("UNTRUSTED-public-dummy-output")
+
+        monkeypatch.setattr(runtime, "gpu_snapshot", no_memory)
+        probe = settings.editor_probe
+        if failure == "transport":
+
+            def transport(*args, **kwargs):
+                raise driver.LauncherError("boundary_refused")
+
+            monkeypatch.setattr(runtime, "request", transport)
+        elif failure == "invalid":
+            monkeypatch.setattr(runtime, "request", lambda *args, **kwargs: (200, {"data": []}))
+        elif failure == "settings":
+            overlays["editor"].raw["editor"]["local"]["source_min_side"] = 128
+        elif failure == "budget":
+            overlays["editor"].raw["editor"]["local"]["max_request_body_bytes"] = 1
+        diagnosis = driver.ProbeDiagnostics(runtime, settings, owned, overlays)
+        with pytest.raises(driver.LauncherError):
+            diagnosis.run(
+                "editor",
+                "probe-1",
+                driver.run_service_probe,
+                runtime,
+                "editor",
+                probe,
+                overlays["editor"],
+                "probe-1",
+                threading.Event(),
+                time.monotonic() + (-1 if failure == "deadline" else 10),
+            )
+        (record,) = diagnosis.snapshot()
+        expected = {
+            "transport": "request_transport_refused",
+            "invalid": "response_invalid",
+            "deadline": "deadline_exceeded",
+            "settings": "settings_refused",
+            "budget": "request_budget_refused",
+        }
+        assert record.reason == expected[failure] and record.outcome == "refused"
+        assert all(
+            observation.before.status == observation.after.status == "not_observed"
+            for observation in record.services.values()
+        )
+        assert "UNTRUSTED" not in record.model_dump_json()
+    finally:
+        owned.remove()
+
+
+@given(event=st.text(max_size=200))
+def test_b3_diagnostic_property_allows_only_fixed_events(event: str) -> None:
+    memory = driver.DeviceMemoryObservation(status="not_observed")
+    value = {"before": memory, "after": memory, "events_after": (event,)}
+    if event in driver.EVENTS:
+        assert driver.ProbeServiceObservation.model_validate(value).events_after == (event,)
+    else:
+        with pytest.raises(ValidationError, match="allowlisted"):
+            driver.ProbeServiceObservation.model_validate(value)
+
+
+def test_b3_diagnostic_reader_ignores_partial_and_hostile_child_lines(tmp_path: Path) -> None:
+    from image_correction.owned_service_diagnostics import failure_events
+
+    path = tmp_path / "public-dummy.log"
+    path.write_bytes(
+        b"descendant_reason_gpu_lease_timeout\n"
+        b"arbitrary-public-dummy-key /outside/path\n"
+        b"prefix descendant_reason_gpu_lease_conflict\n"
+        b"descendant_reason_child_spawn_failed"
+    )
+    assert failure_events(path) == ("descendant_reason_gpu_lease_timeout",)
+
+
+@pytest.mark.parametrize("cause", ["timeout", "conflict", "unknown"])
+def test_qwen_startup_diagnoses_typed_lease_failure_without_child_output(
+    tmp_path: Path,
+    monkeypatch: Any,
+    cause: str,
+) -> None:
+    from image_correction.gpu_lease import GpuLeaseConflictError, GpuLeaseTimeoutError
+    from image_correction.owned_service_events import event_sink
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_service import QwenServerSupervisor
+
+    config = SimpleNamespace(
+        validate=lambda _paths: config,
+        startup_timeout_seconds=1.0,
+        shutdown_timeout_seconds=1.0,
+        command=lambda: ["labelled-no-spawn"],
+    )
+    supervisor = QwenServerSupervisor(ProjectPaths(tmp_path), config)
+    monkeypatch.setattr(supervisor, "_require_available_port", lambda: None)
+    monkeypatch.setattr(supervisor, "_runtime_environment", lambda: {})
+    errors = {
+        "timeout": GpuLeaseTimeoutError("UNTRUSTED-public-dummy-key /outside/path"),
+        "conflict": GpuLeaseConflictError("UNTRUSTED-public-dummy-key /outside/path"),
+        "unknown": OSError("UNTRUSTED-public-dummy-key /outside/path"),
+    }
+
+    def refuse(_deadline):
+        raise errors[cause]
+
+    monkeypatch.setattr(supervisor, "_acquire_gpu_lease", refuse)
+    stops = []
+    monkeypatch.setattr(supervisor, "_stop_locked", lambda **kwargs: stops.append(True))
+    events = []
+    with event_sink(events.append), pytest.raises(type(errors[cause])):
+        supervisor.start()
+    expected = {
+        "timeout": "gpu_lease_timeout",
+        "conflict": "gpu_lease_conflict",
+        "unknown": "gpu_lease_failed",
+    }
+    assert events == [
+        "startup_phase_model_load",
+        "descendant_startup_model_load_refused",
+        "descendant_reason_" + expected[cause],
+    ]
+    assert stops == [True] and supervisor.owned_pid is None
+    assert "UNTRUSTED" not in json.dumps(events)
+
+
+def test_qwen_unknown_readiness_failure_never_claims_a_deadline_expired(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    from image_correction.owned_service_events import event_sink
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_service import QwenServerSupervisor
+
+    config = SimpleNamespace(
+        validate=lambda _paths: config,
+        startup_timeout_seconds=1.0,
+        shutdown_timeout_seconds=1.0,
+        probe_timeout_seconds=0.1,
+        base_url="http://127.0.0.1:18080/v1",
+        model_alias="labelled-double",
+        command=lambda: ["labelled-no-spawn"],
+    )
+
+    def refuse(*args):
+        raise OSError("UNTRUSTED-public-dummy-child-text")
+
+    supervisor = QwenServerSupervisor(
+        ProjectPaths(tmp_path),
+        config,
+        clock=lambda: 0.0,
+        process_factory=lambda *args, **kwargs: SimpleNamespace(pid=123, poll=lambda: None),
+        readiness_probe=refuse,
+    )
+    monkeypatch.setattr(supervisor, "_require_available_port", lambda: None)
+    monkeypatch.setattr(supervisor, "_runtime_environment", lambda: {})
+    stops = []
+
+    def stop(**kwargs):
+        stops.append(True)
+        supervisor._process = None
+
+    monkeypatch.setattr(supervisor, "_stop_locked", stop)
+    events = []
+    with event_sink(events.append), pytest.raises(OSError):
+        supervisor.start()
+    assert events[-1] == "descendant_reason_model_load_failed"
+    assert "descendant_reason_readiness_deadline_exceeded" not in events
+    assert stops == [True] and supervisor.owned_pid is None
+
+
+def test_b3_success_reports_every_probe_separately(root: Any, settings: Any) -> None:
+    report, _runtime = run_double(root, job_inputs(root, settings))
+    assert report.outcome == "boundary_observed"
+    assert len(report.probes) == settings.job_count + 1 + (
+        settings.sam_probe.request_count + settings.editor_probe.request_count
+    )
+    assert len({probe.probe_id for probe in report.probes}) == len(report.probes)
+    assert all(probe.outcome == "passed" and probe.reason is None for probe in report.probes)
+
+
+def test_b3_probe_memory_observation_uses_configured_probe_timeout(
+    root: Any,
+    settings: Any,
+    monkeypatch: Any,
+) -> None:
+    settings = driver.LauncherSettings.model_validate(
+        settings.model_dump() | {"gpu_probe_seconds": 2.5}
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        calls = []
+
+        def sample(ids, timeout):
+            calls.append((ids, timeout))
+            return dict.fromkeys(ids, 7)
+
+        monkeypatch.setattr(runtime, "gpu_snapshot", sample)
+        diagnosis = driver.ProbeDiagnostics(runtime, settings, owned, overlays)
+        # Labelled CPU callback; this checks observation plumbing, not inference.
+        diagnosis.run("editor", "probe-budget-double", lambda: None)
+        assert calls == [((0, 1, 2, 3), 2.5)] * 2
+        assert all(
+            observation.before.used_mib == observation.after.used_mib
+            for observation in diagnosis.snapshot()[0].services.values()
+        )
+    finally:
+        owned.remove()
 
 
 @pytest.mark.parametrize(
@@ -2487,6 +2857,7 @@ def test_descendant_failure_survives_gateway_catch_and_thread(
         "child_started",
         "startup_phase_model_load",
         "descendant_startup_model_load_refused",
+        "descendant_reason_child_exited_before_ready",
     }
     assert diagnostics.startup_failure(log) is None
     assert children[0].poll() == 2 and supervisor.owned_pid is None
@@ -2552,7 +2923,13 @@ def test_descendant_startup_refusal_keeps_phase_and_cleanup(
             if stage == "bind"
             else ("configuration" if stage == "environment" else "model_load")
         )
-        assert events == ["startup_phase_" + phase, "descendant_startup_" + phase + "_refused"]
+        expected = ["startup_phase_" + phase, "descendant_startup_" + phase + "_refused"]
+        if stage in {"cancelled", "prior_cleanup"}:
+            expected.append(
+                "descendant_reason_"
+                + ("startup_cancelled" if stage == "cancelled" else "owned_cleanup_failed")
+            )
+        assert events == expected
         assert stops == ([True] if stage == "prior_cleanup" else [])
 
 
@@ -2637,5 +3014,720 @@ def test_owned_setup_inputs_never_become_credential_refusal(
             "owned_child_setup_refused",
         }
         assert not diagnostics.credential_failure(log)
+    finally:
+        owned.remove()
+
+
+def test_unchanged_shipped_example_dry_run_with_labelled_doubles(root: Path) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    report = driver.run_cluster(
+        selected,
+        root,
+        dry_run=True,
+        confirm_live=False,
+        qualify_editor=False,
+        runtime_factory=RuntimeDouble,
+    )
+    assert report.outcome == "dry_run_validated" and report.reason is None
+    assert report.scratch_removed and not report.children and not report.jobs
+
+
+@pytest.mark.parametrize("field", ["request_deadline_seconds", "worker_startup_timeout_seconds"])
+def test_b3_omitted_optional_correction_sam_budget_uses_schema_default(
+    root: Path, settings: Any, field: str
+) -> None:
+    path = root / settings.profile_paths["correction"]
+    raw = yaml.safe_load(path.read_text())
+    del raw["segmentation"][field]
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    profiles = driver.load_launcher_profiles(settings, root)
+    sam = profiles["correction"].settings.require_segmentation()
+    assert getattr(sam, field) == (120.0 if field == "request_deadline_seconds" else None)
+    assert driver.server_lease_budgets(settings, profiles)["sam3"].hold_seconds == (
+        sam.end_to_end_deadline_seconds + 4.0
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        assert getattr(
+            overlays["correction"].resolved.settings.require_segmentation(), field
+        ) == getattr(sam, field)
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize("service", driver.SERVICES)
+def test_b3_omitted_optional_paths_use_validated_common_defaults(
+    root: Path, settings: Any, service: str
+) -> None:
+    path = root / settings.profile_paths[service]
+    raw = yaml.safe_load(path.read_text())
+    del raw["paths"]
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        assert overlays[service].raw["paths"]["temp_root"] == owned.run.relative_to(root).as_posix()
+        assert overlays[service].resolved.project_paths.root == root
+    finally:
+        owned.remove()
+
+
+def test_b3_holds_use_server_deadlines_and_cleanup_not_client_budgets(root: Path) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    profiles = driver.load_launcher_profiles(selected, root)
+    budgets = driver.server_lease_budgets(selected, profiles)
+    assert {name: b.hold_seconds for name, b in budgets.items()} == {
+        "vlm": 740.0,
+        "sam3": 424.0,
+        "editor": 490.0,
+        "embedding": 620.0,
+    }
+    # Tiny caller/job/probe values cannot shorten these three server-owned holds.
+    changed = selected.model_copy(update={"jobs_seconds": 0.1, "request_seconds": 0.1})
+    correction = profiles["correction"].settings
+    correction = correction.model_copy(
+        update={
+            "vision": correction.require_vision().model_copy(
+                update={"request_timeout_seconds": 1.0}
+            ),
+            "editor": correction.editor.model_copy(update={"openai_images_routes": {}}),
+        }
+    )
+    knowledge = profiles["knowledge"].settings
+    knowledge = knowledge.model_copy(
+        update={
+            "knowledge": knowledge.knowledge.model_copy(
+                update={
+                    "embedding": knowledge.knowledge.embedding.model_copy(
+                        update={"request_timeout_seconds": 1.0}
+                    )
+                }
+            )
+        }
+    )
+    profiles["correction"] = replace(profiles["correction"], settings=correction)
+    profiles["knowledge"] = replace(profiles["knowledge"], settings=knowledge)
+    again = driver.server_lease_budgets(changed, profiles)
+    assert all(again[name] == budgets[name] for name in ("vlm", "editor", "embedding"))
+
+
+@pytest.mark.parametrize(
+    "holder,expected", [("vlm", 760.0), ("sam3", 440.0), ("editor", 500.0), ("embedding", 630.0)]
+)
+def test_b3_server_cleanup_nondefault_override(root: Path, holder: str, expected: float) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    path = root / selected.profile_paths[holder]
+    raw = yaml.safe_load(path.read_text())
+    if holder == "vlm":
+        raw["vision"]["shutdown_timeout_seconds"] = 20.0
+        raw["vision"]["service"]["graceful_shutdown_seconds"] = 40
+    elif holder == "sam3":
+        raw["segmentation"]["worker_shutdown_seconds"] = 18.0
+    elif holder == "editor":
+        for section in [raw["editor"]["local"], *raw["editor"]["local_services"].values()]:
+            section["worker_shutdown_seconds"] = 15.0
+    else:
+        raw["knowledge"]["embedding"]["backend_close_timeout_seconds"] = 20.0
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    profiles = driver.load_launcher_profiles(selected, root)
+    assert driver.server_lease_budgets(selected, profiles)[holder].hold_seconds == expected
+
+
+@pytest.mark.parametrize(
+    "service,field,value,hold,deadline",
+    [
+        ("vlm", "vision.service.request_timeout_seconds", 740.0, 760.0, 600.0),
+        ("sam3", "segmentation.request_deadline_seconds", 380.0, 424.0, 560.0),
+        ("sam3", "segmentation.worker_startup_timeout_seconds", 160.0, 424.0, 580.0),
+        ("sam3", "segmentation.worker_kill_seconds", 10.0, 432.0, 600.0),
+        ("editor", "editor.local.worker_kill_seconds", 10.0, 495.0, 480.0),
+        ("editor", "editor.local.worker_startup_timeout_seconds", 160.0, 470.0, 460.0),
+        ("embedding", "knowledge.embedding_service.request_timeout_seconds", 620.0, 635.0, 600.0),
+        ("embedding", "knowledge.embedding_service.cleanup_timeout_seconds", 15.0, 630.0, 600.0),
+        ("embedding", "knowledge.embedding.idle_timeout_seconds", 10.0, 630.0, 600.0),
+    ],
+)
+def test_b3_effective_server_budget_field_overrides(
+    root: Path, service: str, field: str, value: float, hold: float, deadline: float
+) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    path = root / selected.profile_paths[service]
+    raw = yaml.safe_load(path.read_text())
+    section = raw
+    parts = field.split(".")
+    for part in parts[:-1]:
+        section = section[part]
+    section[parts[-1]] = value
+    if service == "editor":
+        raw["editor"]["local_services"]["sdxl"][parts[-1]] = value
+    if field == "knowledge.embedding_service.cleanup_timeout_seconds":
+        raw["knowledge"]["embedding_service"]["server_graceful_shutdown_seconds"] = 20
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    budgets = driver.server_lease_budgets(selected, driver.load_launcher_profiles(selected, root))
+    assert budgets[service].hold_seconds == hold
+    assert budgets[service].deadline_seconds == deadline
+
+
+@pytest.mark.parametrize("shorter_vlm", [False, True])
+def test_b3_single_gpu_is_unsatisfiable_and_dry_run_names_conflict(
+    root: Path, shorter_vlm: bool
+) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    _share_gpu_zero(root, selected, driver.GPU_SERVICES)
+    if shorter_vlm:
+        path = root / selected.profile_paths["vlm"]
+        raw = yaml.safe_load(path.read_text())
+        raw["vision"].update(startup_timeout_seconds=30.0, request_timeout_seconds=10.0)
+        raw["vision"]["service"]["request_timeout_seconds"] = 40.0
+        path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(
+        driver.LauncherError, match="shared_gpu_lease_budget_unsatisfiable"
+    ) as caught:
+        driver.load_launcher_profiles(selected, root)
+    assert "vlm" in caught.value.services and len(caught.value.services) == 2
+    report = driver.run_cluster(
+        selected,
+        root,
+        dry_run=True,
+        confirm_live=False,
+        qualify_editor=False,
+        runtime_factory=RuntimeDouble,
+    )
+    assert report.outcome == "failed"
+    assert report.reason == "shared_gpu_lease_budget_unsatisfiable"
+    assert report.lease_budget_services == caught.value.services
+    assert report.scratch_removed and not report.children and not report.jobs
+
+
+@pytest.mark.parametrize(
+    "wait,deadline,expected",
+    [
+        (40.0, 100.0, None),
+        (39.0, 100.0, "lease_timeout_below_probe_hold"),
+        (100.0, 100.0, "shared_gpu_lease_budget_unsatisfiable"),
+        (40.0, 40.0, "shared_gpu_lease_budget_unsatisfiable"),
+        (39.0, 40.0, "shared_gpu_lease_budget_unsatisfiable"),
+    ],
+)
+def test_b3_shared_gpu_pairwise_boundaries(wait: float, deadline: float, expected: Any) -> None:
+    budgets = {
+        "vlm": driver.ServiceLeaseBudget((0, 2), 30.0, deadline, wait),
+        "sam3": driver.ServiceLeaseBudget((1, 2), 40.0, 100.0, 30.0),
+        # Disjoint high holds must not constrain either of the above services.
+        "embedding": driver.ServiceLeaseBudget((3,), 900.0, 1000.0, 20.0),
+    }
+    if expected is None:
+        driver.validate_shared_gpu_budgets(budgets)
+    else:
+        with pytest.raises(driver.LauncherError) as caught:
+            driver.validate_shared_gpu_budgets(budgets)
+        assert caught.value.code == expected
+
+
+@pytest.mark.parametrize("short_waiter", [None, "vlm", "sam3"])
+def test_b3_feasible_shared_gpu_profile_inclusive_holds_and_short_wait_refusal(
+    root: Path, short_waiter: str | None
+) -> None:
+    raw = json.loads((root / "scripts/b3-launcher.example.json").read_text())
+    raw["lease_timeout_seconds"] = 800.0
+    raw["service_lease_timeout_seconds"].update(vlm=424.0, sam3=540.0)
+    if short_waiter:
+        raw["service_lease_timeout_seconds"][short_waiter] -= 1.0
+    selected = driver.LauncherSettings.model_validate(raw)
+    _share_gpu_zero(root, selected, ("vlm", "sam3"))
+    path = root / selected.profile_paths["vlm"]
+    document = yaml.safe_load(path.read_text())
+    document["vision"].update(startup_timeout_seconds=500.0, request_timeout_seconds=20.0)
+    document["vision"]["service"]["request_timeout_seconds"] = 520.0
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    if short_waiter:
+        with pytest.raises(driver.LauncherError) as caught:
+            driver.load_launcher_profiles(selected, root)
+        assert caught.value.code == "lease_timeout_below_probe_hold"
+        assert caught.value.services == (short_waiter, "sam3" if short_waiter == "vlm" else "vlm")
+    else:
+        profiles = driver.load_launcher_profiles(selected, root)
+        budgets = driver.server_lease_budgets(selected, profiles)
+        assert budgets["vlm"].wait_seconds == budgets["sam3"].hold_seconds == 424.0
+        assert budgets["sam3"].wait_seconds == budgets["vlm"].hold_seconds == 540.0
+        assert budgets["sam3"].deadline_seconds == 600.0
+
+
+def test_shipped_distinct_gpu_waits_fit_own_deadlines(root: Path) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, selected.bind_host)
+        overlays = driver.build_overlays(selected, owned)
+        assert {name: overlays[name].gpu_ids for name in driver.GPU_SERVICES} == {
+            "vlm": (2,),
+            "sam3": (0,),
+            "editor": (1,),
+            "embedding": (3,),
+        }
+        sam = overlays["sam3"].resolved.settings.segmentation
+        assert sam is not None and sam.gpu_sharing is not None
+        lease = sam.gpu_sharing.lease_timeout_seconds
+        assert lease is not None
+        assert selected.editor_probe.deadline_seconds <= lease < sam.end_to_end_deadline_seconds
+        assert lease >= selected.sam_probe.deadline_seconds
+        assert selected.sam_probe.deadline_seconds > selected.editor_probe.deadline_seconds
+        editor = overlays["editor"].resolved.settings.editor.local
+        assert editor is not None and editor.gpu_sharing is not None
+        assert editor.gpu_sharing.lease_timeout_seconds == 420.0
+        assert editor.gpu_sharing.lease_timeout_seconds < editor.end_to_end_deadline_seconds
+    finally:
+        owned.remove()
+
+
+def test_b3_budget_diagnostic_services_are_allowlisted() -> None:
+    with pytest.raises(ValueError, match="unknown GPU service"):
+        driver.LauncherError("shared_gpu_lease_budget_unsatisfiable", ("untrusted-service",))
+    with pytest.raises(ValidationError, match="unknown GPU budget service"):
+        driver.ClusterReport(
+            evidence_type="cpu_dry_run",
+            outcome="failed",
+            reason="shared_gpu_lease_budget_unsatisfiable",
+            lease_budget_services=("untrusted-service",),
+            services=dict.fromkeys(driver.SERVICES, driver.ServiceCheck()),
+            children=(),
+            jobs=(),
+            concurrent_submission=False,
+            gpu_returned="not_run",
+            ports_free=True,
+            scratch_removed=True,
+            reclaimed_bytes=0,
+        )
+
+
+@pytest.mark.parametrize(
+    "kind,code,expected",
+    [
+        ("launcher", "setup_refused", "settings_refused"),
+        ("launcher", "editor_evidence_required", "settings_refused"),
+        ("launcher", "lease_timeout_below_probe_hold", "request_budget_refused"),
+        ("launcher", "jobs_timeout", "deadline_exceeded"),
+        ("launcher", "request_timeout", "deadline_exceeded"),
+        ("launcher", "jobs_refused", "service_http_refused"),
+        ("launcher", "boundary_refused", "request_transport_refused"),
+        ("launcher", "response_invalid", "response_invalid"),
+        ("launcher", "device_mismatch", "response_invalid"),
+        ("launcher", "idle_lease_refused", "response_invalid"),
+        ("launcher", "interrupted", "interrupted"),
+        ("launcher", "unexpected_exception", "unexpected_failure"),
+        ("embedding", "embedding_timeout", "deadline_exceeded"),
+        ("embedding", "embedding_http_refused", "service_http_refused"),
+        ("embedding", "embedding_request_failed", "request_transport_refused"),
+        ("embedding", "embedding_response_invalid", "response_invalid"),
+        ("embedding", "embedding_model_mismatch", "response_invalid"),
+        ("embedding", "embedding_count_mismatch", "response_invalid"),
+        ("embedding", "embedding_index_mismatch", "response_invalid"),
+        ("embedding", "embedding_vector_invalid", "response_invalid"),
+        ("embedding", "embedding_dimension_mismatch", "response_invalid"),
+        ("embedding", "embedding_vector_non_finite", "response_invalid"),
+        ("embedding", "embedding_response_too_large", "response_invalid"),
+        ("embedding", "embedding_overloaded", "request_budget_refused"),
+        ("embedding", "embedding_batch_size_invalid", "request_budget_refused"),
+        ("embedding", "embedding_input_too_large", "request_budget_refused"),
+        ("embedding", "embedding_input_invalid", "settings_refused"),
+        ("embedding", "embedding_client_closed", "settings_refused"),
+        ("embedding", "embedding_close_failed", "unexpected_failure"),
+        ("embedding", "unknown", "unexpected_failure"),
+    ],
+)
+def test_probe_reason_mapping_every_fixed_code(
+    root: Path,
+    settings: Any,
+    kind: str,
+    code: str,
+    expected: str,
+) -> None:
+    from image_correction.openai_embeddings import OpenAIEmbeddingError
+
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        diagnostics = driver.ProbeDiagnostics(
+            RuntimeDouble(settings, owned), settings, owned, overlays
+        )
+        error = (
+            driver.LauncherError(cast(driver.Reason, code))
+            if kind == "launcher"
+            else OpenAIEmbeddingError(code, "UNTRUSTED-public-dummy-text")
+        )
+
+        def refuse():
+            raise error
+
+        with pytest.raises(type(error)):
+            diagnostics.run("correction", "mapping", refuse)
+        record = diagnostics.snapshot()[0]
+        assert record.reason == expected and record.outcome == "refused"
+        assert "UNTRUSTED" not in record.model_dump_json()
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize(
+    "failure,code",
+    [
+        (httpx.ReadTimeout("UNTRUSTED"), "request_timeout"),
+        (httpx.ConnectError("UNTRUSTED"), "boundary_refused"),
+        (ValueError("UNTRUSTED"), "response_invalid"),
+    ],
+)
+def test_system_request_retains_typed_failure_without_text(
+    root: Path,
+    settings: Any,
+    monkeypatch: Any,
+    failure: Exception,
+    code: str,
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        owned.tokens = dict.fromkeys(driver.SERVICES, "labelled-dummy-token")
+
+        def refuse(_request):
+            if isinstance(failure, ValueError):
+                return httpx.Response(200, json=[])
+            raise failure
+
+        monkeypatch.setattr(driver, "client_verify", lambda _: None)
+        monkeypatch.setattr(
+            driver, "_owned_https_transport", lambda *a, **kw: httpx.MockTransport(refuse)
+        )
+        runtime = driver.SystemRuntime(settings, owned)
+        with pytest.raises(driver.LauncherError) as caught:
+            runtime.request("correction", "GET", "/health", timeout=1.0)
+        assert caught.value.code == code
+        assert str(caught.value) == code and caught.value.__cause__ is None
+    finally:
+        owned.remove()
+
+
+def test_snapshot_aborts_running_probe_and_blocks_late_update(
+    root: Path,
+    settings: Any,
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    release, running = threading.Event(), threading.Event()
+    worker = None
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        diagnostics = driver.ProbeDiagnostics(
+            RuntimeDouble(settings, owned), settings, owned, overlays
+        )
+
+        def probe():
+            running.set()
+            assert release.wait(10)
+
+        worker = threading.Thread(target=diagnostics.run, args=("sam3", "running", probe))
+        worker.start()
+        assert running.wait(10)
+        frozen = diagnostics.snapshot()
+        assert frozen[0].outcome == "aborted" and frozen[0].reason == "interrupted"
+        release.set()
+        worker.join(10)
+        assert not worker.is_alive()
+        assert diagnostics.snapshot() == frozen
+    finally:
+        release.set()
+        if worker is not None:
+            worker.join(10)
+        owned.remove()
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_after_sample_oserror_preserves_original_probe_result(
+    root: Path,
+    settings: Any,
+    monkeypatch: Any,
+    refused: bool,
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        diagnostics = driver.ProbeDiagnostics(
+            RuntimeDouble(settings, owned), settings, owned, overlays
+        )
+        observe = diagnostics._observe
+        before = observe()
+        calls = []
+
+        def sample_after():
+            calls.append(True)
+            if len(calls) == 1:
+                return before
+            raise OSError("UNTRUSTED-observation-text")
+
+        monkeypatch.setattr(diagnostics, "_observe", sample_after)
+        original = driver.ProbeRefusedError("service_http_refused")
+
+        def probe():
+            if refused:
+                raise original
+            return 42
+
+        if refused:
+            with pytest.raises(driver.ProbeRefusedError) as caught:
+                diagnostics.run("editor", "after", probe)
+            assert caught.value is original
+        else:
+            assert diagnostics.run("editor", "after", probe) == 42
+        record = diagnostics.snapshot()[0]
+        assert record.outcome == ("refused" if refused else "passed")
+        assert record.reason == ("service_http_refused" if refused else None)
+        assert all(item.after.status == "not_observed" for item in record.services.values())
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        ("http", "service_http_refused"),
+        ("timeout", "deadline_exceeded"),
+        ("invalid", "response_invalid"),
+        ("transport", "request_transport_refused"),
+        ("missing_config", "settings_refused"),
+    ],
+)
+def test_embedding_qualification_keeps_failure_provenance(
+    root: Path,
+    settings: Any,
+    monkeypatch: Any,
+    failure: str,
+    expected: str,
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        runtime.overlays = overlays
+        request = runtime.request
+
+        def fail_embedding(service, method, path, **kwargs):
+            if method == "POST" and service == "embedding":
+                if failure == "http":
+                    return 503, {}
+                if failure == "timeout":
+                    raise driver.LauncherError("request_timeout")
+                if failure == "transport":
+                    raise driver.LauncherError("boundary_refused")
+                return 200, {"data": []}
+            return request(service, method, path, **kwargs)
+
+        monkeypatch.setattr(runtime, "request", fail_embedding)
+        if failure == "missing_config":
+            monkeypatch.setattr(
+                driver,
+                "assemble_knowledge_runtime_settings",
+                lambda _: SimpleNamespace(external_embedding=None),
+            )
+        checks = {name: driver.ServiceCheck() for name in driver.SERVICES}
+        diagnostics = driver.ProbeDiagnostics(runtime, settings, owned, overlays)
+        with pytest.raises((driver.LauncherError, driver.OpenAIEmbeddingError)):
+            diagnostics.run(
+                "embedding",
+                "qualification",
+                driver.qualify_embedding,
+                runtime,
+                settings,
+                owned,
+                overlays,
+                checks,
+            )
+        assert diagnostics.snapshot()[0].reason == expected
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        ("http", "service_http_refused"),
+        ("identity", "response_invalid"),
+        ("version", "response_invalid"),
+        ("deadline", "deadline_exceeded"),
+    ],
+)
+def test_correction_job_producer_keeps_http_identity_and_deadline_reason(
+    root: Path,
+    settings: Any,
+    monkeypatch: Any,
+    failure: str,
+    expected: str,
+) -> None:
+    selected = job_inputs(root, settings)
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, selected.bind_host)
+        overlays = driver.build_overlays(selected, owned)
+        envelope, source = driver.load_jobs(selected, owned)[0]
+        runtime = RuntimeDouble(selected, owned)
+
+        def request(service, method, path, **kwargs):
+            if failure == "http":
+                return 503, {}
+            if method == "POST":
+                return 202, runtime.receipt("original", "queued", 2)
+            return 200, runtime.receipt(
+                "changed" if failure == "identity" else "original",
+                "awaiting_plan_review",
+                1 if failure == "version" else 2,
+            )
+
+        monkeypatch.setattr(runtime, "request", request)
+        diagnostics = driver.ProbeDiagnostics(runtime, selected, owned, overlays)
+        with pytest.raises(driver.LauncherError):
+            diagnostics.run(
+                "correction",
+                "job",
+                driver.run_job,
+                runtime,
+                envelope,
+                source,
+                selected,
+                threading.Barrier(1),
+                time.monotonic() + (-1 if failure == "deadline" else 1),
+                threading.Event(),
+            )
+        assert diagnostics.snapshot()[0].reason == expected
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize("service", driver.GPU_SERVICES)
+def test_b3_service_lease_must_be_strictly_below_own_deadline(
+    root: Path,
+    service: str,
+) -> None:
+    from image_correction.config import RuntimeSettings
+
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    ).model_copy(
+        update={
+            "lease_timeout_seconds": 500.0,
+            "service_lease_timeout_seconds": {
+                "vlm": 500.0,
+                "sam3": 500.0,
+                "editor": 420.0,
+                "embedding": 500.0,
+            },
+        }
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, selected.bind_host)
+        overlays = driver.build_overlays(selected, owned)
+        raw = overlays[service].raw
+        if service == "vlm":
+            raw["vision"]["startup_timeout_seconds"] = 500.0
+        elif service == "sam3":
+            raw["segmentation"]["request_deadline_seconds"] = 320.0
+        elif service == "editor":
+            raw["editor"]["local"]["request_deadline_seconds"] = 240.0
+            raw["editor"]["local_services"]["sdxl"]["request_deadline_seconds"] = 240.0
+        else:
+            raw["knowledge"]["embedding"]["request_timeout_seconds"] = 500.0
+        with pytest.raises(ValidationError, match="lease timeout must be shorter"):
+            RuntimeSettings.model_validate(raw)
+    finally:
+        owned.remove()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"vlm": 20.0},
+        {"vlm": 20.0, "sam3": 20.0, "editor": 20.0, "embedding": 20.0, "unknown": 20.0},
+        {"vlm": 0.0, "sam3": 20.0, "editor": 20.0, "embedding": 20.0},
+        {"vlm": float("nan"), "sam3": 20.0, "editor": 20.0, "embedding": 20.0},
+        {"vlm": True, "sam3": 20.0, "editor": 20.0, "embedding": 20.0},
+        {"vlm": 31.0, "sam3": 20.0, "editor": 20.0, "embedding": 20.0},
+    ],
+)
+def test_service_wait_map_requires_exact_bounded_values(settings: Any, changed: Any) -> None:
+    with pytest.raises(ValidationError):
+        driver.LauncherSettings.model_validate(
+            settings.model_dump() | {"service_lease_timeout_seconds": changed}
+        )
+
+
+def test_every_service_wait_map_value_reaches_overlay(root: Path, settings: Any) -> None:
+    selected = driver.LauncherSettings.model_validate(
+        settings.model_dump()
+        | {"service_lease_timeout_seconds": dict.fromkeys(driver.GPU_SERVICES, 20.0)}
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, selected.bind_host)
+        overlays = driver.build_overlays(selected, owned)
+        sections = {
+            "vlm": overlays["vlm"].raw["vision"],
+            "sam3": overlays["sam3"].raw["segmentation"],
+            "editor": overlays["editor"].raw["editor"]["local"],
+            "embedding": overlays["embedding"].raw["knowledge"]["embedding"],
+        }
+        assert all(
+            section["gpu_sharing"]["lease_timeout_seconds"] == 20.0 for section in sections.values()
+        )
+    finally:
+        owned.remove()
+
+
+def test_b3_service_deadline_overrides_preserve_coupled_budgets(root: Path) -> None:
+    from image_correction.config import RuntimeSettings
+
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, selected.bind_host)
+        overlays = driver.build_overlays(selected, owned)
+        vlm = overlays["vlm"].raw
+        vlm["vision"]["startup_timeout_seconds"] = 540.0
+        vlm["vision"]["service"]["request_timeout_seconds"] = 660.0
+        vision = RuntimeSettings.model_validate(vlm).require_vision()
+        assert vision.startup_timeout_seconds == 540.0
+        assert vision.service is not None and vision.service.request_timeout_seconds == 660.0
+        vlm["vision"]["service"]["request_timeout_seconds"] = 659.0
+        with pytest.raises(ValidationError, match="gateway deadline must cover"):
+            RuntimeSettings.model_validate(vlm)
+        sam = overlays["sam3"].raw
+        sam["segmentation"]["request_deadline_seconds"] = 380.0
+        segmentation = RuntimeSettings.model_validate(sam).segmentation
+        assert segmentation is not None and segmentation.end_to_end_deadline_seconds == 560.0
+        embedding = overlays["embedding"].raw
+        embedding["knowledge"]["embedding"]["request_timeout_seconds"] = 620.0
+        embedding["knowledge"]["embedding_service"]["request_timeout_seconds"] = 625.0
+        knowledge = RuntimeSettings.model_validate(embedding).knowledge
+        assert knowledge.embedding.request_timeout_seconds == 620.0
+        assert knowledge.embedding_service.request_timeout_seconds == 625.0
+        embedding["knowledge"]["embedding_service"]["request_timeout_seconds"] = 619.0
+        with pytest.raises(ValidationError, match="HTTP deadline cannot undercut"):
+            RuntimeSettings.model_validate(embedding)
     finally:
         owned.remove()

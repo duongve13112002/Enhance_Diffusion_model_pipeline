@@ -39,9 +39,22 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    ValidationError,
+    model_validator,
+)
 
-from .config import ResolvedRuntimeSettings, ServiceProfileKind, load_service_settings
+from .config import (
+    STANDALONE_COMMON_SECTIONS,
+    ResolvedRuntimeSettings,
+    ServiceProfileKind,
+    load_service_settings,
+)
 from .correction_jobs import CorrectionJobState
 from .correction_jobs_api import CorrectionJobReceipt, CorrectionJobSubmissionEnvelope
 from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
@@ -61,14 +74,16 @@ from .images_edit_qualification import (
 from .knowledge_runtime import assemble_knowledge_runtime_settings
 from .linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from .managed_service_server import managed_runtime_environment
-from .openai_embeddings import OpenAIEmbeddingClient, OpenAIEmbeddingConfig
+from .openai_embeddings import OpenAIEmbeddingClient, OpenAIEmbeddingConfig, OpenAIEmbeddingError
 from .outbound_tls import client_verify
 from .owned_service_diagnostics import (
     CREDENTIALS_REFUSED,
     SETUP_REFUSED,
+    failure_events,
     run_with_diagnostics,
     startup_failure,
 )
+from .owned_service_events import EVENTS
 from .paths import ProjectPaths
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQuery, SamRequest, SamResponse
@@ -124,11 +139,15 @@ Reason = Literal[
     "startup_timeout",
     "child_crashed",
     "boundary_refused",
+    "request_timeout",
+    "response_invalid",
     "idle_lease_refused",
     "device_mismatch",
     "jobs_refused",
     "jobs_timeout",
     "probe_refused",
+    "lease_timeout_below_probe_hold",
+    "shared_gpu_lease_budget_unsatisfiable",
     "interrupted",
     "unexpected_exception",
     "cleanup_failed",
@@ -140,9 +159,82 @@ Reason = Literal[
 class LauncherError(RuntimeError):
     """Fixed, non-sensitive failure code only."""
 
-    def __init__(self, code: Reason):
+    def __init__(self, code: Reason, services: tuple[str, ...] = ()):
         self.code = code
+        # Fixed service identities only; never arbitrary settings or exception text.
+        if any(service not in GPU_SERVICES for service in services):
+            raise ValueError("unknown GPU service")
+        self.services = services
         super().__init__(code)
+
+
+# Protocol-bound diagnosis, never response text or arbitrary exception messages.
+ProbeReason = Literal[
+    "settings_refused",
+    "request_budget_refused",
+    "deadline_exceeded",
+    "cancelled",
+    "service_http_refused",
+    "request_transport_refused",
+    "response_invalid",
+    "unexpected_failure",
+    "interrupted",
+]
+
+# Protocol-bound projections: only known typed codes carry provenance across wrappers.
+LAUNCHER_PROBE_REASONS: dict[str, ProbeReason] = {
+    "setup_refused": "settings_refused",
+    "editor_evidence_required": "settings_refused",
+    "lease_timeout_below_probe_hold": "request_budget_refused",
+    "shared_gpu_lease_budget_unsatisfiable": "request_budget_refused",
+    "jobs_timeout": "deadline_exceeded",
+    "request_timeout": "deadline_exceeded",
+    "jobs_refused": "service_http_refused",
+    "boundary_refused": "request_transport_refused",
+    "response_invalid": "response_invalid",
+    "device_mismatch": "response_invalid",
+    "idle_lease_refused": "response_invalid",
+    "interrupted": "interrupted",
+}
+EMBEDDING_PROBE_REASONS: dict[str, ProbeReason] = {
+    "embedding_timeout": "deadline_exceeded",
+    "embedding_http_refused": "service_http_refused",
+    "embedding_request_failed": "request_transport_refused",
+    "embedding_response_invalid": "response_invalid",
+    "embedding_overloaded": "request_budget_refused",
+    "embedding_client_closed": "settings_refused",
+    "embedding_close_failed": "unexpected_failure",
+    "embedding_input_invalid": "settings_refused",
+    "embedding_batch_size_invalid": "request_budget_refused",
+    "embedding_input_too_large": "request_budget_refused",
+    "embedding_model_mismatch": "response_invalid",
+    "embedding_count_mismatch": "response_invalid",
+    "embedding_index_mismatch": "response_invalid",
+    "embedding_vector_invalid": "response_invalid",
+    "embedding_dimension_mismatch": "response_invalid",
+    "embedding_vector_non_finite": "response_invalid",
+    "embedding_response_too_large": "response_invalid",
+}
+
+
+def probe_failure_reason(error: BaseException) -> ProbeReason:
+    if isinstance(error, ProbeRefusedError):
+        return error.subreason
+    if isinstance(error, LauncherError):
+        return LAUNCHER_PROBE_REASONS.get(error.code, "unexpected_failure")
+    if isinstance(error, OpenAIEmbeddingError):
+        return EMBEDDING_PROBE_REASONS.get(error.code, "unexpected_failure")
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return "deadline_exceeded"
+    if isinstance(error, ValueError):
+        return "response_invalid"
+    return "unexpected_failure"
+
+
+class ProbeRefusedError(LauncherError):
+    def __init__(self, subreason: ProbeReason):
+        self.subreason = subreason
+        super().__init__("probe_refused")
 
 
 class StrictModel(BaseModel):
@@ -200,6 +292,8 @@ class LauncherSettings(StrictModel):
     gpu_probe_seconds: StrictFloat = Field(gt=0, le=60)
     gpu_memory_tolerance_mib: StrictInt = Field(ge=0, le=1024)
     lease_timeout_seconds: StrictFloat = Field(gt=0, le=3600)
+    # None preserves the explicitly configured uniform wait for existing launchers.
+    service_lease_timeout_seconds: dict[str, StrictFloat] | None = None
     observation_window_seconds: StrictFloat = Field(gt=0, le=14400)
     observation_interval_seconds: StrictFloat = Field(gt=0, le=60)
     concurrency: StrictInt = Field(ge=2, le=32)
@@ -225,6 +319,14 @@ class LauncherSettings(StrictModel):
             raise ValueError("health poll exceeds a lifecycle deadline")
         if self.concurrency > self.job_count or (self.jobs and len(self.jobs) != self.job_count):
             raise ValueError("job count/concurrency/input count are inconsistent")
+        if self.service_lease_timeout_seconds is not None and (
+            set(self.service_lease_timeout_seconds) != set(GPU_SERVICES)
+            or any(
+                not 0 < value <= self.lease_timeout_seconds
+                for value in self.service_lease_timeout_seconds.values()
+            )
+        ):
+            raise ValueError("service leases require exactly four finite positive bounded waits")
         return self
 
 
@@ -287,6 +389,50 @@ class ChildCheck(StrictModel):
     tree_reaped: bool
 
 
+class DeviceMemoryObservation(StrictModel):
+    """Total usage on each configured device, never this service's own allocation."""
+
+    status: Literal["observed", "not_observed"]
+    used_mib: dict[StrictInt, StrictInt] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def bounded(self) -> DeviceMemoryObservation:
+        if any(gpu < 0 or used < 0 for gpu, used in self.used_mib.items()):
+            raise ValueError("device memory must be non-negative")
+        if self.status == "not_observed" and self.used_mib:
+            raise ValueError("unobserved memory cannot contain measurements")
+        return self
+
+
+class ProbeServiceObservation(StrictModel):
+    before: DeviceMemoryObservation
+    after: DeviceMemoryObservation
+    events_before: tuple[str, ...] = ()
+    events_after: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def allowlisted(self) -> ProbeServiceObservation:
+        if any(event not in EVENTS for event in (*self.events_before, *self.events_after)):
+            raise ValueError("probe events must be allowlisted")
+        return self
+
+
+class ProbeCheck(StrictModel):
+    probe_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+    service: Literal["sam3", "editor", "embedding", "correction"]
+    outcome: Literal["running", "passed", "refused", "aborted"]
+    reason: ProbeReason | None
+    services: dict[str, ProbeServiceObservation]
+
+    @model_validator(mode="after")
+    def consistent(self) -> ProbeCheck:
+        if set(self.services) != set(GPU_SERVICES):
+            raise ValueError("each probe observes every GPU service")
+        if (self.outcome in {"refused", "aborted"}) != (self.reason is not None):
+            raise ValueError("probe failure requires a fixed reason")
+        return self
+
+
 class JobCheck(StrictModel):
     job_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
     state: str
@@ -303,9 +449,11 @@ class ClusterReport(StrictModel):
     evidence_type: Literal["cpu_dry_run", "cpu_process_double", "gpu_live"]
     outcome: Literal["dry_run_validated", "boundary_observed", "incomplete", "failed"]
     reason: Reason | None
+    lease_budget_services: tuple[str, ...] = ()
     services: dict[str, ServiceCheck]
     children: tuple[ChildCheck, ...]
     jobs: tuple[JobCheck, ...]
+    probes: tuple[ProbeCheck, ...] = ()
     concurrent_submission: bool
     gpu_returned: Literal["passed", "failed", "not_run"]
     host_lease_cross_check: Literal["not_available_read_only_api"] = "not_available_read_only_api"
@@ -315,6 +463,8 @@ class ClusterReport(StrictModel):
 
     @model_validator(mode="after")
     def honest_outcome(self) -> ClusterReport:
+        if any(service not in GPU_SERVICES for service in self.lease_budget_services):
+            raise ValueError("unknown GPU budget service")
         if set(self.services) != set(SERVICES):
             raise ValueError("report needs exactly six services")
         if self.outcome in {"dry_run_validated", "boundary_observed"} and (
@@ -546,20 +696,130 @@ def _endpoint(host: str, port: int) -> str:
     return f"https://{'[::1]' if host == '::1' else host}:{port}/v1"
 
 
+@dataclass(frozen=True)
+class ServiceLeaseBudget:
+    gpu_ids: tuple[int, ...]
+    hold_seconds: float
+    deadline_seconds: float
+    wait_seconds: float
+
+
+def validate_shared_gpu_budgets(budgets: Mapping[str, ServiceLeaseBudget]) -> None:
+    """Both inequalities are safety invariants; only common GPU IDs impose holds."""
+    for waiter, budget in budgets.items():
+        for holder, other in budgets.items():
+            if waiter == holder or not set(budget.gpu_ids).intersection(other.gpu_ids):
+                continue
+            if other.hold_seconds >= budget.deadline_seconds:
+                raise LauncherError("shared_gpu_lease_budget_unsatisfiable", (waiter, holder))
+    for waiter, budget in budgets.items():
+        if budget.wait_seconds >= budget.deadline_seconds:
+            raise LauncherError("shared_gpu_lease_budget_unsatisfiable", (waiter,))
+    for waiter, budget in budgets.items():
+        for holder, other in budgets.items():
+            if (
+                waiter != holder
+                and set(budget.gpu_ids).intersection(other.gpu_ids)
+                and budget.wait_seconds < other.hold_seconds
+            ):
+                raise LauncherError("lease_timeout_below_probe_hold", (waiter, holder))
+
+
+def load_launcher_profiles(
+    settings: LauncherSettings, root: Path
+) -> dict[str, ResolvedRuntimeSettings]:
+    """Validate settings and server lease budgets before creating runtime scratch."""
+    profiles: dict[str, ResolvedRuntimeSettings] = {}
+    for service in SERVICES:
+        path = ProjectPaths(root).resolve(
+            settings.profile_paths[service], approved_directories={"configs"}, require_exists=True
+        )
+        no_links(path, root)
+        # Only the standalone protocol selector is inspected before schema loading.
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or document.get("service_profile") != service:
+            raise LauncherError("setup_refused") from None
+        resolved = load_service_settings(path, root, KINDS[service])
+        if resolved.settings.service_profile != service:
+            raise LauncherError("setup_refused")
+        profiles[service] = resolved
+    validate_shared_gpu_budgets(server_lease_budgets(settings, profiles))
+    return profiles
+
+
+def server_lease_budgets(
+    settings: LauncherSettings, profiles: Mapping[str, ResolvedRuntimeSettings]
+) -> dict[str, ServiceLeaseBudget]:
+    """Bound server-owned holds from effective configuration, including schema defaults."""
+    vision = profiles["vlm"].settings.require_vision()
+    sam = profiles["sam3"].settings.require_segmentation()
+    editor = profiles["editor"].settings.editor.local
+    knowledge = profiles["embedding"].settings.knowledge
+    assert knowledge is not None
+    embedding = knowledge.embedding
+    embedding_api = knowledge.embedding_service
+    correction_sam = profiles["correction"].settings.require_segmentation()
+    assert vision.service is not None and vision.shutdown_timeout_seconds is not None
+    assert vision.startup_timeout_seconds is not None and editor is not None
+    assert sam.worker_shutdown_seconds is not None and sam.worker_kill_seconds is not None
+    assert editor.worker_shutdown_seconds is not None and editor.worker_kill_seconds is not None
+    assert embedding_api.request_timeout_seconds is not None
+    assert embedding_api.cleanup_timeout_seconds is not None
+    assert embedding.request_timeout_seconds is not None
+    assert embedding.backend_close_timeout_seconds is not None
+    assert embedding.idle_timeout_seconds is not None
+    # VLM/embedding caller disconnects do not shorten server-owned request deadlines.
+    holds = {
+        "vlm": vision.service.request_timeout_seconds + 2 * vision.shutdown_timeout_seconds,
+        # SAM honours its request timeout; clamp both callers to the server limit.
+        "sam3": min(
+            sam.end_to_end_deadline_seconds,
+            max(settings.sam_probe.deadline_seconds, correction_sam.end_to_end_deadline_seconds),
+        )
+        + sam.worker_shutdown_seconds
+        + sam.worker_kill_seconds,
+        "editor": editor.end_to_end_deadline_seconds
+        + editor.worker_shutdown_seconds
+        + editor.worker_kill_seconds,
+        "embedding": max(embedding.request_timeout_seconds, embedding_api.request_timeout_seconds)
+        + embedding_api.cleanup_timeout_seconds
+        + embedding.idle_timeout_seconds
+        + embedding.backend_close_timeout_seconds,
+    }
+    deadlines = {
+        "vlm": vision.startup_timeout_seconds,
+        "sam3": sam.end_to_end_deadline_seconds,
+        "editor": editor.end_to_end_deadline_seconds,
+        "embedding": embedding.request_timeout_seconds,
+    }
+    waits = settings.service_lease_timeout_seconds or dict.fromkeys(
+        GPU_SERVICES, settings.lease_timeout_seconds
+    )
+    return {
+        service: ServiceLeaseBudget(
+            gpu_ids_from_profile(service, profiles[service].settings.model_dump(mode="json")),
+            holds[service],
+            deadlines[service],
+            waits[service],
+        )
+        for service in GPU_SERVICES
+    }
+
+
 def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str, Overlay]:
     """Preserve standalone deployment identities; only ephemeral wiring is overridden."""
     owned.assert_run()
-    documents: dict[str, dict[str, Any]] = {}
-    for service in SERVICES:
-        path = ProjectPaths(owned.root).resolve(
-            settings.profile_paths[service], approved_directories={"configs"}, require_exists=True
+    profiles = load_launcher_profiles(settings, owned.root)
+    # Every mapping read below is from a validated model dump, never source YAML.
+    documents = {
+        service: resolved.settings.model_dump(
+            mode="json", include=resolved.settings.model_fields_set | STANDALONE_COMMON_SECTIONS
         )
-        no_links(path, owned.root)
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or document.get("service_profile") != service:
-            raise LauncherError("setup_refused")
-        load_service_settings(path, owned.root, KINDS[service])
-        documents[service] = copy.deepcopy(document)
+        for service, resolved in profiles.items()
+    }
+    waits = settings.service_lease_timeout_seconds or dict.fromkeys(
+        GPU_SERVICES, settings.lease_timeout_seconds
+    )
     identifier = owned.run.name
     for directory in ("configs", ".cache", "data", "runs", "build", "wheelhouse"):
         owned.add_tree(owned.root / directory / identifier)
@@ -591,11 +851,11 @@ def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str,
             },
         )
 
-    def sharing(section: dict[str, Any]) -> None:
+    def sharing(section: dict[str, Any], service: str) -> None:
         section["gpu_sharing"] = {
             "mode": "host_lease",
             "lease_directory": f"{run_relative}/leases",
-            "lease_timeout_seconds": settings.lease_timeout_seconds,
+            "lease_timeout_seconds": waits[service],
             "host_service_set": None,
         }
 
@@ -624,7 +884,7 @@ def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str,
         private_ports: tuple[int, ...] = ()
         if service == "vlm":
             vision = raw["vision"]
-            sharing(vision)
+            sharing(vision, service)
             listener(vision["service"], service)
             count = len(gpu_ids) if vision["server_strategy"] == "replicated" else 1
             private_ports = tuple(
@@ -639,13 +899,13 @@ def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str,
             section = raw["segmentation"]
             client(section, service)
             section["service_api_key_file"] = None
-            sharing(section)
+            sharing(section, service)
             listener(section["service"], service)
         elif service == "editor":
             section = raw["editor"]["local"]
             client(section, service)
             section["service_api_key_file"] = None
-            sharing(section)
+            sharing(section, service)
             listener(section["service"], service)
             raw["editor"]["local_services"] = {"sdxl": copy.deepcopy(section)}
             # Qualify exactly the correction profile's declared fields, not the listener's
@@ -665,7 +925,7 @@ def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str,
             knowledge["index"]["snapshot_path"] = f"data/{identifier}/{service}-index.sqlite3"
             if service == "embedding":
                 embedding = knowledge["embedding"]
-                sharing(embedding)
+                sharing(embedding, service)
                 embedding.update(
                     cache_path=f".cache/{identifier}/embedding",
                     temp_path=f"{run_relative}/embedding",
@@ -902,9 +1162,13 @@ class SystemRuntime:
                     raise ValueError
                 _checked_json(document, secret_values)
                 return response.status_code, document
+        except httpx.TimeoutException:
+            code: Reason = "request_timeout"
+        except ValueError:
+            code = "response_invalid"
         except Exception:
-            pass
-        raise LauncherError("boundary_refused") from None
+            code = "boundary_refused"
+        raise LauncherError(code) from None
 
     def plaintext_refused(self, service: str, timeout: float) -> bool:
         # No credential is ever sent over plaintext, including the negative probe.
@@ -1074,7 +1338,7 @@ def qualify_embedding(
         overlays["knowledge"].resolved
     ).external_embedding
     if external is None:
-        raise LauncherError("probe_refused")
+        raise ProbeRefusedError("settings_refused")
     config = OpenAIEmbeddingConfig.model_validate(
         external.config.model_dump()
         | {
@@ -1104,16 +1368,25 @@ def qualify_embedding(
                     "encoding_format": encoding_format,
                 }
             ).encode()
-            status, document = runtime.request(
-                "embedding",
-                "POST",
-                "/v1/embeddings",
-                timeout=timeout_seconds,
-                data=payload,
-                content_type="application/json",
-            )
+            try:
+                status, document = runtime.request(
+                    "embedding",
+                    "POST",
+                    "/v1/embeddings",
+                    timeout=timeout_seconds,
+                    data=payload,
+                    content_type="application/json",
+                )
+            except LauncherError as error:
+                # The embedding client preserves its typed transport vocabulary.
+                code = {
+                    "request_timeout": "embedding_timeout",
+                    "response_invalid": "embedding_response_invalid",
+                    "boundary_refused": "embedding_request_failed",
+                }.get(error.code, "embedding_unexpected_failure")
+                raise OpenAIEmbeddingError(code, "B3 embedding exchange refused") from None
             if status != 200:
-                raise LauncherError("probe_refused")
+                raise OpenAIEmbeddingError("embedding_http_refused", "B3 embedding HTTP refused")
             return document
 
         def close(self) -> None:
@@ -1147,7 +1420,7 @@ def qualify_embedding(
                 "embedding", "GET", "/v1/service-info", timeout=remaining
             )
             if status != 200:
-                raise LauncherError("probe_refused")
+                raise ProbeRefusedError("service_http_refused")
             checks["embedding"] = observe_devices(
                 document, overlays["embedding"].gpu_ids, checks["embedding"]
             )
@@ -1332,7 +1605,7 @@ def run_job(
             raise LauncherError("jobs_refused")
         current = CorrectionJobReceipt.model_validate(document)
         if current.job_id != job_id or current.version < receipt.version:
-            raise LauncherError("jobs_refused")
+            raise LauncherError("response_invalid")
         state = CorrectionJobState(current.state)
         if state.is_terminal or state.is_review_pause:
             return JobCheck(job_id=job_id, state=state.value, durable_readback=True)
@@ -1361,6 +1634,131 @@ def probe_multipart(
     return b"".join(
         chunks
     ) + f"--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
+
+class ProbeDiagnostics:
+    """Thread-safe observations around probes, not attribution of shared GPU usage.
+
+    Each boundary samples devices once, then projects only the configured IDs of
+    each service. Fixed before/after log events make overlapping/older failures
+    visible without claiming that a particular probe caused them.
+    """
+
+    def __init__(
+        self,
+        runtime: Runtime,
+        settings: LauncherSettings,
+        owned: OwnedScratch,
+        overlays: dict[str, Overlay],
+    ) -> None:
+        self.runtime, self.settings, self.owned, self.overlays = runtime, settings, owned, overlays
+        self._lock = threading.Lock()
+        self._records: dict[str, ProbeCheck] = {}
+        self._sealed = False
+
+    def _observe(self) -> dict[str, tuple[DeviceMemoryObservation, tuple[str, ...]]]:
+        ids = tuple(sorted({gpu for name in GPU_SERVICES for gpu in self.overlays[name].gpu_ids}))
+        measured: dict[int, int] | None = None
+        try:
+            snapshot = (
+                self.runtime.gpu_snapshot(ids, self.settings.gpu_probe_seconds) if ids else {}
+            )
+            if set(snapshot) != set(ids):
+                raise ValueError("device snapshot topology differs")
+            measured = DeviceMemoryObservation(status="observed", used_mib=snapshot).used_mib
+        except Exception:
+            pass  # Unknown observation is explicit, never a zero-memory measurement.
+        observations = {}
+        for name in GPU_SERVICES:
+            path = owned_child_log(self.owned.root, self.owned.run.name, name)
+            events: tuple[str, ...] = ()
+            try:
+                no_links(path, self.owned.root)
+                events = failure_events(path)
+            except (LauncherError, OSError):
+                pass
+            memory = DeviceMemoryObservation(
+                status="not_observed" if measured is None else "observed",
+                used_mib={}
+                if measured is None
+                else {gpu: measured[gpu] for gpu in self.overlays[name].gpu_ids},
+            )
+            observations[name] = (memory, events)
+        return observations
+
+    def run(
+        self,
+        service: Literal["sam3", "editor", "embedding", "correction"],
+        identifier: str,
+        function: Callable[..., Any],
+        *args: Any,
+    ) -> Any:
+        before = self._observe()
+        record = ProbeCheck(
+            probe_id=identifier,
+            service=service,
+            outcome="running",
+            reason=None,
+            services={
+                name: ProbeServiceObservation(
+                    before=memory,
+                    after=DeviceMemoryObservation(status="not_observed"),
+                    events_before=events,
+                )
+                for name, (memory, events) in before.items()
+            },
+        )
+        with self._lock:
+            if self._sealed or identifier in self._records:
+                raise LauncherError("setup_refused")
+            self._records[identifier] = record
+        outcome: Literal["passed", "refused", "aborted"] = "passed"
+        reason: ProbeReason | None = None
+        try:
+            return function(*args)
+        except BaseException as error:
+            outcome = "refused"
+            reason = probe_failure_reason(error)
+            if isinstance(error, concurrent.futures.CancelledError):
+                outcome, reason = "aborted", "cancelled"
+            raise
+        finally:
+            try:
+                after = self._observe()
+            except OSError:
+                after = {
+                    name: (DeviceMemoryObservation(status="not_observed"), ())
+                    for name in record.services
+                }
+            updated = ProbeCheck(
+                probe_id=identifier,
+                service=service,
+                outcome=outcome,
+                reason=reason,
+                services={
+                    name: ProbeServiceObservation(
+                        before=record.services[name].before,
+                        after=memory,
+                        events_before=record.services[name].events_before,
+                        events_after=events,
+                    )
+                    for name, (memory, events) in after.items()
+                },
+            )
+            with self._lock:
+                if not self._sealed:
+                    self._records[identifier] = updated
+
+    def snapshot(self) -> tuple[ProbeCheck, ...]:
+        """Freeze after teardown; never report an outstanding request as passed."""
+        with self._lock:
+            self._sealed = True
+            return tuple(
+                record.model_copy(update={"outcome": "aborted", "reason": "interrupted"})
+                if record.outcome == "running"
+                else record
+                for _, record in sorted(self._records.items())
+            )
 
 
 def run_service_probe(
@@ -1404,7 +1802,7 @@ def run_service_probe(
             or probe.height % local["source_size_multiple"]
             or not {"seed", "strength"}.issubset(local["images_edit"]["extension_fields"])
         ):
-            raise LauncherError("probe_refused")
+            raise ProbeRefusedError("settings_refused")
         model = overlay.raw["editor"]["openai_images_routes"]["editor-images-edit"]["model"]
         fields = {
             "model": model,
@@ -1442,28 +1840,30 @@ def run_service_probe(
         or probe.width * probe.height > limits["max_image_pixels"]
         or len(body) > limits["max_request_body_bytes"]
     ):
-        raise LauncherError("probe_refused")
+        raise ProbeRefusedError("request_budget_refused")
     remaining = min(probe.deadline_seconds, deadline - time.monotonic())
-    if remaining <= 0 or abort.is_set():
-        raise LauncherError("probe_refused")
+    if remaining <= 0:
+        raise ProbeRefusedError("deadline_exceeded")
+    if abort.is_set():
+        raise ProbeRefusedError("cancelled")
     status, document = runtime.request(
         service, "POST", path, timeout=remaining, data=body, content_type=content_type
     )
     if status != 200:
-        raise LauncherError("probe_refused")
+        raise ProbeRefusedError("service_http_refused")
     if service == "sam3":
         validate_sam_response(SamResponse.model_validate(document), request)
     else:
         data = document.get("data")
         if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
-            raise LauncherError("probe_refused")
+            raise ProbeRefusedError("response_invalid")
         encoded = data[0].get("b64_json")
         if not isinstance(encoded, str) or len(encoded) > MAX_RESPONSE_BYTES:
-            raise LauncherError("probe_refused")
+            raise ProbeRefusedError("response_invalid")
         decoded = base64.b64decode(encoded, validate=True)
         with Image.open(io.BytesIO(decoded)) as image:
             if image.format != "PNG" or image.size != (probe.width, probe.height):
-                raise LauncherError("probe_refused")
+                raise ProbeRefusedError("response_invalid")
             image.load()
 
 
@@ -1475,6 +1875,7 @@ def exercise(
     checks: dict[str, ServiceCheck],
     children: list[Child],
     abort: threading.Event | None = None,
+    diagnostics: ProbeDiagnostics | None = None,
 ) -> list[JobCheck]:
     abort = abort if abort is not None else threading.Event()
     jobs = load_jobs(settings, owned)
@@ -1505,7 +1906,12 @@ def exercise(
         futures = [
             workers.submit(
                 guarded,
-                run_job,
+                diagnostics.run if diagnostics is not None else run_job,
+                *(
+                    ("correction", envelope.request.request_id, run_job)
+                    if diagnostics is not None
+                    else ()
+                ),
                 runtime,
                 envelope,
                 source,
@@ -1528,7 +1934,12 @@ def exercise(
                 probe_futures.append(
                     probes.submit(
                         guarded,
-                        run_service_probe,
+                        diagnostics.run if diagnostics is not None else run_service_probe,
+                        *(
+                            (service, f"{owned.run.name}-{service}-{index}", run_service_probe)
+                            if diagnostics is not None
+                            else ()
+                        ),
                         runtime,
                         service,
                         probe,
@@ -1744,11 +2155,13 @@ def run_cluster(
     ports: set[tuple[str, int]] = set()
     baseline: dict[int, int] | None = None
     reason: Reason | None = None
+    lease_budget_services: tuple[str, ...] = ()
     gpu_status: Literal["passed", "failed", "not_run"] = "not_run"
     scratch_removed = False
     reclaimed = 0
     ports_free = False
     abort = threading.Event()
+    diagnostics: ProbeDiagnostics | None = None
     try:
         runtime = runtime_factory(settings, owned)
         if not dry_run and not confirm_live:
@@ -1758,6 +2171,7 @@ def run_cluster(
         generate_material(owned, settings.bind_host)
         overlays = build_overlays(settings, owned)
         if not dry_run:
+            diagnostics = ProbeDiagnostics(runtime, settings, owned, overlays)
             ports = {(settings.bind_host, port) for port in settings.ports.values()}
             ports.update(("127.0.0.1", port) for port in overlays["vlm"].private_ports)
             owned.retained.update(
@@ -1781,12 +2195,25 @@ def run_cluster(
                     raise LauncherError("startup_timeout")
                 checks[service] = wait_ready(runtime, child, settings, overlays[service].gpu_ids)
                 if service == "embedding":
-                    qualify_embedding(runtime, settings, owned, overlays, checks, abort)
-            jobs = exercise(runtime, settings, owned, overlays, checks, children, abort)
+                    diagnostics.run(
+                        "embedding",
+                        f"{owned.run.name}-embedding",
+                        qualify_embedding,
+                        runtime,
+                        settings,
+                        owned,
+                        overlays,
+                        checks,
+                        abort,
+                    )
+            jobs = exercise(
+                runtime, settings, owned, overlays, checks, children, abort, diagnostics
+            )
     except KeyboardInterrupt:
         reason = "interrupted"
     except LauncherError as error:
         reason = error.code
+        lease_budget_services = error.services
     except BaseException:
         reason = "unexpected_exception"
     finally:
@@ -1845,9 +2272,11 @@ def run_cluster(
         else ("gpu_live" if runtime is None else runtime.evidence_type),
         outcome=outcome,
         reason=reason,
+        lease_budget_services=lease_budget_services,
         services=checks,
         children=tuple(reaped),
         jobs=tuple(jobs),
+        probes=() if diagnostics is None else diagnostics.snapshot(),
         concurrent_submission=bool(jobs),
         gpu_returned=gpu_status,
         ports_free=ports_free,
@@ -1931,6 +2360,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         no_links(path, args.project_root.resolve())
         settings = LauncherSettings.model_validate_json(path.read_bytes())
+        load_launcher_profiles(settings, args.project_root.resolve())
         report = run_cluster(
             settings,
             args.project_root,
@@ -1938,6 +2368,12 @@ def main(argv: list[str] | None = None) -> int:
             confirm_live=args.confirm_live,
             qualify_editor=args.qualify_editor,
         )
+    except ValidationError:
+        print(json.dumps({"outcome": "failed", "reason": "setup_refused"}))
+        return 2
+    except LauncherError as error:
+        print(json.dumps({"outcome": "failed", "reason": error.code, "services": error.services}))
+        return 2
     except BaseException:
         print(json.dumps({"outcome": "failed", "reason": "setup_refused"}))
         return 2
@@ -1946,6 +2382,7 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "outcome": report.outcome,
                 "reason": report.reason,
+                "services": report.lease_budget_services,
                 "scratch_removed": report.scratch_removed,
             }
         )

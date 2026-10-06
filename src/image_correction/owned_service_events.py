@@ -10,6 +10,30 @@ from contextlib import contextmanager, suppress
 from typing import Any, Literal
 
 StartupPhase = Literal["configuration", "identity", "credentials", "bind", "model_load"]
+StartupReason = Literal[
+    "startup_cancelled",
+    "gpu_lease_timeout",
+    "gpu_lease_conflict",
+    "gpu_lease_failed",
+    "owned_cleanup_failed",
+    "child_spawn_failed",
+    "child_exited_before_ready",
+    "readiness_deadline_exceeded",
+    "model_load_failed",
+]
+STARTUP_REASONS = frozenset(
+    {
+        "startup_cancelled",
+        "gpu_lease_timeout",
+        "gpu_lease_conflict",
+        "gpu_lease_failed",
+        "owned_cleanup_failed",
+        "child_spawn_failed",
+        "child_exited_before_ready",
+        "readiness_deadline_exceeded",
+        "model_load_failed",
+    }
+)
 # Protocol-bound event vocabulary. No free text, paths or exception messages.
 PHASES = ("configuration", "identity", "credentials", "bind", "model_load")
 CREDENTIALS_REFUSED = "owned_child_credentials_refused"
@@ -18,6 +42,7 @@ EVENTS = frozenset(
     {CREDENTIALS_REFUSED, SETUP_REFUSED, "child_output_redacted", "child_started"}
     | {f"startup_phase_{phase}" for phase in PHASES}
     | {f"descendant_startup_{phase}_refused" for phase in PHASES}
+    | {f"descendant_reason_{reason}" for reason in STARTUP_REASONS}
 )
 _lock = threading.RLock()
 _sink: Callable[[str], None] | None = None
@@ -38,9 +63,11 @@ def event_sink(sink: Callable[[str], None]) -> Iterator[None]:
             _sink = None
 
 
-def emit_failure(phase: StartupPhase, *, descendant: bool = False) -> None:
+def emit_failure(
+    phase: StartupPhase, *, descendant: bool = False, reason: StartupReason | None = None
+) -> None:
     """Emit only known events from an actual startup boundary, including descendants."""
-    if phase not in PHASES:
+    if phase not in PHASES or (reason is not None and reason not in STARTUP_REASONS):
         raise ValueError("unknown startup phase")
     with _lock:
         if _sink is not None:
@@ -52,6 +79,8 @@ def emit_failure(phase: StartupPhase, *, descendant: bool = False) -> None:
                     if descendant
                     else (CREDENTIALS_REFUSED if phase == "credentials" else SETUP_REFUSED)
                 )
+                if reason is not None:
+                    _sink(f"descendant_reason_{reason}")
 
 
 def run_listener(run: Callable[..., None], *args: Any, **kwargs: Any) -> None:

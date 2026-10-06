@@ -158,7 +158,18 @@ def test_qualifier_scrubbed_environment_loads_run_credentials(
 
     for directory in ("configs/services", "scripts"):
         (tmp_path / directory).mkdir(parents=True)
-    for name in ("vlm", "sam3", "editor-sdxl", "embedding", "knowledge", "correction"):
+    for name in (
+        "vlm",
+        "sam3",
+        "editor-sdxl",
+        "embedding",
+        "knowledge",
+        "correction",
+        "vlm-b3",
+        "sam3-b3",
+        "editor-sdxl-b3",
+        "embedding-b3",
+    ):
         shutil.copyfile(
             project_root / "configs/services" / f"{name}.example.yaml",
             tmp_path / "configs/services" / f"{name}.example.yaml",

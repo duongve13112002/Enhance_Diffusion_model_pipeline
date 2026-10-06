@@ -148,6 +148,7 @@ from image_correction.wp8_live_io import (
     DISPATCH_INTERRUPTED,
     DURABLE_CANDIDATE_RESUME_PENDING,
     JOB_CHANGED_AFTER_REVIEW,
+    JOB_DEADLINE_INSUFFICIENT,
     JOB_STATUS_UNAVAILABLE,
     OPERATOR_COMMAND_UNRESOLVED,
     OWNED_CLEANUP_UNVERIFIED,
@@ -200,6 +201,7 @@ from image_correction.wp8_live_runtime import (
     baseline_identity,
     begin_job,
     claim_baseline,
+    completed_calibration,
     end_job,
     load_baseline,
     owned_services,
@@ -264,6 +266,8 @@ class RouteFacts:
     planning_timeout_seconds: float
     # The support, reference and candidate stage deadlines of one reviewed dispatch.
     dispatch_timeout_seconds: float
+    # The coordinator's candidate window already includes support and references.
+    candidate_timeout_seconds: float
     cleanup_timeout_seconds: float
 
 
@@ -1333,6 +1337,21 @@ def _dispatch_and_watch(
     state.watchdog = watchdog
     # Registration may take time. Recheck immutable inputs immediately before debit.
     load_comparison(run, slot.key.slug)
+    # Manual review/startup may have spent the durable deadline even when the
+    # configured job budget is sound. Never debit a generation into that remainder.
+    reader = ctx.open_store(profile)
+    job = None if reader is None else reader.get_job(child)
+    if job is None or job.etag != receipt.etag:
+        raise InfrastructureStopError(JOB_CHANGED_AFTER_REVIEW, "job deadline is unverified")
+    remaining = (job.deadline_at - clock.now()).total_seconds()
+    required = (
+        facts.candidate_timeout_seconds
+        + facts.cleanup_timeout_seconds
+        + resources.local_http_timeout_seconds
+    )
+    if remaining < required:
+        state.not_run_reason = JOB_DEADLINE_INSUFFICIENT
+        return
     persist_debit(
         run,
         slot=slot,
@@ -1557,12 +1576,75 @@ def _write_execute_receipt(
     return record
 
 
+def _recover_calibration(
+    run: FrozenRun, route: RouteSettings, facts: RouteFacts, *, now: datetime
+) -> None:
+    """Recover timing from the claimed row's bound receipt, preserving old bytes."""
+    baseline_id, identity = baseline_identity(route.route_id, facts.baseline_components)
+    status = load_baseline(run, baseline_id, identity)
+    if status.state not in {"claimed", "unusable"}:
+        return
+    claim = baseline_claim(run, baseline_id)
+    if claim is None:
+        return
+    if claim.get("identity_sha256") != identity or claim.get("route_id") != route.route_id:
+        raise WP8EvaluationError("calibration claim identity differs from the route")
+    slug = claim.get("row_slug")
+    if not isinstance(slug, str):
+        raise WP8EvaluationError("calibration claim has no row")
+    slot = run.slot(slug)
+    debit = debit_for_row(run, slug)
+    if (
+        slot.key.editor_route_id != route.route_id
+        or slot.generation_phase is GenerationPhase.CANCEL_PROBE
+        or debit is None
+        or debit.job_id != claim.get("job_id")
+        or debit.profile_id != row_profile_id(slot, run.settings)
+    ):
+        raise WP8EvaluationError("calibration claim has no matching generation debit")
+    profile = run.profile(debit.profile_id)
+    for path, digest, row in load_receipts(run.store, slug):
+        if row.stage != "execute":
+            continue
+        if (
+            row.run_id != run.run_id
+            or row.job_id != debit.job_id
+            or row.authorization_id != debit.authorization_id
+            or row.generation_calls != 1
+            or row.profile_sha256 != profile.bytes_sha256
+            or row.config_sha256 != profile.config_sha256
+        ):
+            raise WP8EvaluationError("calibration receipt differs from its claimed debit/profile")
+        timings = completed_calibration(row.watchdog)
+        if timings is None:
+            return
+        write_baseline_result(
+            run,
+            baseline_id,
+            identity,
+            route_id=route.route_id,
+            source="calibration",
+            worker=None,
+            timings=timings,
+            reason_code=None,
+            row_slug=slug,
+            job_id=debit.job_id,
+            import_sha256=None,
+            now=now,
+            source_report_path=path,
+            source_report_sha256=digest,
+            recovered=True,
+        )
+        return
+
+
 def _baseline_plan(
-    run: FrozenRun, slot: MatrixSlot, route: RouteSettings, facts: RouteFacts
+    run: FrozenRun, slot: MatrixSlot, route: RouteSettings, facts: RouteFacts, *, now: datetime
 ) -> tuple[StepBaseline | None, tuple[str, str] | None, bool]:
     """(frozen baseline, calibration identity, runnable) of one row's route identity."""
 
     baseline_id, identity = baseline_identity(route.route_id, facts.baseline_components)
+    _recover_calibration(run, route, facts, now=now)
     status = load_baseline(run, baseline_id, identity)
     if status.state == "frozen":
         return status.baseline, None, True
@@ -1620,10 +1702,15 @@ def _calibration_result(
 ) -> None:
     if calibration is None or not state.claimed:
         return
+    worker = None if state.watchdog is None else state.watchdog.last
     interrupted = (
         state.trigger is not None
         or state.dispatch_reason is not None
-        or outcome not in {Outcome.CANDIDATE_PENDING_REVIEW, Outcome.COMPLETED, Outcome.REJECTED}
+        or (state.stop is not None and state.stop.reason_code == OWNED_CLEANUP_UNVERIFIED)
+        or (
+            outcome not in {Outcome.CANDIDATE_PENDING_REVIEW, Outcome.COMPLETED, Outcome.REJECTED}
+            and (worker is None or not worker.completed)
+        )
     )
     write_baseline_result(
         run,
@@ -1631,7 +1718,7 @@ def _calibration_result(
         calibration[1],
         route_id=route.route_id,
         source="calibration",
-        worker=None if state.watchdog is None else state.watchdog.last,
+        worker=worker,
         timings=None,
         reason_code=CALIBRATION_INTERRUPTED if interrupted else None,
         row_slug=slot.key.slug,
@@ -1672,9 +1759,25 @@ def _execute_row(
     assert slot.family is not None and slot.generation_phase is not None
     if load_ledger(run).remaining(slot.family, slot.generation_phase) < 1:
         raise WP8EvaluationError(f"row {slug} has no remaining frozen generation reservation")
-    baseline, calibration, runnable = _baseline_plan(run, slot, route, facts)
+    baseline, calibration, runnable = _baseline_plan(run, slot, route, facts, now=clock.now())
     if not runnable:
-        _close_not_run(run, slot, STEP_BASELINE_MISSING)
+        baseline_id, identity = baseline_identity(route.route_id, facts.baseline_components)
+        status = load_baseline(run, baseline_id, identity)
+        claim = baseline_claim(run, baseline_id)
+        # A claimed call without an execute receipt may still yield recoverable timing.
+        pending = (
+            status.state == "claimed"
+            and claim is not None
+            and not any(
+                row.stage == "execute"
+                for _, _, row in load_receipts(run.store, str(claim["row_slug"]))
+            )
+        )
+        if not pending:
+            _close_not_run(run, slot, STEP_BASELINE_MISSING)
+        elif plan_row.reason_code != STEP_BASELINE_MISSING:
+            # Keep a recoverable plan open but preserve the harness block in a seal.
+            append_receipt(run, plan_row.model_copy(update={"reason_code": STEP_BASELINE_MISSING}))
         return STEP_BASELINE_MISSING
     specs = service_specs(
         route.owned_services,

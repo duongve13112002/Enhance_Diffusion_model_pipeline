@@ -36,6 +36,7 @@ from image_correction.wp8_contracts import (
     STEP_BASELINE_SCHEMA,
     ResourceSettings,
     ServeCommand,
+    WatchdogEvidence,
     WatchdogTrigger,
     canonical_sha256,
 )
@@ -45,6 +46,8 @@ from image_correction.wp8_evaluation import (
     FrozenRun,
     StoredFile,
     WP8EvaluationError,
+    debit_for_row,
+    load_receipts,
     record_phase,
     utc_text,
 )
@@ -416,8 +419,42 @@ def _positive(value: object) -> float:
     return number
 
 
+def completed_calibration(evidence: WatchdogEvidence | None) -> Mapping[str, object] | None:
+    """Allow only complete, positive, deadline-bounded calibration timing.
+
+    Candidate quality and system RAM return are separate outcomes. A completed
+    generation may calibrate even when its later result gate asks for review.
+    """
+    if (
+        evidence is None
+        or evidence.baseline_status != "calibrating"
+        or evidence.triggered
+        or evidence.telemetry_generation is None
+        or evidence.total_steps is None
+        or evidence.steps_completed != evidence.total_steps
+        or evidence.generation_seconds is None
+        or not 0 < evidence.generation_seconds <= evidence.generation_deadline_seconds
+    ):
+        return None
+    values: dict[str, object] = {
+        "first_step_seconds": evidence.first_step_seconds,
+        "max_step_seconds": evidence.max_step_seconds,
+        "tail_seconds": evidence.tail_seconds,
+        "total_steps": evidence.total_steps,
+    }
+    if any(
+        value is None or value <= 0
+        for value in (evidence.first_step_seconds, evidence.max_step_seconds, evidence.tail_seconds)
+    ):
+        return None
+    return values
+
+
 def load_baseline(run: FrozenRun, baseline_id: str, identity_sha256: str) -> BaselineStatus:
     result_path, claim_path = _baseline_paths(baseline_id)
+    recovered_path = result_path.removesuffix(".json") + "--recovered.json"
+    if run.store.exists(recovered_path):
+        result_path = recovered_path
     if run.store.exists(result_path):
         value, digest = run.store.read_json(result_path)
         if (
@@ -428,6 +465,45 @@ def load_baseline(run: FrozenRun, baseline_id: str, identity_sha256: str) -> Bas
             or value.get("identity_sha256") != identity_sha256
         ):
             raise WP8EvaluationError(f"step baseline {baseline_id} is invalid or rebound")
+        if result_path == recovered_path:
+            claim = baseline_claim(run, baseline_id)
+            slug = value.get("row_slug")
+            if claim is None or not isinstance(slug, str) or claim.get("row_slug") != slug:
+                raise WP8EvaluationError("recovered baseline has no matching claim")
+            debit = debit_for_row(run, slug)
+            source = next(
+                (
+                    item
+                    for item in load_receipts(run.store, slug)
+                    if item[0] == value.get("source_report_path")
+                ),
+                None,
+            )
+            if (
+                debit is None
+                or source is None
+                or source[1] != value.get("source_report_sha256")
+                or claim.get("identity_sha256") != identity_sha256
+                or claim.get("job_id") != debit.job_id
+                or value.get("job_id") != debit.job_id
+                or source[2].job_id != debit.job_id
+                or source[2].authorization_id != debit.authorization_id
+            ):
+                raise WP8EvaluationError("recovered baseline source binding changed")
+            profile = run.profile(debit.profile_id)
+            row = source[2]
+            evidence = row.watchdog
+            if (
+                claim.get("route_id") != value.get("route_id")
+                or row.run_id != run.run_id
+                or row.stage != "execute"
+                or row.generation_calls != 1
+                or row.profile_sha256 != profile.bytes_sha256
+                or row.config_sha256 != profile.config_sha256
+                or (timings := completed_calibration(evidence)) is None
+                or any(value.get(key) != timing for key, timing in timings.items())
+            ):
+                raise WP8EvaluationError("recovered baseline timing differs from its source")
         if value.get("status") == "unusable":
             reason = value.get("reason_code")
             return BaselineStatus("unusable", None, reason if isinstance(reason, str) else None)
@@ -513,6 +589,7 @@ def write_baseline_result(
     now: datetime,
     source_report_path: str | None = None,
     source_report_sha256: str | None = None,
+    recovered: bool = False,
 ) -> StoredFile:
     """Create the baseline result once: frozen only with complete positive timing.
 
@@ -535,7 +612,7 @@ def write_baseline_result(
                 and worker.total_steps is not None
                 and worker.steps_completed == worker.total_steps
             )
-        elif source == "imported" and timings is not None:
+        elif (source == "imported" or recovered) and timings is not None:
             values = dict(timings)
             complete = True
         else:
@@ -544,7 +621,9 @@ def write_baseline_result(
             for key in ("first_step_seconds", "max_step_seconds", "tail_seconds"):
                 _positive(values.get(key))
             total = values.get("total_steps")
-            complete = complete and isinstance(total, int) and not isinstance(total, bool)
+            complete = (
+                complete and isinstance(total, int) and not isinstance(total, bool) and total > 0
+            )
         except WP8EvaluationError:
             complete = False
         if complete:
@@ -552,7 +631,9 @@ def write_baseline_result(
         else:
             reason_code = CALIBRATION_INCOMPLETE
     return run.store.create_json(
-        _baseline_paths(baseline_id)[0],
+        _baseline_paths(baseline_id)[0].removesuffix(".json") + "--recovered.json"
+        if recovered
+        else _baseline_paths(baseline_id)[0],
         {
             "schema_version": STEP_BASELINE_SCHEMA,
             "run_id": run.run_id,
@@ -644,7 +725,11 @@ def _returned(
 def verify_release(
     probe: ResourceProbe, before: ResourceSample, settings: ResourceSettings, clock: Clock
 ) -> ReleaseCheck:
-    """Poll within the cancel-release bound until RAM and device memory returned."""
+    """Poll bounded host variability and every GPU after verified owned-tree teardown.
+
+    Available RAM is system-wide on both supported platforms, not owned-process RSS.
+    Callers must independently prove the owned trees/ports gone before this check.
+    """
 
     started = clock.monotonic()
     deadline = started + settings.cancel_release_timeout_seconds

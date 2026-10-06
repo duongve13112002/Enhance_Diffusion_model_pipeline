@@ -105,6 +105,7 @@ from image_correction.wp8_contracts import (
     QWEN_REQUALIFICATION_FAILED,
     ROW_SCHEMA,
     STALE_QWEN_REASON,
+    STEP_BASELINE_MISSING,
     SUITE_ID,
     SUPPLEMENT_SUITE_ID,
     ActualLane,
@@ -942,6 +943,30 @@ def validate_route_profile(
         "the WP8 harness drives only plain, keyless loopback owned editor listeners",
     )
     correction_service = correction.service
+    if qwen_route:
+        # Configurable budgets: the coordinator subtracts cleanup before executing.
+        # Never silently extend a frozen profile or confuse generation with the job.
+        candidate_floor = (
+            correction_service.support_timeout_seconds
+            + correction_service.reference_timeout_seconds
+            + max(settings.generation.generation_timeout_seconds, binding.request_timeout_seconds)
+            + runtime.require_vision().request_timeout_seconds
+            + correction_service.cleanup_timeout_seconds
+        )
+        _require(
+            correction_service.candidate_timeout_seconds >= candidate_floor,
+            "Qwen candidate deadline must cover support, reference, "
+            "generation/transport, verification and cleanup",
+        )
+        _require(
+            correction_service.job_timeout_seconds
+            >= correction_service.planning_timeout_seconds
+            + correction_service.candidate_timeout_seconds
+            # The pre-debit deadline guard also reserves the bounded local dispatch.
+            + correction_service.cleanup_timeout_seconds
+            + settings.resources.local_http_timeout_seconds,
+            "Qwen job deadline must cover planning, dispatch and cleanup",
+        )
     correction_owned = route.owned_services[-1]
     _require(
         _bind_origin(correction_service.bind_host, correction_service.port)
@@ -2099,7 +2124,10 @@ def row_is_open(slot: MatrixSlot, record: RowRecord) -> bool:
     if record.outcome is Outcome.REVIEW and record.stage == "plan":
         # A Qwen failure that needs review may still be forked from a reviewed draft
         # (explicit simulation lineage); it is final once the run is sealed.
-        return generation_row and record.reason_code == FORKABLE_REVIEW_REASON
+        return generation_row and record.reason_code in {
+            FORKABLE_REVIEW_REASON,
+            STEP_BASELINE_MISSING,
+        }
     return record.outcome is Outcome.CANDIDATE_PENDING_REVIEW
 
 
@@ -2174,7 +2202,17 @@ def _append_receipt(run: FrozenRun, record: RowRecord, *, closure: bool) -> Stor
     last = chain[-1][2] if chain else None
     if last is not None and not row_is_open(slot, last):
         raise WP8EvaluationError(f"row {slug} is already terminal; it is never re-run")
-    if record.stage not in _NEXT_STAGES.get(None if last is None else last.stage, frozenset()):
+    baseline_pending = (
+        last is not None
+        and last.stage == record.stage == "plan"
+        and record.reason_code == STEP_BASELINE_MISSING
+        and last.reason_code != STEP_BASELINE_MISSING
+        and last.model_dump(exclude={"reason_code", "previous_receipt_sha256"})
+        == record.model_dump(exclude={"reason_code", "previous_receipt_sha256"})
+    )
+    if not baseline_pending and record.stage not in _NEXT_STAGES.get(
+        None if last is None else last.stage, frozenset()
+    ):
         raise WP8EvaluationError(f"row {slug} cannot move to stage {record.stage}")
     if last is not None and record.generation_calls < last.generation_calls:
         raise WP8EvaluationError(f"row {slug} generation count cannot decrease")
@@ -3234,6 +3272,8 @@ def final_outcome(
     if not chain:
         return Outcome.NOT_RUN, PHASE_NOT_REACHED
     record = chain[-1][2]
+    if record.reason_code == STEP_BASELINE_MISSING:
+        return Outcome.NOT_RUN, STEP_BASELINE_MISSING
     if record.outcome is Outcome.PLAN_READY and slot.generation_phase is not None:
         return Outcome.NOT_RUN, PLAN_DECISION_ABSENT
     return record.outcome, record.reason_code

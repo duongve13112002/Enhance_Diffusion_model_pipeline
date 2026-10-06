@@ -978,7 +978,7 @@ def test_admission_waits_within_its_bound_then_refuses() -> None:
 
 
 def test_release_compares_host_and_device_memory_with_tolerances() -> None:
-    settings_ = example_resources()
+    settings_ = example_resources(host_ram_return_tolerance_bytes=512 * MIB)
     before = sample(40, (0, 1_000 * MIB), (1, 500 * MIB))
     fake = FakeClock()
     check = verify_release(
@@ -1030,7 +1030,7 @@ def test_non_default_resource_polls_and_release_tolerances_apply() -> None:
     before = sample(40, (0, 1_000 * MIB))
     fake = FakeClock()
     # 128 MiB more device memory and 0.9 GiB less host RAM are inside these tolerances
-    # (the example's 64 MiB and 512 MiB would refuse both).
+    # (the example's 64 MiB would refuse the GPU delta).
     check = verify_release(
         SampleProbe(sample(30, (0, 9_000 * MIB)), sample(39.1, (0, 1_128 * MIB))),
         before,
@@ -1044,6 +1044,45 @@ def test_non_default_resource_polls_and_release_tolerances_apply() -> None:
         stuck = verify_release(SampleProbe(after), before, settings_, fake.clock)
         # The 2 s release deadline (the example's is 60 s) bounds the polling.
         assert not stuck.returned and fake.sleeps == [0.5] * 4 and stuck.waited_seconds == 2.0
+
+
+def test_c01_host_drift_uses_explicit_example_tolerance_without_waiving_gpu() -> None:
+    before = ResourceSample(40 * GIB, ((0, 1000 * MIB),))
+    after = ResourceSample(before.host_available_bytes - 1_131_249_664, before.devices)
+    resources = example_resources()
+    assert verify_release(SampleProbe(after), before, resources, FakeClock().clock).returned
+    leaked = dataclasses.replace(after, devices=((0, 1065 * MIB),))
+    assert not verify_release(SampleProbe(leaked), before, resources, FakeClock().clock).returned
+    strict = example_resources(host_ram_return_tolerance_bytes=0)
+    assert not verify_release(SampleProbe(after), before, strict, FakeClock().clock).returned
+
+
+@given(
+    host_tolerance=st.integers(0, 5 * GIB),
+    host_loss=st.integers(-GIB, 6 * GIB),
+    gpu_tolerance=st.integers(0, 1024),
+    gpu_delta=st.integers(-MIB, 1025 * MIB),
+    topology_same=st.booleans(),
+)
+def test_release_tolerance_property_requires_host_and_every_device(
+    host_tolerance: int,
+    host_loss: int,
+    gpu_tolerance: int,
+    gpu_delta: int,
+    topology_same: bool,
+) -> None:
+    resources = example_resources(
+        host_ram_return_tolerance_bytes=host_tolerance,
+        gpu_return_tolerance_mib=gpu_tolerance,
+        cancel_release_timeout_seconds=1.0,
+    )
+    before = ResourceSample(40 * GIB, ((0, 1000 * MIB), (1, 2000 * MIB)))
+    devices = ((0, 1000 * MIB), (1 if topology_same else 2, 2000 * MIB + gpu_delta))
+    after = ResourceSample(before.host_available_bytes - host_loss, devices)
+    actual = verify_release(SampleProbe(after), before, resources, FakeClock().clock)
+    assert actual.returned == (
+        topology_same and host_loss <= host_tolerance and gpu_delta <= gpu_tolerance * MIB
+    )
 
 
 def test_budget_charges_open_jobs_their_bound_and_refuses_overruns(
