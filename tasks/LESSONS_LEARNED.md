@@ -1274,3 +1274,17 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom.** The pre-mortem job exited with code 2 and `unexpected argument "outside"`.
 - **Root cause.** The restricted-account wrapper passes the prompt as a native argument through Windows PowerShell 5.1, which splits on embedded double quotes.
 - **Prevention.** Before submitting, replace double quotes in agy prompt files with single quotes. A wrapper fix (stdin or a file argument) is a separate task.
+
+## 2026-10-06: short test-only wait bounds expired on a loaded CI runner
+
+- **Symptom.** CI run 37479964155 on `6e1ccc7` failed 6 Windows tests, all of which pass locally:
+  - an outer `asyncio.wait_for(..., 1.0)` in the SAM 3 stalled-upload test;
+  - a 5 s operator-thread handshake in 4 `test_b3_wire_ownership.py` cases;
+  - the shared 1 s and 5 s candidate timeouts in `test_reviewed_placement.py` (`TIMED_OUT`).
+
+  The Ubuntu leg was about 1.5 times slower than run 37446467035 and hit the 60 minute job limit at 98 %, with no failures.
+- **Root cause.** Bounds that only guard a test against hanging were sized to local timings, which are 2 to 6 times shorter. On a slow runner they expired before the work under test finished. It is the same class as the decision-118 lifecycle-deadline flakes recorded in `tests/conftest.py`.
+- **Prevention.**
+  - A bound whose only job is to stop a hang is a named test-only constant of at least 30 s, with a comment saying it is not the deadline under test.
+  - Tests that do not test timeouts pass generous coordinator timeouts explicitly instead of inheriting short shared defaults.
+  - Latency assertions that are the behaviour under test stay tight and are listed as known load-sensitive tests.

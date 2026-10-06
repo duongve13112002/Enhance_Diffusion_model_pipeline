@@ -3969,3 +3969,14 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - It binds `record_text_form` into `threshold_set_digest`.
   - N059 is written and is uncommitted in the A1 worktree; it will be committed when A1 hands off.
 - **PM decision pending user review.** A knowledge-service outage in automatic mode gives a text-only correction with `references_unavailable` recorded. It never blocks and never fakes a match. This is consistent with decision 156.
+
+## CI run 37479964155 (`6e1ccc7`, Windows plus Ubuntu): FAILED, test-only fix (2026-10-06, PM)
+
+- **Windows:** 6 failed, 12871 passed and 57 skipped in 55 min. The CI fix 2 ACL failures are gone. The 6 failures were load-sensitive test-only wait bounds; see `tasks/LESSONS_LEARNED.md`.
+- **Ubuntu:** cancelled at the 60 minute job limit at 98 % with no failure. Its progress was about 1.5 times slower than run 37446467035 (94 % at 35 min against 22 min), with the same slow-test set.
+- **PM fix (test-only).** The hang bounds are named constants:
+  - `_HANG_BOUND_SECONDS = 30.0` in `test_sam3_asgi_service.py`, 4 sites; the latency assertion `elapsed < 0.3` stays, as the behaviour under test;
+  - `_HANDSHAKE_SECONDS = 120.0` in `test_b3_wire_ownership.py`;
+  - explicit 60 s and 120 s candidate timeouts in the `test_reviewed_placement.py` composition.
+- **Checks.** 168 passed across the 3 files and 3 importers of the edited helper (`-n 2`). No assertion changed, so mutants are `not_run` (literal-only change to test bounds).
+- **Next.** Redispatch CI once. Decision 115 keeps the 60 minute job limit, so an Ubuntu timeout on a slow runner is recorded rather than worked around by raising the limit.
