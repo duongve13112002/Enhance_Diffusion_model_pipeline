@@ -221,7 +221,7 @@ def _flux_capabilities(max_references: int = 2) -> EditorCapabilities:
         reference_support=ReferenceSupport.MULTIPLE,
         max_reference_images=max_references,
         flux_prompt_contract=fake_contract(),
-        flux_prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v1"),
+        flux_prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v2"),
     )
     return EditorCapabilities.model_validate(payload)
 
@@ -488,6 +488,7 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         prompt_projection=binding.prompt_projection,
         flux_prompt_contract=binding.flux_prompt_contract,
         qwen_prompt_contract=binding.qwen_prompt_contract,
+        reference_tag_style=binding.reference_tag_style,
         source_size_multiple=binding.source_size_multiple,
         production_qualification=binding.production_qualification,
         output_format=binding.output_format,
@@ -554,7 +555,10 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
         strength=None,
         references=REFERENCES,
         served_reference_limit=2,
-        reference_prompt_projection="edit_instruction_v06",
+        # R3-A1: a Qwen route exercises its indexed projection; V06 has no indexed
+        # reference form and refuses a request that carries references.
+        reference_prompt_projection="qwen_image_indexed_v1",
+        reference_tag_style="qwen_angle",
     )
     cases = {case["case"]: case for case in result.cases}
     assert [case["case"] for case in result.cases] == [
@@ -587,11 +591,17 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
     # Decision 54: the reference edit sends the route projection of a test-owned request,
     # recorded by digest and length; every other edit sends the operator prompt verbatim.
     assert result.reference_prompt is not None
-    assert result.reference_prompt["projection"] == "edit_instruction_v06"
+    assert result.reference_prompt["projection"] == "qwen_image_indexed_v1"
+    assert result.reference_prompt["reference_tag_style"] == "qwen_angle"
     sent_prompt = reference_request.transport_prompt
+    assert result.reference_prompt["text"] == sent_prompt
     assert hashlib.sha256(sent_prompt.encode()).hexdigest() == result.reference_prompt["sha256"]
     assert len(sent_prompt) == result.reference_prompt["characters"]
     assert "Paint the mug cobalt blue." in sent_prompt
+    # Each sent reference is named by its position tag and the bound subject noun.
+    assert "Edit <image1>." in sent_prompt
+    assert "<image2> shows the first reference object." in sent_prompt
+    assert "<image3> shows the second reference object." in sent_prompt
     (instruction_request,) = record["batches"][0]
     assert instruction_request.transport_prompt == "Paint the mug cobalt blue."
     # QA P3-2: each edit records its own serving batch, and passed its candidate check.
@@ -612,7 +622,8 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
     assert not evidence.mask_empty_full_partial_tested
     assert not evidence.mask_source_canvas_tested
     assert evidence.managed_listener_budget == budget
-    assert evidence.reference_prompt_projection == "edit_instruction_v06"
+    assert evidence.reference_prompt_projection == "qwen_image_indexed_v1"
+    assert evidence.reference_tag_style == "qwen_angle"
     assert evidence.capacity_rejection_observed is False
     config = _load_with_binding(tmp_path, binding, evidence)
     assert config.capability_evidence.managed_listener_budget == budget
@@ -662,7 +673,7 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
         strength=None,
         references=REFERENCES,
         served_reference_limit=2,
-        reference_prompt_projection="flux_reference_compact_v1",
+        reference_prompt_projection="flux_reference_compact_v2",
         listener_reference_cap=1_024,
         listener_size_multiple=8,
     )
@@ -697,17 +708,22 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
     assert reference_request.native_mask is not None
     sent_prompt = reference_request.transport_prompt
     assert result.reference_prompt is not None
-    assert result.reference_prompt["projection"] == "flux_reference_compact_v1"
+    assert result.reference_prompt["projection"] == "flux_reference_compact_v2"
     assert hashlib.sha256(sent_prompt.encode()).hexdigest() == result.reference_prompt["sha256"]
     assert "The native mask marks the only area that may change." in sent_prompt
-    assert "Use images 2, 3." in sent_prompt and "Image 3 (illustration)" in sent_prompt
+    # R3-A1: the indexed projection names each reference by its subject and position.
+    assert (
+        "Use the first reference object from image 2 and the second reference object"
+        " from image 3." in sent_prompt
+    )
+    assert "Image 3 shows the second reference object." in sent_prompt
     assert "images-edit-reference-case" not in sent_prompt
     served = dev.settings.editor.openai_images_routes[FLUX_ROUTE]
     # A FLUX.2 Klein reference route carries its cap and raw ceiling (WP12-B2c).
     binding = served.model_copy(
         update={
             "max_reference_images": 2,
-            "prompt_projection": "flux_reference_compact_v1",
+            "prompt_projection": "flux_reference_compact_v2",
             "reference_max_pixels": 262_144,
             "max_raw_reference_pixels": served.max_input_pixels,
         }
@@ -733,7 +749,7 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
     assert evidence.mask_transport is MaskTransport.NATIVE_MASK
     assert evidence.reference_support is ReferenceSupport.MULTIPLE
     assert evidence.managed_listener_budget == budget and budget is not None
-    assert evidence.reference_prompt_projection == "flux_reference_compact_v1"
+    assert evidence.reference_prompt_projection == "flux_reference_compact_v2"
     _load_with_binding(tmp_path, binding, evidence)
     with pytest.raises(ImagesEditQualificationError, match="prompt capability differs"):
         build_capability_evidence(
@@ -1973,7 +1989,8 @@ def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     evidence = json.loads((root / summary["evidence"]).read_text(encoding="utf-8"))
     assert evidence["managed_listener_budget"] == report["managed_listener_budget"]
     assert evidence["mask_transport"] == MaskTransport.NONE.value
-    assert evidence["evidence_revision"] == "openai_images_edit_probe_v6"
+    # R3-A1: Qwen evidence is v7 (it records the image tag style).
+    assert evidence["evidence_revision"] == "openai_images_edit_probe_v7"
     assert evidence["concurrency_mode"] == "request_overlap"
     assert evidence["capacity_rejection_observed"] is False
     assert evidence["reference_prompt_projection"] is None
@@ -2288,7 +2305,7 @@ def _flux_with_references(
     binding = editor.openai_images_routes[FLUX_ROUTE].model_copy(
         update={
             "max_reference_images": references,
-            "prompt_projection": "flux_reference_compact_v1",
+            "prompt_projection": "flux_reference_compact_v2",
             "reference_max_pixels": cap,
             "max_raw_reference_pixels": None if cap is None else ceiling,
         }
@@ -2327,7 +2344,7 @@ def test_plan_sends_references_under_the_binding_cap(dev, tmp_path: Path) -> Non
     # A reference that already fits is sent unchanged, never upscaled.
     assert plan.probe.references[1] == small
     assert (second.sent_sha256, second.sent_byte_count) == (second.sha256, second.byte_count)
-    assert plan.probe.reference_prompt_projection == "flux_reference_compact_v1"
+    assert plan.probe.reference_prompt_projection == "flux_reference_compact_v2"
     # Non-default cap: under 1,024 pixels the references would be sent as reviewed, but
     # at two sizes, which the pinned pipeline would crop: refused (WP12-B2d, fail closed).
     wide = dataclasses.replace(resolved, settings=_flux_with_references(dev, 2, 1024))
@@ -2500,7 +2517,7 @@ def test_reference_case_prompt_projects_the_test_owned_request() -> None:
         strength=None,
         references=REFERENCES,
         served_reference_limit=2,
-        reference_prompt_projection="flux_reference_compact_v1",
+        reference_prompt_projection="flux_reference_compact_v2",
     )
     capabilities = _flux_capabilities(2)
     request = reference_case_request(probe, capabilities)
@@ -2508,13 +2525,28 @@ def test_reference_case_prompt_projects_the_test_owned_request() -> None:
     assert request.native_mask is not None and request.seed == probe.seed
     assert request.edits[0].reference_ids == tuple(item.reference_id for item in request.references)
     compact = reference_case_prompt(probe, capabilities)
-    v06 = reference_case_prompt(
-        dataclasses.replace(probe, reference_prompt_projection="edit_instruction_v06"),
+    # R3-A1: the two indexed projections differ only in how they name the images.
+    qwen = reference_case_prompt(
+        dataclasses.replace(
+            probe,
+            reference_prompt_projection="qwen_image_indexed_v1",
+            reference_tag_style="qwen_angle",
+        ),
         capabilities,
     )
-    assert compact != v06 and len(compact) < len(v06)
-    assert probe.prompt in compact and probe.prompt in v06
-    for projection in (None, "sdxl_clip_v1"):
+    assert compact != qwen
+    assert probe.prompt in compact and probe.prompt in qwen
+    assert "Image 2 shows the first reference object." in compact
+    assert "<image2> shows the first reference object." in qwen
+    assert "<image" not in compact
+    # A Qwen projection without its tag style cannot be projected.
+    with pytest.raises(ImagesEditQualificationError, match="cannot be projected"):
+        reference_case_prompt(
+            dataclasses.replace(probe, reference_prompt_projection="qwen_image_indexed_v1"),
+            capabilities,
+        )
+    # V06 has no indexed reference form, so it is no longer a reference projection.
+    for projection in (None, "sdxl_clip_v1", "edit_instruction_v06"):
         with pytest.raises(ImagesEditQualificationError, match="not exercised here"):
             reference_case_prompt(
                 dataclasses.replace(probe, reference_prompt_projection=projection), capabilities

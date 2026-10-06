@@ -35,6 +35,8 @@ from image_correction.flux_prompt_tokens import (
     load_flux_prompt_token_counter,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.reference_prompt_compiler import reference_subject
+from image_correction.references import ReferenceRole
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKENIZER = ROOT / "models/editors/flux2-klein-native-mask/components/tokenizer"
@@ -199,7 +201,7 @@ def _reference_plan_and_context() -> tuple[object, SimpleNamespace]:
         requirement_id="q2",
         reference_version_id="version-1",
         reference_sha256="a" * 64,
-        reference_role=SimpleNamespace(value="style"),
+        reference_role=ReferenceRole.COMPONENT_EVIDENCE,
         allowed_transfers=frozenset({"shirt color"}),
         prohibited_transfers=frozenset({"background"}),
         decision=SimpleNamespace(value="accepted"),
@@ -253,7 +255,7 @@ def _two_edit_reference_plan(
         requirement_id="q2",
         reference_version_id="version-1",
         reference_sha256="a" * 64,
-        reference_role=SimpleNamespace(value="style"),
+        reference_role=ReferenceRole.COMPONENT_EVIDENCE,
         allowed_transfers=frozenset({"shirt and sleeve colors"}),
         prohibited_transfers=frozenset({"background"}),
         decision=SimpleNamespace(value="accepted"),
@@ -271,14 +273,15 @@ def test_reference_projection_binds_each_validated_edit_to_its_requirement() -> 
     plan, context = _two_edit_reference_plan()
     original = compile_flux_plan_prompt(
         plan,  # type: ignore[arg-type]
-        projection="flux_reference_compact_v1",
+        projection="flux_reference_compact_v2",
         mask_transport=MaskTransport.NATIVE_MASK,
         references=context,  # type: ignore[arg-type]
     )
     first, second = (line for line in original.splitlines() if line.startswith(("1. ", "2. ")))
     assert "Paint the shirt red. For: The person wears a red shirt Area:" in first
     assert "Paint the sleeves blue. For: The person has blue sleeves Area:" in second
-    assert "Use images 2." in first and "Use images 2." in second
+    # R3-A1: each change line uses the reference by its sent position.
+    assert first.endswith(" from image 2.") and second.endswith(" from image 2.")
     swapped = plan.model_dump(mode="python")
     swapped["edits"][0]["requirement_ids"] = ["q3"]
     swapped["edits"][1]["requirement_ids"] = ["q2"]
@@ -291,7 +294,7 @@ def test_reference_projection_binds_each_validated_edit_to_its_requirement() -> 
     )
     projected = compile_flux_plan_prompt(
         changed,
-        projection="flux_reference_compact_v1",
+        projection="flux_reference_compact_v2",
         mask_transport=MaskTransport.NATIVE_MASK,
         references=context,  # type: ignore[arg-type]
     )
@@ -311,16 +314,19 @@ def test_reference_plan_uses_its_own_exact_compiler_and_budget() -> None:
     plan, context = _reference_plan_and_context()
     prompt = compile_flux_plan_prompt(
         plan,  # type: ignore[arg-type]
-        projection="flux_reference_compact_v1",
+        projection="flux_reference_compact_v2",
         mask_transport=MaskTransport.NATIVE_MASK,
         references=context,  # type: ignore[arg-type]
     )
-    assert "Image 2 (style): Approved style." in prompt
-    assert "Take only shirt color" in prompt
+    # The subject is the ENTITY text q2 depends on (a legacy sentence-style fixture).
+    assert (
+        "Image 2 shows the person is present. Use it for the component it shows; "
+        "take only its shirt color." in prompt
+    )
     routes = {
         "reference": (
             fake_counter(limit=512),
-            "flux_reference_compact_v1",
+            "flux_reference_compact_v2",
             MaskTransport.NATIVE_MASK,
             16_384,
         ),
@@ -341,7 +347,7 @@ def test_reference_plan_uses_its_own_exact_compiler_and_budget() -> None:
     )
 
 
-@pytest.mark.parametrize("projection", ["flux_correction_compact_v1", "flux_reference_compact_v1"])
+@pytest.mark.parametrize("projection", ["flux_correction_compact_v1", "flux_reference_compact_v2"])
 def test_character_cap_is_checked_at_review_and_exact_boundary(projection: str) -> None:
     from prompt_token_fakes import fake_counter
 
@@ -350,7 +356,7 @@ def test_character_cap_is_checked_at_review_and_exact_boundary(projection: str) 
         _flux_route_budget_fits,
     )
 
-    if projection == "flux_reference_compact_v1":
+    if projection == "flux_reference_compact_v2":
         plan, context = _two_edit_reference_plan()
     else:
         payload = valid_plan()
@@ -394,7 +400,7 @@ def test_character_cap_is_checked_at_review_and_exact_boundary(projection: str) 
     )
 
 
-@pytest.mark.parametrize("projection", ["flux_correction_compact_v1", "flux_reference_compact_v1"])
+@pytest.mark.parametrize("projection", ["flux_correction_compact_v1", "flux_reference_compact_v2"])
 def test_trusted_character_cap_refuses_registration_and_import(
     monkeypatch: pytest.MonkeyPatch, projection: str
 ) -> None:
@@ -402,7 +408,7 @@ def test_trusted_character_cap_refuses_registration_and_import(
 
     import image_correction.correction_production as production
 
-    if projection == "flux_reference_compact_v1":
+    if projection == "flux_reference_compact_v2":
         plan, context = _two_edit_reference_plan()
     else:
         payload = valid_plan()
@@ -486,6 +492,17 @@ def test_reference_check_a_matches_the_final_transport_compiler(
     )
     binding = context.destination_bindings[0]
     repair_ids = {item for edit in plan.edits for item in edit.requirement_ids}
+
+    def subject(asset_id: str) -> str | None:
+        bound = {
+            item.requirement_id
+            for item in context.destination_bindings
+            if item.reference_asset_id == asset_id
+        }
+        return reference_subject(
+            plan.requirements, tuple(item.id for item in plan.requirements if item.id in bound)
+        )
+
     final = SimpleNamespace(
         requirements=tuple(
             SimpleNamespace(
@@ -526,6 +543,7 @@ def test_reference_check_a_matches_the_final_transport_compiler(
                 reference_id=item.reference_asset_id,
                 role=item.reference_role,
                 role_description="Approved style.",
+                subject=subject(item.reference_asset_id),
                 allowed_transfers=tuple(sorted(item.allowed_transfers)),
                 do_not_transfer=("background", "all properties not explicitly allowed"),
             )
@@ -537,7 +555,7 @@ def test_reference_check_a_matches_the_final_transport_compiler(
     )
     at_a = compile_flux_plan_prompt(
         plan,  # type: ignore[arg-type]
-        projection="flux_reference_compact_v1",
+        projection="flux_reference_compact_v2",
         mask_transport=mask_transport,
         references=context,  # type: ignore[arg-type]
     )
@@ -546,10 +564,20 @@ def test_reference_check_a_matches_the_final_transport_compiler(
     if literal_marker:
         assert "{REPAIRS} lettering" in at_a
     if two_references:
-        assert "Use images 2." in at_a and "Use images 3." in at_a
+        lines = [line for line in at_a.splitlines() if line.startswith(("1. ", "2. "))]
+        assert lines[0].endswith(" from image 2.")
+        assert lines[1].endswith(" from image 3.")
 
 
-def test_reference_v06_compile_failure_is_refused_at_check_a() -> None:
+def test_reference_compile_failure_is_refused_at_check_a() -> None:
+    """Check A runs the route's own compiler, so its refusal refuses the plan.
+
+    Before R3-A1 the reference route also bound the V06 instruction, whose unresolved
+    ``{{VAR}}`` refusal check A mirrored. The route now binds only the indexed v2
+    projection, which carries that text verbatim; its own refusal (plan text that
+    already names an image index) is the one check A must mirror.
+    """
+
     from prompt_token_fakes import fake_counter
 
     from image_correction.correction_production import _flux_route_budget_fits
@@ -558,23 +586,38 @@ def test_reference_v06_compile_failure_is_refused_at_check_a() -> None:
     payload = plan.model_dump(mode="python")
     payload["edits"][0]["change_instruction"] = "Paint {{REPAIRS}} on the shirt"
     literal_plan = validate(payload)
-    with pytest.raises(ValueError, match="unresolved variable"):
+    literal = compile_flux_plan_prompt(
+        literal_plan,
+        projection="flux_reference_compact_v2",
+        mask_transport=MaskTransport.NATIVE_MASK,
+        references=context,  # type: ignore[arg-type]
+    )
+    assert "1. Paint {{REPAIRS}} on the shirt For:" in literal
+    payload["edits"][0]["change_instruction"] = "Paint the shirt like image 3"
+    indexed_plan = validate(payload)
+    with pytest.raises(ValueError, match="only the compiler assigns image indexes"):
         compile_flux_plan_prompt(
-            literal_plan,
-            projection="flux_reference_compact_v1",
+            indexed_plan,
+            projection="flux_reference_compact_v2",
             mask_transport=MaskTransport.NATIVE_MASK,
             references=context,  # type: ignore[arg-type]
         )
     routes = {
         "reference": (
             fake_counter(limit=512),
-            "flux_reference_compact_v1",
+            "flux_reference_compact_v2",
             MaskTransport.NATIVE_MASK,
             16_384,
         )
     }
-    assert not _flux_route_budget_fits(
+    assert _flux_route_budget_fits(
         literal_plan,
+        "reference",
+        context,
+        routes,  # type: ignore[arg-type]
+    )
+    assert not _flux_route_budget_fits(
+        indexed_plan,
         "reference",
         context,
         routes,  # type: ignore[arg-type]
@@ -601,13 +644,13 @@ def test_overlong_validated_reference_plan_is_refused_before_authorization() -> 
     )
     prompt = compile_flux_plan_prompt(
         long_plan,
-        projection="flux_reference_compact_v1",
+        projection="flux_reference_compact_v2",
         mask_transport=MaskTransport.NATIVE_MASK,
         references=context,  # type: ignore[arg-type]
     )
     assert counter.count(prompt) > counter.limit
     routes = {
-        "reference": (counter, "flux_reference_compact_v1", MaskTransport.NATIVE_MASK, 16_384)
+        "reference": (counter, "flux_reference_compact_v2", MaskTransport.NATIVE_MASK, 16_384)
     }
     assert not _flux_route_budget_fits(
         long_plan,
@@ -647,14 +690,14 @@ def test_trusted_reference_registration_and_import_refuse_before_registry(
         counter.count(
             compile_flux_plan_prompt(
                 plan,
-                projection="flux_reference_compact_v1",
+                projection="flux_reference_compact_v2",
                 mask_transport=MaskTransport.NONE,
                 references=context,  # type: ignore[arg-type]
             )
         )
         > counter.limit
     )
-    routes = {"reference": (counter, "flux_reference_compact_v1", MaskTransport.NONE, 16_384)}
+    routes = {"reference": (counter, "flux_reference_compact_v2", MaskTransport.NONE, 16_384)}
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             editor=SimpleNamespace(

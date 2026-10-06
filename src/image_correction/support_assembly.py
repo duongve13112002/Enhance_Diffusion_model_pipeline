@@ -65,6 +65,7 @@ from .masking import (
     validate_mask_png,
 )
 from .observation_audit import MIN_HOST_SUPPORT_FRACTION
+from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
 from .sam3_contracts import (
     NormalizedBox,
@@ -994,19 +995,23 @@ def _reference_bindings(
         do_not_transfer = tuple(
             dict.fromkeys((*sorted(binding.prohibited_transfers), _DEFAULT_DENY_TRANSFER))
         )
+        requirement_ids = tuple(
+            item.id for item in plan.requirements if item.id in accepted_requirement_ids
+        )
         result.append(
             EditorReferenceBinding(
                 reference_id=asset_id,
                 image=payload,
                 role=binding.reference_role,
                 role_description=f"Approved {binding.reference_role.value.replace('_', ' ')}.",
-                requirement_ids=tuple(
-                    item.id for item in plan.requirements if item.id in accepted_requirement_ids
-                ),
+                requirement_ids=requirement_ids,
                 edit_ids=edit_ids,
                 region_ids=region_ids,
                 allowed_transfers=tuple(sorted(binding.allowed_transfers)),
                 do_not_transfer=do_not_transfer,
+                # R3-A1: the plan's ENTITY noun, or None; an indexed editor prompt then
+                # refuses the reference at compilation rather than invent a noun.
+                subject=reference_subject(plan.requirements, requirement_ids),
             )
         )
     return tuple(result)

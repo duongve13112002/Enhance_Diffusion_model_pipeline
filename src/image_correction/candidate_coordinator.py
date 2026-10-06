@@ -41,6 +41,7 @@ from image_correction.deterministic_composite import (
     verify_composite_outcome,
 )
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
+from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import FinalResultStatus
 from image_correction.technical_verifier import (
@@ -1468,6 +1469,12 @@ def _result_summary(
         summary["reference_aspect_refusal"] = result.reference_aspect_refusal.model_dump(
             mode="json"
         )
+    prompt_record = None if compiled is None else editor_prompt_record(compiled)
+    if prompt_record is not None:
+        # R3-A1: the exact sent text, its tag style and the ordered image hashes with the
+        # positions the text names; present only for an indexed prompt, so earlier
+        # summaries keep their shape.
+        summary["editor_prompt"] = prompt_record
     return summary
 
 

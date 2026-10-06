@@ -817,6 +817,7 @@ def _backend_config(root: Path, snapshot: Path, settings: Any) -> SdxlBackendCon
         enable_vae_tiling=settings.enable_vae_tiling,
         enable_vae_slicing=settings.enable_vae_slicing,
         max_prompt_characters=settings.max_prompt_characters,
+        negative_prompt=settings.negative_prompt,
     )
 
 
@@ -1258,6 +1259,9 @@ def _validate_mask_shape(name: str, mask: Image.Image) -> None:
 
 def _config_sha256(config: SdxlBackendConfig) -> str:
     payload = asdict(config)
+    # R3-A1: an unset negative prompt leaves the earlier configuration digest intact.
+    if payload.get("negative_prompt") is None:
+        payload.pop("negative_prompt", None)
     payload["project_root"] = "."
     payload["snapshot_path"] = config.snapshot_path.relative_to(config.project_root).as_posix()
     payload["artifact_manifest_sha256"] = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256

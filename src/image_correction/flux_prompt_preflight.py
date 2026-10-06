@@ -1,4 +1,4 @@
-"""Text-only plan view for the exact FLUX transport compilers before review."""
+"""Text-only plan view for the exact Images Edit transport compilers before review."""
 
 from __future__ import annotations
 
@@ -15,8 +15,15 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.flux_correction_prompt import compile_flux_correction_instruction
-from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 from image_correction.reference_pipeline import BoundReferenceContext
+from image_correction.reference_prompt_compiler import (
+    FLUX_REFERENCE_COMPACT_V2,
+    QWEN_IMAGE_INDEXED_V1,
+    ReferencePromptError,
+    compile_flux_reference_text,
+    compile_qwen_indexed_instruction,
+    reference_subject,
+)
 from image_correction.support_assembly import _DEFAULT_DENY_TRANSFER
 
 
@@ -26,12 +33,15 @@ def compile_flux_plan_prompt(
     projection: str,
     mask_transport: MaskTransport,
     references: BoundReferenceContext | None = None,
+    reference_tag_style: str | None = None,
 ) -> str:
     """Run the final text compiler on support assembly's deterministic plan fields.
 
-    Image bytes and mask pixels are unavailable before review and do not enter either
-    FLUX text compiler. Reference transfer scope comes from the frozen destination
-    projection, the same binding support assembly later uses.
+    Image bytes and mask pixels are unavailable before review and do not enter any text
+    compiler. Reference transfer scope and subject nouns come from the frozen destination
+    projection and the plan, the same inputs support assembly later uses.
+    ``reference_tag_style`` is the Qwen route's configured tag style and must be None for
+    every other projection.
     """
 
     repair_ids = {requirement_id for edit in plan.edits for requirement_id in edit.requirement_ids}
@@ -120,6 +130,11 @@ def compile_flux_plan_prompt(
                 for item in bindings
             ):
                 raise ValueError("reference destination bindings conflict")
+            requirement_ids = tuple(
+                item.id
+                for item in plan.requirements
+                if item.id in {entry.requirement_id for entry in bindings}
+            )
             reference_views.append(
                 SimpleNamespace(
                     reference_id=asset_id,
@@ -132,11 +147,8 @@ def compile_flux_plan_prompt(
                         )
                     ),
                     image=SimpleNamespace(descriptor=SimpleNamespace()),
-                    requirement_ids=tuple(
-                        item.id
-                        for item in plan.requirements
-                        if item.id in {entry.requirement_id for entry in bindings}
-                    ),
+                    subject=reference_subject(plan.requirements, requirement_ids),
+                    requirement_ids=requirement_ids,
                     edit_ids=tuple(
                         edit.id for edit in plan.edits if asset_id in edit.reference_ids
                     ),
@@ -169,16 +181,24 @@ def compile_flux_plan_prompt(
             prompt_revision="V06",
         ),
     )
+    # The same dispatch as the route compiler (``compile_images_edit_instruction``).
+    if projection == QWEN_IMAGE_INDEXED_V1:
+        return compile_qwen_indexed_instruction(view, reference_tag_style=reference_tag_style).text
+    if reference_tag_style is not None:
+        raise ReferencePromptError(
+            "reference_tag_style_invalid", "only a Qwen projection takes a reference tag style"
+        )
     if projection == "flux_correction_compact_v1":
         return compile_flux_correction_instruction(view)
-    if projection == "flux_reference_compact_v1":
-        # The reference route still binds V06 as its pipeline compiler before the
-        # adapter projects reference text. Run that same compiler at check A.
-        compile_edit_instruction(view)
-        return compile_flux_reference_instruction(view)
+    if projection == FLUX_REFERENCE_COMPACT_V2:
+        return compile_flux_reference_text(view)
     if projection == "edit_instruction_v06":
+        if reference_views:
+            raise ReferencePromptError(
+                "prompt_reference_form_unavailable", "the V06 instruction has no indexed form"
+            )
         return compile_edit_instruction(view).text
-    raise ValueError("unknown FLUX prompt projection")
+    raise ValueError("unknown Images Edit prompt projection")
 
 
 def _support_kind(kind: object) -> RegionSupportKind:

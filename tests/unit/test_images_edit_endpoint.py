@@ -26,7 +26,6 @@ from test_openai_images_editor import edit_request, mask_payload
 from test_openai_images_editor import evidence as images_evidence
 from wp12_tls_material import loopback_server
 
-from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     EditorCapabilities,
     EditorResult,
@@ -60,6 +59,7 @@ from image_correction.local_editor import (
 )
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
+    compile_images_edit_instruction,
     openai_images_capabilities_from_config,
 )
 from image_correction.qwen21_editor import (
@@ -851,6 +851,16 @@ def _client_config(base_url: str) -> Any:
     )
 
 
+def _route_instruction(config: Any, request: EditRequest) -> Any:
+    """R3-A1: the adapter sends only the text its own route projection compiles."""
+
+    return compile_images_edit_instruction(
+        request,
+        projection=config.prompt_projection,
+        reference_tag_style=config.reference_tag_style,
+    )
+
+
 def _client_request(config: Any, request_id: str, *, seed: int | None = 7) -> EditRequest:
     payload = edit_request().model_dump(mode="python")
     payload["request_id"] = request_id
@@ -876,7 +886,7 @@ async def test_the_served_422_code_survives_on_the_correction_path() -> None:
             config = _client_config(base_url)
             request = _client_request(config, "sdk-unsupported")
             async with AsyncOpenAIImagesEditorAdapter(config, lambda: KEY) as adapter:
-                result = await adapter.edit(request, compile_edit_instruction(request))
+                result = await adapter.edit(request, _route_instruction(config, request))
     finally:
         managed.close()
     assert result.status is EditorResultStatus.FAILED
@@ -922,11 +932,11 @@ async def test_real_openai_sdk_adapter_round_trips_through_a_loopback_listener()
             second = _client_request(config, "sdk-request-2", seed=None)
             async with AsyncOpenAIImagesEditorAdapter(config, lambda: KEY) as adapter:
                 results = await asyncio.gather(
-                    adapter.edit(first, compile_edit_instruction(first)),
-                    adapter.edit(second, compile_edit_instruction(second)),
+                    adapter.edit(first, _route_instruction(config, first)),
+                    adapter.edit(second, _route_instruction(config, second)),
                 )
             async with AsyncOpenAIImagesEditorAdapter(config, lambda: "wrong-key-0123") as bad:
-                refused = await bad.edit(first, compile_edit_instruction(first))
+                refused = await bad.edit(first, _route_instruction(config, first))
     finally:
         managed.close()
     assert [item.status for item in results] == [EditorResultStatus.COMPLETED] * 2

@@ -53,7 +53,7 @@ def _r1_route(payload: dict[str, Any]) -> dict[str, Any]:
 def test_r1_private_reference_route_declares_the_projection_cap_and_window() -> None:
     settings = _validate(_raw(R1_PRIVATE))
     route = settings.editor.openai_images_routes[FLUX_ROUTE]
-    assert route.prompt_projection == "flux_reference_compact_v1"
+    assert route.prompt_projection == "flux_reference_compact_v2"
     assert route.reference_max_pixels == FLUX_REFERENCE_MAX_PIXELS == 1_048_576
     assert route.max_reference_images == 3
     assert settings.editor.local_services["flux2-klein"].batch_window_milliseconds == 100
@@ -95,9 +95,12 @@ def test_a_flux_reference_route_refuses_the_v06_projection() -> None:
     payload = _raw(R1_PRIVATE)
     _r1_route(payload)["prompt_projection"] = "edit_instruction_v06"
     _refused(payload, "compact FLUX reference projection is required by")
+    # R3-A1: the retired v1 projection is no longer a selectable route projection.
+    _r1_route(payload)["prompt_projection"] = "flux_reference_compact_v1"
+    _refused(payload, "flux_reference_compact_v2")
     # WP12-B2c QA P3-3: a FLUX.2 Klein reference route is never uncapped, so an explicit
     # null cap (with its null raw ceiling) is refused too.
-    _r1_route(payload)["prompt_projection"] = "flux_reference_compact_v1"
+    _r1_route(payload)["prompt_projection"] = "flux_reference_compact_v2"
     _r1_route(payload)["reference_max_pixels"] = None
     _r1_route(payload)["max_raw_reference_pixels"] = None
     _refused(payload, "requires a reference_max_pixels cap")
@@ -108,11 +111,11 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
     payload = _raw(profile)
     images = _validate(payload).editor.openai_images
     assert images is not None
-    assert images.prompt_projection == "flux_reference_compact_v1"
+    assert images.prompt_projection == "flux_reference_compact_v2"
     assert images.reference_max_pixels == 1_048_576 == images.max_input_pixels
     payload["editor"]["openai_images"]["prompt_projection"] = "edit_instruction_v06"
     _refused(payload, "compact FLUX reference projection is required by")
-    payload["editor"]["openai_images"]["prompt_projection"] = "flux_reference_compact_v1"
+    payload["editor"]["openai_images"]["prompt_projection"] = "flux_reference_compact_v2"
     # The source size multiple is 32 here, so 1024 is one multiple squared.
     payload["editor"]["openai_images"]["reference_max_pixels"] = 1_023
     _refused(payload, "outside its supported range")
@@ -127,7 +130,7 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
         # The dev FLUX route sends no references.
         (
             FLUX_ROUTE,
-            {"prompt_projection": "flux_reference_compact_v1"},
+            {"prompt_projection": "flux_reference_compact_v2"},
             "reference-free FLUX correction requires the compact projection",
         ),
         (FLUX_ROUTE, {"reference_max_pixels": 262_144}, "applies only to a FLUX.2 Klein route"),
@@ -137,11 +140,11 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
             {"reference_max_pixels": 262_144},
             "unsupported for qwen-image-2.1",
         ),
-        # P3: the Qwen route's own V06 rule now refuses a FLUX projection first.
+        # R3-A1: the Qwen route's own indexed-projection rule refuses a FLUX projection.
         (
             "qwen-image-images-edit",
-            {"prompt_projection": "flux_reference_compact_v1"},
-            "Qwen Images Edit route requires V06 instruction projection",
+            {"prompt_projection": "flux_reference_compact_v2"},
+            "indexed Qwen projection is required by, and only valid for, a Qwen route",
         ),
     ],
 )

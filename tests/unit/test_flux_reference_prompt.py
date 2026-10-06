@@ -1,5 +1,8 @@
 """CPU tests of the compact FLUX.2 Klein reference prompt projection (R2 WP12-B2b decision 54).
 
+R3-A1 replaces v1 with ``flux_reference_compact_v2``: image 1 is the canvas, each reference
+is named by its sent position and its plan-bound subject, and every sentence is positive.
+
 Evidence class: ``unit``. The fake tokenizer tests always run. The pinned-tokenizer test
 counts tokens with the checked-out FLUX.2 Klein Qwen3 tokenizer and chat template when
 its files are present locally, and is skipped otherwise; it loads no model weights.
@@ -20,7 +23,7 @@ from test_local_editor import png
 from test_openai_images_editor import edit_request
 
 import image_correction.flux2_private_http as private_http
-import image_correction.flux_reference_prompt as projection_module
+import image_correction.reference_prompt_compiler as compiler_module
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -40,6 +43,7 @@ from image_correction.flux_reference_prompt import (
 from image_correction.images_edit_qualification import reference_case_request
 from image_correction.local_editor import LocalEditorError
 from image_correction.openai_images_editor import openai_images_capabilities_from_config
+from image_correction.reference_prompt_compiler import prompt_image_indexes
 
 # The operator prompt of the WP12-B2 three-reference run that V06 refused at 622 tokens.
 LIVE_PROMPT = "Paint the mug cobalt blue."
@@ -99,9 +103,9 @@ def test_projection_renders_every_binding_in_reference_order() -> None:
     request = _http_reference_request()
     text = compile_flux_reference_instruction(request)
     lines = text.splitlines()
-    assert lines[0].startswith("Edit image 1, the SOURCE.")
+    assert lines[0] == "Edit image 1. It is the canvas; change only what is listed."
     assert lines[1] == "The native mask marks the only area that may change."
-    assert lines[-1].startswith("Return only the edited image")
+    assert lines[-1] == "Return one edited image showing the full scene of image 1."
     # Every required outcome, change and kept item is rendered verbatim.
     for item in request.requirements:
         assert item.text in text
@@ -118,15 +122,26 @@ def test_projection_renders_every_binding_in_reference_order() -> None:
             assert f"For: {requirement.text}{suffix}" in change_line
     for region in request.regions:
         assert region.description in text
-    # References follow the SOURCE as images 2, 3 and 4, in request order.
-    assert "Use images 2, 3, 4." in text
+    # References follow the canvas as images 2, 3 and 4, in request order, each named
+    # by its bound subject; the change line uses each one by the same position.
     rendered = [line for line in lines if line.startswith("Image ")]
     assert [line.split(" ", 2)[1] for line in rendered] == ["2", "3", "4"]
-    for line, reference in zip(rendered, request.references, strict=True):
-        assert f"({reference.role.value})" in line
-        assert reference.role_description in line
-        assert "Take only " + ", ".join(reference.allowed_transfers) + "." in line
-        assert "Never take " + ", ".join(reference.do_not_transfer) + "." in line
+    uses = []
+    for index, (line, reference) in enumerate(
+        zip(rendered, request.references, strict=True), start=2
+    ):
+        assert line == (
+            f"Image {index} shows the {reference.subject}. Use it as an illustration; "
+            "take only its color, lighting and material."
+        )
+        assert reference.allowed_transfers == ("color", "lighting", "material")
+        uses.append(f"the {reference.subject} from image {index}")
+    assert f"Use {uses[0]}, {uses[1]} and {uses[2]}." in text
+    assert set(prompt_image_indexes(text)) == {1, 2, 3, 4}
+    # v2 restates no reference appearance and states no prohibition.
+    for reference in request.references:
+        assert reference.role_description not in text
+    assert "never" not in text.casefold() and "do not" not in text.casefold()
     # No opaque identifier or digest reaches the text encoder.
     for fragment in _IDENTIFIER_FRAGMENTS:
         assert fragment not in text
@@ -143,7 +158,7 @@ def test_projection_is_deterministic_and_leaves_v06_unchanged() -> None:
     assert compact != v06 and len(compact) < len(v06)
     # The HTTP qualification sends exactly this projection as its transport prompt.
     assert request.transport_prompt == compact
-    assert FLUX_REFERENCE_PROMPT_PROJECTION == "flux_reference_compact_v1"
+    assert FLUX_REFERENCE_PROMPT_PROJECTION == "flux_reference_compact_v2"
 
 
 def test_projection_marks_optional_items_and_region_support() -> None:
@@ -161,7 +176,7 @@ def test_projection_marks_optional_items_and_region_support() -> None:
     assert f"{optional.requirements[1].text} (optional)" not in text
     # A visible region is an "Area"; other support kinds are named.
     assert f"Area: {optional.regions[0].description}" in text
-    assert projection_module._area_label(optional.regions[0].support_kind) == "Area"
+    assert compiler_module._area_label(optional.regions[0].support_kind) == "Area"
 
 
 def test_instruction_only_and_reference_free_requests_are_projected() -> None:
@@ -169,12 +184,18 @@ def test_instruction_only_and_reference_free_requests_are_projected() -> None:
     text = compile_flux_reference_instruction(no_mask)
     assert no_mask.selected_mask_transport is MaskTransport.NONE
     assert "native mask" not in text
-    assert "Use images 2, 3, 4." in text
+    assert set(prompt_image_indexes(text)) == {1, 2, 3, 4}
+    assert (
+        "Use the first reviewed emblem from image 2, the second reviewed emblem from "
+        "image 3 and the third reviewed emblem from image 4." in text
+    )
     payload = no_mask.model_dump(mode="python")
     payload["references"] = ()
     payload["edits"][0]["reference_ids"] = ()
     reference_free = compile_flux_reference_instruction(EditRequest.model_validate(payload))
-    assert "Reference images follow" not in reference_free and "Use images" not in reference_free
+    # Without references the FLUX form still names the canvas, and only the canvas.
+    assert set(prompt_image_indexes(reference_free)) == {1}
+    assert " shows the " not in reference_free and " from image " not in reference_free
 
 
 def test_projection_refuses_a_region_guide_and_an_oversized_result(
@@ -188,9 +209,9 @@ def test_projection_refuses_a_region_guide_and_an_oversized_result(
     with pytest.raises(ValueError, match="no region-guide form"):
         compile_flux_reference_instruction(hinted)  # type: ignore[arg-type]
     size = len(compile_flux_reference_instruction(request).encode("utf-8"))
-    monkeypatch.setattr(projection_module, "_MAX_PROMPT_UTF8_BYTES", size)
+    monkeypatch.setattr(compiler_module, "_MAX_PROMPT_UTF8_BYTES", size)
     assert len(compile_flux_reference_instruction(request).encode("utf-8")) == size
-    monkeypatch.setattr(projection_module, "_MAX_PROMPT_UTF8_BYTES", size - 1)
+    monkeypatch.setattr(compiler_module, "_MAX_PROMPT_UTF8_BYTES", size - 1)
     with pytest.raises(ValueError, match="exceeds its UTF-8 bound"):
         compile_flux_reference_instruction(request)
 
@@ -278,7 +299,11 @@ def test_three_reference_compact_prompt_fits_the_pinned_encoder() -> None:
 def test_served_reference_case_prompt_binds_the_compact_projection() -> None:
     request = _served_reference_request(3)
     compact = compile_flux_reference_instruction(request)
-    assert LIVE_PROMPT in compact and "Use images 2, 3, 4." in compact
+    assert LIVE_PROMPT in compact
+    assert (
+        "Use the first reference object from image 2, the second reference object from "
+        "image 3 and the third reference object from image 4." in compact
+    )
     digest = hashlib.sha256(compact.encode("utf-8")).hexdigest()
     again = hashlib.sha256(
         compile_flux_reference_instruction(_served_reference_request(3)).encode("utf-8")

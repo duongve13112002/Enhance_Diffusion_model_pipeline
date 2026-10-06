@@ -170,8 +170,11 @@ def _bound_report(
     if marked:
         payload["loopback_test_security_schema"] = LOOPBACK_SERVED_SECURITY_SCHEMA
     if binding.qwen_prompt_contract is not None:
-        payload["evidence_revision"] = "openai_images_edit_probe_v6"
+        # R3-A1: a Qwen route binds v7 evidence, which also records the route's image
+        # tag style; v6 now names only the V06 prompt contract.
+        payload["evidence_revision"] = "openai_images_edit_probe_v7"
         payload["prompt_projection"] = binding.prompt_projection
+        payload["reference_tag_style"] = binding.reference_tag_style
         payload["qwen_prompt_contract"] = binding.qwen_prompt_contract.model_dump(mode="json")
     kind = CAPACITY_ONE_REPORT_KIND if route_id == CAPACITY_ONE_ROUTE else MICRO_BATCH_REPORT_KIND
     report = _report(editor, payload, route_id=route_id, kind=kind, project_root=tmp_path)

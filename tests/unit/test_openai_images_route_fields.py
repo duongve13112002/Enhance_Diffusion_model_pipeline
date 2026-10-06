@@ -18,9 +18,9 @@ from test_openai_images_editor import (
     evidence,
     image_payload,
     mask_png,
+    route_instruction,
 )
 
-from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     ConcurrencyMode,
     EditorResultStatus,
@@ -173,9 +173,7 @@ async def test_none_route_refuses_a_native_mask_requirement_before_transport() -
     capabilities = openai_images_capabilities_from_config(settings)
     request = edit_request().model_copy(update={"capabilities": capabilities})
     transport = FakeTransport()
-    result = await adapter(transport, settings=settings).edit(
-        request, compile_edit_instruction(request)
-    )
+    result = await adapter(transport, settings=settings).edit(request, route_instruction(request))
     assert result.status is EditorResultStatus.UNSUPPORTED
     assert result.reason_codes == ("openai_images_native_mask_unsupported",)
     assert transport.calls == []
@@ -187,9 +185,7 @@ async def test_alpha_route_sends_converted_mask_and_budgets_its_bytes() -> None:
     capabilities = openai_images_capabilities_from_config(settings)
     request = edit_request().model_copy(update={"capabilities": capabilities})
     transport = FakeTransport()
-    result = await adapter(transport, settings=settings).edit(
-        request, compile_edit_instruction(request)
-    )
+    result = await adapter(transport, settings=settings).edit(request, route_instruction(request))
     assert result.status is EditorResultStatus.COMPLETED
     mask = transport.calls[0]["mask"]
     assert isinstance(mask, tuple) and mask[0] == "000-native-mask.png"
@@ -213,7 +209,7 @@ async def test_alpha_route_sends_converted_mask_and_budgets_its_bytes() -> None:
         max_total_input_bytes=sent_total,
     )
     accepted = await adapter(FakeTransport(), settings=exact).edit(
-        request, compile_edit_instruction(request)
+        request, route_instruction(request)
     )
     assert accepted.status is EditorResultStatus.COMPLETED
     tight = config(
@@ -222,7 +218,7 @@ async def test_alpha_route_sends_converted_mask_and_budgets_its_bytes() -> None:
         max_total_input_bytes=sent_total - 1,
     )
     rejected = await adapter(FakeTransport(), settings=tight).edit(
-        request, compile_edit_instruction(request)
+        request, route_instruction(request)
     )
     assert rejected.status is EditorResultStatus.FAILED
     assert rejected.reason_codes == ("openai_images_input_too_large",)
@@ -237,7 +233,7 @@ async def test_rgb_native_mask_is_rejected_as_invalid_input() -> None:
         update={"native_mask": request.native_mask.model_copy(update={"image": rgb_mask})}
     )
     transport = FakeTransport()
-    result = await adapter(transport).edit(invalid, compile_edit_instruction(invalid))
+    result = await adapter(transport).edit(invalid, route_instruction(invalid))
     assert result.status is EditorResultStatus.FAILED
     assert result.reason_codes == ("openai_images_input_invalid",)
     assert transport.calls == []
@@ -251,13 +247,11 @@ async def test_allowlisted_and_proven_seed_is_sent_as_an_extension_field() -> No
     )
     request = edit_request(seed=42)
     transport = FakeTransport()
-    result = await adapter(transport, settings=settings).edit(
-        request, compile_edit_instruction(request)
-    )
+    result = await adapter(transport, settings=settings).edit(request, route_instruction(request))
     assert result.status is EditorResultStatus.COMPLETED
     assert dict(transport.calls[0]["extension_fields"]) == {"seed": 42}
     unseeded = edit_request()
-    await adapter(transport, settings=settings).edit(unseeded, compile_edit_instruction(unseeded))
+    await adapter(transport, settings=settings).edit(unseeded, route_instruction(unseeded))
     assert dict(transport.calls[1]["extension_fields"]) == {}
 
 
@@ -270,7 +264,7 @@ async def test_seed_outside_the_allowlist_is_a_precise_pre_transport_rejection()
     request = edit_request(seed=42)
     transport = FakeTransport()
     result = await adapter(transport, settings=proven_but_not_enabled).edit(
-        request, compile_edit_instruction(request)
+        request, route_instruction(request)
     )
     assert result.status is EditorResultStatus.UNSUPPORTED
     assert result.reason_codes == ("openai_images_seed_not_allowed",)
@@ -285,15 +279,13 @@ async def test_allowlisted_and_proven_strength_is_sent_as_an_extension_field() -
     settings = config(capability_evidence=proven, extension_fields=frozenset({"strength"}))
     request = edit_request(strength=0.35)
     transport = FakeTransport()
-    result = await adapter(transport, settings=settings).edit(
-        request, compile_edit_instruction(request)
-    )
+    result = await adapter(transport, settings=settings).edit(request, route_instruction(request))
     assert result.status is EditorResultStatus.COMPLETED
     assert dict(transport.calls[0]["extension_fields"]) == {"strength": 0.35}
 
     not_enabled = config(capability_evidence=proven, extension_fields=frozenset())
     refused = await adapter(transport, settings=not_enabled).edit(
-        request, compile_edit_instruction(request)
+        request, route_instruction(request)
     )
     assert refused.status is EditorResultStatus.UNSUPPORTED
     assert refused.reason_codes == ("openai_images_strength_not_allowed",)
@@ -304,7 +296,7 @@ async def test_allowlisted_and_proven_strength_is_sent_as_an_extension_field() -
 async def test_a_client_never_forwards_a_received_transport_prompt() -> None:
     request = edit_request(transport_prompt="caller supplied text")
     transport = FakeTransport()
-    result = await adapter(transport).edit(request, compile_edit_instruction(request))
+    result = await adapter(transport).edit(request, route_instruction(request))
     # The instruction family is an invalid-input failure, as for any instruction mismatch.
     assert result.status is EditorResultStatus.FAILED
     assert result.reason_codes == ("openai_images_instruction_invalid",)
@@ -331,18 +323,19 @@ def test_prompt_projection_is_bound_to_the_model_variant() -> None:
         )
     with pytest.raises(ValidationError, match="prompt projection does not fit"):
         config(prompt_projection="sdxl_clip_v1")
-    # An SDXL route that claims a reference has no evidence of its projection: the
-    # evidence of a reference edit records V06, never the SDXL CLIP text.
-    with pytest.raises(ValidationError, match="projection lacks capability evidence"):
+    # An SDXL route that claims a reference has no evidence of its projection. R3-A1:
+    # only a position-indexed projection may carry references, so the evidence of an
+    # SDXL reference edit no longer parses.
+    with pytest.raises(ValidationError, match="has no indexed reference prompt projection"):
         config(
             capability_evidence=evidence(model_variant="sdxl-inpaint-0.1"),
             prompt_projection="sdxl_clip_v1",
         )
     # Decision 54: a FLUX.2 Klein reference route uses the compact projection, and only it.
     flux_reference = config()
-    assert flux_reference.prompt_projection == "flux_reference_compact_v1"
+    assert flux_reference.prompt_projection == "flux_reference_compact_v2"
     assert flux_reference.capability_evidence.reference_prompt_projection == (
-        "flux_reference_compact_v1"
+        "flux_reference_compact_v2"
     )
     with pytest.raises(ValidationError, match="prompt projection does not fit"):
         config(prompt_projection="edit_instruction_v06")
@@ -355,7 +348,7 @@ def test_prompt_projection_is_bound_to_the_model_variant() -> None:
         config(
             capability_evidence=flux_without_references,
             max_reference_images=0,
-            prompt_projection="flux_reference_compact_v1",
+            prompt_projection="flux_reference_compact_v2",
         )
     # The evidence must record the projection its reference edit exercised.
     with pytest.raises(ValidationError, match="reference prompt projection does not fit"):
@@ -365,7 +358,7 @@ def test_prompt_projection_is_bound_to_the_model_variant() -> None:
             reference_support=ReferenceSupport.NONE,
             max_reference_images=0,
             observed_reference_images=0,
-            reference_prompt_projection="flux_reference_compact_v1",
+            reference_prompt_projection="flux_reference_compact_v2",
         )
 
 
@@ -420,9 +413,7 @@ async def test_source_off_the_size_multiple_is_refused_before_transport() -> Non
     assert settings.source_size_multiple == 2
     request = edit_request()
     transport = FakeTransport()
-    result = await adapter(transport, settings=settings).edit(
-        request, compile_edit_instruction(request)
-    )
+    result = await adapter(transport, settings=settings).edit(request, route_instruction(request))
     assert result.status is EditorResultStatus.UNSUPPORTED
     assert result.reason_codes == ("openai_images_source_geometry_unsupported",)
     assert transport.calls == []

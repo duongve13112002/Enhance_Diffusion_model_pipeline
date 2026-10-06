@@ -298,7 +298,10 @@ editor:
       runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
       mask_encoding: none
       extension_fields: [seed]
-      prompt_projection: edit_instruction_v06
+      # R3-A1: the position-indexed Qwen prompt (<image1> is the canvas). The tag style
+      # is provisional: the A5 live A/B of qwen_angle versus picture_n decides it.
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: qwen_angle
       qwen_prompt_contract:
         processor_repository: Qwen/Qwen-Image-2.1
         processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
@@ -359,7 +362,10 @@ editor:
       runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
       mask_encoding: none
       extension_fields: [seed]
-      prompt_projection: edit_instruction_v06
+      # R3-A1: the position-indexed Qwen prompt (<image1> is the canvas). The tag style
+      # is provisional: the A5 live A/B of qwen_angle versus picture_n decides it.
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: qwen_angle
       qwen_prompt_contract:
         processor_repository: Qwen/Qwen-Image-2.1
         processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
@@ -412,7 +418,10 @@ editor:
       runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
       mask_encoding: none
       extension_fields: [seed]
-      prompt_projection: edit_instruction_v06
+      # R3-A1: the position-indexed Qwen prompt (<image1> is the canvas). The tag style
+      # is provisional: the A5 live A/B of qwen_angle versus picture_n decides it.
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: qwen_angle
       qwen_prompt_contract:
         processor_repository: Qwen/Qwen-Image-2.1
         processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
@@ -529,6 +538,9 @@ editor:
     max_pixels_per_reference: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
+    # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
+    # none, so the pipeline keeps zero negative embeddings; off in every profile.
+    negative_prompt: null
     max_queue_depth: 16
     max_batch_size: 2
     max_concurrent_requests: 2

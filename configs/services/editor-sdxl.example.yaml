@@ -122,6 +122,9 @@ editor:
     max_pixels_per_reference: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
+    # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
+    # none, so the pipeline keeps zero negative embeddings; off in every profile.
+    negative_prompt: null
     max_queue_depth: 16
     max_batch_size: 2
     max_concurrent_requests: 2
@@ -245,6 +248,9 @@ editor:
       max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
+      # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
+      # none, so the pipeline keeps zero negative embeddings; off in every profile.
+      negative_prompt: null
       max_queue_depth: 16
       max_batch_size: 2
       max_concurrent_requests: 2

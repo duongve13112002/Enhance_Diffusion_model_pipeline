@@ -5,11 +5,12 @@ from __future__ import annotations
 import ipaddress
 import math
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -17,11 +18,13 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictFloat,
     StrictInt,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -156,6 +159,10 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
 SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
     "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
 )
+# Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
+# Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
+# at load, so this only bounds the text a profile may carry.
+SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS = 1_024
 FLUX2_KLEIN_REPOSITORY = "black-forest-labs/FLUX.2-klein-4B"
 FLUX2_KLEIN_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 FLUX2_KLEIN_COMPONENT_MANIFEST_PATH = (
@@ -1668,6 +1675,7 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
         "flux_prompt_contract",
         "flux_prompt_projections",
         "qwen_prompt_contract",
+        "negative_prompt",
     }
 )
 
@@ -1723,8 +1731,16 @@ class LocalEditorSettings(FrozenConfigModel):
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
+    # Projections a FLUX listener accepts. ``flux_reference_compact_v1`` stays valid here
+    # because existing listener evidence binds this list; R3-A1 adds v2, the only
+    # reference projection a correction route can now select.
     flux_prompt_projections: tuple[
-        Literal["flux_correction_compact_v1", "flux_reference_compact_v1"], ...
+        Literal[
+            "flux_correction_compact_v1",
+            "flux_reference_compact_v1",
+            "flux_reference_compact_v2",
+        ],
+        ...,
     ] = ()
     model_package_id: (
         Literal[
@@ -1821,6 +1837,15 @@ class LocalEditorSettings(FrozenConfigModel):
     max_pixels_per_reference: StrictInt | None = Field(ge=1, le=EDITOR_SOURCE_MAX_PIXELS_LIMIT)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
+    # R3-A1: an optional negative prompt sent on every call of a managed SDXL
+    # inpainting listener. Null or an empty string sends none, so the pipeline keeps
+    # its zero negative embeddings (the earlier behaviour). Any other listener
+    # declares null. The worker refuses at load a value over either CLIP tokenizer's
+    # token limit. Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``); tracked SDXL
+    # profiles declare it.
+    negative_prompt: str | None = Field(
+        default=None, max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
+    )
     # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
     max_queue_depth: StrictInt | None = Field(default=16, ge=1, le=1_024)
     max_batch_size: StrictInt | None = Field(default=2, ge=1, le=8)
@@ -1899,6 +1924,29 @@ class LocalEditorSettings(FrozenConfigModel):
         if value is not None and not math.isfinite(value):
             raise ValueError("editor deadline must be finite")
         return value
+
+    @field_validator("negative_prompt", mode="before")
+    @classmethod
+    def empty_negative_prompt_is_none(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("negative_prompt")
+    @classmethod
+    def negative_prompt_is_printable(cls, value: str | None) -> str | None:
+        if value is not None and (
+            not value.strip() or any(unicodedata.category(char) == "Cc" for char in value)
+        ):
+            raise ValueError("SDXL negative prompt must be non-blank printable text")
+        return value
+
+    @model_serializer(mode="wrap")
+    def omit_unset_negative_prompt(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # An unset optional key leaves the dump, and so the runtime settings hash of
+        # every profile without a negative prompt, unchanged by R3-A1.
+        data = handler(self)
+        if isinstance(data, dict) and data.get("negative_prompt", "") is None:
+            del data["negative_prompt"]
+        return data
 
     @property
     def end_to_end_deadline_seconds(self) -> float:
@@ -2117,6 +2165,10 @@ class LocalEditorSettings(FrozenConfigModel):
             self.deployment_mode != "managed_local" or self.backend not in WEELLM_EDITOR_BACKENDS
         ):
             raise ValueError("safetensors package requires a supported managed editor")
+        if self.negative_prompt is not None and (
+            self.deployment_mode != "managed_local" or self.backend != "sdxl_inpainting"
+        ):
+            raise ValueError("negative_prompt applies only to a managed SDXL listener")
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
         if self.end_to_end_deadline_seconds > EDITOR_END_TO_END_LIMIT_SECONDS:
             raise ValueError("editor worker startup plus request deadline exceeds 3600 s")
@@ -2482,19 +2534,25 @@ OpenAIImagesModelVariant = Literal[
 # (R2 WP12-A2): the compiled V06 instruction, or the deterministic short projection an
 # SDXL CLIP encoder can read without truncation (``local_editor.sdxl_native_prompt``).
 # R2 WP12-B2b decision 54 adds the compact FLUX reference projection
-# (``flux_reference_prompt``), which a FLUX.2 Klein reference route must use.
+# (``flux_reference_prompt``), which a FLUX.2 Klein reference route must use. R3-A1
+# replaces it with the position-indexed ``flux_reference_compact_v2`` and adds
+# ``qwen_image_indexed_v1``, which every Qwen-Image-2.1 route must use
+# (``reference_prompt_compiler``). Only those two may carry references.
 ImagesEditPromptProjection = Literal[
     "edit_instruction_v06",
     "sdxl_clip_v1",
-    "flux_reference_compact_v1",
+    "flux_reference_compact_v2",
     "flux_correction_compact_v1",
+    "qwen_image_indexed_v1",
 ]
-# Key added by WP12-A2 whose omission keeps the earlier V06 prompt, so the ignored local
-# evaluation profiles keep loading. Tracked profiles declare it, and a FLUX.2 Klein
-# reference route must. ``reference_max_pixels`` (WP12-B2b) is required on every binding
-# since WP12-B2c (QA P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
+# Keys whose omission keeps the earlier behaviour, so the ignored local evaluation
+# profiles keep loading: ``prompt_projection`` (WP12-A2) keeps the V06 prompt, and
+# ``reference_tag_style`` (R3-A1) stays null. Tracked profiles declare them; a FLUX.2
+# Klein reference route must declare its projection and a Qwen route both.
+# ``reference_max_pixels`` (WP12-B2b) is required on every binding since WP12-B2c (QA
+# P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
 _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
-    {"prompt_projection", "flux_prompt_contract", "qwen_prompt_contract"}
+    {"prompt_projection", "flux_prompt_contract", "qwen_prompt_contract", "reference_tag_style"}
 )
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
@@ -2559,6 +2617,11 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     prompt_projection: ImagesEditPromptProjection = "edit_instruction_v06"
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
+    # R3-A1: how a Qwen-Image-2.1 prompt names its input images: ``qwen_angle``
+    # (``<image1>`` is the canvas, ``<imageN>`` each reference) or ``picture_n``
+    # ("Picture N"). Required and explicit on a Qwen route, null on every other route.
+    # Bound in v7 capability evidence; the live A5 A/B decides the profile default.
+    reference_tag_style: Literal["qwen_angle", "picture_n"] | None = None
     # Source width and height must both be multiples of this value; a violating source
     # is refused before transport and never resized.
     source_size_multiple: StrictInt = Field(ge=1, le=256)
@@ -2606,11 +2669,16 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if value.get("model_variant") == "qwen-image-2.1" and (
-            "qwen_prompt_contract" not in value or "prompt_tokenizer_path" not in value
-        ):
+        if value.get("model_variant") == "qwen-image-2.1" and not {
+            "qwen_prompt_contract",
+            "prompt_tokenizer_path",
+            "prompt_projection",
+            "reference_tag_style",
+        }.issubset(value):
+            # R3-A1: omission would silently pick the prompt or its image tag convention.
             raise ValueError(
-                "Qwen Images Edit route must declare its prompt contract and tokenizer path"
+                "Qwen Images Edit route must declare its prompt contract, tokenizer path, "
+                "prompt projection and reference tag style"
             )
         references = value.get("max_reference_images")
         if (
@@ -2628,6 +2696,15 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if missing:
             raise ValueError("OpenAI Images Edit profile must declare every setting explicitly")
         return value
+
+    @model_serializer(mode="wrap")
+    def omit_unset_reference_tag_style(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # An unset optional key leaves the dump, and so the runtime settings hash of
+        # every profile without a Qwen route, unchanged by R3-A1.
+        data = handler(self)
+        if isinstance(data, dict) and data.get("reference_tag_style", "") is None:
+            del data["reference_tag_style"]
+        return data
 
     @field_validator("transport_retries", mode="before")
     @classmethod
@@ -2682,8 +2759,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             raise ValueError("FLUX Images Edit route requires its explicit prompt contract")
         if qwen != (self.qwen_prompt_contract is not None):
             raise ValueError("Qwen Images Edit route requires its explicit prompt contract")
-        if qwen and self.prompt_projection != "edit_instruction_v06":
-            raise ValueError("Qwen Images Edit route requires V06 instruction projection")
+        if qwen != (self.prompt_projection == "qwen_image_indexed_v1"):
+            raise ValueError(
+                "the indexed Qwen projection is required by, and only valid for, a Qwen route"
+            )
+        if qwen != (self.reference_tag_style is not None):
+            raise ValueError("a reference tag style is required by, and only valid for, Qwen")
         if qwen:
             require_supported_qwen_prompt_mapping(self.model, self.runtime_revision)
             if self.source_size_multiple != 32:
@@ -2696,13 +2777,20 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             raise ValueError("reference-free FLUX correction requires the compact projection")
         if not flux and self.prompt_projection == "flux_correction_compact_v1":
             raise ValueError("FLUX correction projection belongs only to FLUX")
-        if (self.prompt_projection == "flux_reference_compact_v1") != flux_reference_route:
+        if (self.prompt_projection == "flux_reference_compact_v2") != flux_reference_route:
             # Decision 54: the V06 text with FLUX references exceeds the 512-token encoder
             # and a FLUX runtime would truncate it; the compact text fits nothing else.
             raise ValueError(
                 "the compact FLUX reference projection is required by, and only valid for, "
                 "a FLUX.2 Klein route that sends references"
             )
+        if self.max_reference_images >= 1 and self.prompt_projection not in {
+            "flux_reference_compact_v2",
+            "qwen_image_indexed_v1",
+        }:
+            # R3-A1: an editor that receives references must be told which input image
+            # is which; only the position-indexed projections can say so.
+            raise ValueError("a reference route requires a position-indexed prompt projection")
         if flux_reference_route and self.reference_max_pixels is None:
             # Decisions 55 and 59: an uncapped reference could exceed what a FLUX.2 Klein
             # runtime admits (the managed listener refuses it), so the cap is never absent.
