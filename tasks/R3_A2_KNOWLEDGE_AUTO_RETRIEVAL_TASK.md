@@ -602,3 +602,20 @@ T1-T7, D2 and D7 by class, with the tests, mutants and checks above.
 - The research rows A2-1 to A2-11 and the attempt-1 rows.
 - The reviewers' probes, which are now tracked tests.
 - The attempt-1 mutants and the hash-seed sweep.
+
+## PM triage of the attempt 2 re-reviews (2026-10-07)
+
+Both delta re-reviews pass:
+- reviewer 1: `tasks/R3_A2_REREVIEW_1.md`, ACCEPT WITH RESIDUALS;
+- reviewer 2: `tasks/R3_A2_REREVIEW_2.md`, PASS.
+
+There are no P0-P2 findings. Every T1-T7, D2 and D7 item is fixed as a class. **R3-A2 is accepted for the R3 batch.** The docs and lessons are updated once, at integration.
+
+| ID | Sev | Disposition |
+|---|---|---|
+| RR1-1 = RR2-F2 | P3 | Fix at integration. Add a tracked test for an open conflict on a rights or transfer record. It must block both the auto freeze and the curator freeze with 409 `open_conflict` and kill the mutant that deletes `knowledge_production.py:879-880`. List the behaviour change. One fresh reviewer checks it together with RR2-F1. |
+| RR2-F1 | P3 | Fix at integration. Add U+115F and U+1160 to `_BLANK_SYMBOLS` so that the Hangul fillers fold to a space like U+3164 and U+FFA0. Add them to the uni_07 table. |
+| T1-r, T1-b, "5µm", Latin plus CJK, U+1D159, tiny-norm vectors | — | Accepted residuals. Both reviewers found each one fail-closed or outside authorization. T1-b is bounded by `max_age_seconds`. |
+| N1 (reviewer 2) | note | R3 orchestration (A3) must refuse to send a local bundle's blobs to a cloud editor. This is an A3 acceptance criterion with a test. |
+| N-1 (reviewer 1) and reviewer 2 N2 | note | Replay and GET return bundle metadata after rights are revoked; the blob bytes are refused. Recorded as a residual. |
+| Reviewer 2 N3-N5 | note | One stale record fails the whole freeze until the index is rebuilt. Shared blobs are judged by the first matching entry. A crash can leave an orphan bundle file. Recorded as residuals. |
