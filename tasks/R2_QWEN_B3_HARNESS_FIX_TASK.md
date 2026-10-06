@@ -1,5 +1,14 @@
 # R2 harness fix: WP8 Qwen family stops and B3 probe diagnosis (decision 149)
 
+## PM integration record (2026-10-06)
+
+- **Commits.** The Codex sandbox could not write the Git index, so the PM committed each attempt on `r2-harness-fix-20261006`: `d9a6f14` (attempt 1), `275be25` (attempt 2), `9100411` (attempt 3). The branch merged into `main` as `61eecac`. The implementer-side "no commit" statements below are historical and true for the implementer.
+- **Round-3 reviews.** Opus 5.5: READY, with P3 notes (reason naming, only the first violating pair reported, `raw["editor"]["gemini"]["enabled"]` TypeError when `gemini` is null, multi-hold waits) and a design note proposing `lease_budget_policy: guaranteed|best_effort`. Sol 6.1: NOT READY, with two P2s:
+  - **F1:** overlapping callers extend VLM and embedding holds: `qwen_service.py` keeps the lease while another request is active, so the computed server hold bounds one contention, not a chain.
+  - **F2:** the SAM waiter deadline uses the 600 s server ceiling instead of the 420 s caller probe timeout (`b3_cluster_smoke.py`, SAM deadline derivation).
+- **PM decision (pending user review).** Merge attempt 3 as it is: it fails closed, and a single-GPU B3 configuration is refused with `shared_gpu_lease_budget_unsatisfiable`. F1, F2 and the Opus P3 notes are R2 residuals. `scripts/README.md` now says that the check covers one contention per wait and is not a guarantee. There is no B3 live rerun in R2, because the user's 8 GB single-GPU all-on-0 topology is provably unsatisfiable under the strict rule. Whether to add a `best_effort` policy, which changes the B3 evidence semantics, is a question for the user. The Qwen rerun proceeds.
+- **Integration checks on `61eecac`.** Ruff check and format, flake8 (`src tests`) and mypy pass. The 29 test files that import a changed module ran with `-n 2`: 1646 passed and 5 platform skips. `check_evidence_composition` reports 7 stale served or HTTP reports, because hashed implementation files changed. They are requalified before the Qwen rerun. `verify_evidence_bindings` passes.
+
 ## Attempt 3 task brief (final narrow delta, template)
 
 - **Task name:** B3 effective-settings and server-held GPU lease budget repair.
