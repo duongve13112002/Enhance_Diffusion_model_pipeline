@@ -4015,3 +4015,11 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - **(C)** profile and shorten the slowest Ubuntu tests first.
   - Until then, P8 and the R2 final report wait for a green run.
 - **Agents.** R3-P, A1 and A2 were cut off by the Claude session limit at about 19:20Z on 10-06. They were resumed on 10-07 from their transcripts.
+
+## R3-A2 attempt 1 handed off (2026-10-07, PM)
+
+- **Attempt.** Opus 5.5 attempt 1 is committed on branch `r3-retrieval-a2` as `d70918e`: 32 files, 180 new CPU tests (1 symlink test skipped on this host), 11 of 11 targeted mutants killed, lint and mypy clean.
+- **Route.** `POST /knowledge-v1/auto-bundles` plus the bundle and blob read routes, under the scoped `correction_retrieval` principal. Disabled in all 14 profiles.
+- **Review.** High-risk, Claude-only mode: two fresh reviewers at least as strong as Opus 5.5. Reviewer 1 (opus-qa-high) started. Reviewer 2 starts when an agent slot frees (cap of 4 agents).
+- **Hash scope.** 8 evidence-hashed modules changed. FLUX.2 private HTTP, Gemini reference smoke, Images Edit served and Qwen-Image 2.1 evidence must be requalified or rebound at the R3 batch merge.
+- **Follow-up task (not yet opened).** The existing curator `/knowledge-v1/bundles` routes serialize set-valued fields in hash-seed order. Digests are unaffected; the bytes are not canonical across processes.
