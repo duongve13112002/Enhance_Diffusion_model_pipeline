@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
     MAX_CANDIDATE_IMAGE_BYTES,
@@ -566,10 +568,11 @@ def _request_metadata(request: EditRequest) -> bytes:
 
 def _parse_object(body: bytes) -> dict[str, Any]:
     try:
-        value = json.loads(
+        value = loads_bounded(
             body.decode("utf-8"),
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
     except (UnicodeError, ValueError, RecursionError) as error:
         raise ValueError("external editor JSON is invalid") from error

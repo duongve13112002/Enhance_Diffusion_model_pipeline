@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .image_headers import validate_encoded_image_header
 from .masking import validate_mask_png
 from .outbound_tls import client_verify, require_https_for_bundle, resolve_ca_bundle
@@ -457,10 +459,11 @@ def _parse_json_object(body: bytes) -> Mapping[str, Any]:
         return result
 
     try:
-        value = json.loads(
+        value = loads_bounded(
             body.decode("utf-8"),
             parse_constant=reject_constant,
             object_pairs_hook=reject_duplicate,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
     except (UnicodeError, json.JSONDecodeError, ValueError, RecursionError) as error:
         raise Sam3ClientError(

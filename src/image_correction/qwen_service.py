@@ -26,6 +26,7 @@ from image_correction.gpu_lease import (
     GpuLeaseTimeoutError,
     gpu_lease_manager_from_settings,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.paths import ProjectPaths
 
 from .owned_service_events import StartupReason, emit_failure
@@ -220,9 +221,11 @@ def _default_readiness_probe(base_url: str, model_alias: str, timeout: float) ->
     try:
         health_request = Request(base_url.removesuffix("/v1") + "/health")
         with opener.open(health_request, timeout=timeout) as response:
-            health = json.loads(response.read(4_096))
+            health = loads_bounded(response.read(4_096), max_depth=MAX_STORED_JSON_DEPTH)
         with opener.open(Request(base_url + "/models"), timeout=timeout) as response:
-            models = json.loads(response.read(65_536))
+            models = loads_bounded(response.read(65_536), max_depth=MAX_STORED_JSON_DEPTH)
+    except JsonDepthError:
+        raise QwenServiceError("readiness response nesting is invalid") from None
     except (
         HTTPError,
         URLError,

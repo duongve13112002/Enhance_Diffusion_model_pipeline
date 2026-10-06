@@ -12,6 +12,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .sam3_process_ownership import establish_linux_parent_death
 
 # Bounds for the stderr failure diagnostic. The log is project-local and never returned to
@@ -156,7 +158,7 @@ def _run_generation(
     frame_limit = 128 * 1024 * 1024
     request_text: tuple[str, ...] = ()
     try:
-        launch = json.loads(launch_json)
+        launch = loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)
         if set(launch) != {
             "project_root",
             "backend_id",

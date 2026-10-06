@@ -28,6 +28,7 @@ from image_correction.correction_jobs_api import (
     CorrectionJobsApiLimits,
     CorrectionJobSubmissionEnvelope,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.wp8_contracts import WP8ContractError, load_strict_json
 
 # Protocol-bound reason codes the live harness writes into receipts and phase records.
@@ -299,7 +300,9 @@ def submission_metadata(
             }
         )
         encoded = envelope.model_dump_json().encode("utf-8")
-        reread = CorrectionJobSubmissionEnvelope.model_validate(json.loads(encoded))
+        reread = CorrectionJobSubmissionEnvelope.model_validate(
+            loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH)
+        )
     except ValueError as error:
         raise WP8LiveError("submission envelope is invalid") from error
     if reread != envelope:

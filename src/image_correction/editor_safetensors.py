@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import json
 import math
 import os
 import struct
@@ -13,6 +12,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 from .config import (
     FLUX2_KLEIN_COMPONENT_MANIFEST_PATH,
@@ -146,8 +147,10 @@ class _NoDownload:
 
 def validate_backend_package_paths(config: Any, backend: str) -> None:
     """Revalidate the private worker selection and its projected component paths."""
-    selection = SafetensorsEditorPackageSettings.model_validate_json(
-        config.safetensors_package_json
+    selection = validate_json_bounded(
+        SafetensorsEditorPackageSettings,
+        config.safetensors_package_json,
+        max_depth=MAX_STORED_JSON_DEPTH,
     )
     snapshot = ProjectPaths(config.project_root).resolve(
         selection.snapshot_path, approved_directories={"models"}, require_exists=True
@@ -201,7 +204,7 @@ def _json(path: Path) -> dict[str, Any]:
             raw = stream.read(_MAX_JSON_BYTES + 1)
         if len(raw) > _MAX_JSON_BYTES:
             raise ValueError("metadata limit")
-        value = json.loads(raw)
+        value = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
         if not isinstance(value, dict) or "auto_map" in value:
             raise ValueError("remote code or invalid metadata")
         return value
@@ -257,7 +260,11 @@ def _headers(path: Path) -> dict[str, TensorHeader]:
             header_size = struct.unpack("<Q", prefix)[0]
             if not 2 <= header_size <= MAX_SAFETENSORS_HEADER_BYTES or header_size > size - 8:
                 raise ValueError("invalid header size")
-            raw = json.loads(stream.read(header_size), object_pairs_hook=unique_pairs)
+            raw = loads_bounded(
+                stream.read(header_size),
+                object_pairs_hook=unique_pairs,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
         if not isinstance(raw, dict) or len(raw) > MAX_TENSOR_ENTRIES:
             raise ValueError("invalid tensor count")
         metadata = raw.pop("__metadata__", {})
@@ -328,7 +335,9 @@ def _tensor_extent(directory: Path, name: str, key: str) -> tuple[Path, int, int
             header_size = struct.unpack("<Q", stream.read(8))[0]
             if not 2 <= header_size <= MAX_SAFETENSORS_HEADER_BYTES:
                 raise ValueError("invalid header size")
-            start, end = json.loads(stream.read(header_size))[key]["data_offsets"]
+            start, end = loads_bounded(stream.read(header_size), max_depth=MAX_STORED_JSON_DEPTH)[
+                key
+            ]["data_offsets"]
         if type(start) is not int or type(end) is not int or not 0 <= start < end:
             raise ValueError("invalid offsets")
     except (KeyError, ValueError, TypeError, OSError, struct.error) as error:
@@ -866,8 +875,10 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
         for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE")
     ):
         raise EditorModelPackageError("unsupported_runtime", "Diffusers loading must be offline.")
-    selection = SafetensorsEditorPackageSettings.model_validate_json(
-        config.safetensors_package_json
+    selection = validate_json_bounded(
+        SafetensorsEditorPackageSettings,
+        config.safetensors_package_json,
+        max_depth=MAX_STORED_JSON_DEPTH,
     )
     proof = preflight_safetensors_package(config.project_root, selection, backend)
     available = (

@@ -15,7 +15,6 @@ Two trusted operator actions live here:
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
@@ -83,6 +82,7 @@ from image_correction.evaluation_replay import (
     canonical_plan_sha256,
 )
 from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
@@ -169,8 +169,11 @@ def parse_support_preview_request(payload: bytes, *, max_bytes: int) -> SupportP
 
     if not payload or len(payload) > max_bytes:
         raise OperatorReviewError("support preview packet exceeds the configured bound")
-    return SupportPreviewRequestFile.model_validate_json(
-        canonical_json(_strict_json(payload)), strict=True
+    return validate_json_bounded(
+        SupportPreviewRequestFile,
+        canonical_json(_strict_json(payload)),
+        strict=True,
+        max_depth=MAX_STORED_JSON_DEPTH,
     )
 
 
@@ -1518,7 +1521,9 @@ def _load_reference_bundle(
         raise OperatorReviewError("reviewed reference bundle exceeds the configured bound")
     _strict_json(payload)
     try:
-        return FrozenReferenceBundle.model_validate_json(payload, strict=True)
+        return validate_json_bounded(
+            FrozenReferenceBundle, payload, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+        )
     except ValueError as error:
         raise OperatorReviewError("reviewed reference bundle is invalid") from error
 
@@ -1659,14 +1664,15 @@ def _strict_json(payload: bytes) -> Any:
         return result
 
     try:
-        return json.loads(
+        return loads_bounded(
             payload,
             object_pairs_hook=unique,
             parse_constant=lambda _: (_ for _ in ()).throw(
                 OperatorReviewError("stored review bundle has non-finite data")
             ),
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
         # Excessive nesting is refused as invalid input instead of crashing the caller.
         raise OperatorReviewError("stored review bundle is invalid JSON") from error
 
@@ -1682,8 +1688,11 @@ def parse_operator_review_decision(payload: bytes, *, max_bytes: int) -> HumanPl
         raise OperatorReviewError("operator decision is empty or exceeds the configured bound")
     try:
         # JSON mode accepts strict tuples; None preserves each model/field's strictness.
-        decision = OperatorReviewDecisionFile.model_validate_json(
-            canonical_json(_strict_json(payload)), strict=None
+        decision = validate_json_bounded(
+            OperatorReviewDecisionFile,
+            canonical_json(_strict_json(payload)),
+            strict=None,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         return decision.to_human_decision()
     except (TypeError, ValueError, RecursionError) as error:

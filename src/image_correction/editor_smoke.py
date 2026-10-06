@@ -33,6 +33,8 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .config import (
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
@@ -905,7 +907,11 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
     completed_calls = 0
     failure_code = "post_inference_failed"
     try:
-        launch = json.loads(_read_bounded(launch_path), object_pairs_hook=_unique_object)
+        launch = loads_bounded(
+            _read_bounded(launch_path),
+            object_pairs_hook=_unique_object,
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
         expected = {
             "schema_version",
             "project_root",
@@ -1387,10 +1393,11 @@ def _read_json_new_contract(path: Path, model: type[_SmokeModel]) -> Any:
 
 def _validate_json(data: bytes, model: type[_SmokeModel]) -> Any:
     try:
-        payload = json.loads(
+        payload = loads_bounded(
             data,
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         return model.model_validate(payload)
     except Exception as error:

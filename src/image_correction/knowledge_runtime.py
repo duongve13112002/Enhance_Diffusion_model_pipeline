@@ -12,6 +12,7 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     outbound_ca_forbidden_secret_root,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStoreLimits
 from image_correction.managed_embeddings import ManagedEmbeddingSettings
@@ -269,7 +270,9 @@ def load_external_embedding_capability_evidence(
             "external embedding capability evidence hash does not match configuration"
         )
     try:
-        evidence = EmbeddingProbeEvidence.model_validate_json(encoded)
+        evidence = validate_json_bounded(
+            EmbeddingProbeEvidence, encoded, max_depth=MAX_STORED_JSON_DEPTH
+        )
     except ValueError as error:
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence is invalid"

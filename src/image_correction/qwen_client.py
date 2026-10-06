@@ -26,6 +26,7 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import ValidationError
 
 from image_correction.immutables import deep_thaw
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
     client_verify,
     require_https_for_bundle,
@@ -1614,10 +1615,11 @@ def parse_single_json_object(content: str, max_response_bytes: int) -> dict[str,
         return result
 
     try:
-        value = json.loads(
+        value = loads_bounded(
             content,
             parse_constant=reject_constant,
             object_pairs_hook=unique_object,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
     except (json.JSONDecodeError, UnicodeError, ValueError, RecursionError) as error:
         raise JsonStructureError() from error

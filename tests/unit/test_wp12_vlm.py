@@ -261,6 +261,35 @@ def keyed_gateway(pool: Any, upstream: Any, **overrides: object) -> Any:
 AUTH = {"Authorization": f"Bearer {DUMMY_KEY}"}
 
 
+def test_gateway_depth_64_schema_remains_reachable_with_derived_body_bound() -> None:
+    policy = request_policy(max_json_schema_depth=64, max_json_schema_bytes=100_000)
+    schema: dict[str, object] = {}
+    for _ in range(63):
+        schema = {"child": schema}
+    body = chat(
+        response_format={"type": "json_schema", "json_schema": {"name": "r3", "schema": schema}}
+    )
+    assert validate_gateway_request(json.dumps(body).encode(), policy)
+    body["response_format"]["json_schema"]["schema"] = {"child": schema}
+    with pytest.raises(gateway_module._RejectedRequestError, match="json_schema_too_deep"):
+        validate_gateway_request(json.dumps(body).encode(), policy)
+
+
+def test_gateway_depth_refusal_and_upstream_mapping_are_not_500() -> None:
+    deep = b"[" * 80 + b"0" + b"]" * 80
+
+    def upstream(*_args: object, **_kwargs: object) -> tuple[int, bytes]:
+        return 200, deep
+
+    with TestClient(keyed_gateway(_FakePool(), upstream)) as client:
+        request_refusal = client.post("/v1/chat/completions", content=deep, headers=AUTH)
+        assert request_refusal.status_code == 400  # Existing OpenAI-compatible gateway code.
+        assert request_refusal.json() == {"error": {"code": "invalid_request"}}
+        upstream_refusal = client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+        assert upstream_refusal.status_code == 502
+        assert upstream_refusal.json() == {"error": {"code": "invalid_upstream_response"}}
+
+
 def test_gateway_requires_the_bearer_key_except_for_health() -> None:
     calls: list[str] = []
 

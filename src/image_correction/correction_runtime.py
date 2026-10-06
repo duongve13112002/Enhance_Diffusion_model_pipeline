@@ -31,9 +31,16 @@ from image_correction.correction_jobs import (
     CorrectionJobConflictError,
     CorrectionJobState,
     CorrectionJobStore,
+    CorrectionJobStoreError,
     DurableCorrectionJob,
 )
 from image_correction.image_headers import validate_encoded_image_header
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    loads_bounded,
+    validate_json_bounded,
+)
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_pipeline import (
     BoundReferenceContext,
@@ -290,7 +297,7 @@ class DurableCorrectionRuntime:
             source_record = by_kind[CorrectionArtifactKind.SOURCE_IMAGE]
             request_bytes = self._store.read_artifact(request_record.artifact_id)
             source_bytes = self._store.read_artifact(source_record.artifact_id)
-            raw_request = json.loads(request_bytes)
+            raw_request = loads_bounded(request_bytes, max_depth=MAX_STORED_JSON_DEPTH)
             if not isinstance(raw_request, dict):
                 raise ValueError("request artifact is not an object")
             schema_version = raw_request.get("schema_version")
@@ -303,8 +310,10 @@ class DurableCorrectionRuntime:
             bundle = (
                 None
                 if bundle_record is None
-                else FrozenReferenceBundle.model_validate_json(
-                    self._store.read_artifact(bundle_record.artifact_id)
+                else validate_json_bounded(
+                    FrozenReferenceBundle,
+                    self._store.read_artifact(bundle_record.artifact_id),
+                    max_depth=MAX_STORED_JSON_DEPTH,
                 )
             )
             validate_encoded_image_header(
@@ -321,6 +330,10 @@ class DurableCorrectionRuntime:
                 cloud_editor=cloud_editor,
                 evaluated_at=evaluated_at,
             )
+        except JsonDepthError:
+            raise CorrectionJobStoreError(
+                "correction recovery artifact nesting is invalid"
+            ) from None
         except (KeyError, TypeError, ValueError) as error:
             reason = (
                 error.reason_code

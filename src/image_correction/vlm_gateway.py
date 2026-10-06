@@ -29,6 +29,14 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from image_correction.json_depth import (
+    JSON_SCHEMA_ENVELOPE_DEPTH,
+    JSON_SCHEMA_REFUSAL_MARGIN,
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    loads_bounded,
+)
+
 from .concurrency import ServiceBusyError
 from .gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS, GpuLeaseConflictError
 from .image_headers import read_encoded_image_header
@@ -283,8 +291,12 @@ def create_vlm_gateway_app(
             return _error(503, "upstream_unavailable")
         finally:
             active -= 1
-        if status == 200 and not _is_json_object(payload):
-            return _error(502, "invalid_upstream_response")
+        if status == 200:
+            try:
+                if not _is_json_object(payload):
+                    return _error(502, "invalid_upstream_response")
+            except _RejectedRequestError:
+                return _error(502, "invalid_upstream_response")
         return Response(content=payload, status_code=status, media_type="application/json")
 
     return app
@@ -347,8 +359,15 @@ def validate_gateway_request(body: bytes, policy: GatewayRequestPolicy) -> bytes
     """
 
     try:
-        payload = json.loads(
-            body, object_pairs_hook=_unique_object, parse_constant=_reject_constant
+        payload = loads_bounded(
+            body,
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+            max_depth=(
+                policy.max_json_schema_depth
+                + JSON_SCHEMA_ENVELOPE_DEPTH
+                + JSON_SCHEMA_REFUSAL_MARGIN
+            ),
         )
     except _RejectedRequestError:
         raise
@@ -541,7 +560,9 @@ def _bound_json_schema(json_schema: dict[str, Any], policy: GatewayRequestPolicy
 
 def _is_json_object(payload: bytes) -> bool:
     try:
-        return isinstance(json.loads(payload), dict)
+        return isinstance(loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH), dict)
+    except JsonDepthError:
+        raise _RejectedRequestError("invalid_upstream_response") from None
     except (UnicodeError, ValueError):
         return False
 

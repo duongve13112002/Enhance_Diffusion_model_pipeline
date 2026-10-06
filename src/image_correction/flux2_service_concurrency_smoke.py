@@ -19,6 +19,8 @@ from typing import Any, Literal, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .concurrency import (
     ConcurrencySnapshot,
     QualificationCheck,
@@ -700,6 +702,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "flux2_editor.py",
     "editor_safetensors.py",
     "editor_package_identity.py",
+    "json_depth.py",
 )
 
 
@@ -739,7 +742,9 @@ def _write_failure(
 
 def _read_report(data: bytes) -> Flux2ServiceReport:
     try:
-        return Flux2ServiceReport.model_validate(json.loads(data, parse_constant=_reject_constant))
+        return Flux2ServiceReport.model_validate(
+            loads_bounded(data, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)
+        )
     except Exception as error:
         raise Flux2ServiceConcurrencyError("FLUX service report is invalid") from error
 

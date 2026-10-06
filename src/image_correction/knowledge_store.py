@@ -27,6 +27,7 @@ from image_correction.commit_identity import (
     is_commit_token,
     new_commit_token,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.knowledge_contracts import (
     AssetPayload,
     AssetRegionPayload,
@@ -57,6 +58,10 @@ _STORE_INSTANCE_ID = re.compile(r"^[0-9a-f]{32}$")
 
 class KnowledgeStoreError(RuntimeError):
     """Base failure for durable knowledge persistence."""
+
+
+class KnowledgeStoredJsonError(KnowledgeStoreError):
+    """An immutable stored JSON unit failed its bounded decode contract."""
 
 
 def _reused_generation_message(generation: int) -> str:
@@ -521,7 +526,15 @@ class KnowledgeStore:
                 (validated_limit,),
             ).fetchall()
             self._validate_database_binding(connection)
-        return tuple(KnowledgeAuditEvent.model_validate_json(str(row[0])) for row in rows)
+        try:
+            return tuple(
+                validate_json_bounded(
+                    KnowledgeAuditEvent, str(row[0]), max_depth=MAX_STORED_JSON_DEPTH
+                )
+                for row in rows
+            )
+        except ValueError:
+            raise KnowledgeStoredJsonError("stored audit event is invalid") from None
 
     @contextmanager
     def read_snapshot(self) -> Iterator[KnowledgeSnapshot]:
@@ -1164,8 +1177,11 @@ class KnowledgeStore:
             return None
         if not hmac_compare(str(row[0]), operation_sha256):
             raise KnowledgeConflictError("idempotency key was already used for another operation")
-        version_ids = json.loads(str(row[1]))
-        event_ids = json.loads(str(row[2]))
+        try:
+            version_ids = loads_bounded(str(row[1]), max_depth=MAX_STORED_JSON_DEPTH)
+            event_ids = loads_bounded(str(row[2]), max_depth=MAX_STORED_JSON_DEPTH)
+        except ValueError:
+            raise KnowledgeStoredJsonError("stored idempotency result is invalid") from None
         if not isinstance(version_ids, list) or not isinstance(event_ids, list):
             raise KnowledgeStoreError("stored idempotency result is invalid")
         records: list[KnowledgeRecord] = []
@@ -1423,7 +1439,12 @@ def _validate_read_limit(value: int, maximum: int) -> int:
 
 
 def _verified_record(row: Sequence[object]) -> KnowledgeRecord:
-    record = KnowledgeRecord.model_validate_json(str(row[0]))
+    try:
+        record = validate_json_bounded(
+            KnowledgeRecord, str(row[0]), max_depth=MAX_STORED_JSON_DEPTH
+        )
+    except ValueError:
+        raise KnowledgeStoredJsonError("stored knowledge record integrity check failed") from None
     validate_curation_record(record)
     if len(row) < 2 or not hmac_compare(record.etag, str(row[1])):
         raise KnowledgeStoreError("stored knowledge record integrity check failed")
@@ -1467,5 +1488,6 @@ __all__ = [
     "KnowledgeStoreError",
     "KnowledgeStoreLimitError",
     "KnowledgeStoreLimits",
+    "KnowledgeStoredJsonError",
     "KnowledgeWriteResult",
 ]

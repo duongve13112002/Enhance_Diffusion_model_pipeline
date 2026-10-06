@@ -93,6 +93,24 @@ def request(source: bytes) -> CorrectionRequest:
     )
 
 
+def test_deep_stored_request_refuses_with_store_integrity_error(project_tmp: Path) -> None:
+    from test_correction_jobs import create_job
+
+    from image_correction.correction_jobs import CorrectionJobStoreError
+
+    runtime = composed_runtime(project_tmp)
+    job = create_job(runtime.store)
+    deep = b"[" * 65 + b"0" + b"]" * 65
+    runtime.store.add_artifact(job.job_id, CorrectionArtifactKind.REQUEST, "application/json", deep)
+    runtime.store.add_artifact(
+        job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", png_bytes()
+    )
+    before = runtime.store._max_seen_generation
+    with pytest.raises(CorrectionJobStoreError, match="nesting is invalid"):
+        runtime.load_request_assets(job.job_id, cloud_editor=False, evaluated_at=datetime.now(UTC))
+    assert runtime.store._max_seen_generation == before
+
+
 def gate_invocation(project_tmp: Path, correction_request: CorrectionRequest, source: bytes):
     source_path = project_tmp / "runtime-source.png"
     source_path.write_bytes(source)

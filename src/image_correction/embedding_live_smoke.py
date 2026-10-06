@@ -39,6 +39,7 @@ _IMPLEMENTATION_FILES = (
     "qwen_embedding_artifacts.py",
     "qwen_embedding_backend.py",
     "resource_envelope.py",
+    "json_depth.py",
 )
 
 _QUERIES = (

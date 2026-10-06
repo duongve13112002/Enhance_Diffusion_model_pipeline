@@ -23,6 +23,7 @@ from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.evaluation_replay import HISTORICAL_LUNA_MODEL_ID, PlannerEvidenceSource
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.requirement_ledger import PlannerAttemptEvidence
 from image_correction.reviewed_ledger import ReviewedLedgerProposal
 
@@ -321,7 +322,7 @@ def semantic_payload_sha256(payload: Mapping[str, Any]) -> str:
     This helper grants no structural validation or permission. Its canonical copy
     keeps removing variant reference assignments from mutating frozen proposal data.
     """
-    data = json.loads(_canonical(dict(payload)))
+    data = loads_bounded(_canonical(dict(payload)), max_depth=MAX_STORED_JSON_DEPTH)
     edits = data.get("edits")
     if not isinstance(edits, list) or any(not isinstance(edit, dict) for edit in edits):
         raise ValueError("semantic plan data requires an edit array")
@@ -371,7 +372,12 @@ def decode_lineage(payload: bytes) -> ReviewedPlanLineage:
         raise ValueError("lineage payload has non-finite data")
 
     try:
-        raw = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+        raw = loads_bounded(
+            payload,
+            object_pairs_hook=unique,
+            parse_constant=reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
         canonical = _canonical(raw)
     except RecursionError as error:
         # Excessive nesting is refused as invalid input instead of crashing the caller.
@@ -382,7 +388,9 @@ def decode_lineage(payload: bytes) -> ReviewedPlanLineage:
         and "ledger_review" in raw
     ):
         raise ValueError("ledger review requires lineage v3")
-    return ReviewedPlanLineage.model_validate_json(canonical, strict=True)
+    return validate_json_bounded(
+        ReviewedPlanLineage, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+    )
 
 
 def lineage_sha256(lineage: ReviewedPlanLineage) -> str:

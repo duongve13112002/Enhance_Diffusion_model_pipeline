@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+
 from .config import LocalEditorSettings, ResolvedRuntimeSettings
 from .editor_contracts import (
     CancellationSupport,
@@ -104,7 +106,12 @@ def load_qwen21_capacity_one_binding(
             component_key=f"editor_route:{local_route_id}:capability_evidence",
         )
         base = validate_qwen21_qualification_report(route_resolved, base_path)
-        if Qwen21QualificationReport.model_validate_json(base_bytes) != base:
+        if (
+            validate_json_bounded(
+                Qwen21QualificationReport, base_bytes, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            != base
+        ):
             raise ValueError("Qwen report changed during validation")
     except (ManagedServiceServerError, Qwen21QualificationError, OSError, ValueError) as error:
         raise Qwen21CapacityOneError("Qwen capacity-one base evidence is invalid") from error

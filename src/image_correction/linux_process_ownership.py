@@ -23,6 +23,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
+from image_correction.json_depth import loads_bounded
+
 from .sam3_process_ownership import MAX_OWNED_PROCESSES, ProcessOwnershipError
 
 # Linux prctl ABI and bounded private IPC constants; not deployment defaults.
@@ -259,27 +261,11 @@ def _decode_frame(raw: bytes | bytearray | str) -> object:
     """
 
     data = raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else bytes(raw)
-    # Fast path: a frame that opens no more containers than the bound cannot nest deeper.
-    if data.count(b"[") + data.count(b"{") > MAX_FRAME_NESTING:
-        depth = 0
-        in_string = escaped = False
-        for byte in data:
-            if in_string:
-                if escaped:
-                    escaped = False
-                elif byte == 0x5C:  # backslash
-                    escaped = True
-                elif byte == 0x22:  # closing quote
-                    in_string = False
-            elif byte == 0x22:
-                in_string = True
-            elif byte in b"[{":
-                depth += 1
-                if depth > MAX_FRAME_NESTING:
-                    raise ValueError("Linux private frame nesting exceeded its bound")
-            elif byte in b"]}":
-                depth -= 1
-    return json.loads(data)
+    # This wire protocol is ASCII, including escaped non-ASCII string contents.
+    # Reject NUL too: otherwise UTF-16/32 ASCII bytes can look ASCII to this check.
+    if not data.isascii() or b"\x00" in data:
+        raise ValueError("Linux private frame must be ASCII")
+    return loads_bounded(data, max_depth=MAX_FRAME_NESTING)
 
 
 def _send(control: socket.socket, payload: dict[str, Any]) -> None:

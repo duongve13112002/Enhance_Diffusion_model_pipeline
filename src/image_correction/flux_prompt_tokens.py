@@ -45,6 +45,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .config import (
     FLUX2_KLEIN_COMPONENT_MANIFEST_PATH,
     FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
@@ -230,7 +232,7 @@ class _PinnedChatTokenizer:
 def _special_tokens(config_bytes: bytes) -> dict[str, str]:
     """Return the named special tokens of the verified ``tokenizer_config.json``."""
 
-    config = json.loads(config_bytes.decode("utf-8"))
+    config = loads_bounded(config_bytes.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
     if type(config) is not dict:
         raise ValueError("FLUX tokenizer configuration is not an object")
     tokens: dict[str, str] = {}

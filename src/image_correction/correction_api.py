@@ -37,6 +37,7 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.editor_contracts import EditorCapabilities, EditRequest, ImagePayload
 from image_correction.image_headers import validate_encoded_image_header
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _FILENAME = re.compile(rb"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -368,10 +369,23 @@ def create_correction_app(
             },
         )
 
-    @app.post("/v1/reviewed-corrections/validate")
+    @app.post(
+        "/v1/reviewed-corrections/validate", response_model=ReviewedExecutionValidationReceipt
+    )
     async def validate_envelope(
-        envelope: ReviewedCorrectionExecutionEnvelope,
-    ) -> ReviewedExecutionValidationReceipt:
+        request: Request,
+    ) -> ReviewedExecutionValidationReceipt | JSONResponse:
+        try:
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > active_limits.max_metadata_bytes:
+                    raise ValueError("request metadata exceeds its bound")
+                body.extend(chunk)
+            envelope = validate_json_bounded(
+                ReviewedCorrectionExecutionEnvelope, bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH
+            )
+        except ValueError:
+            return _error(422, "reviewed_execution_invalid")
         return ReviewedExecutionValidationReceipt(
             execution_id=envelope.execution_id,
             job_id=envelope.job_id,
@@ -381,6 +395,9 @@ def create_correction_app(
 
     @app.post("/v1/reviewed-corrections/execute")
     async def execute(request: Request) -> JSONResponse:
+        from .correction_jobs import CorrectionJobStoreError
+        from .reviewed_authorizations import ReviewedAuthorizationError
+
         if resolver is None:
             return _error(503, "correction_executor_not_configured")
         try:
@@ -393,6 +410,8 @@ def create_correction_app(
             _validate_binary_payloads(envelope, binary, media_types, active_limits)
             try:
                 binding = resolver(envelope.execution_id)
+            except (ReviewedAuthorizationError, CorrectionJobStoreError):
+                return _error(422, "reviewed_execution_invalid")
             except Exception:
                 return _error(500, "reviewed_execution_registry_failed")
             if binding is None:
@@ -589,10 +608,11 @@ def _parse_envelope(metadata: bytes) -> ReviewedCorrectionExecutionEnvelope:
 
     if not metadata:
         raise ValueError("execution metadata is empty")
-    value = json.loads(
+    value = loads_bounded(
         metadata,
         parse_constant=reject_constant,
         object_pairs_hook=unique_object,
+        max_depth=MAX_REQUEST_JSON_DEPTH,
     )
     return ReviewedCorrectionExecutionEnvelope.model_validate(value)
 

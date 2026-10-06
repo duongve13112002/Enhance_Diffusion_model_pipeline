@@ -32,6 +32,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from image_correction.config import KnowledgeApiSettings
 from image_correction.contracts import RegistryId
+from image_correction.json_depth import (
+    MAX_REQUEST_JSON_DEPTH,
+    MAX_STORED_JSON_DEPTH,
+    validate_json_bounded,
+)
 from image_correction.knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
     MAX_CONFLICT_SUMMARY_CHARS,
@@ -73,6 +78,7 @@ from image_correction.knowledge_store import (
     KnowledgeConflictError,
     KnowledgeLoserReferencedError,
     KnowledgeStore,
+    KnowledgeStoredJsonError,
     KnowledgeStoreError,
     KnowledgeStoreLimitError,
 )
@@ -368,7 +374,11 @@ class JsonlContentValidator:
             if not raw_line.strip():
                 raise KnowledgeImportError("knowledge JSONL may not contain blank lines")
             try:
-                records.append(KnowledgeRecord.model_validate_json(raw_line))
+                records.append(
+                    validate_json_bounded(
+                        KnowledgeRecord, raw_line, max_depth=MAX_STORED_JSON_DEPTH
+                    )
+                )
             except ValueError as error:
                 raise KnowledgeImportError(
                     f"knowledge JSONL record {line_number} is invalid"
@@ -697,6 +707,10 @@ def create_knowledge_app(
     async def store_error(_: Request, __: KnowledgeStoreError) -> JSONResponse:
         return _json_error(500, "knowledge_store_failed", "Knowledge storage failed.")
 
+    @app.exception_handler(KnowledgeStoredJsonError)
+    async def stored_json_error(_: Request, __: KnowledgeStoredJsonError) -> JSONResponse:
+        return _json_error(422, "invalid_request", "Request validation failed.")
+
     @app.exception_handler(Exception)
     async def unexpected_error(_: Request, __: Exception) -> JSONResponse:
         return _json_error(500, "internal_error", "Knowledge service failed.")
@@ -714,6 +728,17 @@ def create_knowledge_app(
         if api_settings.trusted_gateway_required and principal is None:
             raise KnowledgeApiError(401, "unauthorized", "Trusted gateway authorization failed.")
         return principal
+
+    async def read_body_model[T: BaseModel](request: Request, model: type[T]) -> T:
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > api_settings.max_request_bytes:
+                raise KnowledgeApiError(413, "request_too_large", "Request payload is too large.")
+            data.extend(chunk)
+        try:
+            return validate_json_bounded(model, bytes(data), max_depth=MAX_REQUEST_JSON_DEPTH)
+        except ValueError:
+            raise KnowledgeApiError(422, "invalid_request", "Request validation failed.") from None
 
     @app.get("/health", response_model=None)
     async def health() -> dict[str, str] | JSONResponse:
@@ -824,11 +849,12 @@ def create_knowledge_app(
     @router.put("/records/{record_id}")
     async def update_record(
         record_id: str,
-        body: RecordUpdateBody,
+        request: Request,
         response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, RecordUpdateBody)
         actor_id = _require_actor(principal)
         current = await _current_for_write(store, record_id, if_match)
         if isinstance(current.payload, (AssetRegionPayload, ConflictPayload)):
@@ -863,7 +889,8 @@ def create_knowledge_app(
         return _resource(record)
 
     @router.post("/imports/validate")
-    async def validate_import(body: ImportBody) -> dict[str, object]:
+    async def validate_import(request: Request) -> dict[str, object]:
+        body = await read_body_model(request, ImportBody)
         try:
             batch = await _run_owned_thread(content_validator.validate, body.content)
         except KnowledgeImportError as error:
@@ -882,7 +909,7 @@ def create_knowledge_app(
 
     @router.post("/imports")
     async def commit_import(
-        body: ImportBody,
+        request: Request,
         idempotency_key: Annotated[
             str,
             Header(
@@ -894,6 +921,7 @@ def create_knowledge_app(
         ],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, ImportBody)
         actor_id = _require_actor(principal)
         try:
             batch = await _run_owned_thread(content_validator.validate, body.content)
@@ -977,7 +1005,7 @@ def create_knowledge_app(
     @regions.post("/assets/{asset_id}/regions")
     async def create_region(
         asset_id: RegistryId,
-        body: RegionCreateBody,
+        request: Request,
         response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         idempotency_key: Annotated[
@@ -988,6 +1016,7 @@ def create_knowledge_app(
         ],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, RegionCreateBody)
         actor = _require_actor(principal)
         record_id = _derived_key("region", actor, idempotency_key)
         async with curation_lock:
@@ -1097,11 +1126,12 @@ def create_knowledge_app(
     async def update_rights(
         record_id: str,
         rights_id: str,
-        body: RightsUpdateBody,
+        request: Request,
         response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, RightsUpdateBody)
         actor_id = _require_actor(principal)
         current = await _current_for_write(store, record_id, if_match)
         if isinstance(current.payload, ConflictPayload):
@@ -1201,11 +1231,12 @@ def create_knowledge_app(
     @router.post("/reviews/{review_id}/decisions")
     async def decide_review(
         review_id: str,
-        body: ReviewDecisionBody,
+        request: Request,
         response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, ReviewDecisionBody)
         actor_id = _require_actor(principal)
         reviewed = await _run_owned_thread(store.get_version, review_id)
         if reviewed is None:
@@ -1280,7 +1311,7 @@ def create_knowledge_app(
 
     @conflicts.post("/conflicts")
     async def create_conflict(
-        body: ConflictCreateBody,
+        request: Request,
         response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         idempotency_key: Annotated[
@@ -1291,6 +1322,7 @@ def create_knowledge_app(
         ],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, ConflictCreateBody)
         actor = _require_actor(principal)
         record_id = _derived_key("conflict", actor, idempotency_key)
         payload = ConflictPayload(
@@ -1338,11 +1370,12 @@ def create_knowledge_app(
     @conflicts.post("/conflicts/{conflict_id}/supersession")
     async def resolve_conflict(
         conflict_id: RegistryId,
-        body: SupersessionBody,
+        request: Request,
         response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, SupersessionBody)
         actor = _require_actor(principal)
         async with curation_lock:
             current = await _open_conflict(store, conflict_id, if_match)
@@ -1412,11 +1445,12 @@ def create_knowledge_app(
     @conflicts.post("/conflicts/{conflict_id}/dismissal")
     async def dismiss_conflict(
         conflict_id: RegistryId,
-        body: ConflictDismissalBody,
+        request: Request,
         response: Response,
         if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, ConflictDismissalBody)
         actor = _require_actor(principal)
         async with curation_lock:
             current = await _open_conflict(store, conflict_id, if_match)
@@ -1485,7 +1519,8 @@ def create_knowledge_app(
         return result.model_dump(mode="json", by_alias=True)
 
     @router.post("/retrieval")
-    async def retrieve(body: RetrievalRequest) -> dict[str, object]:
+    async def retrieve(request: Request) -> dict[str, object]:
+        body = await read_body_model(request, RetrievalRequest)
         if body.limit > public_runtime.retrieval_max_limit:
             raise KnowledgeApiError(
                 422, "retrieval_limit_exceeded", "Retrieval limit exceeds the public profile."
@@ -1495,7 +1530,7 @@ def create_knowledge_app(
 
     @router.post("/bundles")
     async def freeze_bundle(
-        body: BundleFreezeRequest,
+        request: Request,
         idempotency_key: Annotated[
             str,
             Header(
@@ -1507,6 +1542,7 @@ def create_knowledge_app(
         ],
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
+        body = await read_body_model(request, BundleFreezeRequest)
         result = await _require_production_service(production_service).freeze_bundle(
             body,
             actor_id=_require_actor(principal),

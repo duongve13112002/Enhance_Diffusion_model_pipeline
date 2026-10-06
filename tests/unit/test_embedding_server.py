@@ -96,6 +96,33 @@ def _resolved(project_root: Path, runtime_root: Path) -> ResolvedRuntimeSettings
     return resolve_runtime_settings(settings, runtime_root)
 
 
+def test_embedding_body_depth_is_422_before_jiter_or_backend(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction.embedding_server import EmbeddingHttpRequest
+
+    factory = RecordingFactory()
+    composition = compose_managed_embedding_service(
+        _resolved(project_root, project_tmp), backend_factory=factory
+    )
+    payload = b'{"sentinel-r3-private":' + b"[" * 33 + b"0" + b"]" * 33 + b"}"
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("jiter parser reached")
+
+    with TestClient(composition.app) as client, monkeypatch.context() as patch:
+        patch.setattr(EmbeddingHttpRequest, "model_validate_json", forbidden)
+        response = client.post(
+            "/v1/embeddings", content=payload, headers={"content-type": "application/json"}
+        )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert "sentinel-r3-private" not in response.text
+    assert factory.calls == []
+
+
 def test_openai_contract_is_ordered_strict_and_redacted(
     project_root: Path,
     project_tmp: Path,

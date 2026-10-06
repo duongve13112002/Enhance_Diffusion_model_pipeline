@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.json_depth import decode_string_token, require_json_depth
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, TagToken
 
 # Structural key names that explicitly declare a requirement kind in tags, JSON and XML.
@@ -168,13 +169,21 @@ _JSON_DECODER = json.JSONDecoder()
 def _json_string(raw: str, index: int) -> tuple[str, int]:
     """Decode the JSON string starting at ``raw[index] == '"'`` and return its end."""
 
-    value, end = _JSON_DECODER.raw_decode(raw, index)
+    value, end = decode_string_token(_JSON_DECODER, raw, index)
     if not isinstance(value, str):
         raise PromptSegmentationError("JSON string token is invalid")
     return value, end
 
 
+# Protocol-bound ceiling retained from the original recursive segment walker.
+MAX_SEGMENT_JSON_DEPTH = 256
+
+
 def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
+    try:
+        require_json_depth(raw, max_depth=MAX_SEGMENT_JSON_DEPTH)
+    except ValueError:
+        raise PromptSegmentationError("JSON nesting exceeds the segmentation bound") from None
     leaves: list[_JsonLeaf] = []
     declared: dict[int, RequirementKind] = {}
     dropped: set[int] = set()
@@ -189,7 +198,7 @@ def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, 
         return f"/{escaped}" if pointer == "/" else f"{pointer}/{escaped}"
 
     def value(index: int, pointer: str, key: str | None, depth: int) -> int:
-        if depth > 256:
+        if depth > MAX_SEGMENT_JSON_DEPTH:
             raise PromptSegmentationError("JSON nesting exceeds the segmentation bound")
         index = skip(index)
         if index >= len(raw):

@@ -24,6 +24,11 @@ from image_correction.gpu_lease import (
     LeasedBackendFactory,
     leased_embedding_backend_factory,
 )
+from image_correction.json_depth import (
+    MAX_REQUEST_JSON_DEPTH,
+    JsonDepthError,
+    validate_json_bounded,
+)
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_knowledge_runtime_settings,
@@ -275,11 +280,24 @@ def create_managed_embedding_app(
 
     @app.post(_EMBEDDINGS_ROUTE)
     async def create_embeddings(
-        request: EmbeddingHttpRequest,
+        http_request: Request,
         input_kind_header: Annotated[
             str | None, Header(alias=_INPUT_KIND_HEADER, max_length=32)
         ] = None,
     ) -> JSONResponse:
+        request_body = bytearray()
+        async for chunk in http_request.stream():
+            if len(request_body) + len(chunk) > _required(api_settings.max_request_bytes):
+                return _error_response(413, "request_too_large", "Request payload is too large.")
+            request_body.extend(chunk)
+        try:
+            request = validate_json_bounded(
+                EmbeddingHttpRequest, bytes(request_body), max_depth=MAX_REQUEST_JSON_DEPTH
+            )
+        except JsonDepthError:
+            return _error_response(422, "invalid_request", "Request validation failed.")
+        except ValueError:
+            return _error_response(400, "invalid_request", "Embedding request is invalid.")
         if request.model != model:
             return _error_response(400, "model_not_supported", "Requested model is unavailable.")
         if request.dimensions is not None and request.dimensions != dimensions:

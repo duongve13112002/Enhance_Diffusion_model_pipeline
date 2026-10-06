@@ -265,6 +265,86 @@ def _client(
     return TestClient(app, raise_server_exceptions=False)
 
 
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("post", "/knowledge-v1/imports/validate"),
+        ("post", "/knowledge-v1/imports"),
+        ("post", "/knowledge-v1/retrieval"),
+        ("post", "/knowledge-v1/bundles"),
+        ("put", "/knowledge-v1/records/record-1"),
+    ],
+)
+def test_framework_body_depth_maps_422_before_parsing(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+) -> None:
+    from pydantic import BaseModel
+
+    store = _store(project_root, project_tmp)
+    payload = b'{"sentinel-r3-private":' + b"[" * 33 + b"0" + b"]" * 33 + b"}"
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("jiter parser reached")
+
+    with _client(store) as client, monkeypatch.context() as patch:
+        patch.setattr(BaseModel, "model_validate_json", forbidden)
+        response = client.request(
+            method,
+            path,
+            content=payload,
+            headers={
+                "content-type": "application/json",
+                "If-Match": "a" * 64,
+                "Idempotency-Key": "test-r3",
+            },
+        )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert "sentinel-r3-private" not in response.text
+
+
+def test_jsonl_deep_last_record_has_no_partial_store_write(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    record = _record("r3-first", name="R3 first")
+    content = record.model_dump_json() + "\n" + "[" * 65 + "0" + "]" * 65 + "\n"
+    with _client(store) as client:
+        response = client.post(
+            "/knowledge-v1/imports",
+            json={"content": content},
+            headers={"Idempotency-Key": "r3-last-deep"},
+        )
+    assert response.status_code == 422
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM knowledge_records").fetchone()[0] == 0
+
+
+def test_stored_json_depth_integrity_is_422_not_store_500(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction.knowledge_store import _verified_record
+
+    store = _store(project_root, project_tmp)
+
+    def refused(_limit: int) -> None:
+        # Labelled fault injection uses the real bounded stored-row decoder.
+        _verified_record(("[" * 65 + "0" + "]" * 65, "irrelevant-etag"))
+
+    monkeypatch.setattr(store, "list_audit_events", refused)
+    with _client(store) as client:
+        response = client.get("/knowledge-v1/audit-events")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
 def _seed(store: KnowledgeStore, record: KnowledgeRecord, key: str) -> None:
     store.create_version(
         record,

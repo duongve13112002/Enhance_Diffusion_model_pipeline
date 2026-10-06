@@ -32,6 +32,8 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .config import EDITOR_SOURCE_MAX_SIDE_LIMIT
 from .editor_model_packages import EditorModelPackageError
 from .editor_package_identity import (
@@ -1018,7 +1020,11 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
     output: Path | None = None
     case_names: tuple[str, ...] | None = None
     try:
-        launch = json.loads(_read_bounded(launch_path), object_pairs_hook=_unique_object)
+        launch = loads_bounded(
+            _read_bounded(launch_path),
+            object_pairs_hook=_unique_object,
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
         if (
             set(launch)
             != {
@@ -1297,10 +1303,11 @@ def _read_bounded(path: Path) -> bytes:
 def _read_json(path: Path, model: type[_Model]) -> Any:
     try:
         return model.model_validate(
-            json.loads(
+            loads_bounded(
                 _read_bounded(path),
                 object_pairs_hook=_unique_object,
                 parse_constant=_reject_constant,
+                max_depth=MAX_STORED_JSON_DEPTH,
             )
         )
     except Exception as error:

@@ -143,6 +143,105 @@ def metadata(source: bytes, job_id: str) -> bytes:
     )
 
 
+@pytest.mark.asyncio
+async def test_deep_submission_refuses_422_before_any_store_write(project_tmp: Path) -> None:
+    runtime = composed_runtime(project_tmp)
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(),
+        planning_factory=lambda _submission, _source: None,  # type: ignore[arg-type,return-value]
+        review_resolver=lambda _authorization_id, _actor_id: None,
+        review_importer=lambda *_args: ("unused", False),
+        authorize_request=authorize,
+    )
+    before = runtime.store._max_seen_generation
+    payload = b'{"sentinel-r3-private":' + b"[" * 33 + b"0" + b"]" * 33 + b"}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/correction/jobs",
+            headers={"x-actor": "actor-1"},
+            files={
+                "metadata": ("metadata.json", payload, "application/json"),
+                "source": ("source.png", png_bytes(), "image/png"),
+            },
+        )
+    assert response.status_code == 422
+    assert response.json() == {"error": "correction_submission_invalid"}
+    assert "sentinel-r3-private" not in response.text
+    assert runtime.store._max_seen_generation == before
+
+
+@pytest.mark.asyncio
+async def test_authorization_import_depth_uses_request_limit_before_importer(
+    project_tmp: Path,
+) -> None:
+    from test_correction_jobs import create_job
+
+    runtime = composed_runtime(project_tmp)
+    create_job(runtime.store)
+    calls: list[object] = []
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(),
+        planning_factory=lambda _submission, _source: None,  # type: ignore[arg-type,return-value]
+        review_resolver=lambda _authorization_id, _actor_id: None,
+        review_importer=lambda *args: (calls.append(args) or "unused", False),
+        authorize_request=authorize,
+    )
+    before = runtime.store._max_seen_generation
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/correction/jobs/job-1/reviewed-authorizations",
+            content=b"[" * 33 + b"0" + b"]" * 33,
+            headers={
+                "x-actor": "actor-1",
+                "Idempotency-Key": "r3-deep-import",
+                "content-type": (
+                    "application/vnd.image-correction.reviewed-authorization+json;version=1"
+                ),
+            },
+        )
+    assert response.status_code == 422
+    assert response.json() == {"error": "reviewed_authorization_invalid"}
+    assert calls == []
+    assert runtime.store._max_seen_generation == before
+
+
+@pytest.mark.asyncio
+async def test_deep_stored_request_uses_integrity_422_in_plan_review(project_tmp: Path) -> None:
+    from image_correction.correction_jobs import CorrectionJobStoreError
+
+    runtime = composed_runtime(project_tmp)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise CorrectionJobStoreError("correction recovery artifact nesting is invalid")
+
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(),
+        planning_factory=lambda _submission, _source: None,  # type: ignore[arg-type,return-value]
+        review_resolver=refuse,
+        review_importer=lambda *_args: ("unused", False),
+        authorize_request=authorize,
+    )
+    # An actual depth refusal is proven in the runtime-family regression; this labelled
+    # store-error double isolates the route mapping from unrelated authorization setup.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/correction/jobs/job-1/plan-review",
+            headers={"x-actor": "actor-1"},
+            json={"authorization_id": "auth-1", "expected_etag": "a" * 64},
+        )
+    assert response.status_code == 422
+    assert response.json() == {"error": "plan_review_invalid"}
+
+
 def multipart(source: bytes, job_id: str) -> dict[str, tuple[str, bytes, str]]:
     return {
         "metadata": ("metadata.json", metadata(source, job_id), "application/json"),

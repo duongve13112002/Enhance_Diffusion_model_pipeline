@@ -10,6 +10,8 @@ from typing import Any, BinaryIO
 
 from pydantic import ValidationError
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .editor_contracts import EditorResult, EditRequest
 
 PROTOCOL_VERSION = "editor-worker-1"
@@ -112,10 +114,11 @@ def read_frame(stream: BinaryIO, limit: int) -> dict[str, Any]:
     if not 0 < size <= limit:
         raise EditorWorkerProtocolError("editor worker frame exceeds its bound")
     try:
-        value = json.loads(
+        value = loads_bounded(
             _read_exact(stream, size),
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
     except (UnicodeError, ValueError, RecursionError) as error:
         raise EditorWorkerProtocolError("editor worker frame is invalid JSON") from error

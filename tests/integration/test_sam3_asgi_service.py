@@ -146,6 +146,27 @@ def multipart(request_value: SamRequest) -> dict[str, tuple[str, bytes, str]]:
     }
 
 
+@pytest.mark.asyncio
+async def test_sam_depth_admission_maps_existing_422_without_backend() -> None:
+    adapter = FakeAdapter()
+    service = managed_service(adapter)
+    app = create_sam3_app(service, authorization_value=AUTHORIZATION)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            files = multipart(request(1))
+            files["metadata"] = ("request.json", b"[" * 33 + b"0" + b"]" * 33, "application/json")
+            result = await client.post(
+                "/v1/segment", files=files, headers={"Authorization": AUTHORIZATION}
+            )
+        assert result.status_code == 422
+        assert result.json()["error"]["code"] == "invalid_request"
+        assert adapter.batches == []
+    finally:
+        service.close()
+
+
 def request_for_image(
     index: int,
     data: bytes,

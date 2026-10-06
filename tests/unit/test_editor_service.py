@@ -445,6 +445,36 @@ async def test_asgi_and_external_client_share_bounded_multipart_contract() -> No
         managed.close()
 
 
+@pytest.mark.asyncio
+async def test_editor_depth_admission_maps_existing_422_without_backend() -> None:
+    state = tracker()
+    managed = service(1, state)
+    app = create_editor_app(managed, authorization_value="Bearer service-test")
+    request = make_request(active_capabilities=managed.capabilities)
+    assert request.native_mask is not None
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            result = await client.post(
+                "/v1/edit",
+                headers={"Authorization": "Bearer service-test"},
+                files=(
+                    (
+                        "metadata",
+                        ("request.json", b"[" * 33 + b"0" + b"]" * 33, "application/json"),
+                    ),
+                    ("source", ("source.png", request.source.data, "image/png")),
+                    ("mask", ("mask.png", request.native_mask.image.data, "image/png")),
+                ),
+            )
+        assert result.status_code == 422
+        assert result.json()["error"]["code"] == "invalid_request"
+        assert state["batches"] == []
+    finally:
+        managed.close()
+
+
 def _deadline_rounding_clock_reading(budget: float) -> float:
     """Return a CPython 3.12 Windows monotonic reading where ``(t + budget) - t > budget``.
 

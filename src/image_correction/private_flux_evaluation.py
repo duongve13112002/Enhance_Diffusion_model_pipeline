@@ -11,6 +11,8 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+
 from .config import (
     FLUX_REFERENCE_MAX_PIXELS,
     ResolvedRuntimeSettings,
@@ -197,8 +199,14 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
             validator_resolved, base_path, concurrency_path
         )
         if (
-            Flux2QualificationReport.model_validate_json(base_bytes) != base
-            or Flux2ServiceReport.model_validate_json(concurrency_bytes) != concurrent
+            validate_json_bounded(
+                Flux2QualificationReport, base_bytes, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            != base
+            or validate_json_bounded(
+                Flux2ServiceReport, concurrency_bytes, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            != concurrent
         ):
             raise ValueError("FLUX report changed during validation")
     except (

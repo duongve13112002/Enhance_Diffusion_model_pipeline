@@ -323,17 +323,18 @@ def test_structural_type_mismatch_is_rejected(
 
 
 @pytest.mark.parametrize(
-    "data",
+    "data, expected_message",
     [
-        b'{"duplicate":1,"duplicate":2}',
-        b'{"not_finite":NaN}',
-        ("[" * 130 + "0" + "]" * 130).encode(),
+        (b'{"duplicate":1,"duplicate":2}', "does not match"),
+        (b'{"not_finite":NaN}', "does not match"),
+        (("[" * 130 + "0" + "]" * 130).encode(), "JSON nesting exceeds the security bound"),
     ],
 )
 def test_json_rejects_ambiguous_or_excessively_nested_documents(
     project_root: Path,
     project_tmp: Path,
     data: bytes,
+    expected_message: str,
 ) -> None:
     label = hashlib.sha256(data).hexdigest()[:8]
     jsonl = project_tmp / f"invalid-json-{label}.jsonl"
@@ -341,7 +342,7 @@ def test_json_rejects_ambiguous_or_excessively_nested_documents(
     write_jsonl(jsonl, asset_records(data, content_type="application/json"))
     write_zip(bundle, {"assets/example.png": data})
 
-    with pytest.raises(KnowledgeImportError, match="does not match"):
+    with pytest.raises(KnowledgeImportError, match=expected_message):
         KnowledgeImportValidator(
             project_root,
             limits(max_compression_ratio=10_000.0),

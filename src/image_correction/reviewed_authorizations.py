@@ -11,6 +11,8 @@ from dataclasses import MISSING, dataclass, fields
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_type_hints
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+
 if TYPE_CHECKING:
     from image_correction.reviewed_plan_lineage import ReviewedPlanLineage
 
@@ -225,7 +227,7 @@ def _authorization_index(
     authorization: ReviewedExecutionAuthorization, payload: bytes, artifact_id: str
 ) -> CorrectionAuthorizationRecord:
     # These are the original v1/v2 registration prefixes, over the exact stored bytes.
-    version = json.loads(payload)["schema_version"]
+    version = loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)["schema_version"]
     prefix = {
         "reviewed-execution-authorization-v1": b"reviewed-authorization-v1\0",
         "reviewed-execution-authorization-v2": b"reviewed-authorization-v2\0",
@@ -521,7 +523,11 @@ class ReviewedExecutionRegistry:
 
     def resolve_manifest(self, payload: bytes) -> ReviewedExecutionAuthorization:
         """Parse external bytes and require the exact revalidated registry authorization."""
-        wire = _AuthorizationWire.model_validate_json(_canonical_json(_strict_json(payload)))
+        wire = validate_json_bounded(
+            _AuthorizationWire,
+            _canonical_json(_strict_json(payload)),
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
         parsed = _decode_authorization(
             payload,
             placement_authority=self.resolve_placement(wire.job_id, actor_id=wire.actor_id),
@@ -918,15 +924,25 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("stored request digest binding changed")
         try:
             raw = _strict_json(request_bytes)
-            request_type = (
+            request_type: type[CorrectionRequest | CorrectionRequestV06] = (
                 CorrectionRequestV06 if raw.get("schema_version") == "0.6" else CorrectionRequest
             )
-            request = request_type.model_validate_json(request_bytes, strict=True, extra="forbid")
+            request = validate_json_bounded(
+                request_type,
+                request_bytes,
+                strict=True,
+                extra="forbid",
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
             if reference_bytes:
                 _strict_json(reference_bytes)
             reference_bundle = (
-                FrozenReferenceBundle.model_validate_json(
-                    reference_bytes, strict=True, extra="forbid"
+                validate_json_bounded(
+                    FrozenReferenceBundle,
+                    reference_bytes,
+                    strict=True,
+                    extra="forbid",
+                    max_depth=MAX_STORED_JSON_DEPTH,
                 )
                 if reference_bytes
                 else None
@@ -996,12 +1012,13 @@ class ReviewedExecutionRegistry:
         try:
             stored_bytes = self._store.read_artifact(record.artifact_id)
             require_stored_json_depth(stored_bytes)
-            payload = json.loads(
+            payload = loads_bounded(
                 stored_bytes,
                 parse_constant=lambda _: (_ for _ in ()).throw(
                     ValueError("non-finite review bundle value")
                 ),
                 object_pairs_hook=unique_object,
+                max_depth=MAX_STORED_JSON_DEPTH,
             )
             if not isinstance(payload, dict):
                 raise ValueError("review bundle is not an object")
@@ -1213,7 +1230,9 @@ class ReviewedExecutionRegistry:
             if raw_request.get("schema_version") == "0.6"
             else CorrectionRequest
         )
-        parent_request = request_type.model_validate_json(parent_bytes, strict=True)
+        parent_request = validate_json_bounded(
+            request_type, parent_bytes, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+        )
         inherited_fields = {
             "request_id",
             "output_dir",
@@ -1454,17 +1473,25 @@ def _decode_authorization(
 
     try:
         require_stored_json_depth(payload)
-        raw = json.loads(
+        raw = loads_bounded(
             payload,
             parse_constant=reject_constant,
             object_pairs_hook=unique_object,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
-        wire = _AuthorizationWire.model_validate_json(_canonical_json(raw), strict=True)
+        wire = validate_json_bounded(
+            _AuthorizationWire, _canonical_json(raw), strict=True, max_depth=MAX_STORED_JSON_DEPTH
+        )
         legacy = wire.schema_version == "reviewed-execution-authorization-v1"
-        audit_context = AuditPlanValidationContext.model_validate_json(
-            _canonical_json(wire.audit_context), strict=True, extra="forbid"
+        audit_context = validate_json_bounded(
+            AuditPlanValidationContext,
+            _canonical_json(wire.audit_context),
+            strict=True,
+            extra="forbid",
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
-        support_wire = _SupportWire.model_validate_json(
+        support_wire = validate_json_bounded(
+            _SupportWire,
             _canonical_json(wire.support_request),
             strict=True,
             extra="forbid",
@@ -1472,6 +1499,7 @@ def _decode_authorization(
                 "audit_plan_validation_context": audit_context,
                 "placement_authority": placement_authority,
             },
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         support_values = _wire_values(support_wire)
         replay_wire = support_values["reviewed_plan"]
@@ -1512,8 +1540,13 @@ def _decode_authorization(
                 "reviewed_requirement_kinds": expected_kinds,
             }
         # Parsing validates data only; it cannot produce registry authority.
-        parsed_visual = _ParsedVisualContext.model_validate_json(
-            _canonical_json(visual_raw), strict=True, extra="forbid", context=replay
+        parsed_visual = validate_json_bounded(
+            _ParsedVisualContext,
+            _canonical_json(visual_raw),
+            strict=True,
+            extra="forbid",
+            context=replay,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         authorization = ReviewedExecutionAuthorization(
             **{
@@ -1587,7 +1620,12 @@ def _strict_json(payload: bytes) -> dict[str, Any]:
         raise ValueError("non-finite stored request value")
 
     try:
-        value = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+        value = loads_bounded(
+            payload,
+            object_pairs_hook=unique,
+            parse_constant=reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
     except RecursionError as error:
         # Excessive nesting is refused as invalid input instead of crashing the caller.
         raise ValueError("stored request nesting is too deep") from error

@@ -69,6 +69,59 @@ PROMPT_SHA256 = hashlib.sha256(PROMPT.encode()).hexdigest()
 CONFIG_SHA256 = "c" * 64
 
 
+@pytest.mark.asyncio
+async def test_depth_admission_validate_and_execute_refuse_with_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.json_depth as depth_module
+
+    app = create_correction_app(resolver=lambda _identifier: None)
+    payload = b'{"sentinel-r3-private":' + b"[" * 33 + b"0" + b"]" * 33 + b"}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+
+        def forbidden(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("recursive parser reached")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(depth_module.json, "loads", forbidden)
+            patch.setattr(ReviewedCorrectionExecutionEnvelope, "model_validate_json", forbidden)
+            validated = await client.post(
+                "/v1/reviewed-corrections/validate",
+                content=payload,
+                headers={"content-type": "application/json"},
+            )
+            executed = await client.post(
+                "/v1/reviewed-corrections/execute",
+                files={"metadata": (None, payload, "application/json")},
+            )
+    for response in (validated, executed):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "reviewed_execution_invalid"
+        assert response.json()["error"]["retryable"] is False
+        assert "sentinel-r3-private" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_stored_authorization_depth_refusal_is_422_not_registry_500() -> None:
+    from image_correction.reviewed_authorizations import decode_reviewed_execution_authorization
+
+    def resolver(_identity: str) -> None:
+        decode_reviewed_execution_authorization(b"[" * 65 + b"0" + b"]" * 65)
+
+    work = no_op_work("r3-depth-job")
+    item = envelope("execution-depth", work)
+    app = create_correction_app(resolver=resolver)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        result = await client.post("/v1/reviewed-corrections/execute", files=multipart(item))
+    assert result.status_code == 422
+    assert result.json()["error"]["code"] == "reviewed_execution_invalid"
+    assert result.json()["error"]["retryable"] is False
+
+
 def png() -> bytes:
     image = Image.new("RGB", (4, 3), "red")
     with io.BytesIO() as output:

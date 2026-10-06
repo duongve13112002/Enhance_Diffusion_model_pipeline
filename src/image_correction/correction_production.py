@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -74,6 +73,7 @@ from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxProm
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.managed_service_server import (
     ManagedServiceServerError,
     _load_editor_capabilities,
@@ -787,7 +787,10 @@ def _planning_invocation(
     if len(request_records) != 1:
         raise CorrectionProductionError("durable correction request artifact is ambiguous")
     try:
-        raw_request = json.loads(runtime.store.read_artifact(request_records[0].artifact_id))
+        raw_request = loads_bounded(
+            runtime.store.read_artifact(request_records[0].artifact_id),
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
         if not isinstance(raw_request, dict):
             raise ValueError("durable correction request must be an object")
         stored_request = (
@@ -1066,7 +1069,9 @@ def _load_external_route_capabilities(
             "capability_evidence",
             component_key=f"editor_route:{service_id}:external_evidence",
         )
-        evidence = _ExternalProjectEditorEvidence.model_validate_json(raw)
+        evidence = validate_json_bounded(
+            _ExternalProjectEditorEvidence, raw, max_depth=MAX_STORED_JSON_DEPTH
+        )
     except (ManagedServiceServerError, ValueError) as error:
         raise CorrectionProductionError("external editor capability evidence is invalid") from error
     if (

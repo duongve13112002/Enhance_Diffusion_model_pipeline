@@ -1,0 +1,1624 @@
+[
+  {
+    "file": "api.py",
+    "function": "create_app.validate_service_info",
+    "parser": "FASTAPI-BODY",
+    "ordinal": 1,
+    "call": "candidate: ServiceInfo",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "Contract-only framework endpoint has no existing transport byte cap; PM ruling 9 residual, not guarded.",
+    "byte_cap": "none: api.py contract validation app has no transport byte cap"
+  },
+  {
+    "file": "api.py",
+    "function": "create_app.validate_correction_request",
+    "parser": "FASTAPI-BODY",
+    "ordinal": 1,
+    "call": "candidate: CorrectionRequest",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "Contract-only framework endpoint has no existing transport byte cap; PM ruling 9 residual, not guarded.",
+    "byte_cap": "none: api.py contract validation app has no transport byte cap"
+  },
+  {
+    "file": "api.py",
+    "function": "create_app.validate_correction_request_v06",
+    "parser": "FASTAPI-BODY",
+    "ordinal": 1,
+    "call": "candidate: CorrectionRequestV06",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "Contract-only framework endpoint has no existing transport byte cap; PM ruling 9 residual, not guarded.",
+    "byte_cap": "none: api.py contract validation app has no transport byte cap"
+  },
+  {
+    "file": "b3_cluster_smoke.py",
+    "function": "load_launcher_profiles",
+    "parser": "yaml.safe_load",
+    "ordinal": 1,
+    "call": "yaml.safe_load(path.read_text(encoding='utf-8'))",
+    "bounded": false,
+    "class": "DEFERRED-B3",
+    "reason": "All four external boundaries owned by the R2 B3 branch; excluded by PM ruling 2."
+  },
+  {
+    "file": "b3_cluster_smoke.py",
+    "function": "request",
+    "parser": "response.json",
+    "ordinal": 1,
+    "call": "response.json()",
+    "bounded": false,
+    "class": "DEFERRED-B3",
+    "reason": "All four external boundaries owned by the R2 B3 branch; excluded by PM ruling 2."
+  },
+  {
+    "file": "b3_cluster_smoke.py",
+    "function": "load_jobs",
+    "parser": "correction_jobs_api.CorrectionJobSubmissionEnvelope.model_validate_json",
+    "ordinal": 1,
+    "call": "CorrectionJobSubmissionEnvelope.model_validate_json(envelope_path.read_bytes())",
+    "bounded": false,
+    "class": "DEFERRED-B3",
+    "reason": "All four external boundaries owned by the R2 B3 branch; excluded by PM ruling 2."
+  },
+  {
+    "file": "b3_cluster_smoke.py",
+    "function": "write_report",
+    "parser": "ClusterReport.model_validate_json",
+    "ordinal": 1,
+    "call": "ClusterReport.model_validate_json(encoded)",
+    "bounded": false,
+    "class": "GENERATED-from-bounded-source",
+    "reason": "Generated report serialized in this call from validated bounded ClusterReport fields.",
+    "upstream": "ClusterReport schema and model_dump_json in write_report"
+  },
+  {
+    "file": "b3_cluster_smoke.py",
+    "function": "main",
+    "parser": "LauncherSettings.model_validate_json",
+    "ordinal": 1,
+    "call": "LauncherSettings.model_validate_json(path.read_bytes())",
+    "bounded": false,
+    "class": "DEFERRED-B3",
+    "reason": "All four external boundaries owned by the R2 B3 branch; excluded by PM ruling 2."
+  },
+  {
+    "file": "candidate_coordinator.py",
+    "function": "review_candidate",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "candidate_coordinator.py",
+    "function": "_has_durable_composite_integrity",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "candidate_coordinator.py",
+    "function": "verify_stored_composite",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "config.py",
+    "function": "load_runtime_settings",
+    "parser": "yaml.safe_load",
+    "ordinal": 1,
+    "call": "yaml.safe_load(encoded.decode('utf-8'))",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+  },
+  {
+    "file": "correction_api.py",
+    "function": "create_correction_app.validate_envelope",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(ReviewedCorrectionExecutionEnvelope, bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_api.py",
+    "function": "_parse_envelope",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(metadata, parse_constant=reject_constant, object_pairs_hook=unique_object, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_composite_link",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_submitted_inputs_complete",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.read_artifact(inputs[CorrectionArtifactKind.REQUEST][0].artifact_id), parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite request value')), object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_candidate_from_row",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(str(row[7]), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs_api.py",
+    "function": "_parse_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, parse_constant=reject_constant, object_pairs_hook=unique_object, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_production.py",
+    "function": "_planning_invocation",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(runtime.store.read_artifact(request_records[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_production.py",
+    "function": "_load_external_route_capabilities",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(_ExternalProjectEditorEvidence, raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_review_operator.py",
+    "function": "parse_support_preview_request",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(SupportPreviewRequestFile, canonical_json(_strict_json(payload)), strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_review_operator.py",
+    "function": "_load_reference_bundle",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FrozenReferenceBundle, payload, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_review_operator.py",
+    "function": "_strict_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, object_pairs_hook=unique, parse_constant=lambda _: (_ for _ in ()).throw(OperatorReviewError('stored review bundle has non-finite data')), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_review_operator.py",
+    "function": "parse_operator_review_decision",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(OperatorReviewDecisionFile, canonical_json(_strict_json(payload)), strict=None, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_runtime.py",
+    "function": "load_request_assets",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(request_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_runtime.py",
+    "function": "load_request_assets",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FrozenReferenceBundle, self._store.read_artifact(bundle_record.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_client.py",
+    "function": "_parse_object",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(body.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_safetensors.py",
+    "function": "validate_backend_package_paths",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(SafetensorsEditorPackageSettings, config.safetensors_package_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_safetensors.py",
+    "function": "_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_safetensors.py",
+    "function": "_headers",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(stream.read(header_size), object_pairs_hook=unique_pairs, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_safetensors.py",
+    "function": "_tensor_extent",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(stream.read(header_size), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_safetensors.py",
+    "function": "load_safetensors_pipeline",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(SafetensorsEditorPackageSettings, config.safetensors_package_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_service.py",
+    "function": "_restore_request",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(metadata, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_smoke.py",
+    "function": "_run_child",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_bounded(launch_path), object_pairs_hook=_unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_smoke.py",
+    "function": "_validate_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_worker.py",
+    "function": "_run_generation",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "editor_worker_protocol.py",
+    "function": "read_frame",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_exact(stream, size), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "embedding_server.py",
+    "function": "create_managed_embedding_app.create_embeddings",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(EmbeddingHttpRequest, bytes(request_body), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "evaluation_cases.py",
+    "function": "load_evaluation_suite",
+    "parser": "yaml.safe_load",
+    "ordinal": 1,
+    "call": "yaml.safe_load(manifest.read_text(encoding='utf-8'))",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+  },
+  {
+    "file": "external_openai_services.py",
+    "function": "load_openai_images_capability_evidence",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(encoded.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_json_constant, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_editor.py",
+    "function": "_runtime_identity",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(SafetensorsEditorPackageSettings, self.config.safetensors_package_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_editor.py",
+    "function": "_verify_weellm_provenance",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(distribution.read_text('direct_url.json') or '', max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_editor.py",
+    "function": "_verify_local_component_policy",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(path.read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_private_http.py",
+    "function": "validate_flux_http_report",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FluxHttpReport, raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_private_http.py",
+    "function": "validate_flux_http_report",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(RawCandidateProvenance, provenance_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_private_http.py",
+    "function": "_service_info",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_private_http.py",
+    "function": "_validate_reference_case",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(RawCandidateProvenance, read_bounded_project_file(resolve_project_path(root, directory / case.provenance_file, approved_directories={'runs'}, require_exists=True), max_bytes=MAX_PROVENANCE_BYTES, project_root=root, expected_sha256=case.provenance_sha256), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_private_http.py",
+    "function": "_require_reference_cap_refusal",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(response.content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_private_http.py",
+    "function": "_require_wrong_capability_rejection",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(response.content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_reference_smoke.py",
+    "function": "_child",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(launch_path.read_bytes(), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_reference_smoke.py",
+    "function": "_run_case",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded((output / f'child-{case}.json').read_bytes(), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_service_concurrency_smoke.py",
+    "function": "_read_report",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_smoke.py",
+    "function": "_run_child",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_bounded(launch_path), object_pairs_hook=_unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux2_smoke.py",
+    "function": "_read_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_bounded(path), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "flux_prompt_tokens.py",
+    "function": "_special_tokens",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(config_bytes.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "gemini_editor.py",
+    "function": "edit",
+    "parser": "client.aio.interactions.create",
+    "ordinal": 1,
+    "call": "client.aio.interactions.create(model=self._settings.model_id, input=input_blocks, response_format={'type': 'image', 'image_size': f'{self._settings.output_resolution // 1024}K', 'mime_type': 'image/jpeg'}, generation_config={'thinking_level': self._settings.thinking_level}, background=False, store=False, stream=False, timeout=self._settings.timeout_seconds)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "GeminiEditorConfig.max_candidate_bytes (post-SDK image cap; no raw SDK JSON byte cap)"
+  },
+  {
+    "file": "gemini_reference_smoke.py",
+    "function": "_binding",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "gemini_reference_smoke.py",
+    "function": "_held_lock_message",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(record, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "gemini_reference_smoke.py",
+    "function": "_run_reference_qualification",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(stream.read(_MAX_REPORT_BYTES + 1), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "gemini_reference_smoke.py",
+    "function": "_verify_portable_accounting",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded((directory / f'call-{number}.json').read_bytes(), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "gemini_reference_smoke.py",
+    "function": "load_gemini_reference_evidence",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "gemini_smoke.py",
+    "function": "_validate_report",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "host_service_set.py",
+    "function": "load_host_service_set",
+    "parser": "yaml.safe_load",
+    "ordinal": 1,
+    "call": "yaml.safe_load(raw.decode('utf-8'))",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+  },
+  {
+    "file": "images_edit_qualification.py",
+    "function": "_success_body_problem",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, object_pairs_hook=list, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "images_edit_qualification.py",
+    "function": "_refused_error_body",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "images_edit_qualification.py",
+    "function": "fetch_service_info",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "images_edit_qualification.py",
+    "function": "_call_edit",
+    "parser": "client.images.edit",
+    "ordinal": 1,
+    "call": "client.images.edit(**kwargs)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "EndpointProbe.max_response_bytes via _boundary_transport"
+  },
+  {
+    "file": "images_edit_served_evidence.py",
+    "function": "served_runtime_identity",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(direct_url, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "images_edit_served_evidence.py",
+    "function": "validate_loopback_external_served_report",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(LocalEditorSettings, json.dumps(report.get('listener')), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "images_edit_served_evidence.py",
+    "function": "_load_report",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(encoded.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_json_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "images_edit_served_evidence.py",
+    "function": "_served_capabilities",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(EditorCapabilities, json.dumps(recorded), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "json_depth.py",
+    "function": "loads_bounded",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(data, **kwargs)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Leaf parser takes the exact immutable object just guarded by require_json_depth."
+  },
+  {
+    "file": "json_depth.py",
+    "function": "validate_json_bounded",
+    "parser": "cast(Any, model).model_validate_json",
+    "ordinal": 1,
+    "call": "cast(Any, model).model_validate_json(data, **kwargs)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Leaf parser takes the exact immutable object just guarded by require_json_depth."
+  },
+  {
+    "file": "json_depth.py",
+    "function": "decode_string_token",
+    "parser": "decoder.raw_decode",
+    "ordinal": 1,
+    "call": "decoder.raw_decode(raw, index)",
+    "bounded": false,
+    "class": "STRING-TOKEN",
+    "reason": "decode_string_token asserts the token begins with a quote before raw_decode; containers cannot enter."
+  },
+  {
+    "file": "knowledge_api.py",
+    "function": "validate",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(KnowledgeRecord, raw_line, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_api.py",
+    "function": "create_knowledge_app.read_body_model",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(model, bytes(data), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_import.py",
+    "function": "_read_records",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw_line.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_import.py",
+    "function": "_is_valid_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, object_pairs_hook=object_pairs, parse_constant=reject_constant, max_depth=_MAX_JSON_NESTING)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_production.py",
+    "function": "_freeze_bundle_serialized",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(documents[item.record_id].searchable_text, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_production.py",
+    "function": "_freeze_bundle_serialized",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(canonical_json_bytes(assertion.payload.assertion.model_dump(mode='python')), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_production.py",
+    "function": "_read_model",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(model, encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_runtime.py",
+    "function": "load_external_embedding_capability_evidence",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(EmbeddingProbeEvidence, encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store.py",
+    "function": "list_audit_events",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(KnowledgeAuditEvent, str(row[0]), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store.py",
+    "function": "_load_idempotent_result",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(str(row[1]), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store.py",
+    "function": "_load_idempotent_result",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(str(row[2]), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store.py",
+    "function": "_verified_record",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(KnowledgeRecord, str(row[0]), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "linux_process_ownership.py",
+    "function": "_decode_frame",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_FRAME_NESTING)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "llama_build.py",
+    "function": "_reuse_existing",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(marker.read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "model_artifacts.py",
+    "function": "load_artifact_manifest",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "model_artifacts.py",
+    "function": "__exit__",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._path.read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "model_artifacts.py",
+    "function": "_read_owner",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._path.read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "model_artifacts.py",
+    "function": "_verify_directory",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(marker.read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "openai_embeddings.py",
+    "function": "create_embeddings",
+    "parser": "self._client.embeddings.create",
+    "ordinal": 1,
+    "call": "self._client.embeddings.create(**kwargs)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "OpenAIEmbeddingConfig.max_response_bytes via the bounded transport"
+  },
+  {
+    "file": "openai_embeddings.py",
+    "function": "create_embeddings",
+    "parser": "self._client.embeddings.create",
+    "ordinal": 2,
+    "call": "self._client.embeddings.create(**kwargs)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "OpenAIEmbeddingConfig.max_response_bytes via the bounded transport"
+  },
+  {
+    "file": "openai_images_editor.py",
+    "function": "edit_image",
+    "parser": "self._client.images.edit",
+    "ordinal": 1,
+    "call": "self._client.images.edit(**kwargs)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "OpenAIImagesEditConfig.max_response_bytes (post-SDK validation; internal parse residual)"
+  },
+  {
+    "file": "openai_images_editor.py",
+    "function": "edit_image",
+    "parser": "self._client.images.edit",
+    "ordinal": 2,
+    "call": "self._client.images.edit(**kwargs)",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "OpenAIImagesEditConfig.max_response_bytes (post-SDK validation; internal parse residual)"
+  },
+  {
+    "file": "private_flux_evaluation.py",
+    "function": "load_flux_route_binding",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(Flux2QualificationReport, base_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "private_flux_evaluation.py",
+    "function": "load_flux_route_binding",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(Flux2ServiceReport, concurrency_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "prompt_segments.py",
+    "function": "_json_string",
+    "parser": "decode_string_token",
+    "ordinal": 1,
+    "call": "decode_string_token(_JSON_DECODER, raw, index)",
+    "bounded": true,
+    "class": "STRING-TOKEN",
+    "reason": "decode_string_token asserts the token begins with a quote before raw_decode; containers cannot enter."
+  },
+  {
+    "file": "prompt_segments.py",
+    "function": "_json_pieces",
+    "parser": "CUSTOM-JSON",
+    "ordinal": 1,
+    "call": "require_json_depth(raw, max_depth=MAX_SEGMENT_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "prompts.py",
+    "function": "_parse_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw_content, parse_constant=_reject_json_constant, object_pairs_hook=_unique_json_object, max_depth=limits.max_nesting)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_acquisition.py",
+    "function": "_read_result",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(path.read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_artifacts.py",
+    "function": "from_file",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(profile.read_text(encoding='utf-8'), object_pairs_hook=_unique_pairs, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_artifacts.py",
+    "function": "assess_direct_text_encoder_names",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(index_bytes, object_pairs_hook=_unique_pairs, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_artifacts.py",
+    "function": "read_safetensors_header",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(header_bytes, object_pairs_hook=_unique_pairs, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_artifacts.py",
+    "function": "read_safetensors_small_tensors",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(stream.read(header_size), object_pairs_hook=_unique_pairs, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_capacity_one.py",
+    "function": "load_qwen21_capacity_one_binding",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(Qwen21QualificationReport, base_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_component_mapping.py",
+    "function": "parse_comfy_marker",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_editor.py",
+    "function": "_runtime_identity",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(SafetensorsEditorPackageSettings, self.config.safetensors_package_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_qualification.py",
+    "function": "load_qwen21_route_binding",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(Qwen21QualificationReport, base_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_qualification.py",
+    "function": "load_qwen21_route_binding",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(Qwen21ServiceReport, concurrency_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_qualification.py",
+    "function": "validate_qwen21_http_report",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(Qwen21HttpReport, raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_qualification.py",
+    "function": "validate_qwen21_http_report",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(RawCandidateProvenance, read_bounded_project_file(path.parent / item.provenance_file, max_bytes=_MAX_PROVENANCE_BYTES, project_root=root, expected_sha256=item.provenance_sha256), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_qualification.py",
+    "function": "_require_wrong_capability_rejection",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(response.content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_qualification.py",
+    "function": "_read_model",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_bounded(path), parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_qualification.py",
+    "function": "_write_exclusive_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(json.dumps(payload, default=_json_default), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen_client.py",
+    "function": "create_completion",
+    "parser": "self._client.chat.completions.create",
+    "ordinal": 1,
+    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=timeout_seconds, n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "QwenClientConfig.max_response_bytes (post-SDK content cap; SDK container parsing remains internal)"
+  },
+  {
+    "file": "qwen_client.py",
+    "function": "create_completion",
+    "parser": "self._client.chat.completions.create",
+    "ordinal": 2,
+    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=timeout_seconds, n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "QwenClientConfig.max_response_bytes (post-SDK content cap; SDK container parsing remains internal)"
+  },
+  {
+    "file": "qwen_client.py",
+    "function": "parse_single_json_object",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, parse_constant=reject_constant, object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen_service.py",
+    "function": "_default_readiness_probe",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(response.read(4096), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen_service.py",
+    "function": "_default_readiness_probe",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(response.read(65536), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "r1_cli_manifests.py",
+    "function": "_load_manifest",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), object_pairs_hook=_unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_authorization_index",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "resolve_manifest",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(_AuthorizationWire, _canonical_json(_strict_json(payload)), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_bind_stored_request",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(request_type, request_bytes, strict=True, extra='forbid', max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_bind_stored_request",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(FrozenReferenceBundle, reference_bytes, strict=True, extra='forbid', max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_stored_review_binding",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(stored_bytes, parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite review bundle value')), object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_verify_stored_ledger_lineage",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(request_type, parent_bytes, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_decode_authorization",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, parse_constant=reject_constant, object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_decode_authorization",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(_AuthorizationWire, _canonical_json(raw), strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_decode_authorization",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(AuditPlanValidationContext, _canonical_json(wire.audit_context), strict=True, extra='forbid', max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_decode_authorization",
+    "parser": "validate_json_bounded",
+    "ordinal": 3,
+    "call": "validate_json_bounded(_SupportWire, _canonical_json(wire.support_request), strict=True, extra='forbid', context={'audit_plan_validation_context': audit_context, 'placement_authority': placement_authority}, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_decode_authorization",
+    "parser": "validate_json_bounded",
+    "ordinal": 4,
+    "call": "validate_json_bounded(_ParsedVisualContext, _canonical_json(visual_raw), strict=True, extra='forbid', context=replay, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_strict_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, object_pairs_hook=unique, parse_constant=reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_ledger.py",
+    "function": "_json_tree",
+    "parser": "CUSTOM-JSON",
+    "ordinal": 1,
+    "call": "require_json_depth(raw, max_depth=_JSON_MAX_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_ledger.py",
+    "function": "_json_tree.string",
+    "parser": "decode_string_token",
+    "ordinal": 1,
+    "call": "decode_string_token(_JSON_DECODER, raw, index)",
+    "bounded": true,
+    "class": "STRING-TOKEN",
+    "reason": "decode_string_token asserts the token begins with a quote before raw_decode; containers cannot enter."
+  },
+  {
+    "file": "reviewed_placement.py",
+    "function": "strict_placement_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, object_pairs_hook=unique, parse_constant=reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_placement.py",
+    "function": "decode_proposal",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(PlacementProposal, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_plan_lineage.py",
+    "function": "semantic_payload_sha256",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_canonical(dict(payload)), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_plan_lineage.py",
+    "function": "decode_lineage",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, object_pairs_hook=unique, parse_constant=reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_plan_lineage.py",
+    "function": "decode_lineage",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(ReviewedPlanLineage, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "runtime_pins.py",
+    "function": "verify_vcs_distribution",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(distribution.read_text('direct_url.json') or '', max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "sam3_client.py",
+    "function": "_parse_json_object",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(body.decode('utf-8'), parse_constant=reject_constant, object_pairs_hook=reject_duplicate, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "sam3_service.py",
+    "function": "_parse_request_metadata",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), parse_constant=reject_constant, object_pairs_hook=reject_duplicate, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "sam3_worker.py",
+    "function": "_run_generation",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "sam3_worker_protocol.py",
+    "function": "read_frame",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_exact(stream, size), object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "sprint4_evaluation.py",
+    "function": "_read_record",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(EvaluationCaseRecord, path.read_bytes(), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "support_preview.py",
+    "function": "validate_frozen_preview",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FrozenSupportPreview, payload, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "vlm_diagnostic.py",
+    "function": "__post_init__",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.response_schema_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "vlm_diagnostic.py",
+    "function": "response_schema",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.response_schema_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "vlm_diagnostic.py",
+    "function": "load_diagnostic_cases",
+    "parser": "yaml.safe_load",
+    "ordinal": 1,
+    "call": "yaml.safe_load(encoded.decode('utf-8'))",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+  },
+  {
+    "file": "vlm_gateway.py",
+    "function": "validate_gateway_request",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(body, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=policy.max_json_schema_depth + JSON_SCHEMA_ENVELOPE_DEPTH + JSON_SCHEMA_REFUSAL_MARGIN)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "vlm_gateway.py",
+    "function": "_is_json_object",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "wp8_contracts.py",
+    "function": "load_strict_yaml",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(data.decode('utf-8'), Loader=_StrictYamlLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+  },
+  {
+    "file": "wp8_contracts.py",
+    "function": "load_strict_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), object_pairs_hook=unique, parse_constant=refuse, max_depth=MAX_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "wp8_evaluation.py",
+    "function": "load_profile_source",
+    "parser": "yaml.safe_load",
+    "ordinal": 1,
+    "call": "yaml.safe_load(data.decode('utf-8'))",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+  },
+  {
+    "file": "wp8_live.py",
+    "function": "run_support_preview_phase",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FrozenSupportPreview, data, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "wp8_live.py",
+    "function": "_validate_preview_receipt",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FrozenSupportPreview, data, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "wp8_live_io.py",
+    "function": "submission_metadata",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "wp8_report.py",
+    "function": "_build_model",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(summary_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "wp8_report.py",
+    "function": "_build_model",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(EnvelopeSupportEvidence, json.dumps(item), strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  }
+]

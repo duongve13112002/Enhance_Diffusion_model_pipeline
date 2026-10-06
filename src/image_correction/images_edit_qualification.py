@@ -75,6 +75,8 @@ import h11
 import httpx
 from PIL import Image, ImageChops, ImageStat
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
     FLUX_IMAGES_MODEL_VARIANTS,
@@ -1482,7 +1484,7 @@ def _success_body_problem(body: bytes, limit: int, forms: Sequence[str]) -> str 
     if not forms:
         return None
     try:
-        document = json.loads(text, object_pairs_hook=list)
+        document = loads_bounded(text, object_pairs_hook=list, max_depth=MAX_STORED_JSON_DEPTH)
     except (ValueError, RecursionError):
         return _MALFORMED_RESPONSE
     if any(_carries_credential(item, forms) for item in _json_strings(document)):
@@ -1491,11 +1493,17 @@ def _success_body_problem(body: bytes, limit: int, forms: Sequence[str]) -> str 
 
 
 def _refused_error_body(raw: bytes) -> bytes:
-    """The fixed error body the SDK sees: an allowlisted code, else the sentinel, no free text."""
+    """Refuse excess depth; otherwise return a fixed allowlisted code or refusal sentinel."""
 
     code = _UNRECOGNIZED_ERROR_CODE
     try:
-        document = json.loads(raw) if len(raw) <= _MAX_ERROR_BODY_BYTES else None
+        document = (
+            loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
+            if len(raw) <= _MAX_ERROR_BODY_BYTES
+            else None
+        )
+    except JsonDepthError:
+        raise ServiceInfoRefusedError("error response nesting is invalid") from None
     except (ValueError, RecursionError):
         document = None
     error = document.get("error") if isinstance(document, dict) else None
@@ -2166,7 +2174,9 @@ def fetch_service_info(
             if len(payload) > MAX_SERVICE_INFO_BYTES:
                 raise ServiceInfoRefusedError("service-info exceeded its protocol bound")
     try:
-        result = json.loads(payload)
+        result = loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)
+    except JsonDepthError:
+        raise ServiceInfoRefusedError("service-info is invalid") from None
     except (ValueError, RecursionError):
         result = None
     if not isinstance(result, dict):

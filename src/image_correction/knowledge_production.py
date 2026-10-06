@@ -20,6 +20,12 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    loads_bounded,
+    validate_json_bounded,
+)
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
     IndexStatus,
@@ -730,7 +736,9 @@ class ConcreteKnowledgeProductionService:
             try:
                 # The verified immutable document already contains full asset and assertion
                 # metadata, keyed by the assertion identity the index joined.
-                snapshot_document = json.loads(documents[item.record_id].searchable_text)
+                snapshot_document = loads_bounded(
+                    documents[item.record_id].searchable_text, max_depth=MAX_STORED_JSON_DEPTH
+                )
                 asset = ReferenceAsset.model_validate(snapshot_document["asset"])
                 snapshot_assertions.append(
                     {
@@ -738,6 +746,10 @@ class ConcreteKnowledgeProductionService:
                         for entry in snapshot_document["evidence"]
                     }
                 )
+            except JsonDepthError:
+                raise KnowledgeApiError(
+                    422, "evidence_not_current", "Selected evidence is not current."
+                ) from None
             except (KeyError, ValueError, TypeError):
                 raise KnowledgeApiError(
                     409, "evidence_not_current", "Selected evidence is not current."
@@ -792,8 +804,9 @@ class ConcreteKnowledgeProductionService:
                     or assertion.review.state is not ReviewState.APPROVED
                     # A revised assertion (new nested version or content) no longer matches
                     # the immutable snapshot copy the bundle would be derived from.
-                    or json.loads(
-                        canonical_json_bytes(assertion.payload.assertion.model_dump(mode="python"))
+                    or loads_bounded(
+                        canonical_json_bytes(assertion.payload.assertion.model_dump(mode="python")),
+                        max_depth=MAX_STORED_JSON_DEPTH,
                     )
                     != frozen_assertions.get(assertion_id)
                 ):
@@ -1769,7 +1782,7 @@ def _read_model[T: BaseModel](
         )
     except FileNotFoundError:
         return None
-    return model.model_validate_json(encoded)
+    return validate_json_bounded(model, encoded, max_depth=MAX_STORED_JSON_DEPTH)
 
 
 def _ensure_safe_artifact_directory(path: Path, *, project_root: Path) -> Path:

@@ -32,6 +32,7 @@ from image_correction.commit_identity import (
     is_commit_token,
     new_commit_token,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -1428,7 +1429,9 @@ class CorrectionJobStore:
                 "candidate result artifact does not match its immutable summary"
             )
         try:
-            summary = json.loads(report)
+            summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+        except JsonDepthError:
+            raise CorrectionJobStoreError("candidate result artifact nesting is invalid") from None
         except (UnicodeDecodeError, json.JSONDecodeError):
             return None
         composite = summary.get("composite") if isinstance(summary, dict) else None
@@ -1839,13 +1842,16 @@ class CorrectionJobStore:
             return value
 
         try:
-            request = json.loads(
+            request = loads_bounded(
                 self.read_artifact(inputs[CorrectionArtifactKind.REQUEST][0].artifact_id),
                 parse_constant=lambda _: (_ for _ in ()).throw(
                     ValueError("non-finite request value")
                 ),
                 object_pairs_hook=unique_object,
+                max_depth=MAX_STORED_JSON_DEPTH,
             )
+        except JsonDepthError:
+            raise CorrectionJobStoreError("stored request nesting is invalid") from None
         except (CorrectionJobStoreError, TypeError, ValueError):
             return False
         if not isinstance(request, dict):
@@ -2664,7 +2670,10 @@ def _artifact_from_row(row: tuple[object, ...]) -> CorrectionArtifactRecord:
 
 
 def _candidate_from_row(row: tuple[object, ...]) -> CandidateAttemptRecord:
-    reasons = json.loads(str(row[7]))
+    try:
+        reasons = loads_bounded(str(row[7]), max_depth=MAX_STORED_JSON_DEPTH)
+    except ValueError:
+        raise CorrectionJobStoreError("stored candidate reason codes are invalid") from None
     if not isinstance(reasons, list) or any(not isinstance(item, str) for item in reasons):
         raise CorrectionJobStoreError("stored candidate reason codes are invalid")
     return CandidateAttemptRecord(

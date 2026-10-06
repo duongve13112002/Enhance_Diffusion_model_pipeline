@@ -13,6 +13,8 @@ import struct
 from collections.abc import Sequence
 from typing import Any, BinaryIO
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQueryResult, SamRequest, SamResponse, SamWorkItem
 
@@ -84,10 +86,11 @@ def read_frame(stream: BinaryIO, limit: int) -> dict[str, Any]:
     if not 0 < size <= limit:
         raise WorkerProtocolError("worker frame exceeds its bound")
     try:
-        payload = json.loads(
+        payload = loads_bounded(
             _read_exact(stream, size),
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
     except (ValueError, UnicodeError, RecursionError) as error:
         raise WorkerProtocolError("worker frame is invalid JSON") from error
