@@ -4104,3 +4104,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **(2) Keep `pixel_exact`.** The seam check becomes only a review signal on composite routes.
   - **(3) A learned metric.**
 - **PM interim while the user is away.** Current behaviour is unchanged: the deployed routes keep their existing preservation modes. The bounded-drift code stays unselected on its branch. Decision 154 (FLUX and Qwen `native_only`) is not applied without a validated check. The thresholds `2dcad4b8…` must never be re-evaluated on the held-out set, which is no longer unseen.
+
+## CI fix 3 integrated and pushed (2026-10-07, PM)
+
+- **Change (test-only).** `r2-ci-fix3-20261007` was merged into main as `9667122`. It contains Sonnet 5.5's `ed132b6` and the PM review fix `3f5feb3`. The B3 harness holds every wall-clock bound at a guard of 30-120 s and lowers only the bound under test.
+- **Teardown latency.** The bound is half the blocked request's duration.
+- **Review.** One fresh sonnet-qa-high reviewer returned F1 (P2): the latency tests no longer caught a launcher that waits behind the blocked request. The PM fixed F1, R1, R2 and R7. The reviewer then accepted the delta: mutants A, B and D were killed, each with an unchanged control.
+- **Local checks:**
+  - both B3 modules: 410 passed, 2 skipped (idle, `-n 2`);
+  - the implementer's 24-burner comparison: base 4-5 failures per run, fixed 68/68 in 3 runs;
+  - CI-scoped flake8, ruff check and ruff format: clean;
+  - mypy: 172 files clean.
+- **CI.** Push, then one `workflow_dispatch` run (Windows plus Ubuntu). Decision 115's 60-minute limit is unchanged. Options A, B and C, recorded earlier, are pending user review.
