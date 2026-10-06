@@ -3831,3 +3831,15 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - 2026-10-06 PM: **R3-D accepted** on `r3-depth-20261006` (attempt 3 `29aad09`, Sonnet 5.5, after two Sol attempts).
   - Round 3 reviews: Opus 5.5 READY. Sol 6.1 found five more reflective escapes of the static parser-inventory gate (`importlib.util` loaders, evaluated annotations, `vars(builtins)`, a cross-module `TypeAdapter`). No production code uses them.
   - **PM decision pending user review:** accept under decision 130 (round 3 exceeds the two-round limit; the runtime depth guard is verified). Record residual R3-D-G1 with a follow-up to refuse reflective parser acquisition in the gate. Details: `.tmp/worktrees/r3-depth/tasks/R3_DEPTH_POLICY_TASK.md`.
+- 2026-10-06 PM: **`wp8-final-q` sealed and validated.** Manifest `70d6e937…`, valid, 39 rows, 13 generation debits, delivery label `three_editor`. 22 emitted images (SDXL 6 raw + 5 final, Qwen 6 raw + 5 final). Every Qwen gate was filed by the PM: forks, support-preview decisions, and candidate reviews rejecting C03, C06, C07 and C12. Record: `tasks/R2_QWEN_RERUN_TASK.md` rounds 2-8. Sol 6.1 primary scoring is running.
+  - **Corrected root cause of the Qwen `timed_out` rows** (C01 306.7 s, C10 310.6 s in `wp8-final-q`; C01 305 s in `wp8-final-e`). The earlier "job-level deadline" diagnosis above (phase E, defect 3) is wrong. Read-only RCA: `.tmp/wp8-operator/qwen-timeout-rca.md`.
+    - The Images Edit and Gemini routes pass `context.support_deadline_monotonic` (`t0 + support_timeout_seconds` = 300 s) into support assembly.
+    - `support_assembly.py:1293` copies it into `CorrectionPipelineInput.deadline_monotonic`.
+    - The whole pipeline therefore times out at `result_gate` 300 s after the candidate starts, although the candidate budget was 1620 s.
+    - `61eecac` raised only `candidate_timeout_seconds`, which cannot affect this deadline. C07 and C12 passed the gate with under 1.2 s to spare.
+  - **PM decision pending user review (decision 151, user away):**
+    - Seal `wp8-final-q` as is. C01 and C10 stay `timed_out` candidates with the corrected cause, and they are still scored.
+    - No config-only reduced rerun (support 600 s, candidate 1940 s). It would need a new run id and every gate redone, and the code fix supersedes it.
+    - The code fix is R3-T on `r3-deadline-20261006`. The pipeline runs on the candidate deadline, and support assembly keeps the support deadline. Both routes are covered.
+    - The same task adds `candidate_outcome_not_retry_safe` to the `wp8_report.py` REVIEW terminal stops. Without it the report leaves Qwen C01 and C10 unprocessed, so `run_accounting` stays false for `wp8-final-q`. That is a stated residual of this run.
+    - The fix touches the Images Edit served-evidence hash scope, so requalification happens at the R3 merge.

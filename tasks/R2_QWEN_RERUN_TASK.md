@@ -561,3 +561,104 @@ The PM viewed each source image beside its final candidate (the raw candidate fo
 **C01 and C10** have no request. Both ended `timed_out` / `deadline_exceeded` at `result_gate`, with candidate times of 308-313 s, even though the candidate timeout is 1640 s. A read-only root-cause investigation (Opus 5.5) is running.
 
 **Next:** the operator runs `candidate-review` and then stops before `seal` until the PM has read the root cause.
+
+## Attempt 1 (round 7: Qwen candidate-review; `seal` held; create-only gate read)
+
+Host and model as before. HEAD `fbaee3b` (only `tasks/` changed); `git diff --quiet HEAD -- src scripts configs` clean. 4 PM Qwen candidate decisions (all reject) present. No GPU use (state-only phase); VRAM 0 MiB, no listener. `seal` was not run, as instructed.
+
+### Result
+
+`candidate-review --confirm-live` (15:57): **exit 0**, `invalid` empty. C03, C06, C07 and C12 all `rejected`. No 409, no stop.
+
+### Settled state of every Qwen row (receipt chain, last receipt)
+
+| Row | Receipts | Final stage / outcome / reason |
+|---|---|---|
+| main C01 | 01-plan, 02-execute | execute / **review** / `candidate_outcome_not_retry_safe` (job `needs_review`; final report `timed_out`, `deadline_exceeded`; 1 generation) |
+| main C03 | 01-plan, 02-execute, 03-review | review / rejected / `candidate_rejected_by_review` |
+| main C04 | 01-plan | plan / review / `planning_requires_review` (no decision, no generation) |
+| main C06 | 01-plan, 02-execute, 03-review | review / rejected / `candidate_rejected_by_review` |
+| main C07 | 01-plan, 02-execute, 03-review | review / rejected / `candidate_rejected_by_review` |
+| main C10 | 01-plan, 02-execute | execute / **review** / `candidate_outcome_not_retry_safe` (job `needs_review`; final report `timed_out`, `deadline_exceeded`; 1 generation) |
+| main C12 | 01-plan, 02-execute, 03-review | review / rejected / `candidate_rejected_by_review` |
+| main C01 (W, with references) | 01-prepare | prepare / unsupported / `references_not_qualified` |
+| cancel_probe C03 | 01-prepare | prepare / not_run / `qwen_main_cases_only_decision_131` |
+
+### Create-only gates of `seal`, `validate`, `report` (read from `wp8_evaluation.py` and `wp8_report.py`)
+
+**`seal`** (`seal_run`, `wp8_evaluation.py:3562`). Requires: no manifest yet; `verify_family_seal` passes (done: `family-seal.json`); every row's generation count equals its debit (`_check_debits`); the manifest fits `max_manifest_bytes`. It records the dilation selection digest (done, empty), the Qwen admission digest (done), `qwen_phase_status` (here `ran`, so delivery label `three_editor`) and the digests of the sealed directories `profiles, plan, forks, comparisons, review-requests, review, phases, baselines`. It does **not** check scores, the PM sample, grounding or accounting completeness, and it has no repair path: after it, every phase, review, candidate decision, `ground`, `select-dilation` and `seal-families` refuses (`require_unsealed`). So nothing else can be added to those directories after the seal. The `scores/` directory is not sealed.
+
+**`validate`** (`validate_run`, line 3623). Read-only re-check of freeze, family seal, selection digest, Qwen record, rows against receipts on disk, debits, sealed files and ledger. Needs only the manifest. It cannot find anything the seal accepted unless a file changed.
+
+**`report`** (`render_report`, `wp8_report.py:1922`). Needs the manifest and `validate` (`_require_sealed`), then writes a new create-only version each call (so it can be rerun). It does not raise on missing scores; it lists them under `blocking` and marks gates incomplete. It raises only for a PM sample naming an image the run did not emit, or a ground record that enables `approved_scope`. Completeness gates it computes:
+- **run_accounting:** every row must be `_row_processed` (receipt-allowlist based), the `ground` record must exist (done, `not_passed`) and the dilation selection must exist (done, empty);
+- **scoring:** every emitted image has a primary score, the PM sample is frozen, every sampled image has a PM score, and disagreements are adjudicated;
+- **lifecycle:** every generating row has a release receipt with resources returned and a watchdog, with no unmatched job-begin and no release-failure phase stop;
+- **delivery:** set only by `record-delivery` after the PM publishes.
+
+### Scores: before or after `seal`?
+
+- **Primary scores** (`import-scores`, `wp8_report.py:343`) do not require the seal and the `scores/` directory is outside the manifest, so they may be imported before or after the seal. In this run nothing depends on them before the seal: `select-dilation` already froze an empty selection (dilation disabled), so the phase-E trap does not recur.
+- **`select-pm-sample`** requires the sealed, valid run and a primary score for **every** emitted image (otherwise it refuses with the missing count). Emitted images are those of each row's latest receipt (`emitted_images`): currently **22** (SDXL raw 6, final 5; Qwen raw 6, final 5; C06 has no final), listed with full hashes in `.tmp/wp8-operator/emitted-images-q.json`. This includes the Qwen C01 and C10 candidates even though they have no review stage. Scores must bind each candidate's current SHA-256 and judge exactly the case's mandatory requirement IDs.
+- **PM scores and adjudications** only after the PM sample exists, so only after the seal.
+- Order for this harness: `seal`, `validate`, primary scores (any time, but before `select-pm-sample`), `select-pm-sample`, PM scores and adjudications, `report`, `record-delivery`. Score imports are create-only per record and the whole import is validated first, so import each batch once.
+
+### Defect for the PM to rule on BEFORE `seal` (accounting trap, proven by code reading and a read-only probe)
+
+`_row_processed` (`wp8_report.py:702`) treats a receipt as terminal only if its reason is on an allowlist. For `execute`-stage `review` receipts, `_TERMINAL_STOPS[REVIEW]` (line 666) holds only `placement_review_required`, `planning_requires_review`, `plan_ready_not_authorized_for_frozen_disposition` and `candidate_routes_exhausted`. **`candidate_outcome_not_retry_safe` is not on it**, and a `timed_out` final report produces no candidate-review request, so C01 and C10 cannot reach a review receipt. Read-only probe on the current receipts (`.tmp/wp8-operator/q_accounting.py`): of 39 rows, exactly **2 are unprocessed: Qwen C01 and Qwen C10** (ground and selection are present). So `report` will list "2 rows are unprocessed", `run_accounting` can never become complete for this run, and no operator action fixes it (the seal is final, the receipts are create-only). The same applied to the Qwen C01 row of `wp8-final-e`. This is not caused by sealing; sealing only freezes it. Options: (1) seal and report the two rows honestly as accounting-incomplete with their stored reason (a residual); (2) a report-code change adding the reason to the allowlist, which is a source change outside this operator task (it would not alter the sealed run, because accounting is computed at report time, but it touches a tracked file and evidence scopes); (3) wait for the root-cause read of the `result_gate` timeout, as the PM planned.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change. Scratch helpers only (`run-cr-qq.ps1`, `q_settled.py`, `q_accounting.py`, `list_emitted_q.py`).
+
+### not_run
+
+`seal`, `validate`, emitted-image scoring and import, `select-pm-sample`, PM scores, `report`, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING; all execution and review phases are complete; holding before the create-only `seal` at the PM's request. Nothing is running.
+- **What was already done:** every row of `wp8-final-q` has its final receipt (settled table above); ground, selection, family seal and Qwen admission exist; the emitted-image list (22 images) exists.
+- **What the next agent must do:** after the PM's ruling on the accounting residual and the timeout root cause: `seal`, `validate`, then Sol scoring and `import-scores`, `select-pm-sample`, PM scores, `report`.
+- **What must not be repeated:** do not rerun candidate-review, execute, ground, select-dilation, seal-families or admit-qwen; do not run `seal` before the PM answers; do not import a score batch twice.
+
+### Lessons
+
+Before a create-only seal, probe the report's own accounting allowlist (`_row_processed`) against the final receipts; a receipt reason that is not on `_TERMINAL_STOPS` leaves the run permanently accounting-incomplete.
+
+## Attempt 1 (round 8: seal, validate, emitted-image list; stopped before scoring)
+
+Host and model as before. HEAD `fbaee3b`... (tasks-only commits since); `git diff --quiet HEAD -- src scripts configs` clean before and after. PM chose option 1 (seal as is, pending user review) and recorded the root cause of the C01/C10 `result_gate` timeout in `.tmp/wp8-operator/qwen-timeout-rca.md` (Images Edit route runs the pipeline on the 300 s support deadline; R3 fix). No GPU use; VRAM 0 MiB, no listener.
+
+### Result
+
+| Step | Result |
+|---|---|
+| `seal` | exit 0. Manifest `runs/r2-editor-comparison/wp8-final-q/manifest.json`, sha256 `70d6e937554e6ec59de2a989edcea4829803557934386e50c9741dbe19dedacf` |
+| `validate` | exit 0, `status: valid`, manifest sha256 `70d6e937554e6ec59de2a989edcea4829803557934386e50c9741dbe19dedacf` (equals the seal digest), 39 rows, 13 generation debits (SDXL 6 + cancel probe 1 + Qwen 6), `qwen_phase_status: ran` (delivery label `three_editor`), no warning or refusal |
+| Emitted-image list (`wp8_report.emitted_images`, read-only) | 22 images, as before: sdxl raw 6, final 5; qwen raw 6, final 5 (C06 has no final for either family). File `.tmp/wp8-operator/emitted-images-q.json` (every `row_slug`, `role`, full `candidate_sha256`, path, family), script `list_emitted_q.py` |
+
+The Qwen C01 and C10 candidates are among the 22 (C01 raw `523dab2e9899cec3...`, final `82704d126f67c3f6...`; C10 raw `460cd29ace162d31...`, final `5184c7d0fa348426...`). The list is identical to the one probed in round 7.
+
+### Known accounting residual (as ruled by the PM)
+
+`report` will state that Qwen C01 and C10 are accounting-incomplete (`candidate_outcome_not_retry_safe`, not on the `_TERMINAL_STOPS` allowlist), so `run_accounting` stays incomplete; the fix is R3 work.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+Primary scoring and `import-scores`, `select-pm-sample`, PM scores and adjudications, `report`, delivery (all after this round, arranged by the PM).
+
+### Four labels
+
+- **Current status:** REVIEWING; the run is sealed and valid, scoring is next. Nothing is running.
+- **What was already done:** all phases; seal and validate; the 22-image list.
+- **What the next agent must do:** an external primary scorer scores all 22 images (bound to each full `candidate_sha256`, exactly the case's mandatory requirement IDs, rubric `configs/evaluation/wp8-rubric.yaml`), then `import-scores --score-file <json>` once, `select-pm-sample`, PM scores/adjudications, `report`, `record-delivery` by the PM.
+- **What must not be repeated:** do not rerun `seal`; no further phase, execute or review receipts can be recorded; import each score batch once.
+
+### Lessons
+
+None new.
