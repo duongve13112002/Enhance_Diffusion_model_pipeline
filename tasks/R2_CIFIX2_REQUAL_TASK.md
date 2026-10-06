@@ -41,3 +41,50 @@ None for settings. Only evidence paths, their `_sha256` lines and the HTTP `outp
 ## Handoff
 
 Append "Attempt 1" here with the result, the stale-set table (report, why, SHA-256, wall time, peak board MiB, peak RSS), the `configs/dev.yaml` diff summary, the checks table, the Configuration audit (rebinding only: artifact-bound), not_run, and the four labels.
+
+
+## Attempt 1 (Claude Code, `sonnet-implementer-medium`, 2026-10-06 UTC)
+
+Main `1f84781` (`git diff --quiet 9a4e30e HEAD -- src scripts configs` clean at start; the only changed tracked file at the end is `configs/dev.yaml`). Host: Windows 11, RTX 5070 Laptop 8,151 MiB. Evidence root `runs/r2-final/20261006-122105/` (`logs/`, `tools/`, `checks/`, 5 s samples, about 71 MiB). Label: GPU live (single-run performance). Baseline: 0 MiB, no compute process, ports 8070/8090/8100-8103 free, PIDs 4532, 39768 and 24072 absent (not touched), free RAM 19.8 GB. Procedure: tools of `runs/r2-final/20261006-031449/tools/` copied into the new root with scratch paths renamed to `.tmp/cifix2-requal`, step 11c and the WP8 derive call removed; chain launched detached (PID 17684), waited on with background waiters; 300 s cool-down before every run after the first; RAM gate 17.5 GB (never refused). The Bash tool failed with `ENAMETOOLONG`; PowerShell was used throughout. Preflight `doctor`/bootstrap verifiers were not re-run (not_run; no source or profile value changed).
+
+### Result: PASS. Seven stale reports regenerated, both checkers exit 0, 549 of 549 targeted tests pass
+
+Stale set confirmed on `1f84781`: per-stage probe gave sdxl OK, flux2-klein FAILED (HTTP qualification unavailable), qwen-image FAILED (HTTP evidence invalid), qwen-image-2048 OK; the composition checker reported the same 7 failures (2 listeners, 5 routes). SDXL base and service, FLUX base and service, Qwen 1536 base and service and Qwen 2048 base still validate and were not regenerated.
+
+| Step | Report (under the root) | Why | SHA-256 | Wall s | Peak board MiB | Peak RSS GB |
+|---|---|---|---|---|---|---|
+| 03 | `sdxl-images-edit/images-edit-capability.json` | served scope stale | `298cfd33a86d90f7d5f9f061549c8192404e838aa74d420a069201c1b2ff3f56` | 405.5 | 7254 | 9.7 |
+| 06 | `flux-http/flux2-http-qualification.json` | HTTP scope stale | `d8a3a1de7b78beefdbd4df872cdf1aa8ac211b930ce0d623c2383432211cbe33` | 137.0 | 5964 | 2.7 |
+| 07 | `flux-images-edit/images-edit-capability.json` | served scope stale | `07e107e32abfd7e9156861ede0b4ea1924c4488150534119710b52565038aae9` | 473.1 | 6098 | 3.5 |
+| 10 | `qwen-http/qwen21-http-qualification.json` | HTTP scope stale | `233644a640b05f20712cf5aa358d158022fe773431b32fd44456dfe8a8832d65` | 942.0 | 5562 | 5.0 |
+| 11 | `qwen-images-edit/images-edit-capability.json` (refs 2) | served scope stale | `ac8ed65aee016b23789359ef8b2a55a0b6925a483d386526352d5e250997920b` | 1674.6 | 5564 | 5.0 |
+| 11b | `qwen-base-images-edit/images-edit-capability.json` (refs 0, dev route) | served scope stale | `a2ac2d3a9e82bff8eed8fdac4b7c870799a6ffaab705d9dd5c8bb3bcd9d2743d` | 1271.0 | 5148 | 4.9 |
+| 13 | `qwen-2048-images-edit/images-edit-capability.json` | served scope stale | `bb52e4fe3263a0c849b92ce282a6acbd6b1f0c01938a5befa6bf2a961a6beb06` | 686.8 | 5294 | 4.8 |
+
+All exit 0, board 0 MiB after every run, peak shared GPU memory at most 1235 MiB. `checks/run-summary.md` has the table; commands are the first line of each `logs/*.log` and `tools/chain.ps1`.
+
+### configs/dev.yaml diff
+16 changed lines (16 insertions, 16 deletions), all `*_evidence_path`, `*_evidence_sha256` or HTTP `output_directory` (0 changed lines of another kind): SDXL route, FLUX http plus route, Qwen http plus refs-2 route, Qwen refs-0 base route, Qwen 2048 route; `output_directory` of the FLUX and Qwen HTTP qualification set to the new tree. No listener base or service binding changed.
+
+### Checks
+| Check | Result |
+|---|---|
+| `scripts/verify_evidence_bindings.py --project-root . configs/dev.yaml` | exit 0, failures 0 |
+| `scripts/check_evidence_composition.py --project-root . configs/dev.yaml` | exit 0, failures 0 |
+| 10 test files (config, R1 edges, route profiles, checker scripts, hash scopes, external services, served evidence, Qwen routes, R1 local routes, B2b settings), serial, `--no-cov -p no:cacheprovider`, basetemp under `.tmp/cifix2-requal/` | 549 passed, 129 s (`checks/pytest.txt`) |
+
+### Configuration audit (rebinding only)
+| Value | Path | Validation | Profile | Test | Class |
+|---|---|---|---|---|---|
+| Seven evidence path/digest pairs and two HTTP `output_directory` values | see diff | digests recomputed by both checkers | `configs/dev.yaml` | both checkers exit 0; hash-scope, served-evidence and Qwen/FLUX route tests pass | artifact-bound |
+| No source, schema, default or contract change | none | none | none | none | none |
+
+### not_run
+Step 11c (unbound WP8-ID refs-0 report; WP8 runs sealed), Gemini reference reports (cloud budget, Gemini never called), `doctor` and bootstrap verifiers, derived WP8 profile checks (11c skipped), full suite (CI), ruff/flake8/mypy (no Python changed), mutation testing, Linux and multi-GPU, quality review, independent review.
+
+### Handoff
+- **Current status:** `TESTING`: evidence complete and bound on `1f84781`; nothing committed.
+- **What was already done:** seven stale reports regenerated, `configs/dev.yaml` rebound, both checkers pass, 549 tests pass, GPU 0 MiB, ports free, no process of mine left, `.tmp/cifix2-requal/` deleted (2.88 MiB reclaimed). Three `.venv` python processes (12924, 23116, 25456, started after my chain ended, parent 41272 or 1304) are not mine and were left alone.
+- **What the next agent must do:** the PM integrates `configs/dev.yaml` and the evidence tree.
+- **What must not be repeated:** do not regenerate these reports unless a hash-scoped file changes again; do not launch long chains through the tool shell.
+- **Lessons:** none new; the Bash tool `ENAMETOOLONG` failure is host-side and PowerShell works.
