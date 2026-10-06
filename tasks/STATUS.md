@@ -4137,3 +4137,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - A crash can leave an orphan bundle file.
   - "5µm" and Latin plus CJK are refused.
 - **PM decisions pending user review:** D2, D7, and the T1-r tolerance for facet and applicability revisions.
+
+## R3-A3 started (2026-10-07, PM)
+
+- **Base.** Worktree `.tmp/worktrees/r3-a3`, branch `r3-a3-20261007`. Commit `ebce2bb` merges A2 (`6c22e84`), A1 (`6be0760`) and main (`b224098`); the merge was clean. On the merged base, the PM ran the hash-scope, compiler, auto-bundle and config tests: 515 passed. The brief is `6eb159b`.
+- **Attempt 1.** Opus 5.5 attempt 1 (opus-implementer-high, tier 3) is running.
+- **PM decisions pending user review, recorded in the brief:**
+  - `correction.references.mode: off` in every tracked profile until the A4 calibration and A5 qualification.
+  - A knowledge outage or integrity failure never blocks text-only correction. The affected keywords are recorded as `retrieval_unavailable`, and the job result is capped at NEEDS_REVIEW.
+  - In automatic mode, reference clauses come only from compiler templates and curator-approved display names. Plan text that names an image refuses that keyword's reference edit. This closes A1 residuals F1 and F1b on the automatic path.
+- **Near miss (no damage).** A chained PowerShell command continued after a failed `git worktree add` and ran `git merge --no-commit` in the main checkout. The PM aborted it at once: no commit was made, and main was clean at `b224098`. From now on, every chained worktree command checks `$LASTEXITCODE` and the current directory before any git write.
