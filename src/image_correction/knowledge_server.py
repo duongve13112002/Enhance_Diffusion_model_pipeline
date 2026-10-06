@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -18,12 +19,14 @@ from image_correction.gpu_lease import leased_embedding_backend_factory
 from image_correction.knowledge_api import (
     GatewayAuthContext,
     GatewayPrincipal,
+    KnowledgeAutoBundleService,
     KnowledgeProductionService,
     KnowledgePublicRuntimeConfig,
     RuntimeFeatures,
     TrustedGatewayAuthorizer,
     create_knowledge_app,
 )
+from image_correction.knowledge_auto_bundles import SERVICE_PRINCIPAL_ID
 from image_correction.knowledge_production import (
     ConcreteKnowledgeProductionService,
     ExternalEmbeddingClientFactory,
@@ -34,6 +37,7 @@ from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_knowledge_runtime_settings,
 )
+from image_correction.knowledge_service_identity import KnowledgeServiceIdentityMiddleware
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.managed_embeddings import ManagedEmbeddingBackendFactory
 from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
@@ -113,12 +117,19 @@ def compose_curator_service(
     production_service: KnowledgeProductionService | None = None,
     managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None = None,
     external_embedding_client_factory: ExternalEmbeddingClientFactory | None = None,
+    auto_bundle_service: KnowledgeAutoBundleService | None = None,
 ) -> CuratorServiceComposition:
-    """Create the configured store/API and explicitly selected production capabilities."""
+    """Create the configured store/API and explicitly selected production capabilities.
+
+    With ``knowledge.auto_bundle.enabled`` the listener also authenticates the scoped
+    ``correction_retrieval`` principal by its own key (R3-A2); the default is the
+    concrete production service, and a disabled section leaves composition unchanged.
+    """
 
     project_service_secret_loader(resolved)
     runtime = assemble_knowledge_runtime_settings(resolved)
     api = runtime.api
+    auto = runtime.auto_bundle
     try:
         security = load_inbound_security(
             resolved.project_paths,
@@ -126,8 +137,19 @@ def compose_curator_service(
             tls=api.tls,
             credential_context=resolved,
         )
+        service_security = (
+            load_inbound_security(
+                resolved.project_paths,
+                inbound_api_key_file=auto.service_principal.api_key_file,
+                tls=api.tls,
+                credential_context=resolved,
+            )
+            if auto.enabled
+            else None
+        )
     except ServiceBoundaryError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from None
+    service_authorization = _service_authorization(security, service_security)
     if authorizer is None and api.gateway_actor_id is not None:
         # The inbound key middleware sets this actor only after a constant-time match.
         authorizer = GatewayKeyActorAuthorizer(api.gateway_actor_id)
@@ -160,10 +182,21 @@ def compose_curator_service(
             secret_loader=RuntimeServiceSecretLoader(resolved),
         )
         owned_embeddings = embeddings
-        production_service = ConcreteKnowledgeProductionService(
+        concrete = ConcreteKnowledgeProductionService(
             store=store,
             runtime=runtime,
             embeddings=embeddings,
+        )
+        production_service = concrete
+        if auto.enabled and auto_bundle_service is None:
+            auto_bundle_service = concrete
+    if auto.enabled and (production_service is None or auto_bundle_service is None):
+        raise KnowledgeRuntimeConfigurationError(
+            "automatic bundles require the production index, retrieval and bundle service"
+        )
+    if not auto.enabled and auto_bundle_service is not None:
+        raise KnowledgeRuntimeConfigurationError(
+            "an automatic bundle service was supplied for a disabled route"
         )
 
     public_runtime = KnowledgePublicRuntimeConfig(
@@ -200,14 +233,50 @@ def compose_curator_service(
         # QA round 2: an owned in-process embedding reports a stranded lease or a
         # failed backend close on /health, as ``embed-serve`` does.
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
+        auto_bundle_service=auto_bundle_service,
     )
+    curator_app = wrap_inbound_app(app, security, bearer=True, actor_id=api.gateway_actor_id)
+    served_app = curator_app
+    if service_authorization is not None:
+        # The identity check runs first: the service key reaches only its allowlisted
+        # routes (never the curator key check), and every other request is unchanged.
+        served_app = KnowledgeServiceIdentityMiddleware(
+            service_app=wrap_inbound_app(app, security, bearer=False),
+            curator_app=curator_app,
+            expected_authorization=service_authorization,
+            principal_id=SERVICE_PRINCIPAL_ID,
+            scopes=auto.service_principal.scopes,
+        )
     return CuratorServiceComposition(
-        app=wrap_inbound_app(app, security, bearer=True, actor_id=api.gateway_actor_id),
+        app=served_app,
         store=store,
         public_runtime=public_runtime,
         api_settings=api,
         security=security,
     )
+
+
+def _service_authorization(
+    security: InboundSecurity,
+    service_security: InboundSecurity | None,
+) -> bytes | None:
+    """Return the service principal's header value; it must differ from the curator's."""
+
+    if service_security is None:
+        return None
+    try:
+        service = service_security.bearer_authorization()
+        curator = security.bearer_authorization()
+    except ServiceBoundaryError as error:
+        raise KnowledgeRuntimeConfigurationError(str(error)) from None
+    if service is None:
+        raise KnowledgeRuntimeConfigurationError("automatic bundles require a service key")
+    if curator is not None and hmac.compare_digest(service, curator):
+        # One shared key would let the service principal act as the curator.
+        raise KnowledgeRuntimeConfigurationError(
+            "the service principal key must differ from the curator key"
+        )
+    return service
 
 
 def serve_curator_service(

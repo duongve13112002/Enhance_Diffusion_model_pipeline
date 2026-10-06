@@ -32,6 +32,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from image_correction.config import KnowledgeApiSettings
 from image_correction.contracts import RegistryId
+from image_correction.knowledge_auto_bundles import (
+    SERVICE_PRINCIPAL_ID,
+    AutoBundleBlob,
+    AutoBundleError,
+    AutoBundleRequest,
+    AutoReferenceBundle,
+)
 from image_correction.knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
     MAX_CONFLICT_SUMMARY_CHARS,
@@ -68,6 +75,14 @@ from image_correction.knowledge_import import (
     ValidatedKnowledgeImport,
 )
 from image_correction.knowledge_index import RequirementApplicabilityContext
+from image_correction.knowledge_service_identity import (
+    AUTO_BUNDLE_ROUTE_PREFIX,
+    SCOPE_BLOBS_READ,
+    SCOPE_CREATE,
+    SCOPE_READ,
+    SERVICE_PRINCIPAL_STATE_KEY,
+    SERVICE_SCOPES_STATE_KEY,
+)
 from image_correction.knowledge_store import (
     KnowledgeActiveGraphInvalidError,
     KnowledgeConflictError,
@@ -282,6 +297,32 @@ class KnowledgeProductionService(Protocol):
 
     async def close(self) -> None:
         """Drain owned embedding/build work and release provider resources."""
+
+
+class KnowledgeAutoBundleService(Protocol):
+    """Automatic multi-keyword bundles for the scoped service principal (R3-A2)."""
+
+    async def freeze_auto_bundle(
+        self,
+        request: AutoBundleRequest,
+        *,
+        principal_id: str,
+    ) -> AutoReferenceBundle:
+        """Resolve every keyword against one pinned snapshot and freeze one bundle."""
+
+    async def get_auto_bundle(
+        self, bundle_id: str, *, principal_id: str
+    ) -> AutoReferenceBundle | None:
+        """Return the bundle only to the principal that owns it."""
+
+    async def read_auto_bundle_blob(
+        self,
+        bundle_id: str,
+        blob_id: str,
+        *,
+        principal_id: str,
+    ) -> tuple[bytes, AutoBundleBlob]:
+        """Return one re-validated member blob of an owned, unexpired bundle."""
 
 
 class RecordUpdateBody(StrictApiModel):
@@ -600,11 +641,15 @@ def create_knowledge_app(
     authorizer: TrustedGatewayAuthorizer | None,
     production_service: KnowledgeProductionService | None = None,
     health_reason: Callable[[], str | None] = lambda: None,
+    auto_bundle_service: KnowledgeAutoBundleService | None = None,
 ) -> FastAPI:
     """Compose the bounded API without loading models, networks or credentials.
 
     ``health_reason`` reports why an owned in-process resource makes the process
     unhealthy (``gpu_lease_stranded`` or ``backend_cleanup_failed``); ``None`` is live.
+    ``auto_bundle_service`` adds the service-principal routes (R3-A2); they are absent
+    when it is None, and they accept only requests the service identity middleware
+    marked.
     """
 
     if record_scan_limit < public_runtime.page_size:
@@ -636,6 +681,8 @@ def create_knowledge_app(
         raise ValueError("public production features must match production service availability")
     if public_runtime.features.audit_history is not api_settings.enable_audit_history:
         raise ValueError("public audit feature must match API capability configuration")
+    if auto_bundle_service is not None and production_service is None:
+        raise ValueError("automatic bundles require the production knowledge service")
 
     content_validator = JsonlContentValidator(import_limits)
     curation_lock = asyncio.Lock()
@@ -674,6 +721,10 @@ def create_knowledge_app(
     async def knowledge_api_error(_: Request, error: KnowledgeApiError) -> JSONResponse:
         return _json_error(error.status_code, error.code, error.message)
 
+    @app.exception_handler(AutoBundleError)
+    async def auto_bundle_error(_: Request, error: AutoBundleError) -> JSONResponse:
+        return _json_error(error.status_code, error.code, error.message)
+
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
@@ -702,6 +753,14 @@ def create_knowledge_app(
         return _json_error(500, "internal_error", "Knowledge service failed.")
 
     async def authenticate(request: Request) -> GatewayPrincipal | None:
+        # R3-A2 (ATK-ID-08): the service principal never reaches a curator identity,
+        # even where a loopback development authorizer would mint one.
+        if SERVICE_PRINCIPAL_STATE_KEY in request.scope.get("state", {}):
+            raise KnowledgeApiError(
+                403,
+                "service_identity_forbidden",
+                "The service principal is not authorized for curator routes.",
+            )
         principal: GatewayPrincipal | None = None
         if authorizer is not None:
             client_host = None if request.client is None else request.client.host
@@ -1540,7 +1599,102 @@ def create_knowledge_app(
     if api_settings.enable_conflicts:
         router.include_router(conflicts)
     app.include_router(router)
+    if auto_bundle_service is not None:
+        app.include_router(_auto_bundle_router(auto_bundle_service))
     return app
+
+
+def _require_service_scope(request: Request, required: str) -> str:
+    """Accept only the marked service principal holding the route's scope."""
+
+    state = request.scope.get("state", {})
+    principal = state.get(SERVICE_PRINCIPAL_STATE_KEY)
+    scopes = state.get(SERVICE_SCOPES_STATE_KEY)
+    if (
+        principal != SERVICE_PRINCIPAL_ID
+        or not isinstance(scopes, frozenset)
+        or required not in scopes
+    ):
+        raise KnowledgeApiError(
+            403,
+            "service_identity_required",
+            "This route requires the scoped correction service principal.",
+        )
+    return SERVICE_PRINCIPAL_ID
+
+
+def _canonical_bundle_response(bundle: AutoReferenceBundle) -> Response:
+    """Serve one bundle in its single canonical byte form.
+
+    Pydantic's JSON mode emits frozenset members (granted rights actions, transfers) in
+    hash-seed-dependent iteration order, so one bundle could serialize differently per
+    process. The canonical encoding (the one ``bundle_sha256`` is computed with) sorts
+    keys and set members, so a replay or a later read returns identical bytes.
+    """
+
+    return Response(
+        content=canonical_json_bytes(bundle.model_dump(mode="python")),
+        media_type="application/json",
+    )
+
+
+def _auto_bundle_router(service: KnowledgeAutoBundleService) -> APIRouter:
+    """Service-principal routes; no curator dependency and no curator identity."""
+
+    auto_router = APIRouter(prefix=AUTO_BUNDLE_ROUTE_PREFIX)
+
+    async def create_scope(request: Request) -> str:
+        return _require_service_scope(request, SCOPE_CREATE)
+
+    async def read_scope(request: Request) -> str:
+        return _require_service_scope(request, SCOPE_READ)
+
+    async def blob_scope(request: Request) -> str:
+        return _require_service_scope(request, SCOPE_BLOBS_READ)
+
+    # The scope dependencies are local names, so they sit in parameter defaults: with
+    # postponed annotations FastAPI resolves an ``Annotated`` string only against module
+    # globals, and an unresolved one silently becomes a required query parameter.
+    @auto_router.post("")
+    async def create_auto_bundle(
+        body: AutoBundleRequest,
+        principal_id: str = Depends(create_scope),
+    ) -> Response:
+        bundle = await service.freeze_auto_bundle(body, principal_id=principal_id)
+        return _canonical_bundle_response(bundle)
+
+    @auto_router.get("/{bundle_id}")
+    async def get_auto_bundle(
+        bundle_id: str,
+        principal_id: str = Depends(read_scope),
+    ) -> Response:
+        bundle = await service.get_auto_bundle(bundle_id, principal_id=principal_id)
+        if bundle is None:
+            raise KnowledgeApiError(404, "bundle_not_found", "Reference bundle was not found.")
+        return _canonical_bundle_response(bundle)
+
+    @auto_router.get("/{bundle_id}/blobs/{blob_id}")
+    async def get_auto_bundle_blob(
+        bundle_id: str,
+        blob_id: str,
+        principal_id: str = Depends(blob_scope),
+    ) -> Response:
+        data, blob = await service.read_auto_bundle_blob(
+            bundle_id, blob_id, principal_id=principal_id
+        )
+        # The content type comes from the decoded format bound into the bundle, never
+        # from a file name; the digest lets the client verify the bytes it received.
+        return Response(
+            content=data,
+            media_type=blob.media_type,
+            headers={
+                "X-Content-SHA256": blob.blob_id,
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    return auto_router
 
 
 async def _current_for_write(
@@ -1867,6 +2021,7 @@ __all__ = [
     "IndexStatus",
     "JsonlContentValidator",
     "KnowledgeApiError",
+    "KnowledgeAutoBundleService",
     "KnowledgeProductionService",
     "KnowledgePublicRuntimeConfig",
     "RetrievalRequest",

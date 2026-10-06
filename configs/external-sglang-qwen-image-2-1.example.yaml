@@ -443,6 +443,29 @@ knowledge:
     enable_retrieval: true
     enable_bundles: true
     enable_audit_history: true
+  # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
+  # principal. Disabled until an operator creates that principal's key under .secrets/.
+  # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration
+  # (note N059 section 8) and is bound to the embedding identity by the threshold digest.
+  auto_bundle:
+    enabled: false
+    min_dense_cosine: 0.75
+    per_keyword_max_references: 2
+    max_keywords: 8
+    max_age_seconds: 3600
+    min_rights_validity_seconds: 3600
+    service_principal:
+      api_key_file: null
+      scopes:
+        - auto_bundles:create
+        - auto_bundles:read
+        - auto_bundles:blobs:read
+    blobs:
+      max_blob_bytes: 16777216
+      allowed_media_types:
+        - image/png
+        - image/jpeg
+        - image/webp
 policy:
   allow_cloud: false
   allow_pose_change: false

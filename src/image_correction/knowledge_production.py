@@ -6,19 +6,21 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from image_correction.config import KnowledgeAutoBundleSettings
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
@@ -27,6 +29,29 @@ from image_correction.knowledge_api import (
     RetrievalRequest,
     _run_owned_thread,
 )
+from image_correction.knowledge_auto_bundles import (
+    AUTO_BUNDLE_ID_PATTERN,
+    AUTO_THRESHOLD_SET_VERSION,
+    BLOB_ID_PATTERN,
+    FACET_POLICY,
+    MULTIPLICITY_POLICY,
+    QUERY_NORMALIZATION,
+    RECORD_TEXT_FORM,
+    AutoBundleBlob,
+    AutoBundleError,
+    AutoBundleRequest,
+    AutoKeywordResolution,
+    AutoReferenceBundle,
+    AutoSelectionPolicy,
+    AutoThresholdSet,
+    BlobVerdict,
+    BlobVerifier,
+    NormalizedKeyword,
+    build_auto_reference_bundle,
+    normalize_auto_bundle_request,
+    query_instruction_sha256,
+    resolve_keyword,
+)
 from image_correction.knowledge_contracts import (
     AssertionPayload,
     AssetPayload,
@@ -34,9 +59,11 @@ from image_correction.knowledge_contracts import (
     FacetValue,
     KnowledgeDomain,
     KnowledgeLifecycleState,
+    KnowledgeRecord,
     ReviewState,
     canonical_json_bytes,
 )
+from image_correction.knowledge_import import KnowledgeImportError, validate_raster_image
 from image_correction.knowledge_index import (
     ActivatedKnowledgeIndex,
     IndexEmbeddingRequest,
@@ -53,7 +80,11 @@ from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     load_external_embedding_capability_evidence,
 )
-from image_correction.knowledge_store import KnowledgeStore
+from image_correction.knowledge_store import (
+    KnowledgeBlobTooLargeError,
+    KnowledgeBlobUnavailableError,
+    KnowledgeStore,
+)
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendFactory,
     ManagedEmbeddingError,
@@ -74,6 +105,7 @@ from image_correction.reference_bundles import (
 )
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
+    HybridRetrievalError,
     HybridRetrievalSettings,
     HybridRetrievalTimeoutError,
     RequirementRetrievalResult,
@@ -81,7 +113,11 @@ from image_correction.reference_retrieval import (
     RetrievalSnapshot,
     RetrievalSnapshotDescriptor,
 )
-from image_correction.references import BindingDecision, ReferenceAsset
+from image_correction.references import (
+    BindingDecision,
+    ReferenceAsset,
+    ReferenceBindingCandidate,
+)
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.safe_artifact_io import (
@@ -96,6 +132,14 @@ _BUNDLE_OPERATION_VERSION: Literal["knowledge-bundle-operation-v1"] = (
     "knowledge-bundle-operation-v1"
 )
 _ACTIVE_POINTER_VERSION: Literal["knowledge-active-pointer-v1"] = "knowledge-active-pointer-v1"
+_AUTO_BUNDLE_OPERATION_VERSION: Literal["knowledge-auto-bundle-operation-v1"] = (
+    "knowledge-auto-bundle-operation-v1"
+)
+# Protocol-bound allowlists: bundle and blob ids are matched, never treated as paths.
+_AUTO_BUNDLE_ID = re.compile(AUTO_BUNDLE_ID_PATTERN)
+_BLOB_ID = re.compile(BLOB_ID_PATTERN)
+# Parser-bound: one serialized drop record (record id, reason and reason codes).
+_AUTO_BUNDLE_DROP_MAX_BYTES = 8_192
 _STATE_MAX_BYTES = 65_536
 _ACTIVE_POINTER_MAX_BYTES = 32_768
 _BUNDLE_OPERATION_MAX_BYTES = 16_384
@@ -390,6 +434,15 @@ class _BundleOperation(BaseModel):
     actor_id: str
 
 
+class _AutoBundleOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    contract_version: Literal["knowledge-auto-bundle-operation-v1"] = _AUTO_BUNDLE_OPERATION_VERSION
+    request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    bundle_id: str = Field(pattern=AUTO_BUNDLE_ID_PATTERN)
+    principal_id: str = Field(min_length=1, max_length=128)
+
+
 class _ActiveSnapshotPointer(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -410,6 +463,9 @@ class KnowledgeProductionPaths:
     active_manifest: Path
     bundles: Path
     bundle_operations: Path
+    # R3-A2: automatic bundles and their (job, ledger) idempotency records.
+    auto_bundles: Path
+    auto_bundle_operations: Path
 
     @classmethod
     def from_snapshot_path(cls, snapshot_path: Path) -> KnowledgeProductionPaths:
@@ -419,6 +475,8 @@ class KnowledgeProductionPaths:
             active_manifest=snapshot_path.with_name(f".{name}.active-manifest.json"),
             bundles=snapshot_path.with_name(f".{name}.bundles"),
             bundle_operations=snapshot_path.with_name(f".{name}.bundle-operations"),
+            auto_bundles=snapshot_path.with_name(f".{name}.auto-bundles"),
+            auto_bundle_operations=snapshot_path.with_name(f".{name}.auto-bundle-operations"),
         )
 
 
@@ -453,6 +511,10 @@ class ConcreteKnowledgeProductionService:
         self._directory_lineages = _pin_production_directories(runtime, self._paths)
         self._lock = asyncio.Lock()
         self._bundle_lock = asyncio.Lock()
+        # R3-A2: one lock per in-flight (principal, job, ledger) key, so identical
+        # retries serialize while independent jobs freeze concurrently.
+        self._auto_bundle_locks: dict[str, asyncio.Lock] = {}
+        self._auto_bundle_lock_users: dict[str, int] = {}
         self._build_task: asyncio.Task[None] | None = None
         self._retrieval_tasks: set[asyncio.Task[object]] = set()
         self._close_task: asyncio.Task[None] | None = None
@@ -724,82 +786,11 @@ class ConcreteKnowledgeProductionService:
                 409, "retrieval_result_changed", "The active trusted snapshot changed."
             )
         documents = {record.record_id: record for record in active.snapshot.records}
-        selected_assets: list[ReferenceAsset] = []
-        snapshot_assertions: list[Mapping[str, object]] = []
-        for item in candidates:
-            try:
-                # The verified immutable document already contains full asset and assertion
-                # metadata, keyed by the assertion identity the index joined.
-                snapshot_document = json.loads(documents[item.record_id].searchable_text)
-                asset = ReferenceAsset.model_validate(snapshot_document["asset"])
-                snapshot_assertions.append(
-                    {
-                        entry["assertion"]["assertion_id"]: entry["assertion"]
-                        for entry in snapshot_document["evidence"]
-                    }
-                )
-            except (KeyError, ValueError, TypeError):
-                raise KnowledgeApiError(
-                    409, "evidence_not_current", "Selected evidence is not current."
-                ) from None
-            if (
-                asset.asset_id != item.candidate.reference_asset_id
-                or asset.version_id != item.candidate.reference_version_id
-                or asset.sha256 != item.candidate.reference_sha256
-            ):
-                raise KnowledgeApiError(
-                    409, "evidence_not_current", "Selected evidence is not current."
-                )
-            selected_assets.append(asset)
-        current_records = await _run_owned_thread(
-            self._store.list_current, self._runtime.api.record_scan_limit, require_complete=True
+        selections = tuple(
+            _snapshot_selection(documents.get(item.record_id), item.candidate)
+            for item in candidates
         )
-        by_id = {record.record_id: record for record in current_records}
-        touched_ids = {asset.asset_id for asset in selected_assets}
-        for asset in selected_assets:
-            touched_ids.update(asset.assertion_ids)
-        for item in candidates:
-            if item.candidate.source_assertion_id is not None:
-                touched_ids.add(item.candidate.source_assertion_id)
-            for gate in item.candidate.applicability_gates:
-                touched_ids.update(gate.evidence_assertion_ids)
-        if any(
-            isinstance(record.payload, ConflictPayload)
-            and record.lifecycle_state is KnowledgeLifecycleState.DRAFT
-            and touched_ids.intersection(record.payload.member_record_ids)
-            for record in current_records
-        ):
-            raise KnowledgeApiError(409, "open_conflict", "Selected evidence has an open conflict.")
-        for asset, frozen_assertions in zip(selected_assets, snapshot_assertions, strict=True):
-            head = by_id.get(asset.asset_id)
-            if (
-                head is None
-                or not isinstance(head.payload, AssetPayload)
-                or head.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
-                or head.review.state is not ReviewState.APPROVED
-                or head.payload.asset.version_id != asset.version_id
-                or head.payload.asset.sha256 != asset.sha256
-            ):
-                raise KnowledgeApiError(
-                    409, "evidence_not_current", "Selected evidence is not current."
-                )
-            for assertion_id in asset.assertion_ids:
-                assertion = by_id.get(assertion_id)
-                if (
-                    assertion is None
-                    or not isinstance(assertion.payload, AssertionPayload)
-                    or assertion.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
-                    or assertion.review.state is not ReviewState.APPROVED
-                    # A revised assertion (new nested version or content) no longer matches
-                    # the immutable snapshot copy the bundle would be derived from.
-                    or json.loads(
-                        canonical_json_bytes(assertion.payload.assertion.model_dump(mode="python"))
-                    )
-                    != frozen_assertions.get(assertion_id)
-                ):
-                    raise KnowledgeApiError(
-                        409, "evidence_not_current", "Selected evidence is not current."
-                    )
+        await self._require_current_selection(selections)
         selected_result = recomputed.model_copy(update={"candidates": candidates})
         try:
             bundle = build_frozen_reference_bundle(
@@ -825,6 +816,514 @@ class ConcreteKnowledgeProductionService:
             ).model_dump(mode="json"),
         )
         return bundle
+
+    async def _require_current_selection(self, selections: Sequence[_SnapshotSelection]) -> None:
+        """Fail closed when selected snapshot evidence is no longer the current store head.
+
+        Shared by the curator freeze and the automatic route: an open DRAFT conflict on
+        any touched record is 409 ``open_conflict``; a non-ACTIVE, non-APPROVED, revised
+        or missing asset or assertion head is 409 ``evidence_not_current``.
+        """
+
+        current_records = await _run_owned_thread(
+            self._store.list_current, self._runtime.api.record_scan_limit, require_complete=True
+        )
+        by_id = {record.record_id: record for record in current_records}
+        touched_ids = {selection.asset.asset_id for selection in selections}
+        for selection in selections:
+            touched_ids.update(selection.asset.assertion_ids)
+        for selection in selections:
+            if selection.candidate.source_assertion_id is not None:
+                touched_ids.add(selection.candidate.source_assertion_id)
+            for gate in selection.candidate.applicability_gates:
+                touched_ids.update(gate.evidence_assertion_ids)
+        if any(
+            isinstance(record.payload, ConflictPayload)
+            and record.lifecycle_state is KnowledgeLifecycleState.DRAFT
+            and touched_ids.intersection(record.payload.member_record_ids)
+            for record in current_records
+        ):
+            raise KnowledgeApiError(409, "open_conflict", "Selected evidence has an open conflict.")
+        for selection in selections:
+            asset = selection.asset
+            if not _asset_head_current(
+                by_id.get(asset.asset_id), version_id=asset.version_id, sha256=asset.sha256
+            ):
+                raise KnowledgeApiError(
+                    409, "evidence_not_current", "Selected evidence is not current."
+                )
+            for assertion_id in asset.assertion_ids:
+                assertion = by_id.get(assertion_id)
+                if (
+                    assertion is None
+                    or not isinstance(assertion.payload, AssertionPayload)
+                    or assertion.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                    or assertion.review.state is not ReviewState.APPROVED
+                    # A revised assertion (new nested version or content) no longer matches
+                    # the immutable snapshot copy the bundle would be derived from.
+                    or json.loads(
+                        canonical_json_bytes(assertion.payload.assertion.model_dump(mode="python"))
+                    )
+                    != selection.assertions.get(assertion_id)
+                ):
+                    raise KnowledgeApiError(
+                        409, "evidence_not_current", "Selected evidence is not current."
+                    )
+
+    async def freeze_auto_bundle(
+        self,
+        request: AutoBundleRequest,
+        *,
+        principal_id: str,
+    ) -> AutoReferenceBundle:
+        """Resolve every keyword against one pinned snapshot and freeze one READY bundle.
+
+        Idempotent per (principal, job id, ledger sha256): the identical normalized
+        request returns the stored bundle, any other content is 409.
+        """
+
+        settings = self._require_auto_bundles_enabled()
+        if request.destination == "cloud" and not self._runtime.bundle.cloud_projection_enabled:
+            raise KnowledgeApiError(
+                422,
+                "cloud_projection_disabled",
+                "Cloud reference projection is disabled by the service profile.",
+            )
+        try:
+            keywords = normalize_auto_bundle_request(
+                request,
+                max_keywords=settings.max_keywords,
+                max_query_characters=self._runtime.retrieval.max_query_characters,
+            )
+        except AutoBundleError as error:
+            raise _auto_api_error(error) from None
+        request_sha256 = _canonical_sha256(
+            {
+                "principal_id": principal_id,
+                "request_version": request.request_version,
+                "job_id": request.job_id,
+                "ledger_sha256": request.ledger_sha256,
+                "destination": request.destination,
+                "keywords": [
+                    {
+                        "requirement_id": keyword.requirement_id,
+                        "query_text": keyword.query_text,
+                        "facets": [list(facet) for facet in keyword.facets],
+                    }
+                    for keyword in keywords
+                ],
+            }
+        )
+        operation_key = _canonical_sha256(
+            {
+                "principal_id": principal_id,
+                "job_id": request.job_id,
+                "ledger_sha256": request.ledger_sha256,
+            }
+        )
+        operation_path = self._paths.auto_bundle_operations / f"{operation_key}.json"
+        async with self._auto_bundle_key_lock(operation_key):
+            existing = self._read_owned_model(
+                operation_path,
+                _AutoBundleOperation,
+                max_bytes=_BUNDLE_OPERATION_MAX_BYTES,
+            )
+            if existing is not None:
+                if (
+                    existing.request_sha256 != request_sha256
+                    or existing.principal_id != principal_id
+                ):
+                    raise KnowledgeApiError(
+                        409,
+                        "idempotency_conflict",
+                        "This job and ledger already have a different automatic bundle.",
+                    )
+                stored = self._load_auto_bundle(existing.bundle_id)
+                if (
+                    stored is None
+                    or stored.owner_principal != principal_id
+                    or stored.request_sha256 != request_sha256
+                ):
+                    raise KnowledgeApiError(
+                        500,
+                        "auto_bundle_ledger_inconsistent",
+                        "Automatic bundle operation is incomplete.",
+                    )
+                return stored
+            current = asyncio.current_task()
+            async with self._lock:
+                if self._closed:
+                    raise KnowledgeApiError(503, "production_service_closed", "Service is closed.")
+                # ATK-CON-01: one snapshot is captured here and every keyword uses it.
+                active = self._active
+                if current is not None:
+                    self._retrieval_tasks.add(current)
+            try:
+                bundle = await self._freeze_auto_bundle_active(
+                    request,
+                    keywords,
+                    active,
+                    principal_id=principal_id,
+                    request_sha256=request_sha256,
+                )
+                self._write_json(
+                    self._paths.auto_bundles / f"{bundle.bundle_id}.json",
+                    bundle.model_dump(mode="json"),
+                )
+                self._write_json(
+                    operation_path,
+                    _AutoBundleOperation(
+                        request_sha256=request_sha256,
+                        bundle_id=bundle.bundle_id,
+                        principal_id=principal_id,
+                    ).model_dump(mode="json"),
+                )
+                return bundle
+            finally:
+                if current is not None:
+                    self._retrieval_tasks.discard(current)
+
+    async def get_auto_bundle(
+        self, bundle_id: str, *, principal_id: str
+    ) -> AutoReferenceBundle | None:
+        """Return a bundle only to the principal that owns it; anything else is None."""
+
+        self._require_auto_bundles_enabled()
+        if _AUTO_BUNDLE_ID.fullmatch(bundle_id) is None:
+            return None
+        bundle = self._load_auto_bundle(bundle_id)
+        if bundle is None or bundle.owner_principal != principal_id:
+            return None
+        return bundle
+
+    async def read_auto_bundle_blob(
+        self,
+        bundle_id: str,
+        blob_id: str,
+        *,
+        principal_id: str,
+    ) -> tuple[bytes, AutoBundleBlob]:
+        """Serve one member blob of an owned, unexpired bundle after full re-validation."""
+
+        settings = self._require_auto_bundles_enabled()
+        if _BLOB_ID.fullmatch(blob_id) is None:
+            raise KnowledgeApiError(404, "blob_not_found", "Reference blob was not found.")
+        bundle = await self.get_auto_bundle(bundle_id, principal_id=principal_id)
+        if bundle is None:
+            raise KnowledgeApiError(404, "bundle_not_found", "Reference bundle was not found.")
+        entry = next(
+            (
+                item
+                for keyword in bundle.keywords
+                for item in keyword.entries
+                if item.blob.blob_id == blob_id
+            ),
+            None,
+        )
+        if entry is None:
+            raise KnowledgeApiError(404, "blob_not_found", "Reference blob was not found.")
+        if self._now() >= bundle.expires_at:
+            raise KnowledgeApiError(410, "bundle_expired", "Reference bundle has expired.")
+        blob = entry.blob
+        if (
+            blob.media_type not in settings.blobs.allowed_media_types
+            or blob.byte_size > settings.blobs.max_blob_bytes
+        ):
+            raise KnowledgeApiError(
+                409, "blob_unavailable", "Reference blob is outside the current serving bounds."
+            )
+        max_image_pixels = self._runtime.import_limits.max_image_pixels
+
+        def read_and_decode() -> tuple[bytes, int, int, str]:
+            data = self._store.read_blob(blob_id, max_bytes=settings.blobs.max_blob_bytes)
+            raster = validate_raster_image(data, max_image_pixels=max_image_pixels)
+            return data, raster.width, raster.height, raster.media_type
+
+        try:
+            data, width, height, media_type = await _run_owned_thread(read_and_decode)
+        except KnowledgeBlobUnavailableError:
+            raise KnowledgeApiError(
+                409, "blob_unavailable", "Reference blob is unavailable."
+            ) from None
+        except KnowledgeImportError:
+            raise KnowledgeApiError(
+                409, "blob_integrity_failed", "Reference blob failed validation."
+            ) from None
+        if (media_type, width, height, len(data)) != (
+            blob.media_type,
+            blob.width,
+            blob.height,
+            blob.byte_size,
+        ):
+            raise KnowledgeApiError(
+                409, "blob_integrity_failed", "Reference blob does not match its bundle."
+            )
+        # A withdrawn, unapproved or revised asset stops serving before bundle expiry.
+        head = await _run_owned_thread(self._store.get_current, entry.binding.reference_asset_id)
+        if not _asset_head_current(
+            head, version_id=entry.binding.reference_version_id, sha256=blob_id
+        ):
+            raise KnowledgeApiError(
+                409, "evidence_not_current", "Reference evidence is not current."
+            )
+        return data, blob
+
+    async def _freeze_auto_bundle_active(
+        self,
+        request: AutoBundleRequest,
+        keywords: Sequence[NormalizedKeyword],
+        active: ActivatedKnowledgeIndex | None,
+        *,
+        principal_id: str,
+        request_sha256: str,
+    ) -> AutoReferenceBundle:
+        settings = self._runtime.auto_bundle
+        retrieval = self._runtime.retrieval
+        deadline = (
+            time.monotonic()
+            + self._runtime.api.public_request_timeout_ms / _MILLISECONDS_PER_SECOND
+        )
+        if active is None:
+            raise KnowledgeApiError(409, "index_not_active", "No knowledge index is active.")
+        evaluated_at = self._now()
+        texts = tuple(keyword.query_text for keyword in keywords)
+        try:
+            async with asyncio.timeout_at(deadline):
+                # One embedding call for every keyword of the request.
+                embedding = await self._embeddings.embed(texts, input_kind="query")
+        except TimeoutError:
+            raise KnowledgeApiError(
+                504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
+            ) from None
+        _validate_embedding_result(
+            embedding,
+            model=retrieval.embedding_model,
+            dimensions=retrieval.dimensions,
+            expected_count=len(texts),
+        )
+        descriptor = active.snapshot.descriptor
+        if (descriptor.embedding_model, descriptor.embedding_revision, descriptor.dimensions) != (
+            retrieval.embedding_model,
+            retrieval.embedding_revision,
+            retrieval.dimensions,
+        ):
+            # ATK-ID-02: query vectors are comparable only with the indexed identity.
+            raise KnowledgeApiError(
+                409,
+                "embedding_identity_mismatch",
+                "The active index was built with another embedding identity.",
+            )
+        retriever = HybridReferenceRetriever(retrieval)
+        try:
+            retriever.activate(active.snapshot)
+        except HybridRetrievalError:
+            raise KnowledgeApiError(
+                500, "retrieval_failed", "Knowledge retrieval failed."
+            ) from None
+        snapshot_id = active.snapshot.descriptor.snapshot_id
+        policy = AutoSelectionPolicy(
+            min_dense_cosine=settings.min_dense_cosine,
+            per_keyword_max_references=settings.per_keyword_max_references,
+            candidate_window=retrieval.candidate_limit,
+            min_rights_validity_seconds=settings.min_rights_validity_seconds,
+            destination=request.destination,
+            require_cloud_retention=self._runtime.bundle.require_cloud_retention_permission,
+            allowed_media_types=frozenset(settings.blobs.allowed_media_types),
+        )
+        verifier = self._auto_blob_verifier()
+        resolutions: list[AutoKeywordResolution] = []
+        for keyword, vector in zip(keywords, embedding.vectors, strict=True):
+            try:
+                scored = await retriever.score_records_async(
+                    keyword.query_text,
+                    vector,
+                    deadline_monotonic=deadline,
+                )
+            except HybridRetrievalTimeoutError:
+                raise KnowledgeApiError(
+                    504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
+                ) from None
+            except HybridRetrievalError:
+                raise KnowledgeApiError(
+                    500, "retrieval_failed", "Knowledge retrieval failed."
+                ) from None
+            if scored.snapshot_id != snapshot_id:
+                raise KnowledgeApiError(
+                    500, "retrieval_failed", "Knowledge retrieval left its pinned snapshot."
+                )
+            try:
+                resolution = await _run_owned_thread(
+                    resolve_keyword,
+                    keyword,
+                    scored.records,
+                    evidence=active.evidence,
+                    policy=policy,
+                    evaluated_at=evaluated_at,
+                    blob_verdict=verifier,
+                )
+            except AutoBundleError as error:
+                raise _auto_api_error(error) from None
+            resolutions.append(resolution)
+            if time.monotonic() >= deadline:
+                raise KnowledgeApiError(
+                    504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
+                )
+        documents = {record.record_id: record for record in active.snapshot.records}
+        selections: list[_SnapshotSelection] = []
+        for resolution in resolutions:
+            for entry in resolution.entries:
+                document = documents.get(entry.record_id)
+                # The snapshot candidate carries the index-time gate evidence ids, so the
+                # conflict check touches at least what the curator freeze would.
+                selections.append(
+                    _snapshot_selection(document, None if document is None else document.candidate)
+                )
+        if selections:
+            await self._require_current_selection(selections)
+        threshold_set = AutoThresholdSet(
+            version=AUTO_THRESHOLD_SET_VERSION,
+            min_dense_cosine=settings.min_dense_cosine,
+            per_keyword_max_references=settings.per_keyword_max_references,
+            candidate_window=retrieval.candidate_limit,
+            min_rights_validity_seconds=settings.min_rights_validity_seconds,
+            max_blob_bytes=settings.blobs.max_blob_bytes,
+            allowed_media_types=tuple(sorted(set(settings.blobs.allowed_media_types))),
+            cloud_retention_required=self._runtime.bundle.require_cloud_retention_permission,
+            fusion_algorithm=retrieval.fusion_algorithm,
+            lexical_weight=retrieval.lexical_weight,
+            dense_weight=retrieval.dense_weight,
+            embedding_model=retrieval.embedding_model,
+            embedding_revision=retrieval.embedding_revision,
+            dimensions=retrieval.dimensions,
+            query_instruction_sha256=query_instruction_sha256(self._embedding_instruction()),
+            record_text_form=RECORD_TEXT_FORM,
+            query_normalization=QUERY_NORMALIZATION,
+            facet_policy=FACET_POLICY,
+            multiplicity_policy=MULTIPLICITY_POLICY,
+        )
+        try:
+            bundle = build_auto_reference_bundle(
+                owner_principal=principal_id,
+                job_id=request.job_id,
+                ledger_sha256=request.ledger_sha256,
+                request_sha256=request_sha256,
+                destination=request.destination,
+                snapshot_id=snapshot_id,
+                threshold_set=threshold_set,
+                frozen_at=evaluated_at,
+                max_age_seconds=settings.max_age_seconds,
+                keywords=resolutions,
+            )
+        except (ValueError, ValidationError):
+            raise KnowledgeApiError(
+                500, "auto_bundle_freeze_failed", "Automatic bundle could not be frozen."
+            ) from None
+        if len(_encode_json(bundle.model_dump(mode="json"))) > self._auto_bundle_file_max_bytes():
+            raise KnowledgeApiError(
+                500,
+                "auto_bundle_too_large",
+                "Automatic bundle exceeds its configured storage bound.",
+            )
+        return bundle
+
+    def _auto_blob_verifier(self) -> BlobVerifier:
+        """Read, hash-check and decode-check each selected blob once per request."""
+
+        blobs = self._runtime.auto_bundle.blobs
+        max_image_pixels = self._runtime.import_limits.max_image_pixels
+        verdicts: dict[str, BlobVerdict] = {}
+
+        def verify(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+            sha256 = record.candidate.reference_sha256
+            cached = verdicts.get(sha256)
+            if cached is not None:
+                return cached
+            verdict: BlobVerdict
+            try:
+                data = self._store.read_blob(sha256, max_bytes=blobs.max_blob_bytes)
+            except KnowledgeBlobTooLargeError:
+                # Recorded per candidate: an oversized asset is a policy drop, not corruption.
+                verdict = "dropped_blob_too_large"
+            except KnowledgeBlobUnavailableError:
+                raise AutoBundleError(
+                    409, "blob_integrity_failed", "A selected reference blob is unavailable."
+                ) from None
+            else:
+                try:
+                    raster = validate_raster_image(data, max_image_pixels=max_image_pixels)
+                except KnowledgeImportError:
+                    raise AutoBundleError(
+                        409, "blob_integrity_failed", "A selected reference blob is not a raster."
+                    ) from None
+                if raster.media_type != asset.content_type:
+                    raise AutoBundleError(
+                        409,
+                        "blob_integrity_failed",
+                        "A selected reference blob does not match its declared media type.",
+                    )
+                verdict = AutoBundleBlob(
+                    blob_id=sha256,
+                    media_type=raster.media_type,
+                    width=raster.width,
+                    height=raster.height,
+                    byte_size=len(data),
+                )
+            verdicts[sha256] = verdict
+            return verdict
+
+        return verify
+
+    def _require_auto_bundles_enabled(self) -> KnowledgeAutoBundleSettings:
+        settings = self._runtime.auto_bundle
+        if not settings.enabled:
+            raise KnowledgeApiError(
+                503, "auto_bundles_disabled", "Automatic reference bundles are disabled."
+            )
+        return settings
+
+    def _load_auto_bundle(self, bundle_id: str) -> AutoReferenceBundle | None:
+        try:
+            bundle = self._read_owned_model(
+                self._paths.auto_bundles / f"{bundle_id}.json",
+                AutoReferenceBundle,
+                max_bytes=self._auto_bundle_file_max_bytes(),
+            )
+        except ValidationError:
+            raise KnowledgeApiError(
+                500, "auto_bundle_invalid", "Stored automatic bundle failed validation."
+            ) from None
+        if bundle is not None and bundle.bundle_id != bundle_id:
+            raise KnowledgeApiError(
+                500, "auto_bundle_invalid", "Stored automatic bundle failed validation."
+            )
+        return bundle
+
+    @asynccontextmanager
+    async def _auto_bundle_key_lock(self, key: str) -> AsyncIterator[None]:
+        lock = self._auto_bundle_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._auto_bundle_locks[key] = lock
+        self._auto_bundle_lock_users[key] = self._auto_bundle_lock_users.get(key, 0) + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            remaining = self._auto_bundle_lock_users[key] - 1
+            if remaining:
+                self._auto_bundle_lock_users[key] = remaining
+            else:
+                del self._auto_bundle_lock_users[key]
+                del self._auto_bundle_locks[key]
+
+    def _embedding_instruction(self) -> str:
+        managed = self._runtime.managed_embedding
+        if managed is not None:
+            return managed.instruction
+        external = self._runtime.external_embedding
+        if external is None:
+            raise KnowledgeRuntimeConfigurationError("embedding provider is unavailable")
+        return external.instruction
 
     async def close(self) -> None:
         async with self._lock:
@@ -1377,6 +1876,17 @@ class ConcreteKnowledgeProductionService:
             self._embedding_max_input_characters() * 4 + _SNAPSHOT_RECORD_METADATA_BYTES
         )
 
+    def _auto_bundle_file_max_bytes(self) -> int:
+        # Derived bound: every keyword keeps at most k entries and records at most one
+        # drop per evaluated window position; entries are sized like curator entries.
+        settings = self._runtime.auto_bundle
+        per_keyword = (
+            settings.per_keyword_max_references
+            * (self._embedding_max_input_characters() * 4 + _SNAPSHOT_RECORD_METADATA_BYTES)
+            + self._runtime.retrieval.candidate_limit * _AUTO_BUNDLE_DROP_MAX_BYTES
+        )
+        return _SNAPSHOT_FILE_BASE_BYTES + settings.max_keywords * per_keyword
+
     def _embedding_max_input_characters(self) -> int:
         managed = self._runtime.managed_embedding
         if managed is not None:
@@ -1557,6 +2067,70 @@ def _validate_embedding_result(
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _SnapshotSelection:
+    """One selected candidate with the asset and assertions its snapshot document froze."""
+
+    asset: ReferenceAsset
+    assertions: Mapping[str, object]
+    candidate: ReferenceBindingCandidate
+
+
+def _snapshot_selection(
+    document: RetrievalRecord | None,
+    candidate: ReferenceBindingCandidate | None,
+) -> _SnapshotSelection:
+    if document is None or candidate is None:
+        raise KnowledgeApiError(409, "evidence_not_current", "Selected evidence is not current.")
+    try:
+        # The verified immutable document already contains full asset and assertion
+        # metadata, keyed by the assertion identity the index joined.
+        snapshot_document = json.loads(document.searchable_text)
+        asset = ReferenceAsset.model_validate(snapshot_document["asset"])
+        assertions = {
+            entry["assertion"]["assertion_id"]: entry["assertion"]
+            for entry in snapshot_document["evidence"]
+        }
+    except (KeyError, ValueError, TypeError):
+        raise KnowledgeApiError(
+            409, "evidence_not_current", "Selected evidence is not current."
+        ) from None
+    if (
+        asset.asset_id != candidate.reference_asset_id
+        or asset.version_id != candidate.reference_version_id
+        or asset.sha256 != candidate.reference_sha256
+    ):
+        raise KnowledgeApiError(409, "evidence_not_current", "Selected evidence is not current.")
+    return _SnapshotSelection(
+        asset=asset, assertions=MappingProxyType(assertions), candidate=candidate
+    )
+
+
+def _asset_head_current(head: KnowledgeRecord | None, *, version_id: str, sha256: str) -> bool:
+    return (
+        head is not None
+        and isinstance(head.payload, AssetPayload)
+        and head.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+        and head.review.state is ReviewState.APPROVED
+        and head.payload.asset.version_id == version_id
+        and head.payload.asset.sha256 == sha256
+    )
+
+
+def _auto_api_error(error: AutoBundleError) -> KnowledgeApiError:
+    return KnowledgeApiError(error.status_code, error.code, error.message)
+
+
+def _encode_json(payload: object) -> bytes:
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
 def _chunk_embedding_inputs(
     texts: tuple[str, ...],
     *,
@@ -1597,13 +2171,7 @@ def _atomic_json_write(
         must_exist=False,
     )
     temporary = safe_parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    encoded = _encode_json(payload)
     encoded_sha256 = hashlib.sha256(encoded).hexdigest()
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0)
@@ -1686,6 +2254,8 @@ def _validate_production_paths(
         paths.active_manifest,
         paths.bundles,
         paths.bundle_operations,
+        paths.auto_bundles,
+        paths.auto_bundle_operations,
     )
     try:
         for path in owned:
@@ -1705,11 +2275,14 @@ def _pin_production_directories(
     runtime: KnowledgeRuntimeSettings,
     paths: KnowledgeProductionPaths,
 ) -> tuple[_PinnedDirectoryLineage, ...]:
-    directories = (
+    directories: tuple[Path, ...] = (
         runtime.retrieval.snapshot_path.parent,
         paths.bundles,
         paths.bundle_operations,
     )
+    if runtime.auto_bundle.enabled:
+        # Created only for an enabled route, so a disabled profile keeps today's layout.
+        directories += (paths.auto_bundles, paths.auto_bundle_operations)
     pinned: list[_PinnedDirectoryLineage] = []
     try:
         for directory in directories:
