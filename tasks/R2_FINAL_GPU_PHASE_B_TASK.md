@@ -345,3 +345,159 @@ B3 per-service device observation for VLM and editor, knowledge and correction i
 ### Lessons
 
 - A redacted `probe_refused` hides which probe failed. Preventive rule: record a per-probe sub-reason in the report so a single live run is diagnosable without a retry.
+
+## Part 4: B3 best-effort single-GPU live run (2026-10-06, Claude Code, `sonnet-implementer-medium`)
+
+Base: HEAD `8d5c824` (docs-only on top of merge `72dcfbe`); `git diff 72dcfbe HEAD -- src scripts configs` is empty, so the PM's evidence checks at `72dcfbe` apply. No tracked file edited apart from this append, no commit, no `.secrets/` access, no network beyond loopback. Interpreter: project `.venv`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=src`, project-local TEMP/TMP.
+
+### Outcome
+
+**The one authorized live run FAILED before any service started, and the failure is operator error in my settings, not a product defect.** Exit 3; stdout `{"outcome": "failed", "reason": "unexpected_exception", "services": []}`; wall 49.0 s. No child, port or GPU model was ever started (board 0 MiB before, during and after). The lease-sharing, ownership and TLS boundaries this run was meant to prove were **not exercised**. The live run is spent per the brief; I did not retry.
+
+### Preconditions
+
+- Evidence scripts: the PM's results at `72dcfbe` stand (failures 0). I re-ran `verify_evidence_bindings.py` on the four tracked single-GPU profiles (`vlm`, `sam3`, `editor-sdxl`, `embedding` `-b3-single-gpu.example.yaml`): failures 0 each. This is where I went wrong, see the cause below: hash agreement does not prove the evidence is current for the implementation.
+- Host: VRAM 0 MiB, free RAM 19.8 GB (>= 17.5), no project python, llama-server or editor process, B3 ports free. Foreign `codex` processes left alone.
+- Inputs: two `correction-job-v1` envelopes rebuilt from the Part 3 envelopes (unique idempotency keys `b3be-seed-{0,1}`, job output under `runs/r2-final-b3be/<stamp>/job-output`), validated through `CorrectionJobSubmissionEnvelope`.
+- Settings `.tmp/b3-best-effort/b3-live.json` (SHA-256 `2286029f083ee22cc299c995f974874c25b1b515b44dc37ba88f6f786c84a317`): the tracked `scripts/b3-launcher.single-gpu.example.json` with only `jobs`, `qualification` (the Part 3 block, `poll_milliseconds` 100) and `report_path` filled; `lease_budget_policy: best_effort` and every timeout and lease value unchanged; `profile_paths` stayed on the tracked single-GPU examples.
+- The dry run needs the explicit `--dry-run` flag; without it the command refuses with `live_confirmation_required` (exit 3, no side effects). With the flag: `dry_run_validated`, `lease_budget: not_guaranteed`, `uncovered_pair_count: 12`.
+
+### Live run (exactly once)
+
+`.venv\Scripts\python.exe -s -m image_correction.b3_cluster_smoke --project-root . --settings .tmp/b3-best-effort/b3-live.json --confirm-live --qualify-editor`
+
+Report fields: `lease_budget: not_guaranteed`, `lease_budget_policy: best_effort`, `gpu_returned: passed`, `ports_free: true`, `cleanup_completed: true`, `scratch_removed: true` (49,621 bytes), `children: []`, `jobs: []`, `lease_timeout_services: []`, all six service rows `not_run` (`correct_key` false, `samples` 0). The only probe record is `...-qualification` (service `editor`), outcome `refused`, reason `unexpected_failure`; its per-service VRAM before and after are `observed` at 0 MiB for vlm, sam3, editor and embedding.
+
+### Failure class and cause
+
+- **Class:** setup-stage defect in my settings. The launcher runs the keyed editor qualification before it starts children, and that stage raised. The launcher maps the exception to the generic `unexpected_failure` and `unexpected_exception` (no typed reason, no exception text persisted: residual N5 again).
+- **Cause (proven by CPU reproduction of the same call, not observed in the live log):** `configs/services/editor-sdxl-b3-single-gpu.example.yaml` binds **placeholder** SDXL base evidence (`runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json`; its own comment says so). `run_sdxl_editor_service_concurrency_smoke` loads that base report through `load_sdxl_editor_capabilities` first. Running exactly that call on CPU against the tracked example raises `EditorLiveSmokeError: SDXL capability evidence is stale for this implementation`. The same call against the Part 3 binding (`runs/r2-final/20261003-191432/sdxl-base/...`) is accepted. The hashes in the example match the files, so `verify_evidence_bindings.py` passes while the evidence is stale for the code identity. That the live exception was this exact one is **reasoned** (stage, timing and the empty service output directory all match; the live exception text is not persisted).
+- The brief anticipated this ("if the tracked single-GPU example profiles need local evidence paths, make ignored local copies the way Part 3 did"). I verified bindings but not currency, then ran live. This is my miss, not a gap in the PM's instructions.
+
+### Prepared for a rerun (nothing run; the PM must authorize)
+
+- `configs/evaluation/b3-be-editor-sdxl.local.yaml` (ignored, SHA-256 `01258e1adbef25dadebd110632ffd8ebcae55e15e023c572d98f76593f37fb33`): the tracked single-GPU editor profile with only the evidence bindings (two sections) replaced by the Part 3 first-run SDXL base and service bindings. Bindings verify (failures 0); the capability load accepts it on CPU.
+- `.tmp/b3-best-effort/b3-live2.json` (SHA-256 `215f4ff247121c556cf5641f353c31e7ade2487cb331314ff9755da3909e08ba`) and `b3-dry2.json`: as above with `profile_paths.editor` pointing at that local copy and fresh output roots `runs/r2-final-b3be/20261006T094054Z/b3/{http,service}`, report `.tmp/b3-best-effort/reports/b3be-live2-20261006T094054Z.json`. `--dry-run` on `b3-dry2.json` validated (exit 0). If the PM authorizes a rerun, the live command is the one above with `b3-live2.json`.
+- Other stale bindings were not checked beyond binding verification: the SAM 3 and embedding single-GPU profiles bind `null` evidence; the VLM profile binds its own reasoning evidence (verified). A rerun may expose further stage failures.
+
+### Evidence (SHA-256)
+
+| File | SHA-256 |
+|---|---|
+| `.tmp/b3-best-effort/reports/b3be-live-20261006T093724Z.json` (live report) | `7c2429fd04682cbddeacc56de453be0ea5627bda08649b66364fd5a362fbb3ac` |
+| `.tmp/b3-best-effort/reports/b3be-dry-20261006T093724Z.json` (dry report; note the first dry attempt without `--dry-run` was overwritten by the valid dry run) | `313cc610ccb93d68c7e3ea367c03295c39ad6be1cf8b02aaa50dd7536ae1003a` |
+| `.tmp/b3-best-effort/b3-live.json` (settings, spent) | `2286029f083ee22cc299c995f974874c25b1b515b44dc37ba88f6f786c84a317` |
+
+No child logs exist (the empty `runs/b3-20261006t093806-a6337beb916d2b52` tree holds no files); stderr was empty and stdout held only the one-line summary.
+
+### Teardown proof
+
+No child was started. After the run: no python, llama-server or editor process (only foreign `codex`), ports 8070, 8080, 8090, 8100, 18070, 18080, 18090, 18092, 18093, 18100 and 18443 free, VRAM 0 MiB, report `gpu_returned: passed`. Scratch reclaimed by the launcher: 49,621 bytes; my own TEMP tree was empty and was removed. Kept for the PM's rerun decision: the reports above, `b3-live.json`, `b3-live2.json`, `b3-dry2.json` (and its report), `inputs/` envelopes and three small helper scripts under `.tmp/b3-best-effort/`.
+
+### Configuration audit (ignored local copies only)
+
+No tracked value changed. Local files: `.tmp/b3-best-effort/b3-{live,dry,live2,dry2}.json` (paths, report path, `jobs` and `qualification` are configurable; `poll_milliseconds` 100 within 50..5000; `lease_budget_policy` and all timeouts copied unchanged from the tracked example), `configs/evaluation/b3-be-editor-sdxl.local.yaml` (artifact-bound evidence paths and hashes only), two envelope files (test-only).
+
+### not_run
+
+The whole B3 cluster stage set: service starts, boundary checks, idle lease, probe wave, jobs, concurrent submission, lease cross-check, lease waits and holds, and the expected `lease_wait_timed_out` observation. The Images Edit qualification and SDXL service concurrency stages also did not run (they come after the failing capability load). Retry (budget spent).
+
+### Four labels
+
+- **Current status:** BLOCKED for a PM decision. The run is spent and produced no B3 evidence; the cause is a stale-evidence setup error, now corrected locally.
+- **What was already done:** both settings dry-run validated; the cause was reproduced on CPU; a corrected ignored local editor profile and settings are ready; GPU, ports and processes are clean.
+- **What the next agent must do:** if the PM authorizes one more live run, re-check GPU idle and free RAM, re-run `--dry-run` on `.tmp/b3-best-effort/b3-dry2.json`, then run `--confirm-live --qualify-editor` on `b3-live2.json`. The PM may consider a typed reason or a currency check so a stale binding is refused in the dry run.
+- **What must not be repeated:** do not rerun `b3-live.json` or reuse report `b3be-live-20261006T093724Z.json`. Do not treat `verify_evidence_bindings.py` alone as proof that a profile's evidence is current for the code. Do not go live unless `load_sdxl_editor_capabilities` passes on CPU for the exact editor profile.
+
+### Lessons
+
+- Symptom: a live run died at the qualification stage in 49 s with only `unexpected_exception`. Root cause: placeholder evidence bindings in a tracked example profile match their file hashes but are stale for the implementation, so a hash-binding verifier is green while the launcher rejects the evidence. Prevention rule: before any live B3 run, execute the CPU `load_sdxl_editor_capabilities` check (or a dry run extended with it) on the exact editor profile, and use the local copy that binds the current qualified evidence. A binding check is not a currency check.
+
+## Part 4b: B3 best-effort single-GPU live run, second and final run (2026-10-06, Claude Code, `sonnet-implementer-medium`)
+
+Authorized by the PM message "exactly ONE more live run" (decision pending user review). Same base as Part 4 (`git diff --quiet HEAD -- src scripts configs` exit 0 before the run). No tracked file edited apart from this append, no commit, no `.secrets/` access, loopback only.
+
+### Preconditions (rechecked)
+
+VRAM 0 MiB; free RAM 19.9 GB; no project python, llama-server or editor process; B3 ports free; `verify_evidence_bindings.py` on `configs/evaluation/b3-be-editor-sdxl.local.yaml` failures 0. The first dry run of `b3-dry2.json` returned `setup_refused` (exit 2) only because the create-only report path `b3be-dry2-20261006T094054Z.json` already existed from my earlier dry run; I deleted that old dry report (no setting changed) and the dry run validated (`dry_run_validated`, `not_guaranteed`, 12 uncovered pairs).
+
+### Live run (exactly once)
+
+`.venv\Scripts\python.exe -s -m image_correction.b3_cluster_smoke --project-root . --settings .tmp/b3-best-effort/b3-live2.json --confirm-live --qualify-editor`
+
+Exit **3**, stdout `{"outcome": "failed", "reason": "boundary_refused", ...}`, wall 592.5 s (16:43:54 start), stderr empty. No retry. **This is B3 evidence: all six services started and the launcher got through qualification, boundary checks and the job-probe stage.** The expected outcome was `incomplete` with `lease_wait_timed_out`; the top-level result is instead `failed`/`boundary_refused`, although the `lease_wait_timed_out` observation was recorded at probe level.
+
+### Per-service outcome (report)
+
+| Service | GPU | correct key | TLS verified | plaintext refused | wrong key refused | idle lease | device observation | samples | lease timeouts before to after |
+|---|---|---|---|---|---|---|---|---|---|
+| vlm | 0 | true | true | true | true | passed | **not_observed** | 338 | 0 to **1** |
+| sam3 | 0 | true | true | true | true | passed | observed | 338 | 0 to not read |
+| editor | 0 | true | true | true | true | passed | not_observed | 337 | 0 to 0 |
+| embedding | 0 | true | true | true | true | passed | observed | 141 | 0 to 0 |
+| knowledge | none | true | true | true | true | not_run | not_run | 0 | n/a |
+| correction | none | true | true | true | true | not_run | not_run | 0 | n/a |
+
+`lease_timeout_services: ["vlm"]`; `jobs: []`; `concurrent_submission: false`; `host_lease_cross_check: not_available_read_only_api`. The report holds lease **timeout counters only**, not wait or hold durations, so measured waits and holds are `not_run` (not recorded by the launcher).
+
+### Probe records (report)
+
+| Probe | Service | Outcome | Reason | Lease timeouts attributed | Board VRAM before to after (MiB, GPU 0) |
+|---|---|---|---|---|---|
+| qualification (SDXL concurrency + Images Edit) | editor | passed | none | none | 0 to 0 (services not yet up) |
+| embedding | embedding | passed | none | none | 0 to 152 |
+| sam3-0 | sam3 | passed | none | none | 152 to 0 |
+| editor-0 | editor | **refused** | `service_http_refused` | none (editor counter 0) | 152 to 0 |
+| job-0 | correction | **incomplete** | `lease_wait_timed_out` | `vlm` | 152 to 1896 |
+| job-1 | correction | aborted | `cancelled` | `vlm` | 152 to 1896 |
+
+The qualification stage passed this time: the stale-evidence cause from Part 4 is confirmed (same launcher, same example profile, only the four evidence bindings replaced). Retained qualification evidence is below. The board peak seen in the snapshots is 1896 MiB; the report has no continuous peak or RSS trace.
+
+### Failure class and causes
+
+1. **VLM lease timeout (proven).** `runs/b3-20261006t094356-66001cc3e932176a/vlm.log` records `startup_phase_model_load`, `descendant_startup_model_load_refused`, `descendant_reason_gpu_lease_timeout`; the VLM lease-timeout counter rose 0 to 1; the probes list `vlm` in `lease_timeout_services` and `sharing_services` `sam3, editor, embedding` for the job probes. So on one GPU the VLM's model load was refused because it did not obtain the host GPU lease within its configured 30 s wait while the other services held GPU 0. This is exactly the best-effort sharing behaviour; it is not a lease-ownership, TLS or teardown defect.
+2. **Top-level `boundary_refused` instead of `incomplete` (reasoned).** The VLM never reached a loaded state (`device_observation: not_observed`, jobs list empty), so the launcher's boundary stage refused the cluster; the report does not persist which check raised it. I did not read the launcher branch that picks `boundary_refused` over `incomplete`; treat the mapping as reasoned.
+3. **editor-0 probe `service_http_refused` (unresolved).** The probe's per-probe sub-reason says the editor service refused the HTTP request; the editor's own lease-timeout counter stayed 0 and no editor events were recorded. Its cause is not determinable from the redacted logs (all five non-VLM logs hold only `child_started` and `child_output_redacted`). Reasoned guess only: the editor probe overlapped the VLM startup failure window, since the VLM lease-timeout event appears in the editor-0 record, but I have no evidence of causation.
+
+### Evidence (SHA-256)
+
+| File | SHA-256 |
+|---|---|
+| `.tmp/b3-best-effort/reports/b3be-live2-20261006T094054Z.json` (live report) | `c6fcd7adb450f9a46f0c44636428074329271c416ee696e8ff060e64027a7b1a` |
+| `.tmp/b3-best-effort/reports/b3be-dry2-20261006T094054Z.json` (valid dry report) | `5576a4a62eb883e90246166616d0d4dcd3c0ff46933339f59cd012b17bcaece4` |
+| `.tmp/b3-best-effort/b3-live2.json` (settings, spent; deleted afterwards) | `215f4ff247121c556cf5641f353c31e7ade2487cb331314ff9755da3909e08ba` |
+| `configs/evaluation/b3-be-editor-sdxl.local.yaml` (ignored local profile, kept) | `01258e1adbef25dadebd110632ffd8ebcae55e15e023c572d98f76593f37fb33` |
+| `runs/b3-20261006t094356-66001cc3e932176a/vlm.log` | `22bcc5e39ffc41188a17d5f002ae1793a191c2dd254fd7824c81ffb6d8d35225` |
+| `.../correction.log`, `editor.log`, `embedding.log`, `knowledge.log`, `sam3.log` (identical content) | `2ca3ae93cf503205923f336d66044127b1480eb735ec99d4d1f50dc3c3beecef` |
+| `runs/r2-final-b3be/20261006T094054Z/b3/service/sdxl-editor-service-concurrency.json` | `886a140da938cc94850bfa4407475eace7fda199d1033e65fe7ee600c21a8b1a` |
+| `runs/r2-final-b3be/20261006T094054Z/b3/http/images-edit-capability.json` | `69dfa4ca7efdebaf09adbc794feefe9261e1df42ff94c39f7177578f56e20a24` |
+| `runs/r2-final-b3be/20261006T094054Z/b3/http/images-edit-qualification.json` | `8121258f30e21bebd84fcd98224f3edcf2c1f7ad3265efc72e5fe62ecb8559ac` |
+
+Run trees `runs/b3-20261006t094356-66001cc3e932176a` (logs, two job request blobs, planning evidence for job-0) and `runs/r2-final-b3be/20261006T094054Z` (about 15.3 MB of qualification images) are retained as evidence. The empty first-run tree `runs/b3-20261006t093806-a6337beb916d2b52` and `runs/r2-final-b3be/20261006T093724Z` hold no files.
+
+### Teardown proof
+
+The report lists all six children `reaped` and `tree_reaped` true: correction PID 27832, knowledge 14012, embedding 12268, editor 24396, sam3 25456, vlm 41444. After the run: no B3 port is listening (only `TimeWait` entries on 18070, 18080 and 18092 from closed sockets), VRAM 0 MiB, report `gpu_returned: passed`, `ports_free: true`, `cleanup_completed: true`, `scratch_removed: true` (732,928,948 bytes reclaimed by the launcher). Six python processes seen later (PIDs 35252, 20764, 31636, 4584, 34096, 33156, a `pytest tests/unit/test_wp8_report.py` tree) started at 16:54:30, after my run finished, and belong to another session; none is mine and I did not touch them. No llama-server or editor process.
+
+### Configuration audit (ignored local copies only)
+
+No tracked value changed. `b3-live2.json`: copy of the tracked single-GPU example with `profile_paths.editor` to the ignored local profile, fresh `qualification` output roots and `report_path` (all configurable); `lease_budget_policy: best_effort` and every timeout and lease value unchanged. The local editor profile changes only artifact-bound evidence paths and hashes. Envelopes are test-only inputs.
+
+### not_run
+
+Jobs stage (no job completed), concurrent submission, measured lease waits and holds (not recorded), host lease cross-check, knowledge and correction idle lease and device observation, VLM device observation, a continuous VRAM and RSS trace, any retry (budget spent).
+
+### Residual for R3 (PM request)
+
+**The dry run does not check evidence currency.** A stale evidence binding (hash matches, evidence stale for the implementation) passes `verify_evidence_bindings.py` and the `--dry-run`, and is refused only at live time inside the keyed qualification, with an untyped `unexpected_failure` and top-level `unexpected_exception` and no persisted exception text (Part 4, first run). Suggested R3 fix: run `load_sdxl_editor_capabilities` (and the equivalent currency checks) during the dry run on the editor overlay, and map `EditorLiveSmokeError` to a typed reason such as `editor_evidence_stale`. Also note the create-only dry-run report path refuses a second dry run with a generic `setup_refused`.
+
+### Four labels
+
+- **Current status:** TESTING complete for this run; B3 best-effort evidence obtained, result `failed`/`boundary_refused` with a proven VLM lease timeout. A PM decision is needed on how to classify it.
+- **What was already done:** both live runs spent; qualification, six-service keyed boundaries (key, TLS, plaintext and wrong-key refusal) and idle lease for the four GPU services passed on one 8 GB GPU; a VLM lease timeout was observed through counter, probe attribution and log; teardown clean.
+- **What the next agent must do:** decide whether `failed`/`boundary_refused` with an observed lease timeout meets decision 150 (it proves lease sharing and a lease-timeout path but not timeout freedom or a completed job); decide whether to raise the VLM wait (`service_lease_timeout_seconds.vlm`, 30 s) or lower the co-resident set before any further live work; file the R3 residuals (typed boundary reason, per-probe causes for editor-0, wait and hold durations, currency check in the dry run).
+- **What must not be repeated:** do not rerun `b3-live2.json` or reuse report `b3be-live2-20261006T094054Z.json`; do not repeat qualification (it passed); no further live run without a stated capacity or timeout change and PM authorization.
+
+### Lessons
+
+- A create-only report path makes a repeated dry run fail with the generic `setup_refused`. Preventive rule: give each dry-run attempt a fresh report path, and do not read `setup_refused` as a settings error before checking the report file.
