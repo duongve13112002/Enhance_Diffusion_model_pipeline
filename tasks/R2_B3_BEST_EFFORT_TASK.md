@@ -3,7 +3,7 @@
 ## Assignment
 
 - **Implementer:** Codex GPT-6.1 Sol, effort high (tier 2, high-risk: GPU lifecycle and evidence semantics). Pre-mortem first by a fresh Claude Opus 5.5 (decision 130). Review: fresh Sol 6.1 plus Opus 5.5 (high-risk).
-- **Branch and worktree:** `r2-b3-best-effort-20261006` at `.tmp/worktrees/r2-b3-best-effort`, based on `main` `b1ab086`. The PM commits; the Codex sandbox cannot write the Git index.
+- **Branch and worktree:** `r2-b3-best-effort-20261006` at `.tmp/worktrees/r2-b3-best-effort`, based on `main` `7669023`. The PM commits; the Codex sandbox cannot write the Git index.
 - **Merge timing:** only after WP8 run `wp8-final-q` is sealed. WP8 freezes a package-wide implementation closure, so no `src` change lands on `main` during that run.
 
 ## Background
@@ -58,3 +58,19 @@ Implement the opt-in `best_effort` policy in R2, fix F1 and F2 in R2, then rerun
 ## Handoff
 
 Append "Attempt 1" here with: result, invariants stated, pre-mortem table mapped to tests, sibling sweep, checks table, mutants, Configuration audit (one row per changed value, with its literal class), not_run, and the four labels.
+
+## PM rulings after the pre-mortem (2026-10-06)
+
+The attack catalogue is `tasks/R2_B3_BEST_EFFORT_PREMORTEM.md`. Turn every row into a tracked test-table entry in attempt 1 (or state why a row is covered by an existing test), and design to its two fail-closed invariants. These rulings override the sections above where they differ.
+
+1. **File names (issue 2).** The embedding lease holder is `managed_embeddings.py` / `embedding_server.py`, not `openai_embeddings.py`. `managed_embeddings.py`, `embedding_server.py`, `vlm_gateway.py` and `config.py` are also hash-scoped: do not edit them, and add no new service-profile field.
+2. **F1 (issue 3, A1-A5).** Use the fail-closed design. A VLM or embedding hold is `unbounded` whenever more than one B3-owned request can reach that service in one busy period, counting admission orphans and idle chaining. Derive the count from validated launcher and profile settings (`job_count`, concurrency, probe counts), never from the `jobs` list. Under `guaranteed`, an unbounded hold on a shared GPU refuses; under `best_effort`, it is reported as kind `hold_unbounded`.
+3. **F2 (issue 4, A13-A17).** Each waiter deadline is the minimum over every B3-owned caller deadline that bounds it, clamped by the server limit; coverage uses `min(W, D)`. Record the per-service sweep table (server-wait bound versus observing-caller bound). Unbounded SAM queue time means `guaranteed` does not claim coverage (kind `queue_unbounded`).
+4. **Shipped example (issue 5, D7).** Shipped waits may change. They are configurable values; record each change in the audit and update the scripts README table. The shipped distinct-GPU example must stay valid and `guaranteed`.
+5. **Multi-hold (issue 7, A6).** `guaranteed` uses the sum rule: `min(W, D) >= sum of holds` of all co-sharers on any common GPU. `best_effort` reports kind `multi_hold` where the pairwise check passes but the sum does not.
+6. **Report labels (issue 8, B2, B3x, E1).** `lease_budget` is one of `guaranteed`, `not_guaranteed`, `not_evaluated` (refused before or during budget evaluation, or not reached), or `not_recorded` (read-only meaning for stored reports without the field). Keep `b3-cluster-smoke-v1` with additive optional fields, update `docs/deployment.md` to say so, and make a missing field read as `not_recorded`.
+7. **Detection and outcomes (issues 9 and 10, B7-B10, C1).** A lease timeout is typed only from an observed rise in the waiter's `service-info.gpu_lease.timeouts_total`; an ambiguous 429 or backend error is `failed`, never `incomplete`. A `best_effort` run may end `boundary_observed` only if every per-service counter was observed and none rose. A lease-timeout `incomplete` requires every ownership, TLS/ACL, port, GPU-return and scratch proof; otherwise the run is `failed`. The CLI exit codes stay as they are, but stdout adds the policy, `lease_budget` and the uncovered-pair count.
+8. **Refusal before scratch (issue 6, D4).** One pure budget function runs before `OwnedScratch.create` in both the CLI and the `run_cluster` paths.
+9. **Single-GPU example (issue 11, D6).** Add tracked single-GPU service profiles (for example `configs/services/*-b3-single-gpu.example.yaml`) with every GPU service on GPU 0, plus `scripts/b3-launcher.single-gpu.example.json`. The dry run reports `not_guaranteed` with the full pair list, and `W < D` for every waiter.
+10. **Mixed violations (issue 12, B5).** Reason precedence for `guaranteed`: own-deadline violation, then `shared_gpu_lease_budget_unsatisfiable`, then `lease_timeout_below_probe_hold`. The full pair list goes in a new structured field; the legacy `lease_budget_services` keeps the first pair.
+11. **Non-finite values (A7, A8).** Coverage is an allowlist: only finite values that satisfy the inequality count as covered. Reports never carry `inf` or `NaN`; they use a `kind` value instead.
