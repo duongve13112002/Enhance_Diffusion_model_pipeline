@@ -10,6 +10,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
+from image_correction.auto_reference_execution import (
+    finalize_auto_reference_result,
+    prepare_auto_reference_support,
+)
 from image_correction.candidate_coordinator import CandidateExecutionContext
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
@@ -389,6 +393,17 @@ class GeminiCorrectionRouteExecutor:
             )
             if support.sam_timeout_seconds <= 0:
                 raise GeminiCorrectionRouteError("Gemini support deadline expired")
+            # R3-A3: a cloud route never receives a local bundle (D4); the overlay
+            # records every drop and the result is capped. Identity when off.
+            support, auto_references = prepare_auto_reference_support(
+                registry=self._registry,
+                authorization=authorization,
+                support=support,
+                resolved=self._resolved,
+                service_id=self._service_id,
+                capabilities=self._capabilities,
+                deadline_monotonic=context.deadline_monotonic,
+            )
             binding = composer.compose(
                 context.authorization_id,
                 support,
@@ -416,7 +431,15 @@ class GeminiCorrectionRouteExecutor:
                     }
                 )
                 work = work.model_copy(update={"edit_request": request})
-            return binding.runner(work)
+            return finalize_auto_reference_result(
+                binding.runner(work),
+                auto_references,
+                resolved=self._resolved,
+                support=support,
+                judge=None if auto_references is None else visual.complete_inline,
+                owner_run_id=f"{context.job_id}.auto-reference-identity",
+                deadline_monotonic=context.deadline_monotonic,
+            )
         finally:
             try:
                 owned.cancel()

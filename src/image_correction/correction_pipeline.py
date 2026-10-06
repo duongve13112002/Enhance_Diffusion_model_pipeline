@@ -23,6 +23,10 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import Recommendation, RequirementStatus
+from image_correction.auto_reference_evidence import (
+    AutoEditAssignment,
+    AutoReferenceRecord,
+)
 from image_correction.composite_transport import SentEdit, plan_sent_edit
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.deterministic_composite import (
@@ -151,6 +155,11 @@ class CorrectionPipelineInput(PipelineModel):
     deadline_monotonic: StrictFloat | None = None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     support_preview_sha256: Sha256Digest | None = None
+    # R3-A3: this route attempt's automatic references per reviewed edit, appended
+    # after the edit's reviewed reference ids. Empty (and omitted) when off.
+    auto_reference_assignments: tuple[AutoEditAssignment, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
 
     @field_validator("deadline_monotonic")
     @classmethod
@@ -188,6 +197,14 @@ class CorrectionPipelineInput(PipelineModel):
             for item in self.requirements
         ):
             raise ValueError("pipeline applicability must match the reviewed plan")
+        planned_edits = {item.id: item for item in self.reviewed_plan.plan.edits}
+        assigned = [item.edit_id for item in self.auto_reference_assignments]
+        if len(assigned) != len(set(assigned)) or any(
+            item.edit_id not in planned_edits
+            or set(item.reference_asset_ids) & set(planned_edits[item.edit_id].reference_ids)
+            for item in self.auto_reference_assignments
+        ):
+            raise ValueError("automatic reference assignments must extend reviewed edits")
         return self
 
 
@@ -282,6 +299,11 @@ class CorrectionPipelineResult(PipelineModel):
     # (original and sent size and digest), on every terminal result after the cap ran.
     sent_references: tuple[SentReferenceRecord, ...] = ()
     reference_aspect_refusal: ReferenceAspectRefusalRecord | None = None
+    # R3-A3: what this route attempt did with the job's automatic references; absent
+    # (and omitted) when references are off or the job has no automatic evidence.
+    auto_references: AutoReferenceRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("reason_codes")
     @classmethod
@@ -350,6 +372,15 @@ class CorrectionPipelineResult(PipelineModel):
             or self.sent_references
         ):
             raise ValueError("reference aspect refusal does not match the preflight outcome")
+        record = self.auto_references
+        if record is not None and record.cap_reasons:
+            # A recorded automatic-reference gap never passes (ATK-FAIL-01/04, ID-09).
+            if self.status is PipelineStatus.PASSED_AUTOMATED_CHECKS:
+                raise ValueError("an automatic-reference gap cannot pass")
+            if self.status is PipelineStatus.NEEDS_REVIEW and not set(record.cap_reasons).issubset(
+                self.reason_codes
+            ):
+                raise ValueError("an automatic-reference cap must name its reason")
         return self
 
 
@@ -1485,12 +1516,13 @@ def _request_binding_problem(
     if any(plan_requirements[item.requirement_id] != item.text for item in request.requirements):
         return "edit_request_requirement_text_mismatch"
     plan_edits = {item.id: item for item in plan.edits}
+    assigned = {item.edit_id: item.reference_asset_ids for item in work.auto_reference_assignments}
     for item in request.edits:
         planned = plan_edits[item.edit_id]
         if (
             item.requirement_ids != planned.requirement_ids
             or item.region_ids != planned.region_ids
-            or item.reference_ids != planned.reference_ids
+            or item.reference_ids != (*planned.reference_ids, *assigned.get(item.edit_id, ()))
             or item.change_instruction != planned.change_instruction
         ):
             return "edit_request_binding_mismatch"

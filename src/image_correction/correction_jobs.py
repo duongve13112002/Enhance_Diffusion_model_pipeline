@@ -118,6 +118,10 @@ class CorrectionArtifactKind(StrEnum):
     TECHNICAL_REPORT = "technical_report"
     VISUAL_REPORT = "visual_report"
     FINAL_REPORT = "final_report"
+    # R3-A3: the exact frozen automatic bundle bytes and each content-addressed
+    # member image, stored at planning so every route attempt rereads them.
+    AUTO_REFERENCE_BUNDLE = "auto_reference_bundle"
+    AUTO_REFERENCE_IMAGE = "auto_reference_image"
 
 
 class CorrectionStoreLimits(BaseModel):

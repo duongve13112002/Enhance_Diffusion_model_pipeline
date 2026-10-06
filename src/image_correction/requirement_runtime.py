@@ -21,7 +21,18 @@ from threading import Lock
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import QwenAuditService
-from image_correction.config import PlacementPlanningSettings, ResolvedRuntimeSettings
+from image_correction.auto_reference_audit import qwen_inline_judge
+from image_correction.auto_reference_client import (
+    AutoReferenceKnowledgeClient,
+    knowledge_bearer_authorization,
+)
+from image_correction.auto_reference_stage import AutoReferenceStage
+from image_correction.config import (
+    PlacementPlanningSettings,
+    RequirementPlannerSettings,
+    ResolvedRuntimeSettings,
+    project_service_secret_loader,
+)
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.gemini_call_ledger import (
     GEMINI_IMAGE_EDIT_CALL_LIMIT,
@@ -34,6 +45,7 @@ from image_correction.gemini_flash_lite_planner import (
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
 from image_correction.observation_audit import PlacementLimits
+from image_correction.outbound_tls import resolve_ca_bundle
 from image_correction.qwen_client import (
     AsyncManagedClientContextBuilder,
     AsyncManagedQwenClientPool,
@@ -160,6 +172,7 @@ def requirement_audit_runtime_from_settings(
     gemini_client_factory: GeminiClientFactory | None = None,
     secret_loader: SecretLoader | None = None,
     pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
+    auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
 ) -> RequirementAuditRuntime:
     """Compose the non-executable planner/audit gate without starting a service.
 
@@ -277,13 +290,65 @@ def requirement_audit_runtime_from_settings(
     )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
-            planner=planner, auditor=auditor, pre_review_check=pre_review_check
+            planner=planner,
+            auditor=auditor,
+            pre_review_check=pre_review_check,
+            auto_references=auto_reference_stage_from_settings(
+                resolved,
+                planner_settings=planner_settings,
+                client_context=client_context,
+                client_factory=auto_reference_client_factory,
+            ),
         ),
         planner=planner,
         auditor=auditor,
         gemini_call_ledger=ledger,
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
+    )
+
+
+def auto_reference_stage_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    planner_settings: RequirementPlannerSettings,
+    client_context: ClientContextFactory,
+    client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
+) -> AutoReferenceStage | None:
+    """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
+
+    Construction is inert: the knowledge key and CA bundle are read only inside
+    one retrieval, and the audit judge leases the same Qwen client factory as the
+    auditor (Qwen first; there is no other judge).
+    """
+
+    correction = resolved.settings.correction
+    references = None if correction is None else correction.references
+    if references is None or references.mode != "auto":
+        return None
+    knowledge = references.knowledge
+    if knowledge is None:
+        raise ValueError("references mode auto requires the knowledge client block")
+
+    def configured_client() -> AutoReferenceKnowledgeClient:
+        secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
+        return AutoReferenceKnowledgeClient(
+            knowledge,
+            authorization=knowledge_bearer_authorization(secret),
+            ca_bundle=resolve_ca_bundle(
+                resolved.project_paths,
+                knowledge.tls_ca_bundle_file,
+                forbidden_secret_root=resolved.service_credential_root,
+            ),
+        )
+
+    return AutoReferenceStage(
+        settings=references,
+        planner_settings=planner_settings,
+        client_factory=client_factory or configured_client,
+        judge=qwen_inline_judge(client_context, stage="audit"),
+        project_root=resolved.project_paths.root,
+        max_source_bytes=resolved.settings.require_vision().max_image_bytes,
     )
 
 

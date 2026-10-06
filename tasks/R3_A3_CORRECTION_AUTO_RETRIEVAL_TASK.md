@@ -16,7 +16,7 @@
   - prompt compilation through the A1 compiler;
   - the verifier projection with a reference-identity judgement;
   - result gating.
-- **Current status:** IMPLEMENTING, attempt 1.
+- **Current status:** REVIEWING, attempt 1 complete (see Handoff).
   - The branch is `r3-a3-20261007` in the worktree `.tmp/worktrees/r3-a3`, at base `ebce2bb`. That base merges:
     - A2, accepted with residuals: `r3-retrieval-a2-20261006` at `6c22e84`;
     - A1, accepted with residuals: `r3-auto-retrieval-20261006` at `6be0760`;
@@ -157,21 +157,267 @@ Every setting is validated in `src/image_correction/config.py`, declared in ever
 
 ## Completion report
 
-(Implementer fills: work completed, result and evidence, important changes and reasons, problems, risks and remaining work.)
+Attempt 1, Opus 5.5 (`claude-opus-5-5`, effort high), 2026-10-07. Nothing is committed; the worktree diff against `ebce2bb` is 27 tracked files changed plus 8 new modules and 10 new test files.
+
+### Work completed
+
+- **New modules** (`src/image_correction/`):
+  - `auto_reference_keywords.py`: keyword extraction under the I2 allowlist.
+  - `auto_reference_client.py`: knowledge-v1 automatic-bundle client. It streams with byte limits, verifies digests and rasters, retries within bounds, binds to the job ledger, and never exposes the key.
+  - `auto_reference_audit.py`: reference audit and identity judgement, with Qwen first, through `qwen_inline_judge`. A split is bounded by `max_extra_vlm_calls`.
+  - `auto_reference_safety.py`: the I3 prompt-safety allowlist (the confusable skeleton and image-naming rules).
+  - `auto_reference_evidence.py`: evidence, overlay and record models with their validators and cap reasons.
+  - `auto_references.py`: the trigger decision, per-route allocation, material integrity (I5) and result finalization.
+  - `auto_reference_stage.py`: the planning stage, which does retrieval, audit and trigger.
+  - `auto_reference_execution.py`: the route-attempt seam.
+- **Wiring:**
+  - `config.py`: `correction.references` and the knowledge client, the URL rule, and the slot-budget and knowledge cross-checks. Off and absent blocks are omitted from dumps.
+  - Every tracked correction profile declares `mode: "off"`.
+  - `correction_gate.py`: the stage runs inside `RequirementAuditCoordinator`. NO_OP plus caps becomes review, and a stage error blocks. The review bundle binds the evidence. The direct composer refuses auto evidence.
+  - `correction_runtime.py`: the bundle and blobs are persisted before the planning evidence.
+  - `correction_jobs.py`: two artifact kinds.
+  - `reviewed_authorizations.py`: `auto_reference_material` reloads and rechecks every stored byte. The stored authorization never carries an overlay.
+  - `support_assembly.py` and `correction_pipeline.py`: the overlay feeds the reviewed support and the edit request.
+  - `openai_images_correction_route.py` and `gemini_correction_route.py`: the per-attempt allocation and finalization seam.
+  - `visual_composition.py`: labelled reference images.
+  - `candidate_coordinator.py`: the summary key, written only when present.
+  - `requirement_runtime.py`: composes the stage.
+  - Hash-scope tuples in `gemini_reference_smoke.py`, `flux2_private_http.py`, `qwen21_qualification.py` and `images_edit_served_evidence.py`.
+
+### Result and evidence
+
+- **Tests:**
+  - 332 new tests in 9 files: keywords 26, client 41, audit 18, safety 75, references 54, config 50, stage 18, execution 15, ATK table 35.
+  - The delta set plus the related existing suites passed: 1235 passed, 16 skipped. The skips are FLUX tokenizer or Qwen processor assets absent from `models/`.
+  - The suites were `test_correction_gate`, `test_correction_runtime`, `test_reviewed_authorizations`, `test_support_assembly`, `test_correction_pipeline`, `test_gemini_correction_route`, `test_openai_images_correction_route`, `test_config`, `test_evidence_hash_scopes`, `test_reference_prompt_compiler`, `test_correction_production`, `test_flux_correction_prompt_budget`, `test_qwen_prompt_preflight` and `test_knowledge_auto_bundles`.
+  - The run used `-n 2` and included the import-origin test, which checks the parent and a child process.
+  - The two config tests added afterwards were rerun with their file: 50 passed.
+- **Lint and types on the final bytes:** flake8, `ruff check`, `ruff format --check` (473 files) and strict mypy (184 files) are all clean.
+- **Mutants:** 12 copied-source mutants, plus a control run twice. 8 were killed. 4 are equivalent, and each has an admission analysis (see Mutants).
+
+### Important changes and reasons
+
+- **Allocation runs at execution time, per route attempt (D2 revised).** Each route's cap, its cloud boundary and the rights horizon are only known there. The reviewed plan and the stored authorization stay text-only, so reviewed bytes never depend on a route.
+- **Off mode is inert (I1).** No stage, client, artifact, field or summary key exists, and off and absent blocks are omitted from dumps. Configuration digests and review-bundle, authorization and summary bytes therefore equal the base.
+- **Every gap caps the job at NEEDS_REVIEW (I4).** This covers an unavailable retrieval, an unsupported or omitted audit verdict, an unplanned edit, an unsent reference and an unconfirmed identity. Text-only correction still runs.
+
+### Problems found and fixed in this attempt
+
+- **Uncaught `QwenClientError`.** `InlineImageAttachment` raises `QwenClientError` for an unknown image signature, and the candidate attachment in `finalize_result` did not catch it. A delivered non-raster candidate would have raised instead of capping. Fixed and pinned (mutant M1 is killed). The same except clause in `_source_attachment` is unreachable after the header check (M10, equivalent); it is kept as a guard.
+- **Redundant rebinding removed.** A rebinding call added in `_stored_review_binding` duplicated the `CorrectionReviewBundle` model validator, which already runs `_validate_auto_reference_binding` with the same ledger and plan. Mutant M2 survived for that reason. The call was removed, and mutant M2b on the real check is killed.
+
+### Risks and remaining work
+
+- Named limits L1-L6 are listed below.
+- Live behaviour is unmeasured: knowledge retrieval, Qwen audit quality, editor reference use and identity judgement were exercised only with labelled doubles.
+- A4 calibration and A5 qualification are required before any profile turns `auto` on.
+- The hash-scope change means the PM requalifies the affected evidence at the R3 merge.
+
+### Finding for the PM (pre-existing, not changed)
+
+`configs/external-sglang-qwen-image-2-1.example.yaml` fails `RuntimeSettings` validation at base `ebce2bb` with "Qwen Images Edit route requires its explicit prompt contract".
+- **How it was checked:** `.tmp/a3/check_base.py` validated the base bytes from `git show`.
+- **Scope:** A3 only added the off block to that file. The raw-YAML profile test validates that block alone.
+- **Suggested owner:** the A1 profile follow-up.
+
+### Named limits (each pinned by a test)
+
+| Limit | Behaviour | Pinning tests |
+|---|---|---|
+| L1 No plan synthesis | A `mismatch` or `absent` keyword without a covering edit of the right operation is text-only with `edit_unplanned`, and the job is capped. | `test_auto_references::test_on_vlm_mismatch_trigger_table`, `test_always_trigger_table` |
+| L2 No facets | Every request keyword carries `facets: []` (decision 157 Q1: unconstrained). | `test_auto_reference_stage::test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle` |
+| L3 Negation lexicon | The cues are English and Vietnamese, plus the ledger's NEGATIVE requirements. An unsupported denial word refuses every keyword with `negation_scope_unproven`, and the job is capped. | `test_auto_reference_keywords::test_unsupported_denial_refuses_every_keyword_neg_06` |
+| L4 English image nouns | Image naming is detected for English nouns, which over-approximates ("one picture on the wall" is refused and capped). Other languages rely on the letters-only subject rule. | `test_auto_reference_safety::test_conservative_over_approximation_is_a_pinned_limit_l4` |
+| L5 Edit-time prompt budget | The pre-review FLUX and Qwen budget sees the text-only reviewed plan. Automatic references are counted only in the route's `edit()` budget check, which returns UNSUPPORTED (`flux_prompt_budget_unsupported` or `qwen_prompt_budget_unsupported`) for that route attempt. | `test_flux_correction_prompt_budget::test_reference_plan_uses_its_own_exact_compiler_and_budget`, `test_qwen_prompt_preflight::test_qwen_route_budget_counts_every_ordered_reference` |
+| L6 Covering edit names the ENTITY | Only an edit whose `requirement_ids` contains the keyword's ENTITY id covers it. An edit that covers only a dependent ATTRIBUTE does not. | `test_auto_references::test_always_trigger_table`, `test_auto_reference_stage::test_forged_automatic_evidence_cannot_reach_the_composer` |
+
+### Tracked attack table
+
+`tests/unit/test_auto_reference_atk_table.py` maps the following to their pinning tests, and fails if any named test disappears:
+- every A3 attack: NEG-01..06, ID-01/04/05/07/09, CON-02..05, PRO-01/03/04/06 and FAIL-01..07;
+- the A1 residuals F1 and F1b;
+- the off-mode invariant;
+- L1-L6.
+
+CON-01 belongs to A2: there is one bundle request per job, and nothing is fetched after planning. The Hypothesis properties are:
+- allocation: determinism, the cap, the top of each kept keyword, and no index for an unsent reference;
+- keyword negation;
+- the A1 23-form sweep and image-naming spellings;
+- safe subjects.
+
+All run under the derandomized `ci` profile. The `explore` profile was not run.
+
+### Hash-scope impact
+
+- The 8 new modules join the closure of all 5 evidence scopes: capacity-one, flux-http, gemini-reference, qwen-http and served. They were added to the scope tuples in the four modules listed above. `test_evidence_hash_scopes` passes, and `.tmp/a3/scope_diff.py` reports no missing or extra file.
+- Scoped modules changed by A3 also change those scope digests. They are `config.py`, `correction_gate.py`, `correction_jobs.py`, `correction_pipeline.py`, `correction_runtime.py`, `reviewed_authorizations.py`, `support_assembly.py`, `visual_composition.py`, the two route modules and `requirement_runtime.py`.
+- No existing evidence was regenerated or rebound. The PM requalifies at the R3 merge (acceptance criterion 12).
+
+### Checks
+
+| Check | Command or scope | Result |
+|---|---|---|
+| Delta and related suites | `.tmp/a3/run_tests.ps1 -n 2` with the 9 new files, 14 related suites and `.tmp/a3/mut_origin_test.py` | 1235 passed, 16 skipped |
+| Config file after the final additions | `run_tests.ps1 tests/unit/test_auto_reference_config.py` | 50 passed |
+| Import origin | `mut_origin_test.py` (parent and child process) in every run and every mutant | passed |
+| flake8 | `flake8 src tests` | clean |
+| ruff | `ruff check src tests scripts`; `ruff format --check src tests scripts` | clean; 473 formatted |
+| mypy | `mypy` (strict, `src/image_correction`) | no issues in 184 files |
+| Profiles | `.tmp/a3/check_profiles.py` | 9 of 10 load with off omitted from the dump; sglang fails at base too (finding above) |
+
+### Mutants
+
+Mutants ran on a copied source under `.tmp/a3/mut/src`, with `-o pythonpath=<copy>`, the origin test and only the focused files. Control M0 passed in both runs. Log: `.tmp/a3/mutants.log`. Harness: `.tmp/a3/mutants.py` and `mutants2.py`.
+
+| Id | Target | Result |
+|---|---|---|
+| M1 | `finalize` attachment `except (ValueError, QwenClientError)` reduced to `ValueError` | killed (`test_an_undecodable_candidate_or_an_unsent_reference_caps_the_pass`) |
+| M2 | registry duplicate rebind removed | survived, equivalent: the bundle model validator runs the same check. The duplicate was removed from the source. |
+| M2b | gate `_validate_auto_reference_binding` call removed | killed (`test_durable_evidence_is_rebound_to_the_ledger_and_plan[unknown-edit]`) |
+| M3 | allocation `len(sent) >= cap` changed to `>` | killed (the overlay validator refuses; `test_cap_keeps_the_best_keywords_and_records_every_drop`) |
+| M4 | extras identity check disabled | survived, equivalent: the A2 bundle validator (`knowledge_auto_bundles.py`, the keyword-identity rule) refuses mixed identities before allocation. Kept as a documented guard. |
+| M5 | per-entry rights `<=` changed to `<` | survived, equivalent: a validated bundle never outlives an entry's rights (bundle validator), so the whole-set check fires first. Kept as a documented guard. |
+| M5b | whole-set `bundle.expires_at <= horizon` changed to `<` | killed (`test_whole_set_drops_..._rights_expiring`) |
+| M6 | gate NO_OP cap path disabled | killed (`test_no_op_with_an_audited_gap_becomes_review_fail_02`) |
+| M7 | identity `any(!= match)` changed to `all` | killed (record validator; `test_an_unconfirmed_identity_never_passes_fail_04_id_09`) |
+| M8 | keyword REMOVE exclusion changed to ADD | killed (`test_a_removed_entity_never_yields_a_keyword_neg_02`) |
+| M9 | stage explicit-references early return disabled | killed (`test_explicit_references_keep_their_path_d17`) |
+| M10 | stage source `except` without `QwenClientError` | survived, equivalent: `read_encoded_image_header` admits only PNG, JPEG and WebP, whose Pillow acceptance needs the same magic that `_detect_image_media_type` checks. Kept as a guard. |
+
+### not_run
+
+- Live knowledge service, live Qwen audit and identity calls, live editors and any GPU work. These are out of scope for CPU tests and need A4 and A5.
+- Hypothesis `explore` profile; reviewers hunt with it.
+- The full suite. Worktrees never run it; the Ubuntu CI run is canonical.
+- Windows plus Ubuntu CI. Only the PM can push.
+- 16 asset-gated skips: the FLUX tokenizer and Qwen processor are absent from `models/`.
+- Replays of A1 and A2 mutants, which this attempt did not target.
+
+### Self-review (CLAUDE.md section 13 single-pass checklist)
+
+| Dimension | Checked | Outcome |
+|---|---|---|
+| Correctness | The 14 acceptance criteria against the code and tests, and the trigger tables against D13 | Fixed the `QwenClientError` defect. No open item. |
+| Edge and failure paths | Retrieval failures, expiry, an omitted audit keyword, over-capacity audit, cap 0, cloud, rights, missing or extra blobs, cancellation, unreadable source, non-passing results | Each one caps, refuses or drops with a recorded reason |
+| Security and secrets | The key is read only inside a retrieval by project Python; never in repr, errors or logs; Bearer token checked; HTTPS outside loopback; `trust_env=False`; no redirects; no `.secrets` access by the agent | Clean |
+| Evidence binding | Evidence bound to the ledger, ENTITY ids and reviewed edits at freeze and on every durable reload. The bundle self-hash and request and ledger binding, blob digests and the I5 member set are rechecked per attempt. The record binds the overlay and identity. | The redundant duplicate check was removed. No gap found. |
+| Configuration audit | Every row below has validation, a profile and a non-default or failure test | Added the client example plus its test, and a stage-composition test |
+| Lifecycle | Client streams closed on every path; stage thread owned under cancellation; no service, worker or GPU started | Clean |
+| Tests | ATK table, properties, labelled doubles only | 332 new tests |
+| Docs | Docs once, at acceptance (see the list below). Code comments match the code. | Pending acceptance |
+
+### Docs to update once, at acceptance
+
+- `docs/` correction and configuration pages, plus a note in `docs/note/` and its index: the auto-retrieval flow, D1-D20 and L1-L6.
+- `implementation-notes.md`.
+- `tasks/LESSONS_LEARNED.md`, with the two lessons below.
+- README configuration summary.
+
+### Lessons (to record at acceptance)
+
+1. **Formatter and linter disagreement on long lines.**
+   - Symptom: lines that carried `# type: ignore[...]` passed ruff E501 but failed flake8 E501. Confusable and fullwidth fixtures written literally failed ruff RUF001.
+   - Root cause: ruff excludes pragma comments from the line length; flake8 does not.
+   - Prevention: keep pragma lines at 100 columns or less. Write non-ASCII fixtures as `\u` escapes from the start, as `test_knowledge_auto_bundles.py` does. Run flake8 and ruff together before the first test pass.
+2. **Equivalent mutants from defence-in-depth guards.**
+   - Symptom: three mutants survived because an upstream validator (the A2 bundle model or the review-bundle model) already enforced the guarded invariant.
+   - Prevention: before writing a guard or choosing a mutant, check whether a validator on the same data path already enforces it. Either remove the duplicate or keep it as a documented guard and mutate the real check.
+
+### Invariants (attempt 1)
+
+- **I1 Off is inert.** With `references` absent or `mode: off` no auto stage, client, artifact, field or summary key exists; every off-mode model omits the new optional fields, so configuration, review-bundle, authorization and summary bytes equal the base.
+- **I2 Keyword allowlist.** A keyword is emitted only for an ENTITY requirement that passes every positive test (source span in the original prompt, no NEGATIVE dependent or overlap, no negation or removal cue in its clause, every dependent COUNT trusted and ≥ 1, a normalizable single-script query). Anything else yields no keyword.
+- **I3 Reference text allowlist.** In auto mode a reference reaches an editor only when the subject and every keyword-specific text are a letters-only noun phrase with no image-naming token; otherwise that keyword is text-only with `prompt_names_image`. Image indices come only from the A1 compiler.
+- **I4 Never hidden.** Every keyword ends in exactly one recorded outcome; every reference not sent has a drop reason; any retrieval, audit or identity gap caps the job at NEEDS_REVIEW.
+- **I5 Bound bytes.** Reference bytes reach an editor only from job artifacts whose sha256 equals the frozen bundle's blob id, inside a bundle whose self-hash, request binding and ledger hash were verified.
+
+### Design decisions (PM decision pending user review)
+
+- **D1 Planning-side stage.** An optional `AutoReferenceStage` runs inside `RequirementAuditCoordinator` after reconciliation, only when the gate would return NO_OP or an editable plan. It extracts keywords, calls the knowledge client for a `local` bundle, runs the reference audit with the audit-lease Qwen client, applies the trigger, and returns `AutoReferenceEvidence`. The bundle and blobs are persisted as job artifacts (`auto_reference_bundle`, `auto_reference_image`) before the planning evidence; the evidence rides in `PreEditorOutcome` and `CorrectionReviewBundle` and is omitted when None.
+- **D2 Execution-time overlay per route attempt (revised in attempt 1).** The reviewed plan and the stored authorization stay text-only (`_encode_authorization` refuses an overlay). Inside each ordered route attempt (the OpenAI Images and Gemini executors, the only correction executors), `prepare_auto_reference_support` reloads the evidence, bundle and blobs through `ReviewedExecutionRegistry.auto_reference_material` (every byte rechecked, I5) and allocates for that route: cap = min(policy, the route capability's qualified `max_reference_images`, `total_reference_limit`); a cloud route or a bundle expiring before now + the remaining deadline drops the whole set. The `AutoReferenceOverlay` rides on a copy of `SupportAssemblyRequest.auto_references`; the bindings and bytes go into `SupportAssemblyEvidence.reference_bindings/reference_images` and `CorrectionPipelineInput.auto_reference_assignments` extends reviewed edits only. The A1 compiler builds the prompt from the final sent list; the FLUX/Qwen budget is checked in the route's `edit()` (L5). After the pipeline, `finalize_auto_reference_result` runs the identity judgement and applies caps. An auto overlay never mixes with client-bundle references.
+- **D3** Bundle and blobs are job artifacts; nothing is fetched again after planning.
+- **D4** Correction requests only `local` bundles. A cloud route drops every reference with `dropped_cloud_destination`; it still runs text-only and the identity judgement still applies.
+- **D5** No facet extractor exists, so every request states no facet (decision 157 Q1: unconstrained). Named limit L2.
+- **D6** The enhanced prompt is not used for queries (allowed, not required).
+- **D7** Keyword cues are a fixed English plus Vietnamese negation and removal list inside the allowlist (I2), a denylist only as an extra refusal; other languages rely on the ledger's NEGATIVE requirements. Named limit L3.
+- **D8** Image-naming tokens are English; Vietnamese image nouns are a named limit L4 behind the letters-only subject rule.
+- **D9** An `unsupported` audit verdict keeps the keyword text-only and caps the job.
+- **D10** The identity judgement is one ordinary verification-client call after a PASSED candidate: the delivered candidate plus the top-1 verifier-projection image per reference-edit keyword (sent or not), split up to `policy.max_extra_vlm_calls`. Anything but `match` gives NEEDS_REVIEW `auto_reference_identity_unconfirmed`.
+- **D11** Off-mode settings are excluded from dumps, so `config_sha256` is unchanged.
+- **D12** The reference audit is one ordinary call plus at most `policy.max_extra_vlm_calls` split calls, with no repair; an invalid response or an omitted keyword is `unsupported`. Keyword ids in prompts are `K1..Kn`, never requirement text.
+- **D13 Trigger.** `on_vlm_mismatch`: `mismatch` with a covering REPLACE or ATTRIBUTE edit, or `absent` with a covering ADD edit, gives a reference edit; a mismatch without such an edit caps the job (`auto_reference_edit_unplanned`, no plan synthesis, limit L1); `matches` gives nothing. `always`: every matched keyword with a covering ADD, REPLACE or ATTRIBUTE edit gets the reference; otherwise the job is capped.
+- **D14 Allocation.** Order keywords by their top-1 (fusion desc, raw cosine desc, record id); keep `cap` keywords; fill remaining slots only with same-identity entries up to `per_keyword_max_references`; a reference shared by keywords is sent once.
+- **D15 Client.** Retries only on transport errors and 429/502/503/504; 403/404/409/410/422 and any integrity failure end retrieval at once and mark every keyword `retrieval_unavailable`.
+- **D16** A forked child with auto evidence but missing artifacts fails closed (registry refusal).
+- **D17 Explicit references win.** A job whose request already carries client references keeps its existing path: the stage records `explicit_references_present`, makes no knowledge call and adds no cap.
+- **D18 Documented guards.** The allocation keeps two fail-closed checks that a validated A2 bundle already guarantees (same identity for extras; entry rights not before the bundle expiry). Their mutants are equivalent (M4, M5); the real checks are mutated instead (M5b).
+- **D19 Durable rebinding in one place.** The registry relies on the `CorrectionReviewBundle` model validator, which runs `_validate_auto_reference_binding` against the stored ledger and plan; no duplicate call (M2 equivalent, M2b killed).
+- **D20 Client example as a validated comment.** Every tracked profile is `off`, and `off` refuses a client block, so the knowledge client example is a commented block in `configs/services/correction.example.yaml` that a test parses and validates.
 
 ### Research evidence
 
 | Question | Source (URL or file plus version, commit or tag) | Read raw or summary | Finding | Class |
 |---|---|---|---|---|
+| Q1 multi-image VLM request | `src/image_correction/qwen_client.py:668-719` (`QwenClient.request_inline_completion`, `_inline_messages`) at base `ebce2bb`; note N024; profile `vision` blocks (`configs/dev.yaml`, `linux-h200.yaml`) | raw | One chat request carries the images as ordered content parts in the exact supplied order; at most 66 inline images, one call, no retry; the stage string is a label and sampling comes from the leased stage client. Every managed profile has `context_size` 16384, `server_parallel_slots` 2, `image_max_tokens` 1024, stage `max_output_tokens` 4096: per slot 8192 ≥ 4096 + (1 + N) × 1024 holds strictly only for N ≤ 2, so audit and identity calls carry at most 2 references beside one source/candidate on the 8 GB profile. Enforced at config load (`validate_correction_references`). | code inspection |
+| Q2 A2 wire contract | `knowledge_api.py:1641-1697`, `knowledge_production.py:927-1060`, `knowledge_auto_bundles.py:150-405, 793-900, 1103-1156`, `knowledge_service_identity.py:38-58`, `knowledge_server.py:259-279` | raw | `POST /knowledge-v1/auto-bundles` takes `AutoBundleRequest` (`auto-bundle-request-v1`, job id, ledger sha256, destination, ≤256 positive ENTITY keywords with facets) and returns the canonical bundle JSON; `GET /{bundle_id}` and `GET /{bundle_id}/blobs/{blob_id}` (headers `X-Content-SHA256`, `Cache-Control: no-store`, `nosniff`, media type from the bundle). Errors are `{"error":{"code","message"}}`: 403 `service_identity_required/forbidden`, 404 `bundle_not_found`, 409 `idempotency_conflict`, 410 `bundle_expired`, 422 (`invalid_request`, `keyword_character_unsupported`, `cloud_projection_disabled`), 503, 504. Idempotency (D2) is implicit on (principal, job, ledger sha, destination): an identical request returns the stored bundle, another body is 409, an expired one 410; no `Idempotency-Key` header. The service key travels as `Authorization: Bearer <key>` (`bearer_authorization`). The bundle model validates its own sha256, threshold digest, projections and one resolution per keyword. | code inspection |
+| Q3 streaming client | `.venv` httpx 0.28.1 (`httpx/_client.py` `Client.stream`, `Response.iter_bytes`, `MockTransport`) | raw | `with client.stream(method, url, ...) as response:` closes the response on every exit path; `iter_bytes()` yields decoded chunks, so the limit is enforced per chunk before buffering; `Accept-Encoding: identity` keeps decoded == wire size; `Client(trust_env=False)` ignores proxy and netrc environment; `follow_redirects` defaults to False; `httpx.Timeout(read, connect=...)`. `MockTransport(handler)` is the labelled test double. | library source |
+| Q4 ledger representation | `requirement_ledger.py:180-300, 895-977`; `audit_plan.py:41-170, 364-374`; `observation_audit.py:565` | raw | `LedgerRequirement{id, kind, text, source: RequirementSourceSpan{prompt_id, prompt_sha256, locator, start, end, excerpt}, depends_on}`; kinds ENTITY, ATTRIBUTE, COUNT, IDENTITY, RELATION, EVENT, GLOBAL, NEGATIVE; offsets are absolute in the original prompt; dependents containing an ENTITY span depend on it. Negation is a NEGATIVE requirement or a cue in the span; COUNT carries `trusted_count`. No facet extraction exists. `retrieval_requests` is hard-coded empty at `observation_audit.py:565` and stays so: A3 retrieves outside the plan. | code inspection |
+| Q5 route caps and summary binding | `correction_production.py:144-210, 619-695`; `support_assembly.py:911-1017`; `openai_images_editor.py:1514`; `candidate_coordinator.py:819-905, 1393-1478` | raw | A route's qualified limit is `EditorCapabilities.max_reference_images`, equal to its hash-bound capability evidence; support assembly already caps at min(capability, policy). Registration runs the FLUX/Qwen budget compilers over the plan's reference ids. The candidate summary is canonical JSON whose sha256 is the `FINAL_REPORT` artifact digest recorded in `CandidateAttemptRecord`; optional keys are added only when present so older summaries keep their shape. | code inspection |
+| Q6 verifier references and projection | `visual_composition.py:399-592`; `knowledge_auto_bundles.py:816-848` | raw | The verifier receives only `request.references` (the editor's sent list) labelled `REFERENCE:<id>`; it gives no per-reference identity verdict. The A2 verifier projection holds every kept entry (all roles) and the editor projection only editor-input roles with the editor right, one per blob per keyword. | code inspection |
+| Q7 timeouts, cancellation, retries | httpx 0.28.1 `Timeout`, `TransportError`; `correction_gate.run_non_abandonable_thread`; `time.monotonic` | raw | httpx raises `TimeoutException`/`TransportError` subclasses; there is no built-in retry, so the client owns a bounded loop on transport errors and 429/502/503/504 within `max_attempts` and `total_deadline_seconds`, checking cancellation between attempts and chunks. `run_non_abandonable_thread` keeps the worker thread owned until it returns. | library source and code inspection |
 
 ### Configuration audit
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
 |---|---|---|---|---|---|
+| Automatic retrieval on or off | `correction.references.mode` | `Literal["off","auto"]`; quoted `"off"` (YAML 1.1); `auto` requires `knowledge`, the planner and vision; off refuses a client block | `"off"` in all 10 tracked correction profiles | `test_every_tracked_correction_profile_declares_references_off`, `test_unquoted_off_is_refused`, `test_off_mode_keeps_the_configuration_dump_unchanged`, `test_auto_mode_is_dumped_and_keeps_every_non_default_value`, `test_auto_mode_needs_the_planner_and_vision_profile` | configurable |
+| Trigger | `correction.references.trigger` | `Literal["on_vlm_mismatch","always"]`; `on_vlm_mismatch` needs at least 1 audit image | `on_vlm_mismatch` everywhere | `test_always_trigger_table`, `test_always_trigger_skips_the_audit_for_a_covered_keyword`, `test_reference_block_validation` | configurable |
+| Total reference cap | `correction.references.total_reference_limit` | int 0-64; joins policy and route caps | dev 2, linux-h200 4, others 2 | `test_cap_keeps_the_best_keywords_and_records_every_drop`, `test_route_conditions_drop_every_reference` (total 0), allocation property | configurable |
+| References per keyword | `correction.references.per_keyword_max_references` | int 1-16; at most the co-declared knowledge k | 2 everywhere | `test_per_keyword_limit_drops_extras`, `test_auto_mode_cannot_exceed_a_co_declared_knowledge_service` | configurable |
+| Keywords per bundle request | `correction.references.max_keywords` | int 1-256 (wire contract 256); at most the co-declared knowledge bound | 8 everywhere | `test_keywords_over_the_bound_are_recorded_not_dropped`, `test_reference_block_validation`, cross-check test | configurable |
+| Audit references per call | `correction.references.max_audit_reference_images` | int 0-64; with the source, must fit one managed Qwen slot beside the largest stage output | 2 everywhere | `test_over_capacity_splits_within_extra_calls_else_unsupported_fail_06`, `test_auto_audit_images_must_fit_one_managed_qwen_slot` | configurable |
+| Identity references per call | `correction.references.max_identity_reference_images` | int 0-64, at least 1 in auto; same slot rule | 2 everywhere | `test_finalize_applies_the_configured_identity_bound`, slot-budget test | configurable |
+| Knowledge client block | `correction.references.knowledge` | every field required; null when off | `null` in profiles; validated commented example in `configs/services/correction.example.yaml` | `test_the_commented_client_example_is_a_valid_block`, `test_client_block_validation` | configurable |
+| Endpoint origin | `...knowledge.base_url` | origin only, explicit port, canonical form; HTTPS unless a loopback IP; no credentials, path or query; no file or UNC scheme | example `http://127.0.0.1:8095` | `test_client_url_normalization`, `test_client_url_refusals`, `test_a_non_canonical_url_is_refused_in_the_profile` | configurable |
+| Remote approval | `...knowledge.allow_remote_endpoint` | StrictBool; required for any non-loopback host | example `false` | `test_client_url_refusals` | configurable |
+| Service key path | `...knowledge.api_key_file` | direct `.secrets` child; read only inside a retrieval; owned-credential role check | example `.secrets/correction-retrieval.key` | `test_bearer_value_comes_only_from_a_loaded_secret`, `test_client_block_validation` | configurable |
+| Private CA | `...knowledge.tls_ca_bundle_file` | `validate_ca_bundle_setting`; resolved at retrieval | example `null` | `test_an_invalid_ca_bundle_fails_before_any_connection` | configurable |
+| Connect and read timeouts | `...connect_timeout_seconds`, `...read_timeout_seconds` | finite, more than 0, at most 120 and 600 | example 5.0 and 30.0 | non-default dump test; `test_client_block_validation` | configurable |
+| Total retrieval deadline | `...total_deadline_seconds` | finite, more than 0, at most 3600; must exceed backoff × (attempts − 1) | example 120.0 | `test_deadline_is_checked_between_attempts`, `test_client_block_validation` | configurable |
+| Retry attempts and backoff | `...max_attempts`, `...retry_backoff_seconds` | 1-5; 0-60 s | example 3 and 0.5 | `test_bounded_retries_on_retryable_statuses_then_success_d15`, `test_retries_stop_at_max_attempts` | configurable |
+| Bundle byte limit | `...max_bundle_bytes` | 1 KiB-64 MiB, enforced while streaming | example 1048576 | `test_the_bundle_limit_is_enforced_while_streaming_pro_03` | configurable |
+| Blob byte limits | `...max_blob_bytes`, `...max_total_blob_bytes` | total at least one blob; blob at most the co-declared knowledge bound | example 16 MiB and 64 MiB | `test_blob_bounds_are_checked_before_any_download`, `test_a_blob_longer_than_its_frozen_size_is_refused_while_streaming`, cross-check test | configurable |
+| Media types | `...allowed_media_types` | unique; a subset of the raster-checked set and of the co-declared knowledge set | example png, jpeg, webp | `test_blob_bounds_are_checked_before_any_download`, `test_a_digest_matching_non_raster_blob_is_refused_pro_04`, cross-check test | configurable |
+| Audited source byte bound | reused `vision.max_image_bytes` | existing | existing | `test_runtime_composes_the_stage_only_in_auto_mode_and_inertly`, `test_stage_requires_auto_mode_and_a_positive_source_bound` | configurable (reused) |
+| Per-route qualified cap | reused route capability `max_reference_images` (evidence-bound) | existing | qualification evidence | `test_whole_set_drops_..._route_cap`, `test_allocation_invariants_property` | artifact-bound (reused) |
+| Policy cap, extra VLM calls | reused `policy.max_reference_images`, `policy.max_extra_vlm_calls` | existing | existing | allocation and audit split tests | configurable (reused) |
+| Versioned route prefix `/knowledge-v1/auto-bundles`, request schema `auto-bundle-request-v1`, Bearer header, `Accept-Encoding: identity` | none (wire contract) | client constants | n/a | `test_only_local_valid_requests_are_sent` | protocol-bound |
+| Retryable statuses {429, 502, 503, 504}; error-code pattern; 16 KiB error-body bound; 256-keyword contract bound | none | client constants | n/a | client retry, error and keyword tests | protocol-bound |
+| Destination `local` only (D4) | none | stage constant | n/a | `test_route_conditions_drop_every_reference` (cloud) | safety-bound |
+| Evidence, overlay and record schema versions; cap-reason codes; failure codes; keyword ids `K1..Kn`; `autoref-` image prefix; template ids; owner run suffixes | none | model validators | n/a | evidence validator tests | protocol-bound |
+| Confusable table, image nouns, number, index and relative words, the 2-token window, subject punctuation | none | safety allowlist | n/a | safety property tests | safety-bound |
+| Audit response bound 65536 characters; evidence bounds of 256 keywords and 4096 allocations | none | parser bounds | n/a | audit and evidence tests | safety-bound |
+| Operations that admit a reference (REPLACE and ATTRIBUTE for mismatch, ADD for absent); non-positive roles excluded | none | decision rule (D13) | n/a | trigger tables, `test_a_negative_role_never_reaches_an_editor_neg_05` | safety-bound |
+
+No literal was classed `defect`. No new setting has a hidden source default: off and absent are the documented inert defaults (I1), and every `auto` field is required.
 
 ## Handoff
 
-- **Current status:**
+- **Current status:** IMPLEMENTING, attempt 1 complete; ready for review. This is high-risk work in Claude-only mode, so it needs a fresh Claude reviewer at least as strong as Opus 5.5 (Sol 6.1 plus Opus when Codex returns). Nothing is committed.
 - **What was already done:**
+  - The whole A3 scope is implemented on `r3-a3-20261007`.
+  - 332 new tests. The delta and related suites passed: 1235 passed, 16 asset skips.
+  - Lint and mypy are clean on the final bytes.
+  - 12 targeted mutants: 8 killed, 4 equivalent and analysed.
+  - The records above, decisions D1-D20 and limits L1-L6 are filled in.
 - **What the next agent must do:**
+  - Review against the 14 acceptance criteria. Start with D2 (execution-time allocation), I1 (off mode inert), I3 (prompt safety) and I5 (bound bytes).
+  - Hunt with `--hypothesis-profile=explore`. Sample up to 3 mutants of its own.
+  - PM: decide D1-D20, which are pending user review. Route the sglang profile finding. Requalify the five hash scopes at the R3 merge. At acceptance, apply the docs and lessons listed above.
 - **What must not be repeated:**
+  - The research (see the Research evidence table) and the A1 and A2 research.
+  - The pre-mortem.
+  - A1 and A2 mutants.
+  - These 12 mutants, unless their target lines change.
+  - The full suite in the worktree.
+  - Treating the 16 asset-gated skips or the pre-existing sglang profile failure as A3 regressions.

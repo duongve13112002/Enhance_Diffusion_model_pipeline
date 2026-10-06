@@ -1044,6 +1044,22 @@ class DurableCorrectionRuntime:
             and len(payload) > self._settings.max_metadata_bytes
         ):
             raise CorrectionRuntimeError("placement planning metadata exceeds its configured bound")
+        auto = outcome.auto_reference_payload
+        if auto is not None and auto.bundle_bytes is not None:
+            # R3-A3: the exact received bundle bytes and every member blob, stored
+            # before the evidence that names them; route attempts reread and recheck
+            # them, and no other process or filesystem path supplies them.
+            self._store.add_artifact(
+                job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+                "application/json",
+                auto.bundle_bytes,
+            )
+            for blob_id in sorted(auto.blobs):
+                media_type, data = auto.blobs[blob_id]
+                self._store.add_artifact(
+                    job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, media_type, data
+                )
         self._store.add_artifact(
             job_id,
             CorrectionArtifactKind.PLANNING_EVIDENCE,

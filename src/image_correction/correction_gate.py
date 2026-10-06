@@ -8,8 +8,11 @@ behind a second, exact-hash check after a human-reviewed replay is imported.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -17,7 +20,7 @@ from typing import Annotated, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation, model_validator
 
-from image_correction.audit_plan import AuditPlan
+from image_correction.audit_plan import AuditPlan, RequirementKind
 from image_correction.audit_service import (
     AuditExecution,
     AuditExecutionError,
@@ -25,6 +28,12 @@ from image_correction.audit_service import (
     QwenAuditExecutionReceipt,
     QwenAuditService,
 )
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
+from image_correction.auto_reference_stage import (
+    AutoReferenceStage,
+    AutoReferenceStageResult,
+)
+from image_correction.auto_references import ALWAYS_REFERENCE_OPERATIONS
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -46,7 +55,7 @@ from image_correction.requirement_reconciliation import (
     ReconciliationOutcome,
     reconcile_audit_plan,
 )
-from image_correction.resources import run_non_abandonable_thread
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.reviewed_placement import PendingPlacementEvidence
 from image_correction.support_assembly import SupportAssemblyRequest, policy_sha256
 
@@ -88,6 +97,11 @@ class CorrectionReviewBundle(GateModel):
     audit_plan: SkipValidation[AuditPlan]
     reconciliation: SkipValidation[ObservationReconciliation]
     qwen_live_receipt: QwenAuditExecutionReceipt | None = None
+    # R3-A3: planning-time automatic reference evidence; absent (and omitted, so
+    # the bundle bytes are unchanged) when references are off.
+    auto_references: AutoReferenceEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_complete_edit_authority(self) -> CorrectionReviewBundle:
@@ -116,6 +130,14 @@ class PreEditorOutcome(GateModel):
     placement_prompt_sha256: Sha256Digest | None = None
     placement_response_sha256s: tuple[Sha256Digest, ...] = ()
     placement_response_paths: tuple[str, ...] = ()
+    # R3-A3: the evidence (omitted when off) and, in process only, the bundle bytes
+    # and member blobs the runtime persists beside it.
+    auto_references: AutoReferenceEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    auto_reference_payload: SkipValidation[AutoReferenceStageResult] | None = Field(
+        default=None, exclude=True, repr=False
+    )
 
     @model_validator(mode="after")
     def validate_terminal_shape(self) -> PreEditorOutcome:
@@ -148,6 +170,16 @@ class PreEditorOutcome(GateModel):
             or not self.placement_response_sha256s
         ):
             raise ValueError("pending placement needs complete stopped planning evidence")
+        evidence = self.auto_references
+        payload = self.auto_reference_payload
+        if payload is not None and (
+            not isinstance(payload, AutoReferenceStageResult) or payload.evidence != evidence
+        ):
+            raise ValueError("automatic reference payload differs from its evidence")
+        if evidence is not None and evidence.ledger_sha256 != self.ledger_sha256:
+            raise ValueError("automatic reference evidence belongs to another ledger")
+        if self.review_bundle is not None and self.review_bundle.auto_references != evidence:
+            raise ValueError("review bundle automatic evidence differs from the outcome")
         return self
 
 
@@ -188,6 +220,7 @@ class RequirementAuditCoordinator:
         planner: RequirementPlannerService,
         auditor: AuditExecutor,
         pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
+        auto_references: AutoReferenceStage | None = None,
     ) -> None:
         if not isinstance(planner, RequirementPlannerService):
             raise TypeError("gate planner must be a RequirementPlannerService")
@@ -196,6 +229,9 @@ class RequirementAuditCoordinator:
         self._planner = planner
         self._auditor = auditor
         self._pre_review_check = pre_review_check
+        if auto_references is not None and not isinstance(auto_references, AutoReferenceStage):
+            raise TypeError("gate automatic reference stage is invalid")
+        self._auto_references = auto_references
 
     async def run(self, invocation: CorrectionGateInvocation) -> PreEditorOutcome:
         """Return a review bundle only after complete planning and EDIT reconciliation."""
@@ -272,6 +308,24 @@ class RequirementAuditCoordinator:
                 audit_plan_sha256=plan_sha256,
             )
         if reconciliation.outcome is ReconciliationOutcome.NO_OP:
+            auto = await self._run_auto_references(invocation, ledger, execution.plan)
+            if isinstance(auto, PreEditorOutcome):
+                return auto
+            if auto is not None and auto.evidence.cap_reasons:
+                # D13: an audited gap (mismatch without an edit, unavailable
+                # retrieval, ...) turns the no-op into review, never a silent pass.
+                return PreEditorOutcome(
+                    status=PreEditorStatus.NEEDS_REVIEW,
+                    reason_codes=tuple(
+                        dict.fromkeys((*auto.evidence.cap_reasons, *reconciliation.reason_codes))
+                    )[:_MAX_REASON_CODES],
+                    request_id=invocation.request.request_id,
+                    ledger_sha256=ledger.sha256,
+                    ledger=ledger,
+                    audit_plan_sha256=plan_sha256,
+                    auto_references=auto.evidence,
+                    auto_reference_payload=auto,
+                )
             return PreEditorOutcome(
                 status=PreEditorStatus.NO_OP,
                 reason_codes=reconciliation.reason_codes,
@@ -279,6 +333,8 @@ class RequirementAuditCoordinator:
                 ledger_sha256=ledger.sha256,
                 ledger=ledger,
                 audit_plan_sha256=plan_sha256,
+                auto_references=None if auto is None else auto.evidence,
+                auto_reference_payload=auto,
             )
         if (
             reconciliation.outcome is not ReconciliationOutcome.EDIT
@@ -343,6 +399,9 @@ class RequirementAuditCoordinator:
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
                 )
+        auto = await self._run_auto_references(invocation, ledger, execution.plan)
+        if isinstance(auto, PreEditorOutcome):
+            return auto
         bundle = CorrectionReviewBundle(
             request_id=invocation.request.request_id,
             original_prompt_sha256=hashlib.sha256(
@@ -370,6 +429,7 @@ class RequirementAuditCoordinator:
             qwen_live_receipt=(
                 execution.qwen_live_receipt if type(self._auditor) is QwenAuditService else None
             ),
+            auto_references=None if auto is None else auto.evidence,
         )
         return PreEditorOutcome(
             status=PreEditorStatus.AWAITING_REVIEW,
@@ -379,7 +439,66 @@ class RequirementAuditCoordinator:
             ledger=ledger,
             audit_plan_sha256=plan_sha256,
             review_bundle=bundle,
+            auto_references=None if auto is None else auto.evidence,
+            auto_reference_payload=auto,
         )
+
+    async def _run_auto_references(
+        self,
+        invocation: CorrectionGateInvocation,
+        ledger: RequirementLedger,
+        plan: AuditPlan,
+    ) -> AutoReferenceStageResult | PreEditorOutcome | None:
+        """Run the R3-A3 stage in a worker thread; None when references are off.
+
+        Caller cancellation sets the stage's cancel flag and waits for its thread, so
+        no HTTP client or Qwen lease outlives the request. Any unexpected stage
+        error blocks the job (``auto_reference_stage_failed``).
+        """
+
+        stage = self._auto_references
+        if stage is None:
+            return None
+        request = invocation.request
+        cancel = threading.Event()
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                stage.run,
+                request=request,
+                original=invocation.planning.original_prompt,
+                source=invocation.audit.source_image,
+                explicit_references=bool(
+                    request.explicit_reference_ids or invocation.audit.reference_images
+                ),
+                ledger=ledger,
+                plan=plan,
+                cancelled=cancel.is_set,
+            )
+        )
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancel.set()
+            with contextlib.suppress(Exception):
+                await wait_non_abandonable_task(task)
+            raise
+        except Exception:
+            return _blocked(
+                request.request_id,
+                "auto_reference_stage_failed",
+                ledger=ledger,
+                audit_plan_sha256=canonical_plan_sha256(plan),
+            )
+        if not isinstance(result, AutoReferenceStageResult) or (
+            result.evidence.ledger_sha256 != ledger.sha256
+        ):
+            return _blocked(
+                request.request_id,
+                "auto_reference_stage_failed",
+                ledger=ledger,
+                audit_plan_sha256=canonical_plan_sha256(plan),
+            )
+        return result
 
 
 class GatedReviewedCorrectionComposer:
@@ -405,6 +524,10 @@ class GatedReviewedCorrectionComposer:
             raise TypeError("gate support request is invalid")
         _validate_bundle_integrity(bundle)
         _validate_reviewed_request(bundle, request)
+        if bundle.auto_references is not None:
+            # R3-A3: automatic references are allocated, sent and judged only by a
+            # registered route attempt; this direct path would skip all three.
+            raise ValueError("automatic references execute only through a route attempt")
         return self._composer.compose(execution_id, request)
 
 
@@ -532,6 +655,32 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         or receipt.plan_sha256 != bundle.audit_plan_sha256
     ):
         raise ValueError("Qwen audit receipt does not match the frozen review bundle")
+    if bundle.auto_references is not None:
+        _validate_auto_reference_binding(bundle.auto_references, bundle.ledger, bundle.audit_plan)
+
+
+def _validate_auto_reference_binding(
+    evidence: AutoReferenceEvidence, ledger: RequirementLedger, plan: AuditPlan
+) -> None:
+    """Bind automatic evidence to the ledger's ENTITY ids and the reviewed edits."""
+
+    if evidence.ledger_sha256 != ledger.sha256:
+        raise ValueError("automatic reference evidence belongs to another ledger")
+    entities = {item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY}
+    recorded = {item.requirement_id for item in evidence.keywords}
+    recorded |= {item.requirement_id for item in evidence.excluded}
+    if not recorded <= entities:
+        raise ValueError("automatic reference keywords must name ENTITY requirements")
+    edits = {edit.id: edit for edit in plan.edits}
+    for keyword in evidence.keywords:
+        for edit_id in keyword.edit_ids:
+            edit = edits.get(edit_id)
+            if (
+                edit is None
+                or keyword.requirement_id not in edit.requirement_ids
+                or edit.operation not in ALWAYS_REFERENCE_OPERATIONS
+            ):
+                raise ValueError("automatic reference edit binding is invalid")
 
 
 def _blocked(

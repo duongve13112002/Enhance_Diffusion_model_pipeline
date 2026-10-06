@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from pydantic import (
     Field,
@@ -325,6 +325,37 @@ class QwenVisualVerifierTransport:
         self._record(call, raw)
         return raw.content
 
+    def complete_inline(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """One R3-A3 identity judgement through this route's selected Qwen client.
+
+        Returns the raw content and its digest; the caller parses it strictly and
+        treats any failure as an unknown identity.
+        """
+
+        with self._lock:
+            if self._closed:
+                raise VisualCompositionError(
+                    "visual_transport_closed", "Visual verification transport is closed."
+                )
+        with self._client_context() as client:
+            raw = client.request_inline_completion(
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                stage="verify",
+                response_schema=response_schema,
+            )
+        return raw.content, raw.sha256
+
     def _record(self, call: VisualVerifierCall, response: OwnedRawResponse) -> None:
         self._evidence.register(
             VisualRawEvidence(
@@ -390,6 +421,25 @@ class PipelineVisualVerifier:
         raise VisualCompositionError(
             "visual_sync_event_loop_active",
             "Synchronous visual verification must run in the pipeline worker thread.",
+        )
+
+    def complete_inline(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """Delegate an R3-A3 identity judgement to the verification transport."""
+
+        return self._transport.complete_inline(
+            system_text=system_text,
+            user_text=user_text,
+            images=images,
+            owner_run_id=owner_run_id,
+            response_schema=response_schema,
         )
 
     def close(self) -> None:

@@ -1,0 +1,454 @@
+"""R3-A3 route-attempt seam: stored material, allocation into support, and support assembly.
+
+The job store is a real project-local ``CorrectionJobStore`` under the pytest basetemp,
+filled with test-owned artifacts by the existing registry fixture pattern. The bundle is
+a real R3-A2 bundle over labelled records. Runtime settings are a structural double
+holding only the fields the seam reads. No network, model or GPU is used.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from auto_reference_doubles import NOW, BuiltBundle, Ref, ScriptedJudge, build_bundle
+from test_auto_reference_stage import _references
+from test_support_assembly import _capabilities, _request
+
+from image_correction.auto_reference_evidence import (
+    AUTO_REFERENCE_EVIDENCE_VERSION,
+    AutoReferenceEvidence,
+    cap_reasons_for,
+)
+from image_correction.auto_reference_execution import (
+    finalize_auto_reference_result,
+    prepare_auto_reference_support,
+)
+from image_correction.auto_reference_keywords import KeywordCandidate
+from image_correction.auto_references import (
+    AutoReferenceIntegrityError,
+    PlannedKeyword,
+    decide_keywords,
+    editor_reference_image_id,
+)
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobStore,
+    CorrectionStoreLimits,
+)
+from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+from image_correction.editor_contracts import ReferenceSupport
+from image_correction.reviewed_authorizations import (
+    ReviewedAuthorizationError,
+    ReviewedExecutionRegistry,
+)
+from image_correction.support_assembly import (
+    ReferenceImageEvidence,
+    SupportAssemblyRequest,
+    assemble_correction_pipeline_input,
+)
+from tests.registry_authority_fixtures import (
+    request_artifacts,
+    request_digest,
+    review_bundle,
+    review_context,
+)
+
+
+def _support() -> SupportAssemblyRequest:
+    # An ADD edit on the ENTITY "hat" (q1) at an approved placement footprint.
+    return _request(
+        kind="placement",
+        reference_subject="hat",
+        capabilities=_capabilities(references=ReferenceSupport.MULTIPLE),
+    )
+
+
+class Stored:
+    """One job with a stored review bundle, automatic evidence, bundle and blobs."""
+
+    def __init__(
+        self,
+        root: Path,
+        support: SupportAssemblyRequest,
+        *,
+        refs: tuple[Ref, ...] = (Ref("hat-1", raw=0.9), Ref("hat-2", raw=0.8)),
+        verdict: str = "absent",
+        store_artifacts: bool = True,
+        forge: Callable[[AutoReferenceEvidence], AutoReferenceEvidence] | None = None,
+    ) -> None:
+        plan = support.reviewed_plan
+        context = review_context().model_copy(update={"policy": support.policy})
+        request, source = request_artifacts(plan, context, support.source_bytes)
+        review = review_bundle(plan, context)
+        self.built: BuiltBundle = build_bundle(
+            [("q1", "hat", list(refs))], job_id="job-1", ledger_sha256=review.ledger.sha256
+        )
+        planned = [
+            PlannedKeyword(
+                candidate=KeywordCandidate(
+                    keyword_id="K1", requirement_id="q1", query="hat", status="request"
+                ),
+                resolution="matched",
+                audit_verdict=verdict,  # type: ignore[arg-type]
+            )
+        ]
+        outcomes = decide_keywords(
+            planned, plan=plan.plan, trigger="on_vlm_mismatch", bundle=self.built.bundle
+        )
+        bundle = self.built.bundle
+        self.evidence = AutoReferenceEvidence(
+            schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
+            trigger="on_vlm_mismatch",
+            ledger_sha256=review.ledger.sha256,
+            destination="local",
+            bundle_id=bundle.bundle_id,
+            bundle_sha256=bundle.bundle_sha256,
+            threshold_set_digest=bundle.threshold_set_digest,
+            request_sha256=bundle.request_sha256,
+            keywords=outcomes,
+            excluded=(),
+            audit_calls=1,
+            audit_template_sha256="a" * 64,
+            audit_response_sha256s=("d" * 64,),
+            cap_reasons=cap_reasons_for(outcomes, retrieval_failure=None),
+        )
+        if forge is not None:
+            self.evidence = forge(self.evidence)
+        review = review.model_copy(update={"auto_references": self.evidence})
+        root.mkdir(parents=True, exist_ok=True)
+        directory = root / "store"
+        self.store = CorrectionJobStore(
+            root,
+            directory / "store.sqlite3",
+            directory / "artifacts",
+            CorrectionStoreLimits(
+                busy_timeout_ms=500,
+                max_transaction_records=2,
+                max_recovery_jobs=10,
+                retention_seconds=60,
+            ),
+        )
+        request_bytes = request.model_dump_json().encode()
+        self.store.create_job(
+            "job-1",
+            actor_id="reviewer",
+            idempotency_key="submit",
+            request_sha256=request_digest(request_bytes, source),
+            deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+        add = self.store.add_artifact
+        add("job-1", CorrectionArtifactKind.REQUEST, "application/json", request_bytes)
+        add("job-1", CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source)
+        if store_artifacts:
+            add(
+                "job-1",
+                CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+                "application/json",
+                self.built.bundle_bytes,
+            )
+            for blob_id in sorted(self.built.blobs):
+                add(
+                    "job-1",
+                    CorrectionArtifactKind.AUTO_REFERENCE_IMAGE,
+                    "image/png",
+                    self.built.blobs[blob_id],
+                )
+        record, _ = add(
+            "job-1",
+            CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+            "application/json",
+            review.model_dump_json().encode(),
+        )
+        self.registry = ReviewedExecutionRegistry(
+            self.store, config_sha256=plan.provenance.config_sha256
+        )
+        self.authorization = cast(
+            Any,
+            SimpleNamespace(
+                job_id="job-1", audit_context=context, review_bundle_sha256=record.sha256
+            ),
+        )
+
+
+def _resolved(mode: str = "auto", *, cloud: bool = False, **updates: Any) -> Any:
+    references = (
+        None
+        if mode == "absent"
+        else _references(**updates)
+        if mode == "auto"
+        else _references(mode="off", knowledge=None, **updates)
+    )
+    return SimpleNamespace(
+        settings=SimpleNamespace(
+            correction=SimpleNamespace(references=references),
+            editor=SimpleNamespace(route_uses_cloud_boundary=lambda _service: cloud),
+        )
+    )
+
+
+def _prepare(  # type: ignore[no-untyped-def]
+    stored: Any, support: SupportAssemblyRequest, resolved: Any, **kwargs: Any
+):
+    values: dict[str, Any] = {
+        "registry": stored.registry,
+        "authorization": stored.authorization,
+        "support": support,
+        "resolved": resolved,
+        "service_id": "route-local",
+        "capabilities": support.capabilities,
+        "deadline_monotonic": 1_000.0 + 60.0,
+        "now": lambda: NOW,
+        "monotonic": lambda: 1_000.0,
+    }
+    values.update(kwargs)
+    return prepare_auto_reference_support(**values)
+
+
+class NoRegistry:
+    def auto_reference_material(self, _authorization: object) -> None:
+        raise AssertionError("references off must not read the registry")
+
+
+@pytest.mark.parametrize("mode", ["absent", "off"])
+def test_off_reads_nothing_and_changes_nothing(mode: str) -> None:
+    support = _support()
+    result, prepared = _prepare(
+        SimpleNamespace(registry=NoRegistry(), authorization=object()), support, _resolved(mode)
+    )
+    assert result is support and prepared is None
+    judge = ScriptedJudge(default="match")
+    sentinel = object()
+    assert (
+        finalize_auto_reference_result(
+            sentinel,  # type: ignore[arg-type]
+            None,
+            resolved=_resolved(mode),
+            support=support,
+            judge=judge,
+            owner_run_id="job-1.identity",
+            deadline_monotonic=1.0,
+        )
+        is sentinel
+    )
+    assert judge.calls == []
+
+
+def test_stored_material_is_reloaded_and_rechecked_i5(tmp_path: Path) -> None:
+    support = _support()
+    stored = Stored(tmp_path, support)
+    material = stored.registry.auto_reference_material(stored.authorization)
+    assert material is not None
+    assert material.evidence == stored.evidence
+    assert material.bundle == stored.built.bundle
+    assert dict(material.blobs) == dict(stored.built.blobs)
+
+
+def test_missing_or_extra_stored_blobs_fail_closed_d16(tmp_path: Path) -> None:
+    support = _support()
+    missing = Stored(tmp_path / "missing", support, store_artifacts=False)
+    with pytest.raises(ReviewedAuthorizationError):
+        missing.registry.auto_reference_material(missing.authorization)
+    extra = Stored(tmp_path / "extra", support)
+    extra.store.add_artifact(
+        "job-1", CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, "image/png", b"\x89PNG-not-a-member"
+    )
+    with pytest.raises(ReviewedAuthorizationError, match="automatic reference material"):
+        extra.registry.auto_reference_material(extra.authorization)
+    stale = SimpleNamespace(
+        job_id="job-1",
+        audit_context=extra.authorization.audit_context,
+        review_bundle_sha256="0" * 64,
+    )
+    with pytest.raises(ReviewedAuthorizationError, match="hash changed"):
+        extra.registry.auto_reference_material(stale)
+
+
+def _rebind(evidence: AutoReferenceEvidence, **updates: Any) -> AutoReferenceEvidence:
+    keyword = evidence.keywords[0].model_copy(update=updates)
+    return evidence.model_copy(update={"keywords": (keyword,)})
+
+
+@pytest.mark.parametrize(
+    "forge",
+    [
+        lambda evidence: _rebind(evidence, edit_ids=("ed-unknown",)),
+        lambda evidence: _rebind(evidence, requirement_id="q-other"),
+        lambda evidence: evidence.model_copy(update={"ledger_sha256": "f" * 64}),
+    ],
+    ids=["unknown-edit", "not-an-entity", "other-ledger"],
+)
+def test_durable_evidence_is_rebound_to_the_ledger_and_plan(
+    tmp_path: Path, forge: Callable[[AutoReferenceEvidence], AutoReferenceEvidence]
+) -> None:
+    support = _support()
+    stored = Stored(tmp_path, support, forge=forge)
+    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+        stored.registry.auto_reference_material(stored.authorization)
+
+
+def test_assignments_must_extend_reviewed_edits(tmp_path: Path) -> None:
+    from image_correction.auto_reference_evidence import AutoEditAssignment
+    from image_correction.correction_pipeline import (
+        CorrectionPipeline,
+        CorrectionPipelineInput,
+    )
+
+    support = _support()
+    stored = Stored(tmp_path, support)
+    routed, prepared = _prepare(stored, support, _resolved())
+    assert prepared is not None and routed.auto_references is not None
+    unknown = AutoEditAssignment(edit_id="ed-unknown", reference_asset_ids=("asset-hat-1",))
+    forged = routed.auto_references.model_copy(update={"assignments": (unknown,)})
+    with pytest.raises(ValueError, match="extend reviewed edits"):
+        replace(routed, auto_references=forged)
+    with pytest.raises(ValueError, match="automatic references are invalid"):
+        replace(routed, auto_references=cast(Any, {"assignments": ()}))
+    work = assemble_correction_pipeline_input(
+        routed, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    fields = {name: getattr(work, name) for name in CorrectionPipelineInput.model_fields}
+    with pytest.raises(ValueError, match="extend reviewed edits"):
+        CorrectionPipelineInput.model_validate({**fields, "auto_reference_assignments": (unknown,)})
+    # Dropping the assignments while the request still carries the references is a
+    # binding mismatch: the editor is never called.
+    unassigned = CorrectionPipelineInput.model_validate(
+        {**fields, "auto_reference_assignments": ()}
+    )
+
+    def editor(*_args: object) -> object:
+        raise AssertionError("a mismatched request must not reach the editor")
+
+    result = CorrectionPipeline(
+        editor=editor,  # type: ignore[arg-type]
+        technical_verifier=editor,  # type: ignore[arg-type]
+        visual_verifier=editor,  # type: ignore[arg-type]
+        preservation=NATIVE_ONLY_PRESERVATION,
+    ).run(unassigned)
+    assert "edit_request_binding_mismatch" in result.reason_codes
+
+
+def test_route_attempt_allocates_into_reviewed_support_and_assembly(tmp_path: Path) -> None:
+    support = _support()
+    stored = Stored(tmp_path, support)
+    routed, prepared = _prepare(stored, support, _resolved())
+    assert prepared is not None and routed.auto_references == prepared.overlay
+    assert [item.outcome for item in prepared.overlay.allocations] == ["sent", "sent"]
+    assert routed.evidence is not None and support.evidence is not None
+    assert routed.evidence.reference_bindings[-2:] == prepared.bindings
+    assert set(routed.evidence.reference_images) == {"asset-hat-1", "asset-hat-2"}
+    work = assemble_correction_pipeline_input(
+        routed, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert work.support_status.value == "ready", work.support_reason_code
+    assert work.edit_request is not None
+    assert work.edit_request.edits[0].reference_ids == ("asset-hat-1", "asset-hat-2")
+    sent = [item.image.descriptor.image_id for item in work.edit_request.references]
+    assert sent == [
+        editor_reference_image_id("asset-hat-1"),
+        editor_reference_image_id("asset-hat-2"),
+    ]
+    assert work.auto_reference_assignments == prepared.overlay.assignments
+    # The unrouted support (references off) keeps the reviewed text-only request.
+    plain = assemble_correction_pipeline_input(
+        support, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert plain.edit_request is not None and plain.edit_request.references == ()
+    # Empty assignments are omitted from dumps, so off-mode pipeline input bytes are unchanged.
+    assert "auto_reference_assignments" not in plain.model_dump(mode="python")
+    assert "auto_reference_assignments" in work.model_dump(mode="python")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "outcome"),
+    [
+        ({"resolved": _resolved(cloud=True)}, "dropped_cloud_destination"),
+        # The bundle expires one hour after NOW; a two-hour deadline crosses it (D4).
+        ({"deadline_monotonic": 1_000.0 + 7_200.0}, "dropped_rights_expiring"),
+        ({"resolved": _resolved(total_reference_limit=0)}, "dropped_by_route_cap"),
+    ],
+)
+def test_route_conditions_drop_every_reference(
+    tmp_path: Path, kwargs: dict[str, Any], outcome: str
+) -> None:
+    support = _support()
+    stored = Stored(tmp_path, support)
+    values = {"resolved": _resolved(), **kwargs}
+    routed, prepared = _prepare(stored, support, **values)
+    assert prepared is not None
+    assert {item.outcome for item in prepared.overlay.allocations} == {outcome}
+    assert routed.evidence == support.evidence and routed.auto_references == prepared.overlay
+    work = assemble_correction_pipeline_input(
+        routed, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert work.edit_request is not None and work.edit_request.references == ()
+
+
+def test_automatic_references_never_repeat_or_replace_reviewed_ones(tmp_path: Path) -> None:
+    support = _support()
+    stored = Stored(tmp_path, support)
+    assert support.evidence is not None
+    duplicate = replace(
+        support,
+        evidence=replace(
+            support.evidence,
+            reference_images={
+                "asset-hat-1": ReferenceImageEvidence(
+                    reference_asset_id="asset-hat-1", image_id="reviewed-1", data=b"x"
+                )
+            },
+        ),
+    )
+    with pytest.raises(AutoReferenceIntegrityError, match="repeats a reviewed one"):
+        _prepare(stored, duplicate, _resolved())
+    with pytest.raises(AutoReferenceIntegrityError, match="need reviewed support"):
+        _prepare(stored, replace(support, evidence=None), _resolved())
+
+
+def test_a_stored_authorization_never_carries_an_overlay(tmp_path: Path) -> None:
+    from image_correction.reviewed_authorizations import _encode_authorization
+
+    support = _support()
+    stored = Stored(tmp_path, support)
+    routed, prepared = _prepare(stored, support, _resolved())
+    assert prepared is not None
+    authorization = cast(Any, SimpleNamespace(support_request=routed))
+    with pytest.raises(ReviewedAuthorizationError, match="route overlay"):
+        _encode_authorization(authorization)
+
+
+def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
+    from test_auto_references import _passed
+
+    support = _support()
+    stored = Stored(tmp_path, support)
+    _, prepared = _prepare(stored, support, _resolved())
+    judge = ScriptedJudge(default="match")
+    result = finalize_auto_reference_result(
+        _passed(),
+        prepared,
+        resolved=_resolved(max_identity_reference_images=1),
+        support=support,
+        judge=judge,
+        owner_run_id="job-1.auto-reference-identity",
+        deadline_monotonic=float("inf"),
+    )
+    assert result.status.value == "passed_automated_checks"
+    assert [len(call["images"]) for call in judge.calls] == [2]
+    assert hashlib.sha256(judge.calls[0]["images"][1].data).hexdigest() in stored.built.blobs
+    with pytest.raises(AutoReferenceIntegrityError, match="mode auto"):
+        finalize_auto_reference_result(
+            _passed(),
+            prepared,
+            resolved=_resolved("off"),
+            support=support,
+            judge=judge,
+            owner_run_id="job-1.auto-reference-identity",
+            deadline_monotonic=float("inf"),
+        )

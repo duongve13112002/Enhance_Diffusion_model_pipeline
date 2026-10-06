@@ -1469,6 +1469,10 @@ def _result_summary(
         summary["reference_aspect_refusal"] = result.reference_aspect_refusal.model_dump(
             mode="json"
         )
+    if result.auto_references is not None:
+        # R3-A3: present only when the job has automatic reference evidence, so
+        # earlier summaries keep their shape.
+        summary["auto_references"] = result.auto_references.model_dump(mode="json")
     prompt_record = None if compiled is None else editor_prompt_record(compiled)
     if prompt_record is not None:
         # R3-A1: the exact sent text, its tag style and the ordered image hashes with the

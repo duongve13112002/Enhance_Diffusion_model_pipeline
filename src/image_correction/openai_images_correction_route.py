@@ -16,6 +16,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
+from image_correction.auto_reference_execution import (
+    finalize_auto_reference_result,
+    prepare_auto_reference_support,
+)
 from image_correction.candidate_coordinator import CandidateExecutionContext
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
@@ -535,6 +539,17 @@ class OpenAIImagesCorrectionRouteExecutor:
             )
             if support.sam_timeout_seconds <= 0:
                 raise OpenAIImagesCorrectionRouteError("Images Edit support deadline expired")
+            # R3-A3: allocate the job's frozen automatic bundle to this route attempt;
+            # the identity when references are off.
+            support, auto_references = prepare_auto_reference_support(
+                registry=self._registry,
+                authorization=authorization,
+                support=support,
+                resolved=self._resolved,
+                service_id=self._service_id,
+                capabilities=self._capabilities,
+                deadline_monotonic=context.deadline_monotonic,
+            )
             binding = composer.compose(
                 context.authorization_id,
                 support,
@@ -543,7 +558,15 @@ class OpenAIImagesCorrectionRouteExecutor:
                     authorization.job_id, actor_id=authorization.actor_id
                 ),
             )
-            return binding.runner(binding.work)
+            return finalize_auto_reference_result(
+                binding.runner(binding.work),
+                auto_references,
+                resolved=self._resolved,
+                support=support,
+                judge=None if auto_references is None else visual.complete_inline,
+                owner_run_id=f"{context.job_id}.auto-reference-identity",
+                deadline_monotonic=context.deadline_monotonic,
+            )
         finally:
             try:
                 owned.cancel()

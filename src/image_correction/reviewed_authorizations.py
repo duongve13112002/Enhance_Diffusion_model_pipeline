@@ -9,9 +9,11 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import MISSING, dataclass, fields
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_type_hints
 
 if TYPE_CHECKING:
+    from image_correction.auto_references import AutoReferenceMaterial
     from image_correction.reviewed_plan_lineage import ReviewedPlanLineage
 
 from pydantic import (
@@ -214,6 +216,8 @@ _SupportWire = _dataclass_wire(
     frozen_support_preview=_WireBytes | None,
     reviewed_plan=_ReplayWire,
     evidence=_EvidenceWire | None,
+    # R3-A3: a stored authorization never carries a route-attempt overlay.
+    auto_references=None,
 )
 
 
@@ -502,6 +506,72 @@ class ReviewedExecutionRegistry:
             editor_seed=proposal.editor_seed,
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
+
+    def auto_reference_material(
+        self, authorization: ReviewedExecutionAuthorization
+    ) -> AutoReferenceMaterial | None:
+        """Reload the job's automatic evidence, frozen bundle and blobs (R3-A3).
+
+        The evidence comes only from the hash-bound review bundle; the bundle and
+        every member blob come only from this job's stored artifacts, and each is
+        rechecked (self-hash, owner job, ledger, member set, digests and media
+        types). A missing or changed artifact fails closed; None means the job has
+        no automatic evidence (references off).
+        """
+        from image_correction.auto_reference_client import (
+            AutoReferenceClientError,
+            parse_stored_bundle,
+        )
+        from image_correction.auto_references import AutoReferenceMaterial
+
+        job_id = authorization.job_id
+        binding = self._stored_review_binding(job_id, authorization.audit_context)
+        if binding["sha256"] != authorization.review_bundle_sha256:
+            raise ReviewedAuthorizationError("authorization review bundle hash changed")
+        evidence = binding["auto_references"]
+        if evidence is None:
+            return None
+        try:
+            if evidence.bundle_sha256 is None:
+                return AutoReferenceMaterial(evidence=evidence, bundle=None)
+            bundle_bytes, media_type = self._artifact_bytes(
+                job_id, CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
+            )
+            if media_type != "application/json":
+                raise ValueError("stored automatic bundle media type changed")
+            bundle = parse_stored_bundle(bundle_bytes)
+            if bundle.job_id != job_id or bundle.ledger_sha256 != binding["ledger_sha256"]:
+                raise ValueError("stored automatic bundle belongs to another job")
+            media = {
+                entry.blob.blob_id: entry.blob.media_type
+                for keyword in bundle.keywords
+                for entry in keyword.entries
+            }
+            blobs: dict[str, bytes] = {}
+            for record in self._store.artifacts_for_job(job_id):
+                if record.kind is not CorrectionArtifactKind.AUTO_REFERENCE_IMAGE:
+                    continue
+                data = self._store.read_artifact(record.artifact_id)
+                if (
+                    record.job_id != job_id
+                    or record.sha256 != hashlib.sha256(data).hexdigest()
+                    or record.size_bytes != len(data)
+                    or record.sha256 in blobs
+                    or record.media_type != media.get(record.sha256)
+                ):
+                    raise ValueError("stored automatic reference image changed")
+                blobs[record.sha256] = data
+            # The material rechecks the evidence identity and the exact member set.
+            return AutoReferenceMaterial(
+                evidence=evidence, bundle=bundle, blobs=MappingProxyType(blobs)
+            )
+        except (
+            AutoReferenceClientError,
+            CorrectionJobConflictError,
+            CorrectionJobStoreError,
+            ValueError,
+        ) as error:
+            raise ReviewedAuthorizationError("automatic reference material changed") from error
 
     def resolve_authority(
         self, authorization: ReviewedExecutionAuthorization
@@ -1103,6 +1173,10 @@ class ReviewedExecutionRegistry:
             if audit_context.reference_ids != frozenset(expected_references):
                 raise ReviewedAuthorizationError("authorization reference identities changed")
             result["qwen_live_receipt"] = bundle.qwen_live_receipt
+            # R3-A3: durable bytes are untrusted. The bundle model validator above
+            # already rebound any automatic evidence to this ledger's ENTITY ids and
+            # the reviewed edits (correction_gate._validate_auto_reference_binding).
+            result["auto_references"] = bundle.auto_references
             return result
         except (KeyError, TypeError, ValueError, RecursionError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
@@ -1407,11 +1481,16 @@ def runtime_config_sha256(resolved: object) -> str:
 def _encode_authorization(
     authorization: ReviewedExecutionAuthorization, *, placement_authority: object = None
 ) -> bytes:
+    if authorization.support_request.auto_references is not None:
+        raise ReviewedAuthorizationError("an authorization cannot carry a route overlay")
     support = _SUPPORT_ADAPTER.dump_python(
         authorization.support_request,
         mode="python",
         warnings=False,
     )
+    # R3-A3: the route-attempt field is never stored, so authorization bytes are
+    # unchanged by it.
+    support.pop("auto_references", None)
     payload = {
         "schema_version": "reviewed-execution-authorization-v2",
         "upgraded_from_version": authorization.upgraded_from_version,

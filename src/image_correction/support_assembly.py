@@ -23,6 +23,7 @@ from .audit_plan import (
     RegionSelection,
     RequirementStatus,
 )
+from .auto_reference_evidence import AutoReferenceOverlay
 from .config import SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
@@ -234,10 +235,24 @@ class SupportAssemblyRequest:
     deadline_monotonic: float | None = None
     support_preview_settings: SupportPreviewSettings | None = None
     frozen_support_preview: bytes | None = None
+    # R3-A3: set only on a route attempt (never in a stored authorization); its
+    # assignments append automatic reference ids after each edit's reviewed ones.
+    auto_references: AutoReferenceOverlay | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if self.auto_references is not None:
+            if not isinstance(self.auto_references, AutoReferenceOverlay):
+                raise ValueError("support automatic references are invalid")
+            if isinstance(self.reviewed_plan, ReviewedPlanReplay):
+                planned = {edit.id: edit for edit in self.reviewed_plan.plan.edits}
+                if any(
+                    item.edit_id not in planned
+                    or set(item.reference_asset_ids) & set(planned[item.edit_id].reference_ids)
+                    for item in self.auto_references.assignments
+                ):
+                    raise ValueError("automatic reference assignments must extend reviewed edits")
         if self.support_preview_settings is not None and not isinstance(
             self.support_preview_settings, SupportPreviewSettings
         ):
@@ -908,13 +923,30 @@ def _validate_sam_response(work_item: SamWorkItem, response: SamResponse) -> _Su
     return None
 
 
+def effective_reference_ids(request: SupportAssemblyRequest) -> dict[str, tuple[str, ...]]:
+    """Each edit's reviewed reference ids, then its automatic ones (R3-A3)."""
+
+    assigned = (
+        {}
+        if request.auto_references is None
+        else {
+            item.edit_id: item.reference_asset_ids for item in request.auto_references.assignments
+        }
+    )
+    return {
+        edit.id: (*edit.reference_ids, *assigned.get(edit.id, ()))
+        for edit in request.reviewed_plan.plan.edits
+    }
+
+
 def _reference_bindings(
     request: SupportAssemblyRequest,
     _source_size: ImageSize,
 ) -> tuple[EditorReferenceBinding, ...] | _SupportFailure:
     plan = request.reviewed_plan.plan
+    effective = effective_reference_ids(request)
     ordered_assets = tuple(
-        dict.fromkeys(reference_id for edit in plan.edits for reference_id in edit.reference_ids)
+        dict.fromkeys(reference_id for edit in plan.edits for reference_id in effective[edit.id])
     )
     if not ordered_assets:
         if request.evidence is not None and (
@@ -967,19 +999,19 @@ def _reference_bindings(
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_bytes_missing")
         if hashlib.sha256(image_evidence.data).hexdigest() != binding.reference_sha256:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_hash_mismatch")
-        edit_ids = tuple(edit.id for edit in plan.edits if asset_id in edit.reference_ids)
+        edit_ids = tuple(edit.id for edit in plan.edits if asset_id in effective[edit.id])
         accepted_requirement_ids = {item.requirement_id for item in candidates}
         if any(
             not (accepted_requirement_ids & set(edit.requirement_ids))
             for edit in plan.edits
-            if asset_id in edit.reference_ids
+            if asset_id in effective[edit.id]
         ):
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_assignment_mismatch")
         region_ids = tuple(
             dict.fromkeys(
                 region_id
                 for edit in plan.edits
-                if asset_id in edit.reference_ids
+                if asset_id in effective[edit.id]
                 for region_id in edit.region_ids
             )
         )
@@ -1065,12 +1097,13 @@ def _edit_request(
         )
         for region in plan.regions
     )
+    effective = effective_reference_ids(request)
     edits = tuple(
         EditBinding(
             edit_id=edit.id,
             requirement_ids=edit.requirement_ids,
             region_ids=edit.region_ids,
-            reference_ids=edit.reference_ids,
+            reference_ids=effective[edit.id],
             preservation_ids=tuple(preservation_by_text[item] for item in edit.preserve_content),
             change_instruction=edit.change_instruction,
         )
@@ -1296,4 +1329,7 @@ def _pipeline_input(
         requested_preservation_mode=request.policy.preservation_mode,
         preservation_strategy=strategy.name,
         deadline_monotonic=request.deadline_monotonic,
+        auto_reference_assignments=(
+            () if request.auto_references is None else request.auto_references.assignments
+        ),
     )

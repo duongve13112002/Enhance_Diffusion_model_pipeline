@@ -237,6 +237,15 @@ IMPLEMENTATION_FILES = (
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
     "audit_service.py",
+    # R3-A3: correction-side automatic reference retrieval.
+    "auto_reference_audit.py",
+    "auto_reference_client.py",
+    "auto_reference_evidence.py",
+    "auto_reference_execution.py",
+    "auto_reference_keywords.py",
+    "auto_reference_safety.py",
+    "auto_reference_stage.py",
+    "auto_references.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
