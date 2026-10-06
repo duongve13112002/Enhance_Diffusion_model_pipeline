@@ -4081,3 +4081,26 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - The PM fixes the F3 wording and the F6 literal rows.
 - **Residuals.** F1 and F1b: the plan-text index guard is a denylist. They are revisited with A3, and raised in severity if plan text can arrive unreviewed.
 - **Operator action at the R3 merge (F5).** Twelve ignored local Qwen profiles `configs/evaluation/*.local.yaml` still use `edit_instruction_v06`; they must be updated or they refuse to load.
+
+## R3-P attempt 2: synthetic separation, held-out failure; BLOCKED on the user (2026-10-07, PM)
+
+- **Attempt 2.** Opus 5.5 attempt 2 is committed on `r3-bounded-drift-20261006`. It adds:
+  - a CIEDE2000 seam tone term (`seam_tone_step`, report schema `bounded-drift-v2`);
+  - a visible protected recolour, YIQ Q+16 tint with ΔE00 of at least 5 including neutrals;
+  - dual seam geometries.
+- **Run 3 separated on every scope:**
+  - local 35/35 and 23/23;
+  - global 20/20 and 20/20;
+  - protected 9/9;
+  - seam 30/30 and 18/18.
+- **Held-out WP8 evaluation (run once).** The thresholds `2dcad4b8…` were frozen before any held-out candidate was opened. Only 4 of 16 labels agree: all 4 bads were refused, and all 12 goods were refused too (fail-closed).
+  - Qwen native raws are displaced by 2 px.
+  - Accepted FLUX composites show tone steps of 15.6-22.1.
+  - Real global relights reach edge SSIM of only 0.51-0.80.
+  - Noise floor: Qwen 0/5, FLUX 4/10, SDXL 5/9.
+  - The synthetic known-goods do not model real editor output. No thresholds were adopted, and no profile selects `bounded_drift`.
+- **State: BLOCKED, needs the user's choice among the N057 options.**
+  - **(1) Real-data calibration per route.** The PM diagnoses the Qwen 2 px displacement first (CPU only). The user then labels a real set per route, and the sets are pre-registered.
+  - **(2) Keep `pixel_exact`.** The seam check becomes only a review signal on composite routes.
+  - **(3) A learned metric.**
+- **PM interim while the user is away.** Current behaviour is unchanged: the deployed routes keep their existing preservation modes. The bounded-drift code stays unselected on its branch. Decision 154 (FLUX and Qwen `native_only`) is not applied without a validated check. The thresholds `2dcad4b8…` must never be re-evaluated on the held-out set, which is no longer unseen.
