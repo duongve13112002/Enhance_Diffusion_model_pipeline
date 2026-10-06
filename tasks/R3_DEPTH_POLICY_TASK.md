@@ -872,3 +872,33 @@ Correctness, edge and failure paths, security and secrets, evidence binding, con
 - **What was already done:** reference sweep, class-base rows, dynamic-escape and body-alias closure, the one classified manifest row, D2 startup conversion and its CLI test, about 100 additive sweep forms with positive controls, two Hypothesis properties.
 - **What the next agent must do:** review the delta (inventory support, the manifest row, the D2 conversion), requalify the hash scope of `knowledge_production.py` if sealed, update docs, notes and lessons once at acceptance, integrate.
 - **What must not be repeated:** do not add per-form rules to the inventory; add forms only as tracked sweep-test entries. Do not reopen R1-R8 or F2. Do not rerun the 7 mutants or the full sweep unless the cited lines change.
+
+## PM acceptance after review round 3 (2026-10-06, decision 130; PM decision pending user review)
+
+- **Reviews of attempt 3 (`29aad09`):**
+  - Opus 5.5 READY: D1 and D2 closed; the `src` manifest holds at 162 rows with 0 UNKNOWN; the `yaml.SafeLoader` class-base row is justified.
+  - Sol 6.1 NOT READY: all four original escapes (A-D) and D2 are fixed, but five new reflective routes add zero rows and still parse depth-65 JSON:
+    - module construction through `importlib.util` (`find_spec`/`module_from_spec`/`exec_module`);
+    - a `TypeAdapter` created in another module and reached through `attrgetter`;
+    - parser calls inside annotations that are evaluated at definition time (two spellings);
+    - `vars(builtins)` reaching `__import__`.
+  - Reviews: `.tmp/r3depth-review-io/rereview3-opus.md` and `rereview3-sol.md` (main repository `.tmp`).
+- **PM decision: accept attempt 3.** This chain already used three review rounds, one more than the two that decision 130 allows.
+  - The closed inventory is a static AST gate, not a sandbox, and no static gate is complete against deliberately reflective Python.
+  - It now refuses about 100 ordinary and indirect binding forms, plus dunder, namespace and dynamic-import spellings.
+  - No production code uses any of the remaining routes; Sol states that no production bypass is claimed.
+  - The runtime guard (the shared depth scanner at every parse site) is verified by both reviewers in every round.
+- **Residual R3-D-G1 (P2 for the gate, recorded, not a runtime defect):** reflective acquisition can escape the inventory gate.
+  - The routes: `importlib.util` loaders, evaluated annotations, `vars()`/`globals()`/`builtins` access, parser objects created by factories and re-exported across modules, and pickle or marshal payloads.
+  - Mitigation until a follow-up lands: code review rejects reflective parser acquisition in `src`.
+  - Follow-up task (R4 or later): emit UNKNOWN for any `importlib.util` use, any `vars`/`globals`/`builtins` access, any call inside an annotation that is evaluated at runtime, and any `TypeAdapter` or model object exported across modules. Add the five Sol reproductions as tracked regressions.
+- **Other residuals:**
+  - Opus notes N1-N4, false positives that all fail closed:
+    - plain `.json` attributes;
+    - `yaml.load(..., Loader=yaml.SafeLoader)`;
+    - non-parsing members of parser modules (they need `SAFE_MEMBERS` entries);
+    - unused bounded aliases.
+
+    Document the remedy procedure next to `SAFE_MEMBERS`.
+  - The earlier notes from round 1 also remain: YAML loaders, the four B3 sites, eight SDK-internal parsers, three uncapped `api.py` bodies, the gateway zero margin, and the embedding 422 versus 400.
+- **Merge:** in the R3 batch after the R2 push. Update the B3 sentinel test (ruling 4) at the merge, and requalify the hash scopes that cover the changed files once after the merge.
