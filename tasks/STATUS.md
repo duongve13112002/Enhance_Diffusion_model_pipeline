@@ -4023,3 +4023,20 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - **Review.** High-risk, Claude-only mode: two fresh reviewers at least as strong as Opus 5.5. Reviewer 1 (opus-qa-high) started. Reviewer 2 starts when an agent slot frees (cap of 4 agents).
 - **Hash scope.** 8 evidence-hashed modules changed. FLUX.2 private HTTP, Gemini reference smoke, Images Edit served and Qwen-Image 2.1 evidence must be requalified or rebound at the R3 batch merge.
 - **Follow-up task (not yet opened).** The existing curator `/knowledge-v1/bundles` routes serialize set-valued fields in hash-seed order. Digests are unaffected; the bytes are not canonical across processes.
+
+## R3-P attempt 1 stopped at calibration (2026-10-07, PM)
+
+- **Committed.** Opus 5.5 attempt 1 is committed on `r3-bounded-drift-20261006` as `8926998`, including the pre-mortem file that its test reads. It contains the bounded-drift check, its settings and gate wiring, the calibration tooling and N057.
+- **Not adopted.** No profile selects `bounded_drift`, and no thresholds were adopted.
+- **Calibration run 2.** The local (35/35 and 23/23) and global (20/20 and 20/20) checks separate. Seam detection found 13 of 15 defects. No protected recolour test was visible enough to count.
+- **PM decision pending user review: N057 option 1.**
+  - Run one more pre-registered calibration attempt, with a stronger seam check and a visible protected recolour, as R3-P attempt 2 (Opus 5.5, tier 3).
+  - No learned metric is added.
+  - This is reversible: no profile changes until a run separates.
+  - Attempt 2 starts when an agent slot frees.
+- **Further PM decisions pending user review:**
+  - **NumPy.** It is not in the runtime manifest. Phase A stays blocked until the user approves adding it; until then `bounded_drift` fails closed.
+  - **Semantic mode.** Semantic mode now caps at NEEDS_REVIEW (triage 8). The target mode for the 7 example profiles and 2 evaluation case files that use semantic is decided in phase A.
+  - **WP8 harness.** `wp8_evaluation.py:990-995` requires a composite, which blocks a Qwen `native_only` rerun. It is fixed in phase A.
+  - **Deployment mode.** Whether the deployment mode should be a floor for the request mode is not reachable today. It is recorded as an R3 residual.
+- **Note numbers.** N057 (bounded drift), N058 and N059 (retrieval) do not collide across branches.
