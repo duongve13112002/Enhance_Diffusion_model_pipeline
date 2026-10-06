@@ -295,3 +295,38 @@ Self-review covered every one of the 58 catalogue rows, all eleven PM rulings, a
 - **Cleanup: BLOCKED.** A read-only metadata walk verified the absolute scratch root is inside this worktree and contains **zero links/junctions**. It measured **356,324,005 bytes** before recording the cleanup plan. Automatic approval review rejected (1) the containment-checked broad native PowerShell cleanup and (2) a narrower `Remove-Item -LiteralPath` list naming each owned scratch directory, both with the stated reason **`blocked by policy`**. Neither command executed; **0 bytes reclaimed**. No alternate deletion surface or approval bypass was attempted. Test basetemps, copied mutant source trees, caches, redirected temporary files and scratch helpers therefore remain. `reports/cleanup-plan.json` and `reports/cleanup.json` record the inventory/blocker. Real project `.secrets/`, models, canonical `.venv`, durable runs and other agents' trees were not touched. The PM must finish the cleanup gate before accepting this handoff.
 
 Small reports to retain after PM cleanup: `tests-accepted.txt`, `interrupt-delta.txt`, `proof-types.txt`, `ruff-check.txt`, `ruff-format.txt`, `flake8.txt`, `mypy.txt`, `hash-scope.json`, `self-review.json`, `diff-check.json`, `environment.json`, `mutants.json`, `mutants-final.json`, all six original `M*.txt` mutant logs plus `M6-cleanup-gate-final.txt`, `close-proof-before.txt`, `cleanup-plan.json` and `cleanup.json`. Other development logs and every non-report child of `.tmp/b3be/` are task-owned disposable scratch. Do not repeat the already rejected deletion commands from this restricted tool surface.
+
+## PM triage of the round-1 reviews (2026-10-06)
+
+Reviewed delta: `c1e00b0..a5110d2`. Reviewers: a fresh Sol 6.1 (NOT READY) and Opus 5.5 (NOT READY). The deduplicated list below is fixed in one attempt (attempt 2), on the same branch.
+
+**Rejected**
+
+- Sol finding 2 (R3 records "deleted"). This was a PM prompt error: the reviewer was given parent `6235a08` instead of `c1e00b0`. The true delta deletes nothing.
+
+**Blocking**
+
+1. **P2-A, from Opus, reproduced. A real failure is relabelled as a lease timeout.**
+   - Sites: `b3_cluster_smoke.py:2747-2756` and `:2798-2803` (cluster), `:2118` and `:2133-2134` (probe).
+   - Bug class: typing an outcome from counter evidence that is not tied to the failing request.
+   - Fix:
+     - Keep `failed` and the original reason for every non-lease code (`response_invalid`, `boundary_refused` and the like).
+     - **PM ruling: `jobs_refused` stays `failed`**, because it covers the ambiguous 429 case.
+     - Relabel only lease-plausible outcomes (`None`, `jobs_timeout`, `request_timeout`, and `probe_refused` from a probe whose own waiter's counter rose). The relabel must be tied to the waiter that served the failing request; a counter rise on an unrelated service never relabels.
+     - In `ProbeDiagnostics.run`, override only lease-plausible probe reasons. Correction probes keep their original reason unless the counter of a waiter on their own path rose.
+     - Make the docs consistent with the code ("an ambiguous 429/503 stays failed").
+   - Tests: tracked regressions for the reviewer's cases (cluster `response_invalid`, `boundary_refused` and `jobs_refused` with an unrelated counter rise; correction probe `response_invalid` with a VLM rise), plus a correction-probe counter-rise test (closes mutant gap R1b). Sweep every other place that relabels a reason using evidence gathered outside the request.
+2. **P2-B, from Sol finding 1 and Opus P3-2, reproduced. Configuration snapshot drift.**
+   - `build_overlays` re-reads the profiles after the pre-scratch evaluation, so the report's budget evidence can describe different configuration from the overlays. A late refusal also fails `ClusterReport` validation and loses the report.
+   - Fix: pass the validated preflight snapshot into overlay construction, with no re-read, so that budgets, gaps and overlays come from one snapshot. Every reachable refusal must still produce a valid, honestly labelled failure report.
+   - Tests: turn the reviewers' drift probes into tracked regressions (topology drift under both policies; caller-deadline drift for SAM, editor and embedding). The overlays must use the snapshot, and the report must stay valid.
+
+**Non-blocking, fix in the same attempt**
+
+3. **P3, Opus.** When an own-deadline violation exists, the legacy `services` names the violating waiter (for example `('embedding',)`). A finite `W >= D` waiter's gaps no longer get kind `non_finite`; use a correct kind such as `own_deadline`, allowlisted.
+4. **P3, Opus.** A refused live run keeps the runtime's report type instead of the hardcoded `cpu_dry_run` (`:2580`).
+5. **P3, Opus.** Fix the stale comment "420 s wait" in `configs/services/editor-sdxl-b3.example.yaml:4` and `editor-sdxl-b3-single-gpu.example.yaml:4`.
+6. **Test gap, Opus mutant R2.** Strengthen the oracle or property generator so that the accept branch and the reason-precedence branch are sampled: four waiters that meet their own deadlines, and an unbounded SAM queue that must report `queue_unbounded` precedence.
+7. **R3-T1, folded in.** Widen the 5-250 ms fixture deadlines of `test_probe_setting_override_applied` in `tests/unit/test_b3_cluster_smoke.py`, which is timing-sensitive under full-suite load. Change test data only.
+
+The re-review covers only this delta.
