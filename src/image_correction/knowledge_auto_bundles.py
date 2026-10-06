@@ -3,15 +3,20 @@
 The knowledge service resolves every requested ENTITY keyword against one pinned
 retrieval snapshot and freezes the result as one self-hashed bundle:
 
-* Ingress text is normalized once (NFC, ``Cc``/``Cf`` removal, every whitespace to one
-  ASCII space, canonical caseless folding) and a keyword mixing letter scripts is
-  refused rather than silently queried.
+* Ingress text is normalized once (NFC; whitespace and blank-looking symbols to one
+  ASCII space; ``Cc``, ``Cf`` and default-ignorable code points removed; canonical
+  caseless folding) and a keyword whose letters belong to more than one Unicode script
+  family is refused rather than silently queried.
 * A candidate is eligible only when its raw dense cosine reaches the service-side
   ``min_dense_cosine`` and every gate passes. Ranking is fused score, then raw cosine,
   then record id. A stated facet must match; an unstated facet is recorded as
   ``facet_unconstrained``; any other unknown gate drops the candidate.
 * At most ``per_keyword_max_references`` candidates are kept per keyword, and more
   than one only when they share the top candidate's identity (else top-1, recorded).
+  A candidate the clamp discards is never fetched.
+* Every kept entry records the payload digests of the rights and transfer-policy
+  records its snapshot document was indexed with; the knowledge service serves or
+  freezes it only while the current store heads still equal them (R3-A2 T1).
 * Thresholds never come from the client: their canonical set, the embedding identity
   and the record text form are bound into the bundle as ``threshold_set_digest``.
 
@@ -28,8 +33,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from types import MappingProxyType
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -42,10 +46,21 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES
+from image_correction.config import (
+    KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS,
+    KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES,
+)
 from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.knowledge_contracts import FacetState, FacetValue, canonical_json_bytes
+from image_correction.knowledge_contracts import (
+    FacetState,
+    FacetValue,
+    RightsPolicyPayload,
+    TransferPolicyPayload,
+    canonical_json_bytes,
+    knowledge_payload_sha256,
+)
 from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
+from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
     EDITOR_INPUT_ROLES,
@@ -60,6 +75,7 @@ from image_correction.references import (
     ReferenceRole,
     RightsAction,
     RightsDecision,
+    RightsPolicy,
     evaluate_reference_binding,
 )
 
@@ -70,13 +86,18 @@ AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-re
 AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v1"] = "auto_reference_bundle_v1"
 AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v1"] = "auto-threshold-set-v1"
 RECORD_TEXT_FORM: Literal["canonical_json_v1"] = "canonical_json_v1"
-QUERY_NORMALIZATION: Literal["nfc-drop-cc-cf-space-casefold-v1"] = (
-    "nfc-drop-cc-cf-space-casefold-v1"
+QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v2"] = (
+    "nfc-blank-space-drop-ignorable-casefold-v2"
 )
+# Artifact-bound: NFC and casefolding follow the runtime's Unicode data, so its version
+# is bound into the threshold set beside the normalization id.
+QUERY_UNICODE_VERSION = unicodedata.unidata_version
 FACET_POLICY: Literal["stated-must-match-unstated-unconstrained-v1"] = (
     "stated-must-match-unstated-unconstrained-v1"
 )
-MULTIPLICITY_POLICY: Literal["same-identity-or-top1-v1"] = "same-identity-or-top1-v1"
+# v2: the clamp is decided over the gate-accepted candidates before their extra blobs
+# are fetched, so a candidate the clamp discards is never read (decision D7).
+MULTIPLICITY_POLICY: Literal["same-identity-or-top1-v2"] = "same-identity-or-top1-v2"
 SERVICE_PRINCIPAL_ID = "correction_retrieval"
 AUTO_BUNDLE_ID_PREFIX = "autobundle-"
 AUTO_BUNDLE_ID_PATTERN = r"^autobundle-[0-9a-f]{24}$"
@@ -85,8 +106,10 @@ BLOB_ID_PATTERN = r"^[0-9a-f]{64}$"
 AUTO_FACET_NAMES: frozenset[str] = frozenset(
     name for names in _FACETS_BY_GATE.values() for name in names
 )
-# Parser-bound request limits; the configured limits are checked after normalization.
-_MAX_QUERY_INPUT_CHARACTERS = 4_096
+# Protocol-bound request limits. The raw parser bounds equal the contract caps of the
+# normalized text; the configured query bound is checked after normalization and is at
+# most the contract cap whenever the route is enabled (config cross-check, R3-A2 T4).
+_MAX_QUERY_INPUT_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 _MAX_FACET_VALUE_CHARACTERS = 1_024
 _MAX_REQUEST_KEYWORDS = 256
 _MAX_REASON_CODES = 64
@@ -94,18 +117,11 @@ _MAX_REASON_CODES = 64
 # and surrogate code points have no stable folding, so they are refused, not dropped.
 _REMOVED_CATEGORIES = frozenset({"Cc", "Cf"})
 _REFUSED_CATEGORIES = frozenset({"Cs", "Co", "Cn"})
-# Protocol-bound: scripts that one language writes together count as one family.
-_JOINED_SCRIPT_FAMILIES: Mapping[str, str] = MappingProxyType(
-    {
-        "CJK": "HAN",
-        "HIRAGANA": "HAN",
-        "KATAKANA": "HAN",
-        "HANGUL": "HAN",
-        "BOPOMOFO": "HAN",
-        "IDEOGRAPHIC": "HAN",
-    }
-)
-_WIDTH_PREFIXES = ("FULLWIDTH ", "HALFWIDTH ")
+# Safety-bound: symbols that render as a blank but are not whitespace. They fold to a
+# space, so a visually blank character never joins or splits a key. The Hangul fillers
+# U+3164 and U+FFA0 are default-ignorable, but they are typed as fake spaces, so they
+# fold to a space instead of disappearing.
+_BLANK_SYMBOLS = frozenset({"\u2800", "\u3164", "\uffa0"})
 
 AutoDestination = Literal["local", "cloud"]
 DropReason = Literal[
@@ -116,7 +132,9 @@ DropReason = Literal[
     "dropped_gate_unknown",
     "dropped_blob_too_large",
 ]
-BlobDropReason = Literal["dropped_blob_too_large"]
+# A blob over a configured size bound drops only its candidate (decision D7); the
+# verdict names the bound, and the drop records it as its reason code.
+BlobSizeVerdict = Literal["blob_exceeds_byte_bound", "blob_exceeds_pixel_bound"]
 
 
 class AutoBundleError(RuntimeError):
@@ -214,9 +232,10 @@ class AutoThresholdSet(_AutoModel):
     dimensions: StrictInt = Field(ge=1, le=65_536)
     query_instruction_sha256: Sha256Digest
     record_text_form: Literal["canonical_json_v1"]
-    query_normalization: Literal["nfc-drop-cc-cf-space-casefold-v1"]
+    query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-v2"]
+    unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
     facet_policy: Literal["stated-must-match-unstated-unconstrained-v1"]
-    multiplicity_policy: Literal["same-identity-or-top1-v1"]
+    multiplicity_policy: Literal["same-identity-or-top1-v2"]
 
     @field_validator("allowed_media_types")
     @classmethod
@@ -260,8 +279,11 @@ class AutoBundleBlob(_AutoModel):
 
 
 class AutoBundleRights(_AutoModel):
+    """The rights an entry was frozen with; ``payload_sha256`` binds the store record."""
+
     policy_id: RegistryId
     version_id: RegistryId
+    payload_sha256: Sha256Digest
     expires_at: datetime | None
     granted_actions: frozenset[RightsAction]
     cloud_retention_allowed: bool | None
@@ -270,6 +292,27 @@ class AutoBundleRights(_AutoModel):
     @classmethod
     def validate_expiry(cls, value: datetime | None) -> datetime | None:
         return None if value is None else _utc(value, "rights expiry")
+
+
+class AutoBundleTransfer(_AutoModel):
+    """The transfer-policy record an entry was frozen with, bound by payload digest."""
+
+    policy_id: RegistryId
+    payload_sha256: Sha256Digest
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotAuthorization:
+    """The rights and transfer-policy payloads one snapshot document was indexed with.
+
+    The digests are ``knowledge_payload_sha256`` of the joined store payloads, so they
+    compare directly with the current store heads (R3-A2 T1).
+    """
+
+    rights_policy_id: str
+    rights_payload_sha256: str
+    transfer_policy_id: str
+    transfer_payload_sha256: str
 
 
 class AutoCandidateScores(_AutoModel):
@@ -291,6 +334,7 @@ class AutoBundleEntry(_AutoModel):
     candidate: ReferenceBindingCandidate
     binding: ReferenceBinding
     rights: AutoBundleRights
+    transfer: AutoBundleTransfer
     blob: AutoBundleBlob
 
 
@@ -385,36 +429,23 @@ class AutoReferenceBundle(AutoReferenceBundleBody):
 def normalize_ingress_text(value: str, *, field: Literal["keyword", "facet"]) -> str:
     """Normalize one client text value at the knowledge API boundary.
 
-    NFC first; every ``str.isspace`` character becomes one ASCII space before ``Cc``
-    and ``Cf`` characters are removed (so a newline never joins words, while a
-    zero-width character does); unassigned, private-use and surrogate code points are
-    refused; then canonical caseless folding (NFD, casefold, NFC) and whitespace
-    collapse. Casefolding is locale-independent. The result is a verified fixpoint.
+    NFC first. Then, per code point: every ``str.isspace`` character and every
+    blank-looking symbol becomes one ASCII space (so a newline or a braille blank never
+    joins words); unassigned, private-use and surrogate code points are refused;
+    ``Cc``, ``Cf`` and Default_Ignorable_Code_Point characters (zero-width characters,
+    the combining grapheme joiner, variation selectors) are removed. Then canonical
+    caseless folding (NFD, casefold, NFC) and whitespace collapse. Casefolding is
+    locale-independent. The whole pass is applied again and must be a fixpoint.
     """
 
-    characters: list[str] = []
-    for character in unicodedata.normalize("NFC", value):
-        if character.isspace():
-            characters.append(" ")
-            continue
-        category = unicodedata.category(character)
-        if category in _REMOVED_CATEGORIES:
-            continue
-        if category in _REFUSED_CATEGORIES:
-            raise AutoBundleError(
-                422,
-                f"{field}_character_unsupported",
-                f"The {field} contains an unassigned, private-use or surrogate character.",
-            )
-        characters.append(character)
-    normalized = _collapse_spaces(_caseless("".join(characters)))
+    normalized = _normalize_once(value, field)
     if not normalized:
         raise AutoBundleError(
             422,
             f"{field}_empty_after_normalization",
             f"The {field} is empty after normalization.",
         )
-    if _collapse_spaces(_caseless(normalized)) != normalized:
+    if _normalize_once(normalized, field) != normalized:
         raise AutoBundleError(
             422,
             f"{field}_normalization_unstable",
@@ -424,24 +455,16 @@ def normalize_ingress_text(value: str, *, field: Literal["keyword", "facet"]) ->
 
 
 def letter_script_families(text: str) -> frozenset[str]:
-    """Return the script families of the letters in ``text`` (marks and digits are neutral)."""
+    """Return the Unicode script families of the letters in ``text``.
 
-    families: set[str] = set()
-    for character in text:
-        if not character.isalpha():
-            continue
-        try:
-            name = unicodedata.name(character)
-        except ValueError:
-            families.add("UNNAMED")
-            continue
-        for prefix in _WIDTH_PREFIXES:
-            name = name.removeprefix(prefix)
-        if name.startswith("MODIFIER LETTER"):
-            continue
-        first = name.split(" ", 1)[0]
-        families.add(_JOINED_SCRIPT_FAMILIES.get(first, first))
-    return frozenset(families)
+    Families come from the Script and Script_Extensions properties (the generated
+    ``knowledge_unicode`` table): Common and Inherited letters, marks, digits and
+    symbols are neutral, and Han, Hiragana, Katakana, Hangul and Bopomofo are one family.
+    """
+
+    return frozenset(
+        family for character in text if (family := letter_script_family(character)) is not None
+    )
 
 
 def normalize_auto_bundle_request(
@@ -467,7 +490,9 @@ def normalize_auto_bundle_request(
             )
         seen.add(keyword.requirement_id)
         query = normalize_ingress_text(keyword.query, field="keyword")
-        if len(query) > max_query_characters:
+        # Casefolding can lengthen text ("ß" -> "ss"), so the bound applies to the
+        # normalized form, before any embedding work; it never exceeds the contract cap.
+        if len(query) > min(max_query_characters, _MAX_QUERY_INPUT_CHARACTERS):
             raise AutoBundleError(
                 422,
                 "keyword_too_long",
@@ -494,6 +519,12 @@ def normalize_auto_bundle_request(
                     f"Keyword {keyword.requirement_id} states a facet more than once.",
                 )
             value = normalize_ingress_text(facet.value, field="facet")
+            if len(value) > _MAX_FACET_VALUE_CHARACTERS:
+                raise AutoBundleError(
+                    422,
+                    "facet_value_too_long",
+                    f"Keyword {keyword.requirement_id} has a facet value that is too long.",
+                )
             if len(letter_script_families(value)) > 1:
                 raise AutoBundleError(
                     422,
@@ -511,13 +542,15 @@ def normalize_auto_bundle_request(
     return tuple(normalized)
 
 
-BlobVerdict = AutoBundleBlob | BlobDropReason
+BlobVerdict = AutoBundleBlob | BlobSizeVerdict
 BlobVerifier = Callable[[RetrievalRecord, ReferenceAsset], BlobVerdict]
+_BLOB_SIZE_VERDICTS: frozenset[str] = frozenset(get_args(BlobSizeVerdict))
 
 
 @dataclass(frozen=True, slots=True)
 class _Accepted:
     record: RetrievalRecord
+    asset: ReferenceAsset
     scored: ScoredRetrievalRecord
     pool_rank: int
     identity_key: tuple[str, ...]
@@ -550,9 +583,13 @@ def resolve_keyword(
 ) -> AutoKeywordResolution:
     """Select at most k gated, above-threshold candidates for one keyword.
 
-    The pool is every record whose raw cosine reaches the threshold, in rank order;
-    the first ``candidate_window`` pool entries are evaluated until k candidates are
-    kept. Every evaluated candidate that is not kept is recorded with its reason.
+    The pool is every record whose raw cosine reaches the threshold, in rank order, and
+    at most its first ``candidate_window`` entries are evaluated. The top entry is the
+    first gate-accepted candidate whose blob is within the configured size bounds. The
+    next k-1 gate-accepted candidates are its extras: if any has another identity, every
+    extra is clamped (recorded, never fetched); otherwise each extra's blob is fetched,
+    and an extra over a size bound is dropped and not replaced (decision D7). Every
+    evaluated candidate ends kept, dropped or clamped, and is recorded as such.
     """
 
     evaluated_at = _utc(evaluated_at, "evaluation time")
@@ -561,58 +598,45 @@ def resolve_keyword(
     window = pool[: policy.candidate_window]
     stated = dict(keyword.facets)
     horizon = evaluated_at + timedelta(seconds=policy.min_rights_validity_seconds)
-    kept: list[tuple[_Accepted, AutoBundleBlob]] = []
-    drops: list[AutoBundleDrop] = []
+    drops: list[tuple[int, AutoBundleDrop]] = []
+    top: tuple[_Accepted, AutoBundleBlob] | None = None
+    extras: list[_Accepted] = []
     evaluated = 0
     for pool_rank, item in enumerate(window, start=1):
-        if len(kept) >= policy.per_keyword_max_references:
+        if top is not None and len(extras) >= policy.per_keyword_max_references - 1:
             break
         evaluated += 1
-        record = item.record
-        record_evidence = evidence.get(record.record_id)
-        if record_evidence is None:
-            raise AutoBundleError(
-                500, "auto_bundle_snapshot_invalid", "A snapshot record has no frozen evidence."
-            )
-        asset = snapshot_asset(record)
-        if asset.content_type not in policy.allowed_media_types:
-            drops.append(_drop(item, "dropped_media_type", ("media_type_not_allowed",)))
-            continue
-        if not _rights_valid_through(record, horizon):
-            drops.append(_drop(item, "dropped_rights_expiring", ("rights_validity_horizon",)))
-            continue
-        if policy.destination == "cloud" and not _may_send_to_cloud(
-            record, policy.require_cloud_retention
-        ):
-            drops.append(_drop(item, "dropped_cloud_rights", ("cloud_rights_not_granted",)))
-            continue
-        accepted = _evaluate_candidate(
-            keyword, item, record_evidence, stated, evaluated_at, pool_rank
+        accepted = _gate_candidate(
+            keyword,
+            item,
+            pool_rank,
+            evidence=evidence,
+            policy=policy,
+            stated=stated,
+            evaluated_at=evaluated_at,
+            horizon=horizon,
+            drops=drops,
         )
-        if accepted.binding.decision is BindingDecision.REJECTED:
-            drops.append(_drop(item, "dropped_gate_failed", accepted.binding.reason_codes))
+        if accepted is None:
             continue
-        if accepted.binding.decision is not BindingDecision.ACCEPTED:
-            drops.append(_drop(item, "dropped_gate_unknown", accepted.binding.reason_codes))
+        if top is None:
+            blob = _fetch_blob(accepted, blob_verdict, drops)
+            if blob is not None:
+                top = (accepted, blob)
             continue
-        verdict = blob_verdict(record, asset)
-        if not isinstance(verdict, AutoBundleBlob):
-            drops.append(_drop(item, verdict, ("blob_exceeds_configured_bound",)))
-            continue
-        if verdict.blob_id != record.candidate.reference_sha256 or (
-            verdict.media_type != asset.content_type
-        ):
-            raise AutoBundleError(
-                409, "blob_integrity_failed", "A reference blob does not match its record."
-            )
-        kept.append((accepted, verdict))
+        extras.append(accepted)
 
+    kept: list[tuple[_Accepted, AutoBundleBlob]] = []
     clamped: tuple[str, ...] = ()
-    if len(kept) > 1:
-        top_identity = kept[0][0].identity_key
-        if any(accepted.identity_key != top_identity for accepted, _ in kept[1:]):
-            clamped = tuple(accepted.record.record_id for accepted, _ in kept[1:])
-            kept = kept[:1]
+    if top is not None:
+        kept.append(top)
+        if any(extra.identity_key != top[0].identity_key for extra in extras):
+            clamped = tuple(extra.record.record_id for extra in extras)
+        else:
+            for extra in extras:
+                blob = _fetch_blob(extra, blob_verdict, drops)
+                if blob is not None:
+                    kept.append((extra, blob))
     entries = tuple(
         _entry(accepted, blob, rank) for rank, (accepted, blob) in enumerate(kept, start=1)
     )
@@ -622,12 +646,89 @@ def resolve_keyword(
         stated_facets=keyword.facets,
         status="matched" if entries else "no_match_above_threshold",
         entries=entries,
-        drops=tuple(drops),
+        drops=tuple(drop for _, drop in sorted(drops, key=lambda item: item[0])),
         multiplicity_clamped=bool(clamped),
         clamped_record_ids=clamped,
         above_threshold_count=len(pool),
         evaluated_count=evaluated,
     )
+
+
+def _gate_candidate(
+    keyword: NormalizedKeyword,
+    item: ScoredRetrievalRecord,
+    pool_rank: int,
+    *,
+    evidence: Mapping[str, KnowledgeCandidateEvidence],
+    policy: AutoSelectionPolicy,
+    stated: Mapping[str, str],
+    evaluated_at: datetime,
+    horizon: datetime,
+    drops: list[tuple[int, AutoBundleDrop]],
+) -> _Accepted | None:
+    """Apply every gate that needs no blob; record a drop and return None on failure."""
+
+    record = item.record
+    record_evidence = evidence.get(record.record_id)
+    if record_evidence is None:
+        raise AutoBundleError(
+            500, "auto_bundle_snapshot_invalid", "A snapshot record has no frozen evidence."
+        )
+    asset = snapshot_asset(record)
+    if asset.content_type not in policy.allowed_media_types:
+        drops.append((pool_rank, _drop(item, "dropped_media_type", ("media_type_not_allowed",))))
+        return None
+    if not rights_valid_after(record.rights_policy, horizon):
+        drops.append(
+            (pool_rank, _drop(item, "dropped_rights_expiring", ("rights_validity_horizon",)))
+        )
+        return None
+    if policy.destination == "cloud" and not may_send_to_cloud(
+        record.rights_policy, require_retention=policy.require_cloud_retention
+    ):
+        drops.append(
+            (pool_rank, _drop(item, "dropped_cloud_rights", ("cloud_rights_not_granted",)))
+        )
+        return None
+    accepted = _evaluate_candidate(
+        keyword, item, asset, record_evidence, stated, evaluated_at, pool_rank
+    )
+    if accepted.binding.decision is BindingDecision.REJECTED:
+        drops.append((pool_rank, _drop(item, "dropped_gate_failed", accepted.binding.reason_codes)))
+        return None
+    if accepted.binding.decision is not BindingDecision.ACCEPTED:
+        drops.append(
+            (pool_rank, _drop(item, "dropped_gate_unknown", accepted.binding.reason_codes))
+        )
+        return None
+    return accepted
+
+
+def _fetch_blob(
+    accepted: _Accepted,
+    blob_verdict: BlobVerifier,
+    drops: list[tuple[int, AutoBundleDrop]],
+) -> AutoBundleBlob | None:
+    """Fetch one kept candidate's blob: a size-bound verdict drops only this candidate."""
+
+    record, asset = accepted.record, accepted.asset
+    verdict = blob_verdict(record, asset)
+    if not isinstance(verdict, AutoBundleBlob):
+        if verdict not in _BLOB_SIZE_VERDICTS:
+            raise AutoBundleError(
+                500, "auto_bundle_blob_verdict_invalid", "A blob verdict is not recognized."
+            )
+        drops.append(
+            (accepted.pool_rank, _drop(accepted.scored, "dropped_blob_too_large", (verdict,)))
+        )
+        return None
+    if verdict.blob_id != record.candidate.reference_sha256 or (
+        verdict.media_type != asset.content_type
+    ):
+        raise AutoBundleError(
+            409, "blob_integrity_failed", "A reference blob does not match its record."
+        )
+    return verdict
 
 
 def snapshot_asset(record: RetrievalRecord) -> ReferenceAsset:
@@ -647,6 +748,69 @@ def snapshot_asset(record: RetrievalRecord) -> ReferenceAsset:
     ):
         raise AutoBundleError(409, "evidence_not_current", "Selected evidence is not current.")
     return asset
+
+
+def snapshot_authorization(record: RetrievalRecord) -> SnapshotAuthorization:
+    """Return the rights and transfer-policy payload digests the snapshot joined.
+
+    The immutable snapshot document carries the joined rights and transfer payloads.
+    They must agree with the typed rights policy and transfer policy of the record and
+    with the asset's rights link; any disagreement or missing part fails closed.
+    """
+
+    failure = AutoBundleError(409, "evidence_not_current", "Selected evidence is not current.")
+    asset = snapshot_asset(record)
+    try:
+        document = json.loads(record.searchable_text)
+        rights_document = document["rights"]
+        transfer_document = document["transfer"]
+        typed_rights = RightsPolicyPayload(rights_policy=record.rights_policy)
+        typed_transfer = TransferPolicyPayload(
+            transfer_policy_id=transfer_document["transfer_policy_id"],
+            subject_id=transfer_document["subject_id"],
+            transfer_policy=record.candidate.transfer_policy,
+        )
+        # The document holds the canonical JSON form of each payload, and the canonical
+        # encoder is idempotent on JSON values, so these are the store payload digests.
+        rights_sha256 = hashlib.sha256(canonical_json_bytes(rights_document)).hexdigest()
+        transfer_sha256 = hashlib.sha256(canonical_json_bytes(transfer_document)).hexdigest()
+    except (KeyError, ValueError, TypeError):
+        raise failure from None
+    if (
+        rights_sha256 != knowledge_payload_sha256(typed_rights)
+        or transfer_sha256 != knowledge_payload_sha256(typed_transfer)
+        or asset.rights_policy_id != record.rights_policy.policy_id
+    ):
+        raise failure
+    return SnapshotAuthorization(
+        rights_policy_id=record.rights_policy.policy_id,
+        rights_payload_sha256=rights_sha256,
+        transfer_policy_id=typed_transfer.transfer_policy_id,
+        transfer_payload_sha256=transfer_sha256,
+    )
+
+
+def rights_valid_after(policy: RightsPolicy, instant: datetime) -> bool:
+    """Whether ``policy`` is still unexpired at ``instant`` (expiry is exclusive).
+
+    Matches the binding gate, which treats ``evaluated_at >= expires_at`` as expired; a
+    naive expiry fails closed.
+    """
+
+    expires_at = policy.expires_at
+    if expires_at is None:
+        return True
+    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+        return False
+    return expires_at > instant
+
+
+def may_send_to_cloud(policy: RightsPolicy, *, require_retention: bool) -> bool:
+    """Whether ``policy`` grants cloud transfer, with retention when the profile needs it."""
+
+    if policy.decision_for(RightsAction.SEND_TO_CLOUD) is not RightsDecision.GRANTED:
+        return False
+    return not require_retention or policy.cloud_retention_allowed is True
 
 
 def derive_auto_projections(
@@ -739,6 +903,7 @@ def blob_ids_of(bundle: AutoReferenceBundle) -> frozenset[str]:
 def _evaluate_candidate(
     keyword: NormalizedKeyword,
     item: ScoredRetrievalRecord,
+    asset: ReferenceAsset,
     evidence: KnowledgeCandidateEvidence,
     stated: Mapping[str, str],
     evaluated_at: datetime,
@@ -825,6 +990,7 @@ def _evaluate_candidate(
     binding = evaluate_reference_binding(candidate, policy, evaluated_at=evaluated_at)
     return _Accepted(
         record=record,
+        asset=asset,
         scored=item,
         pool_rank=pool_rank,
         identity_key=_identity_key(evidence),
@@ -883,22 +1049,6 @@ def _identity_key(evidence: KnowledgeCandidateEvidence) -> tuple[str, ...]:
     return tuple(subjects) if subjects else (evidence.asset_id,)
 
 
-def _rights_valid_through(record: RetrievalRecord, horizon: datetime) -> bool:
-    expires_at = record.rights_policy.expires_at
-    if expires_at is None:
-        return True
-    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
-        return False
-    return expires_at >= horizon
-
-
-def _may_send_to_cloud(record: RetrievalRecord, require_retention: bool) -> bool:
-    policy = record.rights_policy
-    if policy.decision_for(RightsAction.SEND_TO_CLOUD) is not RightsDecision.GRANTED:
-        return False
-    return not require_retention or policy.cloud_retention_allowed is True
-
-
 def _drop(
     item: ScoredRetrievalRecord,
     reason: DropReason,
@@ -915,6 +1065,7 @@ def _drop(
 
 def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEntry:
     policy = accepted.record.rights_policy
+    authorization = snapshot_authorization(accepted.record)
     return AutoBundleEntry(
         record_id=accepted.record.record_id,
         rank=rank,
@@ -932,6 +1083,7 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
         rights=AutoBundleRights(
             policy_id=policy.policy_id,
             version_id=policy.version_id,
+            payload_sha256=authorization.rights_payload_sha256,
             expires_at=policy.expires_at,
             granted_actions=frozenset(
                 action
@@ -939,6 +1091,10 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
                 if policy.decision_for(action) is RightsDecision.GRANTED
             ),
             cloud_retention_allowed=policy.cloud_retention_allowed,
+        ),
+        transfer=AutoBundleTransfer(
+            policy_id=authorization.transfer_policy_id,
+            payload_sha256=authorization.transfer_payload_sha256,
         ),
         blob=blob,
     )
@@ -954,6 +1110,20 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
         raise ValueError("keyword entry ranks are not consecutive")
     if len(keyword.entries) > 1 and len({entry.identity_key for entry in keyword.entries}) != 1:
         raise ValueError("several references of one keyword must share one identity")
+    # Completeness: every evaluated candidate is kept, dropped or clamped, exactly once.
+    outcome_ids = [
+        *(entry.record_id for entry in keyword.entries),
+        *(drop.record_id for drop in keyword.drops),
+        *keyword.clamped_record_ids,
+    ]
+    if len(outcome_ids) != keyword.evaluated_count or len(set(outcome_ids)) != len(outcome_ids):
+        raise ValueError("keyword outcomes do not account for every evaluated candidate")
+    if keyword.evaluated_count > min(keyword.above_threshold_count, threshold.candidate_window):
+        raise ValueError("keyword evaluated more candidates than its window holds")
+    if keyword.multiplicity_clamped != bool(keyword.clamped_record_ids) or (
+        keyword.multiplicity_clamped and len(keyword.entries) != 1
+    ):
+        raise ValueError("keyword multiplicity clamp is inconsistent")
     for entry in keyword.entries:
         binding = entry.binding
         if binding.decision is not BindingDecision.ACCEPTED:
@@ -967,6 +1137,8 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
             raise ValueError("a bundle entry is below the raw-cosine threshold")
         if not (entry.blob.blob_id == binding.reference_sha256 == entry.candidate.reference_sha256):
             raise ValueError("a bundle entry blob is not its reference digest")
+        if entry.rights.policy_id != entry.candidate.rights_policy_id:
+            raise ValueError("a bundle entry rights record is not its candidate's policy")
         if entry.blob.media_type not in threshold.allowed_media_types:
             raise ValueError("a bundle entry has a media type outside the threshold set")
         if entry.blob.byte_size > threshold.max_blob_bytes:
@@ -981,6 +1153,25 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
             )
         ):
             raise ValueError("a cloud bundle entry lacks cloud transfer rights")
+
+
+def _normalize_once(value: str, field: Literal["keyword", "facet"]) -> str:
+    characters: list[str] = []
+    for character in unicodedata.normalize("NFC", value):
+        if character.isspace() or character in _BLANK_SYMBOLS:
+            characters.append(" ")
+            continue
+        category = unicodedata.category(character)
+        if category in _REFUSED_CATEGORIES:
+            raise AutoBundleError(
+                422,
+                f"{field}_character_unsupported",
+                f"The {field} contains an unassigned, private-use or surrogate character.",
+            )
+        if category in _REMOVED_CATEGORIES or is_default_ignorable(character):
+            continue
+        characters.append(character)
+    return _collapse_spaces(_caseless("".join(characters)))
 
 
 def _caseless(text: str) -> str:
@@ -1015,6 +1206,7 @@ __all__ = [
     "FACET_POLICY",
     "MULTIPLICITY_POLICY",
     "QUERY_NORMALIZATION",
+    "QUERY_UNICODE_VERSION",
     "RECORD_TEXT_FORM",
     "SERVICE_PRINCIPAL_ID",
     "AutoBundleBlob",
@@ -1025,6 +1217,7 @@ __all__ = [
     "AutoBundleKeyword",
     "AutoBundleRequest",
     "AutoBundleRights",
+    "AutoBundleTransfer",
     "AutoCandidateScores",
     "AutoKeywordResolution",
     "AutoProjectionEntry",
@@ -1032,18 +1225,23 @@ __all__ = [
     "AutoReferenceBundleBody",
     "AutoSelectionPolicy",
     "AutoThresholdSet",
+    "BlobSizeVerdict",
     "BlobVerdict",
     "BlobVerifier",
     "NormalizedKeyword",
+    "SnapshotAuthorization",
     "blob_ids_of",
     "build_auto_reference_bundle",
     "derive_auto_projections",
     "letter_script_families",
+    "may_send_to_cloud",
     "normalize_auto_bundle_request",
     "normalize_ingress_text",
     "query_instruction_sha256",
     "rank_scored_records",
     "resolve_keyword",
+    "rights_valid_after",
     "snapshot_asset",
+    "snapshot_authorization",
     "threshold_set_digest",
 ]

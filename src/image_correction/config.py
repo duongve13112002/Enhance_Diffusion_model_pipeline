@@ -130,6 +130,9 @@ KNOWLEDGE_AUTO_BUNDLE_SCOPES = frozenset(
 )
 # Protocol-bound (R3-A2): raster formats the blob route can structurally decode-check.
 KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+# Protocol-bound (R3-A2): the bundle contract caps one normalized keyword at this many
+# characters, so an enabled route refuses an index query bound above it.
+KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS = 4_096
 WORKER_BATCH_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_BYTES_PER_QUERY = 512
@@ -4049,6 +4052,8 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("auto-bundle per-keyword k exceeds the index candidate limit")
         if auto.max_keywords > self.embedding.max_batch_inputs:
             raise ValueError("auto-bundle keyword limit exceeds one embedding batch")
+        if self.index.max_query_characters > KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS:
+            raise ValueError("knowledge index query bound exceeds the auto-bundle contract cap")
         if auto.max_keywords * self.index.max_query_characters > (
             self.embedding.max_total_characters
         ):

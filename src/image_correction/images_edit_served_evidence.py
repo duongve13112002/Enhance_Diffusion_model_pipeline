@@ -300,6 +300,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "knowledge_unicode.py",
     "llama_build.py",
     "managed_embeddings.py",
     "openai_embeddings.py",

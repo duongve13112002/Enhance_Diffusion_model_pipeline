@@ -13,9 +13,10 @@ import io
 import json
 import os
 import re
+import time
 import unicodedata
 from collections.abc import Iterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -53,6 +54,8 @@ from image_correction.knowledge_contracts import (
     KnowledgeLifecycleState,
     KnowledgeRecord,
     ReviewState,
+    RightsPolicyPayload,
+    TransferPolicyPayload,
     canonical_json_bytes,
 )
 from image_correction.knowledge_import import ValidatedAsset, ValidatedKnowledgeImport
@@ -71,7 +74,13 @@ from image_correction.knowledge_service_identity import (
 )
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.openai_embeddings import EmbeddingBatchResult
-from image_correction.references import BindingDecision
+from image_correction.references import (
+    BindingDecision,
+    RightsAction,
+    RightsDecision,
+    RightsPolicy,
+    TransferPolicy,
+)
 from image_correction.secrets import SecretLoader
 from tests.unit import test_knowledge_api as api_fixture
 from tests.unit import test_knowledge_index as index_fixture
@@ -127,12 +136,14 @@ def _runtime(
     auto: Mapping[str, object] | None = None,
     bundle: Mapping[str, object] | None = None,
     api: Mapping[str, object] | None = None,
+    index: Mapping[str, object] | None = None,
 ) -> KnowledgeRuntimeSettings:
     payload = _dev_payload(project_root)
     knowledge = payload["knowledge"]
     knowledge["auto_bundle"].update(auto or {})
     knowledge["bundle"].update(bundle or {})
     knowledge["api"].update(api or {})
+    knowledge["index"].update(index or {})
     settings = RuntimeSettings.model_validate(payload)
     return assemble_knowledge_runtime_settings(resolve_runtime_settings(settings, project_tmp))
 
@@ -149,11 +160,42 @@ def _jpeg() -> bytes:
     return buffer.getvalue()
 
 
-def _corpus_for(data: bytes) -> tuple[tuple[KnowledgeRecord, ...], str]:
+def _cloud_rights_corpus(
+    records: tuple[KnowledgeRecord, ...] | list[KnowledgeRecord],
+    *,
+    retention: bool | None = True,
+) -> list[KnowledgeRecord]:
+    """Grant cloud transfer on the corpus rights record (rights-1)."""
+
+    records = list(records)
+    rights = next(record for record in records if isinstance(record.payload, RightsPolicyPayload))
+    assert isinstance(rights.payload, RightsPolicyPayload)
+    policy = rights.payload.rights_policy
+    granted = RightsPolicyPayload(
+        rights_policy=RightsPolicy.model_validate(
+            {
+                **policy.model_dump(mode="python"),
+                "permissions": {
+                    **policy.permissions,
+                    RightsAction.SEND_TO_CLOUD: RightsDecision.GRANTED,
+                },
+                "cloud_retention_allowed": retention,
+            }
+        )
+    )
+    records[records.index(rights)] = index_fixture._record(granted, domain=rights.domain)
+    return records
+
+
+def _corpus_for(
+    data: bytes, *, cloud_rights: bool = False, cloud_retention: bool | None = True
+) -> tuple[tuple[KnowledgeRecord, ...], str]:
     """The index-test corpus with its asset bound to the digest of ``data``."""
 
     digest = hashlib.sha256(data).hexdigest()
     records = list(index_fixture._corpus())
+    if cloud_rights:
+        records = _cloud_rights_corpus(records, retention=cloud_retention)
     asset = next(record for record in records if isinstance(record.payload, AssetPayload))
     assert isinstance(asset.payload, AssetPayload)
     payload = asset.payload.model_copy(
@@ -163,8 +205,15 @@ def _corpus_for(data: bytes) -> tuple[tuple[KnowledgeRecord, ...], str]:
     return tuple(records), digest
 
 
-def _seed(store: KnowledgeStore, data: bytes, *, import_blob: bool = True) -> str:
-    records, digest = _corpus_for(data)
+def _seed(
+    store: KnowledgeStore,
+    data: bytes,
+    *,
+    import_blob: bool = True,
+    cloud_rights: bool = False,
+    cloud_retention: bool | None = True,
+) -> str:
+    records, digest = _corpus_for(data, cloud_rights=cloud_rights, cloud_retention=cloud_retention)
     if not import_blob:
         index_fixture._write(store, records)
         return digest
@@ -265,12 +314,21 @@ async def _service(
     auto: Mapping[str, object] | None = None,
     bundle: Mapping[str, object] | None = None,
     api: Mapping[str, object] | None = None,
+    index: Mapping[str, object] | None = None,
+    cloud_rights: bool = False,
+    cloud_retention: bool | None = True,
 ):  # type: ignore[no-untyped-def]
-    runtime = _runtime(project_root, project_tmp, auto=auto, bundle=bundle, api=api)
+    runtime = _runtime(project_root, project_tmp, auto=auto, bundle=bundle, api=api, index=index)
     store = KnowledgeStore(
         project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
     )
-    digest = _seed(store, data or _png(), import_blob=import_blob)
+    digest = _seed(
+        store,
+        data or _png(),
+        import_blob=import_blob,
+        cloud_rights=cloud_rights,
+        cloud_retention=cloud_retention,
+    )
     service = ConcreteKnowledgeProductionService(
         store=store,
         runtime=runtime,
@@ -392,6 +450,15 @@ async def test_auto_freeze_is_idempotent_per_principal_job_and_ledger_con_03(
             _request(_keyword("req-1", decomposed)), principal_id=SERVICE_PRINCIPAL_ID
         )
         assert replayed == first
+        # Invisible default-ignorable characters (VS16, CGJ) and a braille blank are the
+        # same normalized request too (R3-A2 T3), so a retry never hits a conflict.
+        invisible = composed.replace("a", "a\u034f", 1).replace(" ", "\u2800") + "\ufe0f"
+        assert (
+            await service.freeze_auto_bundle(
+                _request(_keyword("req-1", invisible)), principal_id=SERVICE_PRINCIPAL_ID
+            )
+            == first
+        )
         assert embedding.input_kinds.count("query") == 1
         await _expect_error(
             service.freeze_auto_bundle(
@@ -400,13 +467,19 @@ async def test_auto_freeze_is_idempotent_per_principal_job_and_ledger_con_03(
             409,
             "idempotency_conflict",
         )
-        await _expect_error(
-            service.freeze_auto_bundle(
+        # Decision D2: the destination is part of the idempotency key, so the same job
+        # and ledger for the cloud is its own operation, never a conflict with the local one.
+        cloud = await service.freeze_auto_bundle(
+            _request(_keyword("req-1", composed), destination="cloud"),
+            principal_id=SERVICE_PRINCIPAL_ID,
+        )
+        assert cloud.destination == "cloud" and cloud.bundle_id != first.bundle_id
+        assert (
+            await service.freeze_auto_bundle(
                 _request(_keyword("req-1", composed), destination="cloud"),
                 principal_id=SERVICE_PRINCIPAL_ID,
-            ),
-            409,
-            "idempotency_conflict",
+            )
+            == cloud
         )
         # Another principal never sees or replays this principal's bundle (ATK-ID-04).
         foreign = await service.freeze_auto_bundle(
@@ -430,7 +503,8 @@ async def test_auto_freeze_is_idempotent_per_principal_job_and_ledger_con_03(
             )
             is None
         )
-        assert len(_operation_files(service)) == 2
+        # Local, cloud and the other principal's operation: one record each.
+        assert len(_operation_files(service)) == 3
 
 
 async def test_concurrent_identical_freezes_share_one_bundle_and_jobs_overlap(
@@ -690,7 +764,45 @@ async def test_oversized_blob_is_dropped_at_freeze_pro_03(
         bundle = await env.service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
     (keyword,) = bundle.keywords
     assert keyword.status == "no_match_above_threshold"
-    assert [drop.reason for drop in keyword.drops] == ["dropped_blob_too_large"]
+    assert [(drop.reason, drop.reason_codes) for drop in keyword.drops] == [
+        ("dropped_blob_too_large", ("blob_exceeds_byte_bound",))
+    ]
+
+
+async def test_pixel_bound_drops_only_that_candidate_at_freeze_d7(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # Decision D7: the configured pixel bound is a size bound like the byte bound; the
+    # 4x3 blob is over a non-default 11-pixel bound, so it is dropped, not a 409.
+    async with _service(project_root, project_tmp) as env:
+        service, runtime = env.service, env.runtime
+        service._runtime = replace(
+            runtime,
+            import_limits=runtime.import_limits.model_copy(update={"max_image_pixels": 11}),
+        )
+        bundle = await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+        (keyword,) = bundle.keywords
+        assert keyword.status == "no_match_above_threshold"
+        assert [(drop.reason, drop.reason_codes) for drop in keyword.drops] == [
+            ("dropped_blob_too_large", ("blob_exceeds_pixel_bound",))
+        ]
+        # The same bound at serving time: a bundle frozen under the 12-pixel bound is
+        # refused with 409 blob_unavailable once the profile bound drops below it.
+        service._runtime = runtime
+        served = await service.freeze_auto_bundle(
+            _request(job_id="job-pixels"), principal_id=SERVICE_PRINCIPAL_ID
+        )
+        service._runtime = replace(
+            runtime,
+            import_limits=runtime.import_limits.model_copy(update={"max_image_pixels": 11}),
+        )
+        await _expect_error(
+            service.read_auto_bundle_blob(
+                served.bundle_id, env.digest, principal_id=SERVICE_PRINCIPAL_ID
+            ),
+            409,
+            "blob_unavailable",
+        )
 
 
 @pytest.mark.parametrize("case", ["svg", "jpeg_as_png", "missing", "gif"])
@@ -1017,6 +1129,382 @@ async def test_blob_route_rechecks_expiry_bounds_integrity_and_currentness(
         await _expect_error(read(), 409, "evidence_not_current")
         clock.now = bundle.expires_at
         await _expect_error(read(), 410, "bundle_expired")
+
+
+# Current authorization heads (R3-A2 T1): one table over every serving surface.
+
+_T1_DRIFTS = (
+    "editor_right_revoked",
+    "rights_withdrawn",
+    "cloud_right_revoked",
+    "rights_expire_inside_horizon",
+    "transfer_narrowed",
+    "rights_reapproved_unchanged",
+)
+
+
+def _apply_authorization_drift(store: KnowledgeStore, drift: str) -> None:
+    """Revise rights-1 or transfer-1 in the store after the snapshot was built.
+
+    Every drift except ``rights_reapproved_unchanged`` changes what the snapshot copy
+    authorized; that one re-approves the identical payload as a new version.
+    """
+
+    rights = store.get_current("rights-1")
+    transfer = store.get_current("transfer-1")
+    assert rights is not None and isinstance(rights.payload, RightsPolicyPayload)
+    assert transfer is not None
+    policy = rights.payload.rights_policy
+    head: KnowledgeRecord = rights
+    payload: RightsPolicyPayload | TransferPolicyPayload = rights.payload
+    lifecycle = KnowledgeLifecycleState.ACTIVE
+    changes: dict[str, object] = {}
+    if drift == "editor_right_revoked":
+        changes["permissions"] = {
+            **policy.permissions,
+            RightsAction.USE_AS_EDITOR_INPUT: RightsDecision.DENIED,
+        }
+    elif drift == "cloud_right_revoked":
+        changes["permissions"] = {
+            **policy.permissions,
+            RightsAction.SEND_TO_CLOUD: RightsDecision.DENIED,
+        }
+    elif drift == "rights_expire_inside_horizon":
+        # Inside the 60 s freeze horizon of the test profile.
+        changes["expires_at"] = NOW + timedelta(seconds=10)
+    elif drift == "rights_withdrawn":
+        lifecycle = KnowledgeLifecycleState.WITHDRAWN
+    elif drift == "transfer_narrowed":
+        head = transfer
+        payload = TransferPolicyPayload(
+            transfer_policy_id="transfer-1",
+            subject_id="asset-1",
+            transfer_policy=TransferPolicy(allowed_properties=frozenset({"color"})),
+        )
+    else:
+        assert drift == "rights_reapproved_unchanged"
+    if changes:
+        # The store requires a new nested version identity for changed rights content.
+        changes["version_id"] = "rights-reference-v2"
+        payload = RightsPolicyPayload(
+            rights_policy=RightsPolicy.model_validate(
+                {**policy.model_dump(mode="python"), **changes}
+            )
+        )
+    store.create_version(
+        index_fixture._record(
+            payload,
+            domain=head.domain,
+            version_id=f"{head.record_id}-v2",
+            revision_number=2,
+            revision_of=head.version_id,
+            lifecycle=lifecycle,
+        ),
+        actor_id="curator-1",
+        idempotency_key=f"drift-{drift}",
+        expected_version_id=head.version_id,
+    )
+
+
+@pytest.mark.parametrize("drift", _T1_DRIFTS)
+@pytest.mark.parametrize("surface", ["auto_freeze", "blob_route", "curator_freeze"])
+async def test_current_rights_and_transfer_heads_gate_every_surface_t1(
+    project_root: Path, project_tmp: Path, surface: str, drift: str
+) -> None:
+    # Invariant: a selected candidate is served or frozen only while its current rights
+    # and transfer-policy heads are ACTIVE, APPROVED and equal to the snapshot copy.
+    refused = drift != "rights_reapproved_unchanged"
+    destination = "cloud" if drift == "cloud_right_revoked" else "local"
+    if surface == "curator_freeze":
+        runtime = index_fixture._production_runtime(project_root, project_tmp)
+        store = KnowledgeStore(
+            project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+        )
+        index_fixture._write(store, tuple(_cloud_rights_corpus(index_fixture._corpus())))
+        service = ConcreteKnowledgeProductionService(
+            store=store,
+            runtime=runtime,
+            embeddings=index_fixture._ProductionEmbedding(),
+            now=lambda: NOW,
+        )
+        try:
+            request = await index_fixture._d7a_selected_freeze(service)
+            _apply_authorization_drift(store, drift)
+            freeze = service.freeze_bundle(request, actor_id="curator-1", idempotency_key="t1")
+            if refused:
+                await _expect_error(freeze, 409, "evidence_not_current")
+                assert not service._bundle_operation_path("t1").exists()
+            else:
+                assert (await freeze).status.value == "ready"
+        finally:
+            await service.close()
+        return
+    async with _service(project_root, project_tmp, cloud_rights=True) as env:
+        service = env.service
+        if surface == "blob_route":
+            bundle = await service.freeze_auto_bundle(
+                _request(destination=destination), principal_id=SERVICE_PRINCIPAL_ID
+            )
+            assert bundle.keywords[0].entries, bundle.keywords[0].drops
+            _apply_authorization_drift(env.store, drift)
+            read = service.read_auto_bundle_blob(
+                bundle.bundle_id, env.digest, principal_id=SERVICE_PRINCIPAL_ID
+            )
+            if refused:
+                await _expect_error(read, 409, "evidence_not_current")
+            else:
+                data, _ = await read
+                assert hashlib.sha256(data).hexdigest() == env.digest
+            return
+        _apply_authorization_drift(env.store, drift)
+        freeze = service.freeze_auto_bundle(
+            _request(destination=destination), principal_id=SERVICE_PRINCIPAL_ID
+        )
+        if refused:
+            await _expect_error(freeze, 409, "evidence_not_current")
+            assert _operation_files(service) == []
+        else:
+            bundle = await freeze
+            (entry,) = bundle.keywords[0].entries
+            assert entry.rights.policy_id == "rights-1"
+            assert entry.transfer.policy_id == "transfer-1"
+
+
+async def test_cloud_blob_route_follows_the_current_cloud_profile_t1(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # Sibling of T1: the cloud check on the blob route uses the current profile too. A
+    # cloud bundle frozen while retention was not required stops serving once it is, and
+    # every cloud bundle stops serving when cloud projection is switched off.
+    async with _service(
+        project_root,
+        project_tmp,
+        cloud_rights=True,
+        cloud_retention=None,
+        bundle={"require_cloud_retention_permission": False},
+    ) as env:
+        service, runtime = env.service, env.runtime
+        bundle = await service.freeze_auto_bundle(
+            _request(destination="cloud"), principal_id=SERVICE_PRINCIPAL_ID
+        )
+        assert bundle.keywords[0].entries and not bundle.threshold_set.cloud_retention_required
+
+        async def read() -> object:
+            return await service.read_auto_bundle_blob(
+                bundle.bundle_id, env.digest, principal_id=SERVICE_PRINCIPAL_ID
+            )
+
+        assert (await read())[1].blob_id == env.digest  # type: ignore[index]
+        service._runtime = replace(
+            runtime,
+            bundle=runtime.bundle.model_copy(update={"require_cloud_retention_permission": True}),
+        )
+        await _expect_error(read(), 409, "evidence_not_current")
+        service._runtime = replace(
+            runtime, bundle=runtime.bundle.model_copy(update={"cloud_projection_enabled": False})
+        )
+        await _expect_error(read(), 409, "blob_unavailable")
+
+
+# Idempotency and expiry (decision D2), lifecycle, deadline and frozen read bound (T7).
+
+
+async def test_expired_bundle_replay_is_410_and_never_refrozen_d2(
+    project_root: Path, project_tmp: Path
+) -> None:
+    clock = _Clock()
+    embedding = _KeywordEmbedding()
+    async with _service(project_root, project_tmp, clock=clock, embedding=embedding) as env:
+        service = env.service
+        bundle = await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+        operations = _operation_files(service)
+        stored = sorted(service._paths.auto_bundles.glob("*.json"))
+        clock.now = bundle.expires_at - timedelta(microseconds=1)
+        assert (
+            await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+            == bundle
+        )
+        clock.now = bundle.expires_at
+        await _expect_error(
+            service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID),
+            410,
+            "bundle_expired",
+        )
+        await _expect_error(
+            service.get_auto_bundle(bundle.bundle_id, principal_id=SERVICE_PRINCIPAL_ID),
+            410,
+            "bundle_expired",
+        )
+        # Other content under the same key is still a conflict, not a refreeze.
+        await _expect_error(
+            service.freeze_auto_bundle(
+                _request(_keyword("req-1", "another keyword")), principal_id=SERVICE_PRINCIPAL_ID
+            ),
+            409,
+            "idempotency_conflict",
+        )
+        assert _operation_files(service) == operations
+        assert sorted(service._paths.auto_bundles.glob("*.json")) == stored
+        assert embedding.input_kinds.count("query") == 1
+
+
+async def test_closed_service_refuses_every_auto_read_t7(
+    project_root: Path, project_tmp: Path
+) -> None:
+    async with _service(project_root, project_tmp) as env:
+        service = env.service
+        bundle = await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+        await service.close()
+        for call in (
+            service.get_auto_bundle(bundle.bundle_id, principal_id=SERVICE_PRINCIPAL_ID),
+            service.read_auto_bundle_blob(
+                bundle.bundle_id, env.digest, principal_id=SERVICE_PRINCIPAL_ID
+            ),
+            service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID),
+        ):
+            await _expect_error(call, 503, "production_service_closed")
+
+
+async def test_freeze_deadline_covers_the_currentness_recheck_t7(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _service(project_root, project_tmp) as env:
+        service, runtime, store = env.service, env.runtime, env.store
+        list_current = store.list_current
+
+        def slow_list_current(*args: Any, **kwargs: Any) -> Any:
+            time.sleep(1.5)
+            return list_current(*args, **kwargs)
+
+        monkeypatch.setattr(store, "list_current", slow_list_current)
+        service._runtime = replace(
+            runtime, api=runtime.api.model_copy(update={"public_request_timeout_ms": 500})
+        )
+        started = time.monotonic()
+        await _expect_error(
+            service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID),
+            504,
+            "retrieval_timeout",
+        )
+        # The owned worker thread is drained before the error returns.
+        assert time.monotonic() - started >= 1.5
+        assert _operation_files(service) == []
+        assert service._auto_bundle_locks == {}
+
+
+@pytest.mark.parametrize("slow", ["heads", "blob"])
+async def test_blob_route_deadline_covers_heads_and_decoding_t7(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    async with _service(project_root, project_tmp) as env:
+        service, runtime, store = env.service, env.runtime, env.store
+        bundle = await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+        if slow == "heads":
+            read_snapshot = store.read_snapshot
+
+            @contextmanager
+            def slow_snapshot(*args: Any, **kwargs: Any) -> Iterator[Any]:
+                time.sleep(1.0)
+                with read_snapshot(*args, **kwargs) as snapshot:
+                    yield snapshot
+
+            monkeypatch.setattr(store, "read_snapshot", slow_snapshot)
+        else:
+            read_blob = store.read_blob
+
+            def slow_blob(*args: Any, **kwargs: Any) -> bytes:
+                time.sleep(1.0)
+                return read_blob(*args, **kwargs)
+
+            monkeypatch.setattr(store, "read_blob", slow_blob)
+        service._runtime = replace(
+            runtime, api=runtime.api.model_copy(update={"public_request_timeout_ms": 300})
+        )
+        await _expect_error(
+            service.read_auto_bundle_blob(
+                bundle.bundle_id, env.digest, principal_id=SERVICE_PRINCIPAL_ID
+            ),
+            504,
+            "blob_read_timeout",
+        )
+
+
+async def test_stored_bundle_is_read_with_its_frozen_bound_t7(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _service(project_root, project_tmp) as env:
+        service, runtime = env.service, env.runtime
+        bundle = await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+        # A later, smaller derived storage bound (fewer keywords or references) must not
+        # make an already frozen, unexpired bundle unreadable.
+        monkeypatch.setattr(service, "_auto_bundle_file_max_bytes", lambda: 64)
+        service._runtime = replace(
+            runtime,
+            auto_bundle=runtime.auto_bundle.model_copy(
+                update={"max_keywords": 1, "per_keyword_max_references": 1}
+            ),
+        )
+        assert (
+            await service.get_auto_bundle(bundle.bundle_id, principal_id=SERVICE_PRINCIPAL_ID)
+            == bundle
+        )
+        assert (
+            await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+            == bundle
+        )
+        # The sidecar binds the exact stored bytes: a same-length edit is refused.
+        path = service._paths.auto_bundles / f"{bundle.bundle_id}.json"
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b'"ready"', b'"READY"', 1))
+        await _expect_error(
+            service.get_auto_bundle(bundle.bundle_id, principal_id=SERVICE_PRINCIPAL_ID),
+            500,
+            "auto_bundle_invalid",
+        )
+        path.write_bytes(original)
+        # A bundle above the current response bound can never be served.
+        service._runtime = replace(
+            runtime, api=runtime.api.model_copy(update={"max_response_bytes": len(original) - 1})
+        )
+        await _expect_error(
+            service.get_auto_bundle(bundle.bundle_id, principal_id=SERVICE_PRINCIPAL_ID),
+            500,
+            "auto_bundle_invalid",
+        )
+
+
+# Query length (T4): the index query bound and the contract cap agree.
+
+
+def test_index_query_bound_above_the_contract_cap_is_refused_t4(project_root: Path) -> None:
+    payload = _dev_payload(project_root)
+    payload["knowledge"]["index"]["max_query_characters"] = 4_097
+    with pytest.raises(ValueError, match="auto-bundle contract cap"):
+        RuntimeSettings.model_validate(payload)
+    payload["knowledge"]["auto_bundle"]["enabled"] = False
+    payload["knowledge"]["auto_bundle"]["service_principal"]["api_key_file"] = None
+    # A disabled route keeps the wider index bound valid for curator retrieval.
+    assert RuntimeSettings.model_validate(payload).knowledge.index.max_query_characters == 4_097
+
+
+async def test_configured_query_bound_applies_after_casefold_before_embedding_t4(
+    project_root: Path, project_tmp: Path
+) -> None:
+    embedding = _KeywordEmbedding()
+    async with _service(
+        project_root, project_tmp, embedding=embedding, index={"max_query_characters": 2_048}
+    ) as env:
+        assert env.runtime.retrieval.max_query_characters == 2_048
+        # 1500 input characters fold to 3000 ("ß" -> "ss"), over the 2048 bound.
+        await _expect_error(
+            env.service.freeze_auto_bundle(
+                _request(_keyword("req-1", "ß" * 1_500)), principal_id=SERVICE_PRINCIPAL_ID
+            ),
+            422,
+            "keyword_too_long",
+        )
+        assert not embedding.query_started.is_set()
+        assert _operation_files(env.service) == []
 
 
 # Identity: every curator route refuses the service principal (ATK-ID-08).

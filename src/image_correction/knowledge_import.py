@@ -43,6 +43,14 @@ class KnowledgeImportError(ValueError):
     """Raised when untrusted import content cannot be validated safely."""
 
 
+class KnowledgeImagePixelBoundError(KnowledgeImportError):
+    """An image is well-formed so far but exceeds the configured pixel bound.
+
+    It is a size-policy result, not corruption: the automatic bundle route drops only the
+    candidate (decision D7), while every other caller still sees a ``KnowledgeImportError``.
+    """
+
+
 class KnowledgeImportLimits(BaseModel):
     """Injected bounds for one JSONL and optional ZIP validation operation."""
 
@@ -391,7 +399,9 @@ def _validate_image(data: bytes, *, expected_format: str, max_image_pixels: int)
                 if getattr(opened, "n_frames", 1) != 1:
                     raise KnowledgeImportError("animated asset images are unsupported")
                 if opened.width * opened.height > max_image_pixels:
-                    raise KnowledgeImportError("asset image exceeds the configured pixel bound")
+                    raise KnowledgeImagePixelBoundError(
+                        "asset image exceeds the configured pixel bound"
+                    )
                 opened.verify()
             with Image.open(io.BytesIO(data)) as decoded:
                 if decoded.format != expected_format:
@@ -403,6 +413,13 @@ def _validate_image(data: bytes, *, expected_format: str, max_image_pixels: int)
         return size
     except KnowledgeImportError:
         raise
+    except (Image.DecompressionBombWarning, Image.DecompressionBombError) as error:
+        # Pillow signals a bomb above Image.MAX_IMAGE_PIXELS (89 478 485 at 12.3), which is
+        # above the largest configurable max_image_pixels (67 108 864), so the signal also
+        # means the configured bound is exceeded.
+        raise KnowledgeImagePixelBoundError(
+            "asset image exceeds the configured pixel bound"
+        ) from error
     except Exception as error:
         # Fail closed on every decoder failure of untrusted bytes: besides OSError and
         # ValueError, Pillow 12.3 raises SyntaxError (for example a bad PNG chunk CRC in
@@ -535,6 +552,7 @@ def _sha256_file(path: Path) -> str:
 
 
 __all__ = [
+    "KnowledgeImagePixelBoundError",
     "KnowledgeImportError",
     "KnowledgeImportLimits",
     "KnowledgeImportValidator",

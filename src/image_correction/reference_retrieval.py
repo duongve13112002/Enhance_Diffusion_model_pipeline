@@ -806,10 +806,37 @@ def _validated_query_vector(vector: tuple[float, ...], dimensions: int) -> tuple
 
 
 def _raw_cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
-    numerator = sum(a * b for a, b in zip(left, right, strict=True))
-    left_norm = math.sqrt(sum(item * item for item in left))
-    right_norm = math.sqrt(sum(item * item for item in right))
-    return max(-1.0, min(1.0, numerator / (left_norm * right_norm)))
+    """Return the cosine of two finite, non-zero vectors, or fail closed.
+
+    Each vector is first scaled by an exact power of two (``frexp``/``ldexp``) so its
+    largest component lies in [0.5, 1): huge provider vectors cannot overflow the dot
+    product or the norms, and for ordinary vectors the result is bit-identical to the
+    unscaled formula. A non-finite input or result raises instead of being clamped,
+    because ``min(1.0, nan)`` is 1.0 (R3-A2 T5).
+    """
+
+    scaled_left = _power_of_two_scaled(left)
+    scaled_right = _power_of_two_scaled(right)
+    numerator = sum(a * b for a, b in zip(scaled_left, scaled_right, strict=True))
+    left_norm = math.sqrt(sum(item * item for item in scaled_left))
+    right_norm = math.sqrt(sum(item * item for item in scaled_right))
+    denominator = left_norm * right_norm
+    if not (math.isfinite(numerator) and math.isfinite(denominator)) or denominator == 0.0:
+        raise HybridRetrievalError("cosine similarity is undefined for these vectors")
+    cosine = numerator / denominator
+    if not math.isfinite(cosine):
+        raise HybridRetrievalError("cosine similarity is undefined for these vectors")
+    return max(-1.0, min(1.0, cosine))
+
+
+def _power_of_two_scaled(vector: tuple[float, ...]) -> tuple[float, ...]:
+    if any(not math.isfinite(item) for item in vector):
+        raise HybridRetrievalError("cosine similarity needs finite vectors")
+    largest = max((abs(item) for item in vector), default=0.0)
+    if largest == 0.0:
+        raise HybridRetrievalError("cosine similarity needs non-zero vectors")
+    _, exponent = math.frexp(largest)
+    return tuple(math.ldexp(item, -exponent) for item in vector)
 
 
 def _normalized_cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:

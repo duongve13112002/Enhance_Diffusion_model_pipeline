@@ -7,7 +7,9 @@ no store, model, network or credential is used.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import math
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -24,6 +26,7 @@ from image_correction.knowledge_auto_bundles import (
     FACET_POLICY,
     MULTIPLICITY_POLICY,
     QUERY_NORMALIZATION,
+    QUERY_UNICODE_VERSION,
     RECORD_TEXT_FORM,
     AutoBundleBlob,
     AutoBundleError,
@@ -41,11 +44,32 @@ from image_correction.knowledge_auto_bundles import (
     query_instruction_sha256,
     rank_scored_records,
     resolve_keyword,
+    snapshot_authorization,
     threshold_set_digest,
 )
-from image_correction.knowledge_contracts import FacetState, FacetValue, KnowledgeDomain
+from image_correction.knowledge_contracts import (
+    FacetState,
+    FacetValue,
+    KnowledgeDomain,
+    RightsPolicyPayload,
+    TransferPolicyPayload,
+    canonical_json_bytes,
+    knowledge_payload_sha256,
+)
 from image_correction.knowledge_index import KnowledgeCandidateEvidence
-from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
+from image_correction.knowledge_unicode import (
+    DEFAULT_IGNORABLE_RANGES,
+    LETTER_SCRIPT_RUNS,
+    UNICODE_TABLE_VERSION,
+    is_default_ignorable,
+    letter_script_family,
+)
+from image_correction.reference_retrieval import (
+    HybridRetrievalError,
+    RetrievalRecord,
+    ScoredRetrievalRecord,
+    _raw_cosine,
+)
 from image_correction.references import (
     ApplicabilityGate,
     BindingDecision,
@@ -105,7 +129,15 @@ def _record(
     rights: RightsPolicy | None = None,
     transfers: frozenset[str] = frozenset({"geometry"}),
     document_sha: str | None = None,
+    document_rights: RightsPolicy | None = None,
+    document_transfers: frozenset[str] | None = None,
 ) -> RetrievalRecord:
+    """A snapshot record whose document joins asset, rights and transfer payloads.
+
+    ``document_rights`` and ``document_transfers`` make the joined document disagree with
+    the typed record, as a corrupted snapshot would.
+    """
+
     policy = rights or _rights(record_id)
     sha = _sha(record_id)
     asset = ReferenceAsset(
@@ -133,13 +165,32 @@ def _record(
         required_rights_actions={RightsAction.INDEX_TEXT},
         transfer_policy=TransferPolicy(allowed_properties=transfers),
     )
+    document = {
+        "asset": asset.model_dump(mode="json"),
+        "rights": _json_form(RightsPolicyPayload(rights_policy=document_rights or policy)),
+        "transfer": _json_form(_transfer_payload(record_id, document_transfers or transfers)),
+        "evidence": [],
+    }
     return RetrievalRecord(
         record_id=record_id,
-        searchable_text=json.dumps({"asset": asset.model_dump(mode="json"), "evidence": []}),
+        searchable_text=json.dumps(document),
         vector=(1.0, 0.0, 0.0),
         candidate=candidate,
         rights_policy=policy,
     )
+
+
+def _transfer_payload(record_id: str, transfers: frozenset[str]) -> TransferPolicyPayload:
+    return TransferPolicyPayload(
+        transfer_policy_id=f"transfer-{record_id}",
+        subject_id=f"asset-{record_id}",
+        transfer_policy=TransferPolicy(allowed_properties=transfers),
+    )
+
+
+def _json_form(payload: RightsPolicyPayload | TransferPolicyPayload) -> object:
+    # The index joins each payload in its canonical JSON form (knowledge_index.py).
+    return json.loads(canonical_json_bytes(payload.model_dump(mode="python")))
 
 
 def _evidence(
@@ -239,6 +290,7 @@ def _threshold_set(policy: AutoSelectionPolicy, *, max_blob_bytes: int = 1_000) 
         query_instruction_sha256=query_instruction_sha256("test-owned instruction"),
         record_text_form=RECORD_TEXT_FORM,
         query_normalization=QUERY_NORMALIZATION,
+        unicode_version=QUERY_UNICODE_VERSION,
         facet_policy=FACET_POLICY,
         multiplicity_policy=MULTIPLICITY_POLICY,
     )
@@ -313,6 +365,75 @@ def test_whitespace_and_format_characters_uni_05(raw: str, expected: str) -> Non
     assert normalize_ingress_text(raw, field="keyword") == expected
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # Default_Ignorable_Code_Point characters outside Cf vanish (R3-A2 T3).
+        ("blue\ufe0f shoulder", "blue shoulder"),  # VARIATION SELECTOR-16 (Mn)
+        ("blue\ufe00 shoulder", "blue shoulder"),  # VARIATION SELECTOR-1 (Mn)
+        ("blue\U000e0100 shoulder", "blue shoulder"),  # VARIATION SELECTOR-17 (Mn)
+        ("blu\u034fe shoulder", "blue shoulder"),  # COMBINING GRAPHEME JOINER (Mn)
+        ("blue\u115fshoulder", "blueshoulder"),  # HANGUL CHOSEONG FILLER (Lo)
+        ("blue\u180eshoulder", "blueshoulder"),  # MONGOLIAN VOWEL SEPARATOR (Cf)
+        ("\U000e0041blue", "blue"),  # TAG LATIN CAPITAL LETTER A (Cf)
+        # Blank-looking symbols fold to one space instead of joining the words.
+        ("blue\u2800shoulder", "blue shoulder"),  # BRAILLE PATTERN BLANK (So)
+        ("blue\u3164shoulder", "blue shoulder"),  # HANGUL FILLER (Lo, ignorable)
+        ("blue\uffa0 \u2800shoulder", "blue shoulder"),  # HALFWIDTH HANGUL FILLER
+    ],
+)
+def test_default_ignorables_vanish_and_blank_symbols_split_uni_07(raw: str, expected: str) -> None:
+    assert normalize_ingress_text(raw, field="keyword") == expected
+    assert normalize_ingress_text(raw, field="facet") == expected
+
+
+def test_musical_null_notehead_is_a_pinned_residual_uni_07() -> None:
+    # Residual: U+1D159 renders blank in some fonts but is a visible symbol (So), not
+    # default-ignorable, so it is kept and the keyword simply matches nothing.
+    assert normalize_ingress_text("blue\U0001d159", field="keyword") == "blue\U0001d159"
+
+
+_INVISIBLE = ("\u034f", "\ufe0f", "\ufe00", "\U000e0100", "\u200b", "\u200d", "\xad", "\u2060")
+_BLANKS = (" ", "\xa0", "\u3000", "\t", "\u2800", "\u3164", "\uffa0")
+
+
+@given(
+    words=st.lists(
+        st.text(st.characters(categories=("Ll", "Lu", "Nd")), min_size=1, max_size=6),
+        min_size=1,
+        max_size=4,
+    ),
+    data=st.data(),
+)
+def test_invisible_and_blank_variants_give_one_request_digest_property(
+    words: list[str], data: st.DataObject
+) -> None:
+    # Equivalent spellings (invisible characters inserted anywhere, any blank between
+    # words) normalize to one request, so a retry never gets idempotency_conflict.
+    variant_words = []
+    for word in words:
+        characters = list(word)
+        for _ in range(data.draw(st.integers(min_value=0, max_value=3))):
+            position = data.draw(st.integers(min_value=0, max_value=len(characters)))
+            characters.insert(position, data.draw(st.sampled_from(_INVISIBLE)))
+        variant_words.append("".join(characters))
+    separators = [data.draw(st.sampled_from(_BLANKS)) for _ in words]
+    variant = "".join(word + sep for word, sep in zip(variant_words, separators, strict=True))
+
+    def outcome(query: str) -> object:
+        request = AutoBundleRequest.model_validate(
+            _request(keywords=[_keyword_payload("req-1", query, [])])
+        )
+        try:
+            return normalize_auto_bundle_request(request, max_keywords=8, max_query_characters=512)
+        except AutoBundleError as error:
+            return error.code
+
+    plain = outcome(" ".join(words))
+    assert outcome(variant) == plain
+    event(f"accepted={not isinstance(plain, str)}")
+
+
 def test_zero_width_space_joins_words_residual_uni_05() -> None:
     # Residual (decision D5): Cf characters are removed as the brief says, which joins
     # the words around a zero-width space instead of splitting them.
@@ -324,15 +445,15 @@ def test_caseless_folding_is_locale_independent_uni_06() -> None:
     assert normalize_ingress_text("Straße", field="facet") == "strasse"
     assert normalize_ingress_text("ΣΑΣ", field="facet") == "\u03c3\u03b1\u03c3"
     # Turkish dotted capital I folds to i plus U+0307 in every locale.
-    assert normalize_ingress_text("İSTANBUL", field="facet") == "i̇stanbul"
+    assert normalize_ingress_text("İSTANBUL", field="facet") == "i\u0307stanbul"
     assert normalize_ingress_text("ISTANBUL", field="facet") == "istanbul"
 
 
 @pytest.mark.parametrize(
     ("raw", "code"),
     [
-        ("police", "keyword_character_unsupported"),
-        ("police͸", "keyword_character_unsupported"),
+        ("police\ue000", "keyword_character_unsupported"),
+        ("police\u0378", "keyword_character_unsupported"),
         ("police\ud800", "keyword_character_unsupported"),
         ("\u200b\u200d", "keyword_empty_after_normalization"),
         ("   ", "keyword_empty_after_normalization"),
@@ -347,7 +468,7 @@ def test_unsupported_or_empty_keywords_are_refused(raw: str, code: str) -> None:
 
 def test_facet_codes_name_the_facet_field() -> None:
     with pytest.raises(AutoBundleError) as caught:
-        normalize_ingress_text("", field="facet")
+        normalize_ingress_text("\ue000", field="facet")
     assert caught.value.code == "facet_character_unsupported"
 
 
@@ -382,8 +503,8 @@ def test_plural_and_tone_placement_are_residuals_uni_03_uni_04() -> None:
     assert normalize_ingress_text("police officers", field="keyword") != normalize_ingress_text(
         "police officer", field="keyword"
     )
-    hoa_grave_on_o = "Hòa"
-    hoa_grave_on_a = "Hoà"
+    hoa_grave_on_o = "Ho\u0300a"
+    hoa_grave_on_a = "Hoa\u0300"
     assert normalize_ingress_text(hoa_grave_on_o, field="keyword") != normalize_ingress_text(
         hoa_grave_on_a, field="keyword"
     )
@@ -403,10 +524,111 @@ def test_script_family_edges_are_pinned() -> None:
     }
     assert letter_script_families("ʰello") == {"LATIN"}
     assert letter_script_families("2026 !") == frozenset()
-    # Residual: unicodedata 15.0 has no name for Tangut ideographs; they form one
-    # "UNNAMED" family, so a Tangut-only keyword is accepted and a mixed one refused.
-    assert letter_script_families("\U00017000") == {"UNNAMED"}
-    assert letter_script_families("\U00017000a") == {"UNNAMED", "LATIN"}
+    # Attempt 1 grouped unnamed Tangut ideographs as "UNNAMED"; the Script property
+    # names them, so Tangut is its own family and a Tangut-plus-Latin keyword is refused.
+    assert letter_script_families("\U00017000") == {"TANGUT"}
+    assert letter_script_families("\U00017000a") == {"TANGUT", "LATIN"}
+    # Residual: Latin beside Japanese stays mixed (UTS #39 "Highly Restrictive" would
+    # allow it; that is a PM proposal, not this contract).
+    assert letter_script_families("tシャツ") == {"HAN", "LATIN"}
+
+
+@pytest.mark.parametrize(
+    ("keyword", "families"),
+    [
+        # Common or Inherited letters whose Script_Extensions name one family.
+        ("コーヒー", {"HAN"}),  # katakana with the prolonged sound mark
+        ("ビール", {"HAN"}),
+        ("ひらがなー", {"HAN"}),  # hiragana with U+30FC
+        # Neutral Common letters: ordinal indicators and the script-small l.
+        ("1\u00aa edici\u00f3n", {"LATIN"}),
+        ("3\u00ba andar", {"LATIN"}),
+        ("5\u2113 bottle", {"LATIN"}),
+        ("\u2113", frozenset()),
+    ],
+)
+def test_common_letters_resolve_by_script_extensions_t2(
+    keyword: str, families: frozenset[str]
+) -> None:
+    normalized = normalize_ingress_text(keyword, field="keyword")
+    assert letter_script_families(normalized) == families
+    request = AutoBundleRequest.model_validate(
+        _request(keywords=[_keyword_payload("req-1", keyword, [])])
+    )
+    (accepted,) = normalize_auto_bundle_request(request, max_keywords=8, max_query_characters=64)
+    assert accepted.query_text == normalized
+
+
+def test_unicode_tables_match_the_unicode_properties() -> None:
+    # The committed tables are generated; re-derive them when the generator's pinned
+    # regex version is installed (regex is a transitive dependency, never imported by
+    # the service), and otherwise skip with the reason.
+    regex = pytest.importorskip("regex")
+    from scripts import generate_knowledge_unicode_tables as generator
+
+    if regex.__version__ != generator.GENERATOR_REGEX_VERSION:
+        pytest.skip(f"regex {regex.__version__} is not the generator's pinned version")
+    if unicodedata.unidata_version != generator.GENERATOR_UNICODEDATA_VERSION:
+        pytest.skip("the runtime Unicode version differs from the generated tables")
+    rendered = generator.render_module(*generator.derive_tables(regex))
+    assert generator.TARGET.read_bytes().decode("utf-8") == rendered
+
+
+def test_unicode_tables_are_ordered_and_cover_every_runtime_letter() -> None:
+    for table in (DEFAULT_IGNORABLE_RANGES, LETTER_SCRIPT_RUNS):
+        starts = [row[0] for row in table]
+        assert starts == sorted(starts)
+        for previous, current in itertools.pairwise(table):
+            assert previous[0] <= previous[1] < current[0]
+    assert is_default_ignorable("\u034f") and is_default_ignorable("\U000e0fff")
+    assert not is_default_ignorable("a") and not is_default_ignorable("\u2800")
+    assert letter_script_family("7") is None
+    if unicodedata.unidata_version != UNICODE_TABLE_VERSION:
+        pytest.skip("the runtime Unicode version differs from the generated tables")
+    unlisted = [
+        hex(code)
+        for code in range(0x110000)
+        if chr(code).isalpha() and (letter_script_family(chr(code)) or "").startswith("UNLISTED")
+    ]
+    assert unlisted == []
+
+
+@given(
+    letters=st.text(st.characters(categories=("Lu", "Ll", "Lo", "Lm")), min_size=1, max_size=8),
+    neutrals=st.text(
+        st.characters(categories=("Nd", "Zs", "Po", "Pd", "Sm", "Sc")), min_size=0, max_size=8
+    ),
+    data=st.data(),
+)
+def test_one_script_plus_neutral_characters_is_never_mixed_property(
+    letters: str, neutrals: str, data: st.DataObject
+) -> None:
+    # Keep only letters of the first letter's family (or neutral letters), then mix in
+    # characters that carry no script; the keyword must never be refused as mixed.
+    family = letter_script_family(letters[0])
+    same = "".join(c for c in letters if letter_script_family(c) in {family, None})
+    pieces = list(same)
+    for character in neutrals:
+        pieces.insert(data.draw(st.integers(min_value=0, max_value=len(pieces))), character)
+    keyword = "".join(pieces)
+    try:
+        normalized = normalize_ingress_text(keyword, field="keyword")
+    except AutoBundleError as error:
+        event(f"refused={error.code}")
+        return
+    request = AutoBundleRequest.model_validate(
+        _request(keywords=[_keyword_payload("req-1", keyword, [])])
+    )
+    try:
+        normalize_auto_bundle_request(request, max_keywords=8, max_query_characters=512)
+    except AutoBundleError as error:
+        # Casefolding may move a letter into another script (the micro sign residual);
+        # only then may the normalized keyword be mixed.
+        assert error.code == "keyword_mixed_script"
+        assert letter_script_families(normalized) != letter_script_families(same)
+        event("casefold-moved-script")
+        return
+    event("accepted")
 
 
 @given(st.text(max_size=40))
@@ -631,6 +853,19 @@ def test_rights_expiring_inside_the_horizon_are_dropped_con_02() -> None:
         [_scored(soon, raw=0.95)], evidence, policy=_selection(min_rights_validity_seconds=5)
     )
     assert [entry.record_id for entry in shorter.entries] == ["soon"]
+    # Expiry is exclusive, as in the binding gate: rights ending exactly at the horizon
+    # are already invalid there (attempt 1 accepted them with ``>=``).
+    edge = _record("edge", rights=_rights("edge", expires_at=NOW + timedelta(seconds=3600)))
+    after = _record(
+        "after", rights=_rights("after", expires_at=NOW + timedelta(seconds=3600, microseconds=1))
+    )
+    boundary = _resolve(
+        [_scored(edge, raw=0.95), _scored(after, raw=0.9)],
+        {r.record_id: _evidence(r) for r in (edge, after)},
+        policy=_selection(per_keyword_max_references=3),
+    )
+    assert [entry.record_id for entry in boundary.entries] == ["after"]
+    assert [drop.reason for drop in boundary.drops] == ["dropped_rights_expiring"]
 
 
 @pytest.mark.parametrize(
@@ -774,20 +1009,34 @@ def test_editor_projection_deduplicates_blobs_per_keyword() -> None:
     assert [item.record_id for item in bundle.editor_projection] == ["shared"]
 
 
-def test_oversized_blob_is_a_recorded_drop_and_a_wrong_blob_fails_closed() -> None:
-    first, second = _record("big"), _record("small")
-    evidence = {r.record_id: _evidence(r) for r in (first, second)}
+def _blob_with(verdicts: Mapping[str, str], fetched: list[str]) -> object:
+    """A blob verifier double that records every fetch and returns a scripted verdict."""
 
-    def too_large_for_big(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
-        if record.record_id == "big":
-            return "dropped_blob_too_large"
+    def verdict(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        fetched.append(record.record_id)
+        if record.record_id in verdicts:
+            return verdicts[record.record_id]  # type: ignore[return-value]
         return _blob_ok(record, asset)
 
+    return verdict
+
+
+@pytest.mark.parametrize("verdict", ["blob_exceeds_byte_bound", "blob_exceeds_pixel_bound"])
+def test_oversized_blob_is_a_recorded_drop_and_a_wrong_blob_fails_closed(verdict: str) -> None:
+    first, second = _record("big"), _record("small")
+    evidence = {r.record_id: _evidence(r) for r in (first, second)}
+    fetched: list[str] = []
     resolution = _resolve(
-        [_scored(first, raw=0.9), _scored(second, raw=0.8)], evidence, blob=too_large_for_big
+        [_scored(first, raw=0.9), _scored(second, raw=0.8)],
+        evidence,
+        blob=_blob_with({"big": verdict}, fetched),
     )
+    # The top candidate over a size bound is dropped; scanning continues (decision D7).
     assert [entry.record_id for entry in resolution.entries] == ["small"]
-    assert [drop.reason for drop in resolution.drops] == ["dropped_blob_too_large"]
+    assert [(drop.reason, drop.reason_codes) for drop in resolution.drops] == [
+        ("dropped_blob_too_large", (verdict,))
+    ]
+    assert fetched == ["big", "small"]
 
     def wrong_digest(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
         return AutoBundleBlob(
@@ -797,6 +1046,67 @@ def test_oversized_blob_is_a_recorded_drop_and_a_wrong_blob_fails_closed() -> No
     with pytest.raises(AutoBundleError) as caught:
         _resolve([_scored(first, raw=0.9)], evidence, blob=wrong_digest)
     assert (caught.value.status_code, caught.value.code) == (409, "blob_integrity_failed")
+
+
+def test_unknown_blob_verdict_fails_closed_d7() -> None:
+    record = _record("odd")
+    with pytest.raises(AutoBundleError) as caught:
+        _resolve(
+            [_scored(record, raw=0.9)],
+            {"odd": _evidence(record)},
+            blob=_blob_with({"odd": "dropped_blob_too_large"}, []),
+        )
+    assert (caught.value.status_code, caught.value.code) == (
+        500,
+        "auto_bundle_blob_verdict_invalid",
+    )
+
+
+def test_clamped_extras_are_never_fetched_and_cannot_fail_the_request_d7() -> None:
+    top, other, twin = _record("top"), _record("other"), _record("twin")
+    evidence = {
+        "top": _evidence(top, subjects=("entity-a",)),
+        "other": _evidence(other, subjects=("entity-b",)),
+        "twin": _evidence(twin, subjects=("entity-a",)),
+    }
+    fetched: list[str] = []
+
+    def corrupt_extras(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
+        fetched.append(record.record_id)
+        if record.record_id != "top":
+            # A fetched extra would fail the whole request with blob_integrity_failed.
+            return AutoBundleBlob(
+                blob_id="0" * 64, media_type="image/png", width=1, height=1, byte_size=1
+            )
+        return _blob_ok(record, asset)
+
+    resolution = _resolve(
+        [_scored(top, raw=0.9), _scored(other, raw=0.8), _scored(twin, raw=0.7)],
+        evidence,
+        policy=_selection(per_keyword_max_references=3),
+        blob=corrupt_extras,
+    )
+    assert [entry.record_id for entry in resolution.entries] == ["top"]
+    assert resolution.clamped_record_ids == ("other", "twin")
+    assert fetched == ["top"]
+
+
+def test_oversized_same_identity_extra_is_dropped_and_not_replaced_d7() -> None:
+    records = [_record(f"view-{index}") for index in range(4)]
+    evidence = {r.record_id: _evidence(r, subjects=("entity-a",)) for r in records}
+    fetched: list[str] = []
+    resolution = _resolve(
+        [_scored(r, raw=0.9 - index / 100) for index, r in enumerate(records)],
+        evidence,
+        policy=_selection(per_keyword_max_references=3),
+        blob=_blob_with({"view-1": "blob_exceeds_pixel_bound"}, fetched),
+    )
+    # k=3 evaluates the top and two extras; view-1 is dropped and view-3 never replaces it.
+    assert [entry.record_id for entry in resolution.entries] == ["view-0", "view-2"]
+    assert [drop.record_id for drop in resolution.drops] == ["view-1"]
+    assert fetched == ["view-0", "view-1", "view-2"]
+    assert resolution.evaluated_count == 3
+    assert _bundle([resolution], _selection(per_keyword_max_references=3)).keywords == (resolution,)
 
 
 def test_snapshot_inconsistencies_fail_closed() -> None:
@@ -819,6 +1129,65 @@ def test_candidate_window_bounds_evaluation() -> None:
     assert narrow.entries == () and narrow.evaluated_count == 4
     wide = _resolve(scored, evidence, policy=_selection(candidate_window=5))
     assert [entry.record_id for entry in wide.entries] == ["good"]
+
+
+# Raw cosine (T5): the threshold input is finite or the request fails closed.
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ((math.nan, 1.0, 0.0), (1.0, 0.0, 0.0)),
+        ((1.0, 0.0, 0.0), (math.inf, 0.0, 0.0)),
+        ((-math.inf, 0.0, 0.0), (1.0, 0.0, 0.0)),
+        ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+        ((1.0, 0.0, 0.0), (-0.0, 0.0, 0.0)),
+    ],
+)
+def test_raw_cosine_fails_closed_on_undefined_input_t5(
+    left: tuple[float, ...], right: tuple[float, ...]
+) -> None:
+    # Attempt 1 clamped with min(1.0, nan), which is 1.0: a perfect match.
+    with pytest.raises(HybridRetrievalError):
+        _raw_cosine(left, right)
+
+
+def test_raw_cosine_survives_huge_and_tiny_vectors_t5() -> None:
+    huge = (1e300, 1e300, -1e300)
+    assert _raw_cosine(huge, huge) == pytest.approx(1.0)
+    assert _raw_cosine(huge, tuple(-item for item in huge)) == pytest.approx(-1.0)
+    tiny = (1e-300, 0.0, 1e-300)
+    assert _raw_cosine(tiny, (1.0, 0.0, 1.0)) == pytest.approx(1.0)
+    assert _raw_cosine((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)) == 0.0
+
+
+_FINITE = st.floats(allow_nan=False, allow_infinity=False)
+
+
+@given(
+    left=st.tuples(_FINITE, _FINITE, _FINITE).filter(lambda vector: any(vector)),
+    right=st.tuples(_FINITE, _FINITE, _FINITE).filter(lambda vector: any(vector)),
+    shift=st.integers(min_value=-60, max_value=60),
+)
+def test_raw_cosine_is_bounded_symmetric_and_scale_free_property(
+    left: tuple[float, float, float], right: tuple[float, float, float], shift: int
+) -> None:
+    cosine = _raw_cosine(left, right)
+    assert math.isfinite(cosine) and -1.0 <= cosine <= 1.0
+    assert _raw_cosine(right, left) == cosine
+    assert _raw_cosine(left, left) == pytest.approx(1.0, abs=1e-12)
+    # An exact power-of-two rescaling never changes the result (unless it would overflow
+    # or underflow, where the rescaled vector is not the same direction exactly).
+    try:
+        scaled = tuple(math.ldexp(item, shift) for item in left)
+    except OverflowError:
+        event("rescale-overflow")
+        return
+    if all(
+        original == 0.0 or abs(item) >= 2.0**-1000
+        for original, item in zip(left, scaled, strict=True)
+    ):
+        assert _raw_cosine(scaled, right) == cosine
 
 
 # Bundle contract (ATK-PRO-06, ATK-ID-03 digest binding).
@@ -884,6 +1253,123 @@ def test_bundle_expires_at_the_earliest_rights_expiry() -> None:
     assert _bundle([resolution], policy).expires_at == expiry
 
 
+def _rehashed(body: dict[str, object]) -> AutoReferenceBundle:
+    """Re-seal a tampered bundle body so only the selection invariants can refuse it."""
+
+    digest = hashlib.sha256(canonical_json_bytes(body)).hexdigest()
+    return AutoReferenceBundle.model_validate(
+        {**body, "bundle_id": f"autobundle-{digest[:24]}", "bundle_sha256": digest}
+    )
+
+
+def _sealed_body(bundle: AutoReferenceBundle) -> dict[str, object]:
+    return bundle.model_dump(mode="python", exclude={"bundle_id", "bundle_sha256"})
+
+
+def test_bundle_never_outlives_entry_rights_t6() -> None:
+    policy = _selection(min_rights_validity_seconds=60)
+    expiry = NOW + timedelta(minutes=30)
+    record = _record("expiring", rights=_rights("expiring", expires_at=expiry))
+    resolution = _resolve(
+        [_scored(record, raw=0.9)], {"expiring": _evidence(record)}, policy=policy
+    )
+    body = _sealed_body(_bundle([resolution], policy))
+    assert _rehashed(dict(body)).expires_at == expiry  # the re-seal alone is accepted
+    body["expires_at"] = expiry + timedelta(seconds=1)
+    with pytest.raises(ValidationError, match="outlives the rights"):
+        _rehashed(body)
+
+
+def test_bundle_refuses_incomplete_outcomes_and_foreign_rights_records() -> None:
+    policy = _selection()
+    kept, dropped = _record("kept"), _record("dropped", rights=_rights("dropped", index=DENIED))
+    resolution = _resolve(
+        [_scored(kept, raw=0.9), _scored(dropped, raw=0.8)],
+        {r.record_id: _evidence(r) for r in (kept, dropped)},
+    )
+    assert resolution.evaluated_count == 2 and len(resolution.drops) == 1
+    body = _sealed_body(_bundle([resolution], policy))
+    keyword = body["keywords"][0]  # type: ignore[index]
+    keyword["drops"] = ()
+    with pytest.raises(ValidationError, match="account for every evaluated candidate"):
+        _rehashed(body)
+    body = _sealed_body(_bundle([resolution], policy))
+    entry = body["keywords"][0]["entries"][0]  # type: ignore[index]
+    entry["rights"]["policy_id"] = "rights-other"
+    with pytest.raises(ValidationError, match="rights record is not its candidate's policy"):
+        _rehashed(body)
+    body = _sealed_body(_bundle([resolution], policy))
+    body["keywords"][0]["evaluated_count"] = 11  # type: ignore[index]
+    with pytest.raises(ValidationError):
+        _rehashed(body)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "valid"),
+    [
+        ({}, True),
+        ({"document_rights": _rights("snap", editor=DENIED)}, False),
+        ({"document_transfers": frozenset({"geometry", "color"})}, False),
+    ],
+)
+def test_snapshot_authorization_binds_rights_and_transfer_payloads_t1(
+    overrides: dict[str, object], valid: bool
+) -> None:
+    record = _record("snap", **overrides)  # type: ignore[arg-type]
+    if not valid:
+        with pytest.raises(AutoBundleError) as caught:
+            snapshot_authorization(record)
+        assert (caught.value.status_code, caught.value.code) == (409, "evidence_not_current")
+        return
+    authorization = snapshot_authorization(record)
+    assert authorization.rights_policy_id == "rights-snap"
+    assert authorization.rights_payload_sha256 == knowledge_payload_sha256(
+        RightsPolicyPayload(rights_policy=record.rights_policy)
+    )
+    assert authorization.transfer_policy_id == "transfer-snap"
+    assert authorization.transfer_payload_sha256 == knowledge_payload_sha256(
+        _transfer_payload("snap", frozenset({"geometry"}))
+    )
+    resolution = _resolve([_scored(record, raw=0.9)], {"snap": _evidence(record)})
+    entry = resolution.entries[0]
+    assert entry.rights.payload_sha256 == authorization.rights_payload_sha256
+    assert entry.transfer.payload_sha256 == authorization.transfer_payload_sha256
+
+
+@pytest.mark.parametrize("missing", ["rights", "transfer"])
+def test_snapshot_without_joined_policies_fails_closed_t1(missing: str) -> None:
+    record = _record("partial")
+    document = json.loads(record.searchable_text)
+    del document[missing]
+    partial = record.model_copy(update={"searchable_text": json.dumps(document)})
+    with pytest.raises(AutoBundleError) as caught:
+        snapshot_authorization(partial)
+    assert caught.value.code == "evidence_not_current"
+    with pytest.raises(AutoBundleError):
+        _resolve([_scored(partial, raw=0.9)], {"partial": _evidence(partial)})
+
+
+def test_keyword_bound_applies_after_casefold_and_never_exceeds_the_contract_t4() -> None:
+    def code(query: str, *, configured: int, facet: str | None = None) -> str | None:
+        facets = [] if facet is None else [{"name": "rank", "value": facet}]
+        request = AutoBundleRequest.model_validate(
+            _request(keywords=[_keyword_payload("req-1", query, facets)])
+        )
+        try:
+            normalize_auto_bundle_request(request, max_keywords=8, max_query_characters=configured)
+        except AutoBundleError as error:
+            return error.code
+        return None
+
+    # "ß" casefolds to "ss": 2100 input characters become 4200, over the 4096 contract
+    # cap even when a caller passes a larger configured bound.
+    assert code("ß" * 2100, configured=8192) == "keyword_too_long"
+    assert code("ß" * 2048, configured=8192) is None
+    assert code("ß" * 1500, configured=2048) == "keyword_too_long"
+    assert code("x", configured=8, facet="ß" * 600) == "facet_value_too_long"
+    assert code("x", configured=8, facet="ß" * 512) is None
+
+
 # Properties (brief item 8): ordering, k and threshold, completeness, gates.
 
 _ROLES = (
@@ -906,7 +1392,7 @@ def _selection_cases(draw: st.DrawFn) -> dict[str, object]:
     records: list[ScoredRetrievalRecord] = []
     evidence: dict[str, KnowledgeCandidateEvidence] = {}
     oracle: dict[str, bool] = {}
-    too_large: set[str] = set()
+    too_large: dict[str, str] = {}
     stated_rank = draw(st.sampled_from((None, "major")))
     destination = draw(st.sampled_from(("local", "cloud")))
     media = draw(st.sampled_from((ALL_MEDIA, frozenset({"image/png"}))))
@@ -938,20 +1424,22 @@ def _selection_cases(draw: st.DrawFn) -> dict[str, object]:
         raw = draw(st.sampled_from((-0.5, 0.2, 0.5, 0.7, 0.7, 0.9, 0.9, 1.0)))
         lexical = draw(st.sampled_from((0.0, 0.0, 0.5, 1.0)))
         records.append(_scored(record, raw=raw, lexical=lexical))
-        if draw(st.integers(min_value=0, max_value=7)) == 0:
-            too_large.add(record_id)
+        if draw(st.integers(min_value=0, max_value=5)) == 0:
+            too_large[record_id] = draw(
+                st.sampled_from(("blob_exceeds_byte_bound", "blob_exceeds_pixel_bound"))
+            )
         facet_ok = stated_rank is None or (
             rank is not None and rank.state is FacetState.KNOWN and rank.value == stated_rank
         )
+        # The oracle covers the blob-free gates; blob size is applied by the test.
         # CONTEXT_REFERENCE is drawn only with MUST_MATCH, a role-strength conflict.
         oracle[record_id] = (
             role is not ReferenceRole.CONTEXT_REFERENCE
             and index_right is GRANTED
             and facet_ok
             and content_type in media
-            and (expiry is None or expiry >= NOW + timedelta(seconds=3600))
+            and (expiry is None or expiry > NOW + timedelta(seconds=3600))
             and (destination == "local" or cloud is GRANTED)
-            and record_id not in too_large
         )
     policy = _selection(
         min_dense_cosine=draw(st.sampled_from((-1.0, 0.0, 0.5, 0.5, 0.7, 0.95))),
@@ -972,13 +1460,8 @@ def _selection_cases(draw: st.DrawFn) -> dict[str, object]:
     }
 
 
-def _case_blob(too_large: set[str]) -> object:
-    def verdict(record: RetrievalRecord, asset: ReferenceAsset) -> BlobVerdict:
-        if record.record_id in too_large:
-            return "dropped_blob_too_large"
-        return _blob_ok(record, asset)
-
-    return verdict
+def _case_blob(too_large: Mapping[str, str], fetched: list[str] | None = None) -> object:
+    return _blob_with(too_large, [] if fetched is None else fetched)
 
 
 @given(_selection_cases())
@@ -988,17 +1471,20 @@ def test_selection_invariants_property(case: dict[str, object]) -> None:
     policy = case["policy"]
     oracle = case["oracle"]
     keyword = case["keyword"]
+    too_large = case["too_large"]
     assert isinstance(scored, list) and isinstance(policy, AutoSelectionPolicy)
     assert isinstance(evidence, dict) and isinstance(oracle, dict)
-    assert isinstance(keyword, NormalizedKeyword)
-    blob = _case_blob(case["too_large"])  # type: ignore[arg-type]
-    resolution = _resolve(scored, evidence, keyword=keyword, policy=policy, blob=blob)
+    assert isinstance(keyword, NormalizedKeyword) and isinstance(too_large, dict)
+    fetched: list[str] = []
+    resolution = _resolve(
+        scored, evidence, keyword=keyword, policy=policy, blob=_case_blob(too_large, fetched)
+    )
     shuffled = _resolve(
         case["shuffled"],  # type: ignore[arg-type]
         evidence,
         keyword=keyword,
         policy=policy,
-        blob=blob,
+        blob=_case_blob(too_large),
     )
     # Ordering: permuting the input never changes the result.
     assert shuffled == resolution
@@ -1006,25 +1492,43 @@ def test_selection_invariants_property(case: dict[str, object]) -> None:
     by_id = {item.record.record_id: item for item in scored}
     pool = [rid for rid in ranked if by_id[rid].raw_cosine >= policy.min_dense_cosine]
     window = pool[: policy.candidate_window]
-    # Oracle: the first k accepted window candidates, then the identity clamp.
-    accepted: list[str] = []
+    # Oracle (MULTIPLICITY_POLICY v2): the top is the first gate-accepted candidate
+    # within the size bounds; the next k-1 gate-accepted candidates are extras. Extras
+    # of another identity clamp every extra unfetched; otherwise oversize extras drop.
+    top: str | None = None
+    extras: list[str] = []
+    expected_fetches: list[str] = []
     evaluated = 0
     for rid in window:
-        if len(accepted) >= policy.per_keyword_max_references:
+        if top is not None and len(extras) >= policy.per_keyword_max_references - 1:
             break
         evaluated += 1
-        if oracle[rid]:
-            accepted.append(rid)
-    expected = accepted
-    if len(accepted) > 1:
-        keys = [resolution_key(evidence[rid]) for rid in accepted]
-        if any(key != keys[0] for key in keys[1:]):
-            expected = accepted[:1]
+        if not oracle[rid]:
+            continue
+        if top is None:
+            expected_fetches.append(rid)
+            if rid not in too_large:
+                top = rid
+            continue
+        extras.append(rid)
+    expected: list[str] = [] if top is None else [top]
+    expected_clamped: list[str] = []
+    if top is not None:
+        top_key = resolution_key(evidence[top])
+        if any(resolution_key(evidence[rid]) != top_key for rid in extras):
+            expected_clamped = extras
+        else:
+            expected_fetches.extend(extras)
+            expected.extend(rid for rid in extras if rid not in too_large)
     kept = [entry.record_id for entry in resolution.entries]
     event(f"kept={len(kept)}")
     event(f"clamped={resolution.multiplicity_clamped}")
-    event(f"dropped={bool(resolution.drops)}")
+    event(f"size-drop={any(d.reason == 'dropped_blob_too_large' for d in resolution.drops)}")
     assert kept == expected
+    assert list(resolution.clamped_record_ids) == expected_clamped
+    # A clamped candidate is never fetched, so its blob can never fail the request.
+    assert fetched == expected_fetches
+    assert not set(fetched) & set(resolution.clamped_record_ids)
     # k and threshold; every kept entry passed every gate.
     assert len(kept) <= policy.per_keyword_max_references
     for entry in resolution.entries:

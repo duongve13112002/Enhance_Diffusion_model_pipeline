@@ -239,6 +239,7 @@ IMPLEMENTATION_FILES = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "knowledge_unicode.py",
     "linux_process_ownership.py",
     "llama_build.py",
     "local_editor.py",

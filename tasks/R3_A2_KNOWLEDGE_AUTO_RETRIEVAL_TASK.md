@@ -445,3 +445,160 @@ REVIEWING. Attempt 1 is complete and awaits the independent review (high-risk: a
 - **D8, D19, D20.** Accepted.
 
 **Not to repeat.** The research, the pre-mortem, the reviewers' probes (turn F1's scenarios into tracked tests), the author's attempt-1 mutants, and the hash-seed sweep.
+
+## Attempt 2
+
+Claude Code, Opus 5.5 (`claude-opus-5-5`), tier 3, attempt 2, Claude-only mode. Scope: the PM triage list T1-T7 and the PM decisions on D2 and D7, fixed by class.
+
+### Research evidence (written before the first code change)
+
+Attempt-1 rows 1a-5c are reused, not repeated. Versions as in attempt 1 (Python 3.12.10, `unicodedata` 15.0.0, Pillow 12.3.0); `regex` 2026.9.10 is installed in the canonical `.venv`. The probes live under `.tmp/a2-att2/probes/` and are deleted at handoff.
+
+| # | Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|---|
+| A2-1 | Can the stdlib read the Unicode Script or Script_Extensions property? | `unicodedata` 15.0.0 (`hasattr(unicodedata, "script")`) | raw probe output | No. The stdlib exposes name, category, bidirectional, decomposition and normalization data only. | experiment |
+| A2-2 | Does an installed package read Script and Script_Extensions, and may runtime code use it? | `regex` 2026.9.10 (`regex._regex_core.PROPERTIES`, `\p{sc=..}`, `\p{scx=..}`); `pip show regex`; `requirements*.txt`; `.github/workflows/cpu-ci.yml` | raw probe output | `regex` has SCRIPT (176 values) and SCRIPTEXTENSIONS and knows Unicode 16 code points. It is only a transitive dependency (`Required-by: diffusers, transformers`) and is absent from `requirements.txt`, so the knowledge service cannot import it without a new dependency. CI installs `requirements-editor.txt` (diffusers, transformers), so `regex` is present there. Decision: commit a generated letter-script table as a protocol table; a test regenerates it from `regex` whenever `regex` is importable. | experiment |
+| A2-3 | Script values of the reported characters | same probe | raw | U+30FC: sc=Common, scx={Hiragana, Katakana}. U+00AA, U+00BA, U+212A, U+212B: Latin. U+2113, U+00B5, U+1D400: Common (scx Common). U+3005: Han. U+02B0: Latin. U+2126: Greek. Over all 136 104 alphabetic code points of `unicodedata` 15.0.0, families merge into 241 runs (16 neutral, 156 distinct labels including the neutral one), as committed in `knowledge_unicode.py`. 16 Common or Inherited letters have one script family in Script_Extensions; 17 have several. The property data is `regex` 2026.9.10's (Unicode 16), restricted to the Unicode 15.0 alphabetic set that the runtime `str.isalpha` defines; a 16.0-only letter is never looked up on this runtime and would get its own `UNLISTED-XXXX` family on a newer one. (An earlier draft of this row said 247 runs; that count predated the final generator.) | experiment |
+| A2-4 | How should Common, Inherited and Script_Extensions resolve? | UTS #39 (Unicode Security Mechanisms), sections 5.1 (mixed-script detection, resolved script set from Script_Extensions) and 5.2 (restriction levels) | summary, recalled; not re-fetched because the brief forbids network access | Common and Inherited characters are compatible with every script; a character's Script_Extensions set is its script set; Han is augmented with Hiragana and Katakana (Japanese), Bopomofo (Chinese) and Hangul (Korean). The attempt-1 joined CJK family matches the augmentation. UTS #39 "Highly Restrictive" also admits Latin with these CJK scripts; that is a product change, so it is proposed to the PM, not implemented. | documented (recalled) |
+| A2-5 | Default_Ignorable_Code_Point set | `regex` `\p{Default_Ignorable_Code_Point}` cross-checked against `unicodedata` 15.0.0 categories | raw probe output | U+034F (Mn), U+FE00-FE0F and U+E0100-E01EF (Mn), U+115F, U+1160, U+3164, U+FFA0 (Lo), U+180E, U+200B, U+00AD (Cf) are DI; U+2065 is DI and unassigned (Cn). U+2800 BRAILLE PATTERN BLANK (So) and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD (So) are not DI and not whitespace. The committed range table is verified against `regex` over assigned code points. | experiment |
+| A2-6 | Store record lifecycle API for rights and transfer heads | `knowledge_store.py:126-189, 550-600`; `knowledge_contracts.py:251-281, 390-415, 480-511`; `knowledge_index.py:376-386, 587-604` | raw read | `KnowledgeStore.read_snapshot()` holds one WAL read transaction, and `KnowledgeSnapshot.get_current` reads several heads consistently. A rights record id equals `rights_policy.policy_id` and a transfer record id equals `transfer_policy_id` (`payload_identity`). The asset links them through `ReferenceAsset.rights_policy_id` and `AssetPayload.transfer_policy_id`. `knowledge_payload_sha256` is the canonical payload digest. The immutable snapshot document carries the joined `rights` and `transfer` payloads, so the snapshot copy can be compared with the current head by payload digest. | source-verified |
+| A2-7 | Curator bundle validity and rights | `reference_bundles.py:73-151, 283-301, 426-427` | raw read | The curator bundle expires at the earliest snapshot rights expiry and refuses an entry whose rights expired. Requiring the current rights head to equal the snapshot copy makes that expiry the current one. | source-verified |
+| A2-8 | Pillow pixel-bound signals at 12.3.0 | `Image.MAX_IMAGE_PIXELS`, `DecompressionBombError` | raw probe output | `MAX_IMAGE_PIXELS` is 89 478 485; `Image.open` warns above it and raises `DecompressionBombError` above twice it. The configured `max_image_pixels` is at most 67 108 864 (`config.py:3472`), so any bomb signal also exceeds the configured bound and is a pixel-bound drop, not corruption. | experiment |
+| A2-9 | Float behaviour behind T5 | CPython 3.12.10 | raw probe output | `min(1.0, nan)` is 1.0 (the reported clamp); `(1e200, 0, 0)` against its negation gives `-inf / inf = nan`; `0.0 / 0.0` raises `ZeroDivisionError`. `math.frexp` and `math.ldexp` scale by an exact power of two, so a scaled cosine is bit-identical to the unscaled one whenever the unscaled one neither overflows nor underflows. | experiment |
+| A2-10 | Deadline clock | `inspect.getsource(asyncio.BaseEventLoop.time)`; `knowledge_api.py:145-157` | raw | `loop.time()` is `time.monotonic()`, so `asyncio.timeout_at(deadline)` agrees with the existing `time.monotonic()` deadlines. `_run_owned_thread` drains its worker on cancellation, so a timeout returns after the bounded thread work ends. | source-verified |
+| A2-11 | Store rule for revising a rights payload | `knowledge_contracts.py:551-565` (raised as `KnowledgeConflictError` by `knowledge_store.py:521`) | raw read after a failing test | A revision that changes reference payload content must carry a new nested version identity (`rights_policy.version_id`); the T1 test drifts bump it, as a real curator revision would. | source-verified |
+
+### Result
+
+Implemented. T1-T7, D2 and D7 are fixed by class; the stated invariants hold on every freeze and serving surface. No existing test changed silently: the curator suites (`test_knowledge_index`, `test_knowledge_api`) pass unchanged. Two attempt-1 tests in the A2 files changed on purpose and say why: the Tangut pin (T2) and the con_03 cloud replay (D2).
+
+Files:
+- **New:** `src/image_correction/knowledge_unicode.py` (generated Script/Script_Extensions letter-family runs and Default_Ignorable ranges) and `scripts/generate_knowledge_unicode_tables.py` (its generator, pinned to `regex` 2026.9.10 and `unicodedata` 15.0.0).
+- **Changed source:** `knowledge_auto_bundles.py`, `knowledge_production.py`, `knowledge_import.py`, `reference_retrieval.py`, `config.py`, and the four hash-scope tuples (`knowledge_unicode.py` added).
+- **Changed tests:** `tests/unit/test_knowledge_auto_bundles.py` (105 tests) and `tests/unit/test_knowledge_auto_bundle_service.py` (78 tests). `test_knowledge_auto_bundle_inputs.py` is unchanged.
+
+### Fix table (class, root cause, change, sibling sweep, tests)
+
+| ID | Root cause | Change | Sibling sweep | Tests |
+|---|---|---|---|---|
+| T1 (P1) | `_require_current_selection` rechecked only asset and assertion heads. Rights and transfer policy came from the immutable snapshot, and the blob route rechecked only the asset head. | **Invariant:** a selected candidate is frozen or served only while its current rights and transfer-policy heads are ACTIVE, APPROVED and payload-equal to the snapshot copy, and the current rights outlive the horizon.<br>- `snapshot_authorization` derives the canonical payload digests from the snapshot document and cross-checks them with the typed record and the asset link. Any disagreement is 409.<br>- `_authorization_current` and `_policy_head_current` live in the shared helper, so the curator `/bundles` freeze gets the check too. The curator horizon is `evaluated_at`; the auto horizon is `evaluated_at + min_rights_validity_seconds`.<br>- Entries carry `rights.payload_sha256` and `transfer {policy_id, payload_sha256}`.<br>- The blob route reads the asset, rights and transfer heads in one WAL read snapshot, and a cloud bundle also needs `may_send_to_cloud` under the current retention requirement.<br>- Rights expiry is now exclusive (`>`), as in the binding gate. | Asset and assertions were already rechecked. Rights and transfer are new. Applicability is tolerated (T1-r). Publisher, source and provenance records are not authorization records and are not rechecked (T1-r). The blob route does not recheck assertion heads or open conflicts (residual T1-b). Bundle validator: `entry.rights.policy_id` must equal the candidate's. | `test_current_rights_and_transfer_heads_gate_every_surface_t1`: 3 surfaces (auto freeze, blob route, curator freeze) × 6 drifts (editor right revoked, withdrawn, cloud right revoked, expiry inside the horizon, transfer narrowed, and a re-approval with an unchanged payload that must still pass). Also `test_cloud_blob_route_follows_the_current_cloud_profile_t1`, `test_snapshot_authorization_binds_rights_and_transfer_payloads_t1`, `test_snapshot_without_joined_policies_fails_closed_t1`, the con_02 equality boundary, and mutants M2, M6 and M7. |
+| T2 (P2) | The family came from the first word of `unicodedata.name`. | A generated table from the Script and Script_Extensions properties (A2-2 to A2-4). Common and Inherited letters resolve through scx, and are neutral when scx names zero families or several. Han, Hiragana, Katakana, Hangul and Bopomofo form one family. A letter missing from the table gets its own family. | Lm (ʰ), U+30FC, ª and º (Latin), ℓ (neutral), Kelvin and Ångström signs (Latin), Tangut (now named), Unicode-16-only letters (own family). **Residuals:** µ is neutral but casefolds to Greek mu, so "5µm" stays mixed. Latin with CJK ("Tシャツ") stays mixed; UTS #39 Highly Restrictive is a PM proposal. | `test_common_letters_resolve_by_script_extensions_t2` (the five brief cases plus hiragana with U+30FC), `test_one_script_plus_neutral_characters_is_never_mixed_property`, `test_unicode_tables_match_the_unicode_properties` (byte-identical regeneration), `test_unicode_tables_are_ordered_and_cover_every_runtime_letter`, the updated `test_script_family_edges_are_pinned`, and mutant M10. |
+| T3 (P3) | Only Cc and Cf were removed. | Normalization v2 (`nfc-blank-space-drop-ignorable-casefold-v2`):<br>- `isspace` and blank-looking symbols (U+2800, U+3164, U+FFA0) become one space;<br>- Default_Ignorable code points are removed;<br>- the pass is applied twice and must reach a fixpoint (`*_normalization_unstable`).<br>The threshold set binds `unicode_version`. | VS1-16, VS17-256, CGJ, the Hangul fillers, Mongolian separators, tags, soft hyphen, ZW* and the braille blank. **Residual:** U+1D159 is a visible So symbol, pinned. | `test_default_ignorables_vanish_and_blank_symbols_split_uni_07`, `test_invisible_and_blank_variants_give_one_request_digest_property`, and the VS16, CGJ and braille replay in con_03. Mutant M5. |
+| T4 (P3) | The 4096 contract cap and `index.max_query_characters` could disagree, and casefolding lengthens text. | An enabled route refuses `index.max_query_characters` above `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS`. The normalized keyword is checked against `min(configured, cap)` before embedding. The facet value gets the same post-casefold check (`facet_value_too_long`). | The facet value (same class), the resolution `query_text` length, and the `max_keywords` budget check. | `test_index_query_bound_above_the_contract_cap_is_refused_t4`, `test_configured_query_bound_applies_after_casefold_before_embedding_t4` (non-default 2048), `test_keyword_bound_applies_after_casefold_and_never_exceeds_the_contract_t4`, and mutant M8. |
+| T5 (P3) | `min(1.0, nan)` is 1.0, and huge vectors overflowed to `inf/inf`. | `_raw_cosine` scales by an exact power of two. It raises `HybridRetrievalError` on non-finite or zero input, a non-finite numerator or denominator, or a non-finite result. | Lexical scores are `1/rank` (finite). Dense is `(raw + 1) / 2`. Fusion weights are validated finite. Record and query vectors are validated finite and non-zero. The threshold is validated finite. **Residual:** a tiny vector whose squared norm underflows is refused as zero (fail closed). | `test_raw_cosine_fails_closed_on_undefined_input_t5`, `test_raw_cosine_survives_huge_and_tiny_vectors_t5`, `test_raw_cosine_is_bounded_symmetric_and_scale_free_property`, and mutant M9. |
+| T6 (P3) | No test reached the "outlives" check, because the builder never produces that shape. | A test tampers `expires_at`, re-seals the bundle with a valid digest and id, and expects "outlives the rights". Completeness and foreign-rights tampers are added too. | The completeness, window, clamp-consistency and rights-policy validators. | `test_bundle_never_outlives_entry_rights_t6`, `test_bundle_refuses_incomplete_outcomes_and_foreign_rights_records`, and mutant M1. |
+| T7 (P3) | The deadline covered embedding and scoring only; the read routes ignored the closed state; a stored bundle was read with the current derived bound. | **Deadline:** one deadline covers resolution, blob read and decode (the verifier checks it before each), and the currentness recheck. The blob route's deadline covers the heads read and the decode (504 `blob_read_timeout`).<br>**Closed state:** `_admitted_request` refuses a closed service with 503 and registers the task so `close` cancels and drains it.<br>**Frozen bound:** a `<bundle_id>.file.json` sidecar binds the stored byte size and sha256, so the read uses exactly those. A bundle above the current `api.max_response_bytes` is refused, and freeze admission refuses such a bundle. | GET, blob and replay all honour the closed state. The heads read and the decode are both inside the deadline. | `test_closed_service_refuses_every_auto_read_t7`, `test_freeze_deadline_covers_the_currentness_recheck_t7`, `test_blob_route_deadline_covers_heads_and_decoding_t7[heads, blob]`, and `test_stored_bundle_is_read_with_its_frozen_bound_t7`. |
+| D2 | The key omitted the destination, and an expired replay could refreeze. | The operation key and operation record (v2) include the destination. A replay checks the digest, principal and destination, then expiry: 410 `bundle_expired`, never a refreeze. GET also returns 410. | Conflicting content under an expired key is still 409. | con_03 (local and cloud are separate operations), `test_expired_bundle_replay_is_410_and_never_refrozen_d2`, and mutant M3. |
+| D7 | Only the byte bound dropped a candidate; extras were fetched before the clamp. | A `BlobSizeVerdict` literal (`blob_exceeds_byte_bound`, `blob_exceeds_pixel_bound`) drops only that candidate. An unknown verdict is 500. Integrity faults are 409. `MULTIPLICITY_POLICY` v2: the top is the first in-bound gate-accepted candidate; the next k-1 gate-accepted candidates are extras; a mixed identity clamps every extra unfetched; an oversize same-identity extra is dropped and not replaced. The blob route applies both bounds (409 `blob_unavailable`). Pillow bomb signals map to the pixel bound (A2-8). | The freeze verifier, the blob route, the import validator, and the selection property oracle. | `test_oversized_blob_is_a_recorded_drop_and_a_wrong_blob_fails_closed[both verdicts]`, `test_unknown_blob_verdict_fails_closed_d7`, `test_clamped_extras_are_never_fetched_and_cannot_fail_the_request_d7`, `test_oversized_same_identity_extra_is_dropped_and_not_replaced_d7`, `test_pixel_bound_drops_only_that_candidate_at_freeze_d7`, `test_selection_invariants_property` (fetch log asserted), and mutant M4. |
+
+**Behaviour changes worth a reviewer's eye:**
+- Rights that expire exactly at the horizon are now refused (they were accepted with `>=`).
+- A curator freeze whose current rights head has expired at freeze time is 409 `evidence_not_current` from the shared helper, before the bundle builder runs. No existing test covers that case.
+- Existing stored auto bundles from attempt 1 have no sidecar and an operation record of v1, so they read as missing or fail closed. The route has never shipped enabled (D8).
+
+### Checks
+
+Every run uses the canonical `.venv` with `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src;<worktree>`, TEMP and TMP under `.tmp/a2-att2`, `-p no:cacheprovider` and `--basetemp` under `.tmp/a2-att2`. The import origin was asserted as the worktree. Every result is `unit` or `mock_contract`, using labelled doubles.
+
+| Check | Result |
+|---|---|
+| Final delta set: the three A2 files, `test_knowledge_api`, `_server`, `_import`, `_store`, `_runtime`, `test_reference_retrieval`, `test_evidence_hash_scopes` and `test_knowledge_index`, run with `-n 2` on the final bytes | 608 passed, 7 skipped (symlink privilege) |
+| The three A2 files alone, `-n 2` | 248 passed, 1 skipped (105 pure, 78 service, 65+1 inputs) |
+| `test_config.py` and `test_wp12_service_profiles.py`, `-n 2` (the T4 cross-check against every profile) | 209 passed |
+| New properties under `--hypothesis-profile=explore` (`-k property` over the pure and service files) | 7 passed |
+| `ruff check src tests scripts` / `ruff format --check src tests scripts` | All checks passed / 452 files already formatted |
+| `flake8 src tests` | exit 0 |
+| `mypy` (CI configuration) | no issues in 175 source files |
+| LF check on the 14 changed or new files | all LF |
+| Targeted mutants (10 plus an unchanged control), in place with byte restore; focused tests, `-n 2`; report `.tmp/a2-reports/mutants-att2.json` | 10 of 10 killed, control passed |
+
+| Mutant | Target | Killed by |
+|---|---|---|
+| M1 outlives check inverted | `_validate_resolution` | `test_bundle_never_outlives_entry_rights_t6` |
+| M2 policy-head digest ignored | `_policy_head_current` | T1 table |
+| M3 operation key without destination | `freeze_auto_bundle` | con_03 |
+| M4 clamped extras fetched | `resolve_keyword` | `test_clamped_extras_are_never_fetched_and_cannot_fail_the_request_d7` |
+| M5 default-ignorables kept | `_normalize_once` | uni_07 tests |
+| M6 rights expiry inclusive | `rights_valid_after` | con_02 boundary |
+| M7 blob route skips authorization | `read_auto_bundle_blob` | T1 table, blob route |
+| M8 query cap follows configuration only | `normalize_auto_bundle_request` | T4 pure test |
+| M9 raw cosine unscaled | `_raw_cosine` | `test_raw_cosine_survives_huge_and_tiny_vectors_t5` |
+| M10 script lookup for non-letters | `letter_script_family` | T2 cases |
+
+### Configuration audit (attempt 2 delta)
+
+No new user setting. Existing settings gained enforcement points:
+
+| Operational value | Configuration path | Validation | Profiles | Non-default override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Query bound versus contract cap | `knowledge.index.max_query_characters` | New cross-check when the route is enabled: at most `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS` (4096). The normalized keyword is checked against `min(setting, cap)`. | all 14: 4096 (pass) | 4097 refused when enabled and accepted when disabled; override 2048 with a 1500-character "ß" keyword gives 422 before embedding | configurable (the cap is protocol-bound) |
+| Pixel bound at freeze and serving (D7) | `knowledge.import_limits.max_image_pixels` | existing | existing | Override 11 drops the 4x3 blob at freeze (`blob_exceeds_pixel_bound`) and refuses serving with 409 | configurable |
+| Byte bound reason code (D7) | `knowledge.auto_bundle.blobs.max_blob_bytes` | existing | existing | Service profile 4096 and `len - 1`: `blob_exceeds_byte_bound` | configurable |
+| Current-rights horizon at freeze (T1) | `knowledge.auto_bundle.min_rights_validity_seconds` | existing | existing | Service profile 60 s, with rights revised to expire at +10 s: 409 | configurable |
+| Deadline coverage (T7) | `knowledge.api.public_request_timeout_ms` | existing | existing | 500 ms (freeze recheck) and 300 ms (blob heads and decode): 504 | configurable |
+| Cloud recheck on the blob route (T1 sibling) | `knowledge.bundle.require_cloud_retention_permission`, `cloud_projection_enabled` | existing | existing | Retention false at freeze, then true: 409 `evidence_not_current`; projection off: 409 `blob_unavailable` | configurable |
+| Stored-bundle read bound (T7) | `knowledge.api.max_response_bytes` plus the frozen sidecar | existing; sidecar `knowledge-auto-bundle-file-v1` | n/a | `len - 1` gives 500 `auto_bundle_invalid`; a smaller derived bound still reads | configurable / protocol-bound |
+| Idempotency key (D2) | none (principal, job, ledger, destination) | operation record v2 | n/a | con_03, D2 test | protocol-bound |
+
+**Retained literal classification (new or changed literals):**
+- **protocol-bound:**
+  - `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS` 4096 and `_MAX_FACET_VALUE_CHARACTERS` 1024;
+  - the normalization id `...-v2`, `same-identity-or-top1-v2`, `knowledge-auto-bundle-operation-v2` and `knowledge-auto-bundle-file-v1`;
+  - the verdict strings and the new error codes (`facet_value_too_long`, `*_normalization_unstable`, `auto_bundle_blob_verdict_invalid`, `blob_read_timeout`, `auto_bundle_too_large`, `auto_bundle_invalid`);
+  - `_BLANK_SYMBOLS` (U+2800, U+3164, U+FFA0);
+  - the generated `LETTER_SCRIPT_RUNS` and `DEFAULT_IGNORABLE_RANGES`, the joined HAN family set, and the `unicode_version` pattern.
+- **artifact-bound:** `UNICODE_TABLE_VERSION` and `GENERATOR_UNICODEDATA_VERSION` "15.0.0", and `GENERATOR_REGEX_VERSION` "2026.9.10". `QUERY_UNICODE_VERSION` is read from the runtime, not a literal.
+- **safety-bound:**
+  - non-finite cosine refusal;
+  - payload-digest equality and the ACTIVE/APPROVED head requirement;
+  - exclusive rights expiry;
+  - the refused categories, which are unchanged.
+- **test-only:** drift payloads, `rights-reference-v2`, the 11-pixel and 2048-character overrides, the 300 and 500 ms deadlines, and the sleeps in the slow-store doubles.
+- **defect:** none.
+
+### Hash-scope impact
+
+`knowledge_unicode.py` joins the four full-closure scopes after `knowledge_store.py`; `test_evidence_hash_scopes` passes. The generator script is not imported by `src/` and is in no scope.
+
+Evidence-hashed modules changed in attempt 2: `config.py`, `knowledge_auto_bundles.py`, `knowledge_import.py`, `knowledge_production.py`, `reference_retrieval.py`, the four scope modules and the new `knowledge_unicode.py`. No profile changed. The attempt-1 note stands: manifests bound to these scopes do not match after integration, and the PM decides requalification or rebinding at the R3 merge.
+
+### not_run
+
+- The full suite (forbidden in worktrees), and Ubuntu and Windows CI.
+- Symlink tests on this host (privilege), and live runs (real embedding, GPU, network, keys, TLS).
+- `test_cli` doctor and the FLUX.2 venv-launcher test, which need a worktree `.venv`. The broad attempt-1 Delta 2 set was not rerun; only `test_config` and `test_wp12_service_profiles` were rerun, for the config cross-check.
+- The hash-seed sweep, which the triage says not to repeat.
+- Replaying the attempt-1 mutants: superseded, because their targets changed or are covered by new mutants.
+- `test_unicode_tables_match_the_unicode_properties` skips where `regex` is not 2026.9.10. It ran here.
+- The A3 client-side checks.
+
+### Lessons learned (for the PM to record at acceptance)
+
+1. **Edit-tool escapes.** Symptom: test data written as `\uXXXX` became literal invisible characters in the source (attempt 2 found them through `ascii()`). Root cause: the Edit and Write tools decode escape sequences in new text. Prevention: after editing Unicode test data, check the lines with `ascii()` or a scan for Cf, Mn and Zs characters, and write escapes through a patch script that uses doubled backslashes.
+2. **Nested version on revision.** Symptom: a rights revision in a test failed with the generic "knowledge revision transaction was rejected". Root cause: changed reference payload content needs a new nested `version_id` (A2-11). Prevention: test revisions of reference payloads bump the nested version, as curators do.
+
+### Current status
+
+REVIEWING. Attempt 2 is complete and awaits the delta re-review.
+
+### What was already done
+
+T1-T7, D2 and D7 by class, with the tests, mutants and checks above.
+
+### What the next agent must do
+
+- **Reviewer:** the delta only. Check that each triage item is fixed and that the changed lines add no regression. Key points:
+  - the T1 invariant and its three surfaces;
+  - the D7 multiplicity v2 semantics;
+  - the T7 sidecar;
+  - the behaviour changes listed under the fix table.
+- **PM:**
+  - the residuals: T1-r (applicability, publisher, source, provenance), T1-b (blob route without assertion or conflict recheck), µ, Latin with CJK (the UTS #39 proposal), U+1D159, and tiny-vector underflow;
+  - the hash-scope rebinding;
+  - the docs and lessons at acceptance.
+
+### What must not be repeated
+
+- The research rows A2-1 to A2-11 and the attempt-1 rows.
+- The reviewers' probes, which are now tracked tests.
+- The attempt-1 mutants and the hash-seed sweep.
