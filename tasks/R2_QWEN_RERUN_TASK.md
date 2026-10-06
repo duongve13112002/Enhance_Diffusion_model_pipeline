@@ -278,3 +278,126 @@ The PM viewed each source image beside its final candidate: the composite, or th
 | C12 | reject | Two emblems instead of one centered emblem | `80610ca6474be5b1` |
 
 **Next:** the operator runs `candidate-review`, then `ground` only if the plan asks for it, then `seal-families` and `admit-qwen`, and stops at the Qwen fork gate.
+
+## Attempt 1 (round 4: candidate-review and ground done; held before `seal-families` on a create-only ordering question)
+
+Host and model as before. HEAD `b539df1` (only `tasks/` changed); `git diff --quiet HEAD -- src scripts configs` clean. 6 PM candidate decisions (all reject) present. VRAM 0 MiB, no listener. No GPU editor generation this round.
+
+### Result
+
+| Step | Result |
+|---|---|
+| `candidate-review --confirm-live` (14:18:57-14:20:03) | **exit 0**, `invalid` empty: C01, C03, C06, C07, C10, C12 all `rejected` (no 409, no stop) |
+| `ground` | exit 0, `status: not_passed`, `reason_code: c2_grounding_gate_not_passed`, `closed_rows: []`. Required: `report` marks "grounding phase is unprocessed" as blocking when no ground record exists (`wp8_report.py:1043`), and `ground` refuses after the family seal (`require_families_unsealed`). This profile has no placement cases (`placement_case_ids` empty; the freeze has no placement stratum), so no annotation or review request exists and no row closed |
+| `seal-families`, `admit-qwen`, Qwen plan, Qwen fork requests | **not run (held, see below)** |
+
+### Why I stopped before `seal-families`
+
+`wp8_report.py:1045-1046` adds "dilation selection is unprocessed" to the blocking list whenever `dilation-selection.json` does not exist, and `select_dilation` refuses after the family seal (`require_families_unsealed`, `wp8_evaluation.py:3129`). `seal_editor_families` itself accepts a missing selection (`_selection_sha256` returns None). Your order skips `select-dilation`, so sealing now would freeze the run with no selection and the report's `run_accounting` could never become complete (create-only, no later repair; this is the same class of problem as phase E round 5b, in the opposite direction).
+
+With this profile `select-dilation` cannot select anything whatever the scores are: `dilation.max_case_variants_per_editor` is 0 and `probe_widths` is empty, so it freezes an empty selection and adds no row (the score-ordering lesson of phase E does not apply). I did not run it because the brief ordered the steps and the command is create-only. The scores for the six SDXL rows are all rejects anyway.
+
+### What the PM must decide (recommended: option 1)
+
+1. Allow `select-dilation` now (empty selection, CPU, no GPU), then `seal-families`, `admit-qwen`, Qwen plan, fork requests. Recommended.
+2. Keep the brief's order: seal without a selection; the report then lists "dilation selection is unprocessed" as a recorded `not_run` residual.
+
+Command for option 1: `& $wp8Python scripts/wp8_editor_comparison.py select-dilation --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-q`.
+
+### Qwen fork packets of `wp8-final-e`, for the PM to rebind
+
+`runs/r2-editor-comparison/wp8-final-e/review/main--<case>--N--qwen-image-images-edit--off--initial--0px.fork.json` for C01, C03, C04, C06, C07, C10, C12 (hash prefixes in the PM fork-gate record of `tasks/R2_FINAL_GPU_PHASE_E_TASK.md`; drafter notes in `.tmp/wp8-operator/fork-drafts-e-qwen/`). Child-specific identity fields (`child_job_id`, `child_idempotency_key`, `lineage_id`, `capability_id`, `config_sha256`, `child_output_dir`, `packet_path`, `service_id`) must come from the new `wp8-final-q` requests, which do not exist yet.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change. Scratch helpers only (`run-cr-q.ps1`, `q_rows.py`, `q_slots.py`, `q_slots2.py`).
+
+### not_run
+
+`select-dilation` (held), `seal-families`, `admit-qwen`, Qwen fork, support-preview, execute (telemetry), candidate-review, seal, validate, emitted-image list, scoring, report, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING; waiting for the PM's answer on `select-dilation`. Nothing is running.
+- **What was already done:** SDXL candidate-review (6 rejects settled) and `ground` (not_passed, no rows).
+- **What the next agent must do:** after the answer, `select-dilation` (if option 1), `seal-families`, `admit-qwen` (report the admission record against the refs-0 report `runs/r2-final/20261006-031449/qwen-wp8-images-edit/images-edit-capability.json`), then list the Qwen fork requests and stop.
+- **What must not be repeated:** do not rerun candidate-review or ground; do not seal before the question is answered.
+
+### Lessons
+
+Before any create-only command, check which later report gates need its output (here: `select-dilation` must precede `seal-families` for a complete `run_accounting`, even when it selects nothing).
+
+## Attempt 1 (round 4b: select-dilation, seal-families, admit-qwen, Qwen fork requests; stopped at the Qwen fork review gate)
+
+Host and model as before. HEAD `b539df1`-descendant (tasks only); `git diff --quiet HEAD -- src scripts configs` clean. PM chose option 1 (decision recorded by the coordinator). No GPU editor generation; no model loaded; VRAM 0 MiB, no listener before or after.
+
+### Result
+
+| Step | Result |
+|---|---|
+| `select-dilation` | exit 0. `dilation-selection.json` sha256 `f642bb451bc4995c8233b3b945a215025f48b3e917c07c3fe283bebeed0422ba`. **Empty confirmed:** `cap` 0, `widths` [], `rows` [], family sdxl `status: not_run`, `reason: no_eligible_defect`, `selected` []. Excluded rows are listed with `score_missing` (C01, C03, C07, C10, C12), `no_generation` (C04) and `no_local_mask_candidate` (C06) |
+| `seal-families` | exit 0. `family-seal.json` sha256 `a6f14f0d3756d6042cb1f9b0a3d72589a7bf7608f4a5442aa9d566adf5cd23af` (binds the empty selection) |
+| `admit-qwen` | exit 0, **`status: admitted`**, `reason_code` null, `detail` null |
+| Qwen plan step | not needed: the Qwen units reuse the shared plans (no new planner call) |
+| `run-phase fork --confirm-live` (Qwen) | exit 0, `forked` [], `refused` [], `invalid` []: no packets yet; it wrote the 7 Qwen fork requests. No Qwen editor started |
+
+### Admission record (`runs/r2-editor-comparison/wp8-final-q/qwen-admission.json`)
+
+Schema `r2-wp8-qwen-admission-v1`, decision `131`, route `qwen-image-images-edit`, `family_seal_sha256` as above, `freeze_sha256` `edb725fe...481421`, profile `qwen-image-images-edit-plan` (bytes sha256 `e9108d3b...20dcef`, config sha256 `3ee77d2a...5967eb`), source profile `configs/evaluation/wp8q-wp8-qwen.local.yaml` sha256 `abe99260...b261fb20b`. Evidence check: the 10 binding lines are all `OK`, including `.editor.openai_images_routes.qwen-image-images-edit.capability_evidence_path ./runs/r2-final/20261006-031449/qwen-wp8-images-edit/images-edit-capability.json` (the refreshed refs-0 report, so the admission is bound to it), and the composition entries are OK.
+
+### Pending Qwen fork requests (7 rows, same 7 parents; all parent ETags match the store)
+
+Requests: `runs/r2-editor-comparison/wp8-final-q/review-requests/main--<case>--N--qwen-image-images-edit--off--initial--0px.fork.json`. Packet to write: the request's `packet_path`, `runs/r2-editor-comparison/wp8-final-q/review/<same slug>.fork.json`. Service `qwen-image-images-edit`, capability `qwen21-references-8246d9953b37639530450db4`. Detail table (child job IDs, sources): `.tmp/wp8-operator/pending-qq.json`.
+
+| Case | Packet | Allowed plan sources | Parent state | Deadline (UTC, 2026-10-07) | Child job |
+|---|---|---|---|---|---|
+| C01 | v2 | stronger_model_simulation, reviewer_corrected | needs_review | 05:58:53 | `wp8-wp8-final-q-fb5d4fb8b590314c9500` |
+| C03 | v2 | same | needs_review | 05:59:12 | `...-e3d3de8ef087ca06d321` |
+| C04 | v1 | stronger_model_simulation | needs_review | 05:59:20 | `...-27743c04a6bad8ca62bf` |
+| C06 | v1 | qwen_live_parent, reviewer_corrected | awaiting_plan_review | 05:59:32 | `...-9066da08dc6cf20eaed5` |
+| C07 | v2 | stronger_model_simulation, reviewer_corrected | needs_review | 05:59:46 | `...-bd597611ef17d6a55525` |
+| C10 | v2 | same | needs_review | 05:59:53 | `...-2a44b6e84ba2cd292099` |
+| C12 | v2 | same | needs_review | 06:00:02 | `...-62989445dc448202b362` |
+
+Consuming command: `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-q --phase fork --confirm-live`. The `wp8-final-e` Qwen packets for the same cases are `runs/r2-editor-comparison/wp8-final-e/review/main--<case>--N--qwen-image-images-edit--off--initial--0px.fork.json` (hash prefixes in the phase E Qwen fork-gate record; drafts in `.tmp/wp8-operator/fork-drafts-e-qwen/`). The request's 10-hex job-ID suffixes equal phase E's, but the job-ID prefix contains the run id, and the ETags, digests, lineage and output directories differ, so the packets must be rebound from the new requests, not copied.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+Qwen support-preview, Qwen execute (telemetry `qwen-resources-q.csv`), Qwen candidate-review, seal, validate, emitted-image list, scoring, report, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING, blocked on the PM's 7 Qwen fork packets. Nothing is running.
+- **What was already done:** SDXL family complete and sealed (all candidates rejected, dilation selection empty, ground not_passed), Qwen admitted on the refs-0 report, Qwen fork requests written.
+- **What the next agent must do:** after the packets are filed, run `fork`, then `support-preview` (stop for v3 decisions), then `execute --family qwen_image_2_1` with `sample_resources.ps1 -Out .tmp/wp8-operator/qwen-resources-q.csv`, 300 s cool-down (last GPU use 14:15 SDXL, long past) and the 16.3 GiB RAM gate; list foreign python PIDs at the start; read the family baseline state before any resume.
+- **What must not be repeated:** do not rerun `seal-families`, `admit-qwen`, `select-dilation` or `ground` (create-only); do not resume a family after a first-row stop without reading the baseline.
+
+### Lessons
+
+As in round 4: run `select-dilation` before `seal-families` even when dilation is disabled (the report requires the frozen selection).
+## PM fork-gate review, Qwen-Image-2.1 (2026-10-06, decision 141)
+
+- **Drafter:** a fresh Opus 5.5 agent; its sheet is `.tmp/wp8-operator/fork-drafts-qq/REVIEW_SHEET.md`. Each draft rebinds the `wp8-final-e` Qwen packet for the same case.
+  - Each draft passed the real `fork_reviewed_child` on a scratch copy of the q store. The real store was unchanged: 371 files, same database hash.
+  - Two negative controls on C01 were refused as expected: the unmodified e packet (lineage mismatch) and a draft carrying the e prompt ID (`ledger_prompt_identity_mismatch`).
+  - The Qwen plans and ledgers equal the SDXL q packets and the shared comparison records for all 7 cases.
+- **PM check:** a script compared each draft with the e packet, field by field.
+  - The only changed fields are the identity set accepted at the SDXL gate. Every changed value appears in the q request, except `reviewed_at` (`2026-10-06T07:27:13+00:00`).
+  - For v2 rows, `reviewed_ledger.original_prompt_id` equals `<q parent job id>-original`.
+- **Filed byte for byte into `review/`** (SHA-256 prefix):
+
+| Case | Packet | SHA-256 prefix |
+|---|---|---|
+| C01 | v2, `hat` alternative | `0102e4b72ac59b4a` |
+| C03 | v2 | `d5f93c3a770d433c` |
+| C04 | v1 | `b88d1e3b3b47ce03` |
+| C06 | v1, Qwen live parent | `090219c818e2581a` |
+| C07 | v2 | `4dbc1d44738a7163` |
+| C10 | v2 | `fb3e0522f529727e` |
+| C12 | v2, `hat` alternative | `a9a54b309c20dff9` |
+
+- **Next:** the operator runs `fork`, then `support-preview`, and stops at the Qwen preview approval gate. At that gate the Qwen v3 decisions must accept the same candidates as the SDXL q decisions.
