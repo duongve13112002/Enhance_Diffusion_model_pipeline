@@ -3894,3 +3894,11 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - (b) B3 live is recorded as not qualified on one 8 GB GPU. The B3 residuals go to R3: the dry-run evidence-currency check, the opaque `boundary_refused`, the editor-0 refusal cause, and lease wait/hold durations.
   - (c) All PM decisions pending user review up to this point are approved: seal `wp8-final-q` as is; accept R3-D after review round 3 with residual R3-D-G1; the R3-T scope expansion to `support_assembly.py`; Claude-only mode while Codex is unavailable; fix the real CI defects and requalify rather than skip tests; no further B3 live run in R2.
 - 2026-10-06 PM: the user is away again (no-blocking-questions rule applies). Continuing: requalification, push, one CI dispatch, P8 (Fable 5.1), R2 artifact and report, then the R3 batch.
+- 2026-10-06 PM: **R3 proposal (not a decision):** the user asked why Qwen-Image-2.1 is rejected so often although its raw edits look good.
+  - **The PM analysis of `wp8-final-q` found these causes:**
+    - C01 and C10 are deadline-bug rows (fixed by R3-T).
+    - C07 and C06 are composite or certification limits: Qwen regenerates the whole frame, and `deterministic_composite` restores the original pixels outside the approved mask, so a ghost outline remains; a global edit has no certifiable composite.
+    - C03 and C12 are real semantic misses (reflection; eight-ray count) plus composite seams.
+  - **Proposals for the user's decision:**
+    - (1) Rerun Qwen C01, C10 and C07 after the R3-T merge.
+    - (2) Design a preservation strategy for whole-frame editors, such as a mask derived from the actual change region or verifier-based preservation instead of a pixel composite. This touches the AGENTS.md pixel-integrity rules, so it needs explicit user approval.
