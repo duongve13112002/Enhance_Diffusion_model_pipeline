@@ -442,3 +442,14 @@ Retained **21 attempt-2 reports / 136,716 bytes**, including the raw cleanup tra
 The fixture root `.tmp/tests/ea5e2a9fdbfc-e278a26d` remains because attempt-2 ownership is unproven. It was not opened or deleted; the shared `.tmp/tests` parent remains. No canonical environment, model, credential, `runs/` evidence, ledger or active task tree was deleted. All check sessions completed; no agent-owned subprocess remains running. No system-wide absence claim is made.
 
 Final source/test hashes match `a2-inventory.json`. Branch remains `r3-wp8-resid-20261006`, HEAD **043eea0**, with exactly five intended modified paths: the two runtime modules, two tracked tests and this brief. No commit or push. `git diff --check` passes; the scoped diff for `AGENTS.md`, `CLAUDE.md`, `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md` and `tasks/IMPLEMENTATION_PLAN.md` is empty.
+
+## PM acceptance (2026-10-06)
+
+- **Accepted at `76a9f4e`.** Round 2 of the Sonnet 5.5 review found one P2 (R1): a blanket failed-state branch bypassed the contract map for rejected and timed-out codes. The PM applied the reviewer's minimal fix plus a table test: 246 passed; ruff, format, flake8 and mypy clean. The reviewer verified that delta as READY: the five-code table matches the pre-change mapping, and the two-run `unsupported` probe settles once and then skips.
+- **Residuals (non-blocking, fail-closed):**
+  - N6: a transient store read failure at the final execute read settles a permanent failed receipt.
+  - N7: a stop raised in the dispatch loop overrides a candidate that was awaiting review.
+  - N8: the "real API" test wraps the real coordinator method over a namespace store.
+  
+  None of these can produce a false accept, and each writes a receipt.
+- **Merge:** in the R3 batch after the R2 push. The WP8 implementation hash covers all of `src`, so never resume a frozen R2 run from this code.
