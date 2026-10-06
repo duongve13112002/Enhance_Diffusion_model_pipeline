@@ -3860,3 +3860,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - The `deterministic_composite` inside the approved support mask clips Qwen's whole-frame regeneration. It cut the C07 canopy and the C01 and C12 emblems at a rectangle. Only C10 final survives composite.
     - SDXL failed every case.
   - **`src` is free again.** Next: merge B3 best-effort, integration checks, then the B3 single-GPU live rerun.
+- 2026-10-06 PM: **B3 best-effort merged into `main`** (`72dcfbe`, branch `642e982`).
+  - Integration checks pass: ruff, format, flake8 and mypy (172 files).
+  - 27 test files that touch B3, configs or service profiles: 5227 passed, 20 platform skips (`-n 2`).
+  - `check_evidence_composition` and `verify_evidence_bindings` on `configs/dev.yaml`: failures 0. No requalification is needed.
+  - The single-GPU B3 live rerun (one run, `best_effort`) is running with a Sonnet 5.5 GPU operator.
+  - R3-T attempt 1 (`7206f4a` on `r3-deadline-20261006`) is in review by a fresh Sol 6.1 and Opus 5.5.
