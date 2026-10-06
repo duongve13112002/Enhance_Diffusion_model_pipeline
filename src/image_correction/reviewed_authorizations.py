@@ -1564,6 +1564,10 @@ def _canonical_json(value: Any) -> bytes:
 
 
 def _strict_json(payload: bytes) -> dict[str, Any]:
+    from .prompts import require_stored_json_depth
+
+    require_stored_json_depth(payload)
+
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:

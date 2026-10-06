@@ -355,6 +355,9 @@ def decode_lineage(payload: bytes) -> ReviewedPlanLineage:
 
     if type(payload) is not bytes or not payload or len(payload) > MAX_LINEAGE_BYTES:
         raise ValueError("lineage payload is empty or exceeds its byte bound")
+    from .prompts import require_stored_json_depth
+
+    require_stored_json_depth(payload)
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}

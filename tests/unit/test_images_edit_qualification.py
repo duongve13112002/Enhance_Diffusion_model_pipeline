@@ -1901,6 +1901,9 @@ def test_live_runner_publishes_a_report_and_evidence_through_an_in_process_endpo
     "check",
     ["admitted", "completed", "rejected", "worker_count", "model_resident", "cleanup_verified"],
 )
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="qualification runner uses Windows Job ownership"
+)
 def test_served_final_predicate_is_recorded(dev, tmp_path: Path, monkeypatch, check: str) -> None:
     import copy
 
@@ -2078,12 +2081,14 @@ def test_live_runner_records_a_failure_when_the_owned_server_dies(
 
 @pytest.mark.parametrize("reason", ["owned_child_credentials_refused", "owned_child_setup_refused"])
 @pytest.mark.parametrize("keyed", [False, True])
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="qualification runner uses Windows Job ownership"
+)
 def test_owned_runner_records_fixed_credential_refusal_and_safe_spawn(
     dev, tmp_path: Path, monkeypatch, keyed: bool, offline_runner_ports, reason: str
 ) -> None:
     import image_correction.images_edit_qualification as driver
 
-    monkeypatch.setattr(driver, "sys", SimpleNamespace(platform="win32"))
     resolved, plan, job = _runner_plan(dev, tmp_path, monkeypatch, serve=False)
     if keyed:
         # Labelled transport-plan double; the native ACL test loads actual generated context.

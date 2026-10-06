@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from pathlib import Path
 
@@ -47,3 +48,24 @@ def trusted_powershell() -> Path:
     if executable.is_symlink() or executable.is_junction():
         raise ValueError("Windows ACL adapter is redirected.")
     return executable
+
+
+def trusted_powershell_environment() -> dict[str, str]:
+    """Isolate native module authority; retain only caller-owned scratch locations.
+
+    Safety-bound allowlist: no inherited module, profile, PATH or OS-root value
+    may redirect the credential-permission tool. TEMP/TMP do not resolve modules.
+    """
+    executable = trusted_powershell()
+    # Windows PowerShell prepends the Program Files module directory when this
+    # value exactly spells its default Modules path. An explicit trailing dot
+    # resolves to the same system directory while suppressing that expansion.
+    modules = str(executable.parent / "Modules") + os.sep + "."
+    environment = {
+        "SystemRoot": str(executable.parents[3]),
+        "PSModulePath": modules,
+    }
+    for name in ("TEMP", "TMP"):
+        if name in os.environ:
+            environment[name] = os.environ[name]
+    return environment

@@ -1079,13 +1079,23 @@ def test_native_owned_process_reaped_without_foreign_signals(
             f"Path({str(origin_file)!r}).write_text(str(origin)); time.sleep(30)"
         )
         argv = [sys.executable, "-c", code]
+        # This real child runs outside the checkout cwd. A relative PYTHONPATH
+        # would select the canonical editable install instead of worktree src.
+        environment = dict(os.environ)
+        environment.update(
+            PYTHONPATH=str(expected_origin.parent.parent),
+            PYTHONNOUSERSITE="1",
+            PYTHONDONTWRITEBYTECODE="1",
+            TEMP=str(owned.run),
+            TMP=str(owned.run),
+        )
         if platform == "win32":
             job = WindowsJob()
             process = job.spawn_project_python(
                 project_root=canonical_root,
                 argv=argv,
                 cwd=root,
-                env=dict(os.environ),
+                env=environment,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1096,7 +1106,7 @@ def test_native_owned_process_reaped_without_foreign_signals(
             process = LinuxOwnedProcess.spawn(
                 argv=argv,
                 cwd=root,
-                env=dict(os.environ),
+                env=environment,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2354,18 +2364,19 @@ def test_owned_startup_phase_is_truthful(
 
 
 @pytest.mark.parametrize("service", driver.SERVICES)
+@pytest.mark.parametrize("platform", ["win32", "linux"])
 def test_owned_log_producer_matches_launcher_consumer(
-    root: Any, settings: Any, monkeypatch: Any, service: str
+    root: Any, settings: Any, monkeypatch: Any, service: str, platform: str
 ) -> None:
     owned = driver.OwnedScratch.create(root)
     try:
         driver.generate_material(owned, settings.bind_host)
         overlay = driver.build_overlays(settings, owned)[service]
-        python = root / ".venv/Scripts/python.exe"
+        python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         python.parent.mkdir(parents=True)
         python.write_bytes(b"spawn-double-only")
         monkeypatch.setattr(
-            driver, "sys", SimpleNamespace(prefix=str(root / ".venv"), platform="win32")
+            driver, "sys", SimpleNamespace(prefix=str(root / ".venv"), platform=platform)
         )
 
         class Job:
@@ -2373,7 +2384,13 @@ def test_owned_log_producer_matches_launcher_consumer(
                 stop = Path(kwargs["argv"][-2])
                 return ProcessDouble(9876, stop, crashed=True)
 
+        class Linux:
+            @classmethod
+            def spawn(cls, **kwargs):
+                return Job().spawn_project_python(**kwargs)
+
         monkeypatch.setattr(driver, "WindowsJob", Job)
+        monkeypatch.setattr(driver, "LinuxOwnedProcess", Linux)
         child = driver.SystemRuntime(settings, owned).spawn(overlay, owned, settings)
         emitted = []
 

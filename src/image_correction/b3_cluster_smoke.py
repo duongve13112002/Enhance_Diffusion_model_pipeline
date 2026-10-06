@@ -74,7 +74,7 @@ from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQuery, SamRequest, SamResponse
 from .sam3_process_ownership import WindowsJob
 from .secrets import _WINDOWS_ACL_PROBE_TIMEOUT_SECONDS, SecretLoader
-from .windows_acl_adapter import trusted_powershell
+from .windows_acl_adapter import trusted_powershell, trusted_powershell_environment
 
 # Protocol identities and fixed startup order, not deployment defaults.
 SERVICES: tuple[ServiceProfileKind, ...] = (
@@ -260,6 +260,7 @@ def _restrict_windows_file_permissions(path: Path) -> None:
         text=True,
         timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
         input=str(path) + "\n",
+        env=trusted_powershell_environment(),
     )
 
 
