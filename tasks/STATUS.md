@@ -3902,3 +3902,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **Proposals for the user's decision:**
     - (1) Rerun Qwen C01, C10 and C07 after the R3-T merge.
     - (2) Design a preservation strategy for whole-frame editors, such as a mask derived from the actual change region or verifier-based preservation instead of a pixel composite. This touches the AGENTS.md pixel-integrity rules, so it needs explicit user approval.
+- 2026-10-06 **User decision 153 (preservation redesign):**
+  - (a) Implement the Fable-advised design: first B, a deterministic `bounded_drift` technical check (outside support and per protected region: tolerant gross-leak ratio, largest changed component, downsampled SSIM plus Sobel edge agreement, CIEDE2000 mean/p95, global shift; per-route thresholds; shadow-mode calibration); then A, a new `preservation_mode` value becomes the default and Qwen uses `native_only`. Plus the explicit evidence classes `pixel_exact_certified`, `bounded_drift_verified`, `semantic_only` and `unverified`, a seam metric for composite routes, and no adaptive composite. The Fable advice is recorded in `tasks/R3_BOUNDED_DRIFT_TASK.md`.
+  - (b) An approved global edit may pass automatically when the visual verifier confirms the target and the structural metrics (edge agreement, largest changed component) show no lost or added object; colour metrics are exempt for it.
+  - (c) Start now on its own worktree branch, in parallel with R2 completion; it merges in the R3 batch.
+  - The user's reasoning: the corrected images are themselves generated, so users never see the original pixels and care about the output matching the prompt with content not changing much.
