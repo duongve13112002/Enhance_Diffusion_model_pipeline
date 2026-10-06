@@ -4147,3 +4147,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - A knowledge outage or integrity failure never blocks text-only correction. The affected keywords are recorded as `retrieval_unavailable`, and the job result is capped at NEEDS_REVIEW.
   - In automatic mode, reference clauses come only from compiler templates and curator-approved display names. Plan text that names an image refuses that keyword's reference edit. This closes A1 residuals F1 and F1b on the automatic path.
 - **Near miss (no damage).** A chained PowerShell command continued after a failed `git worktree add` and ran `git merge --no-commit` in the main checkout. The PM aborted it at once: no commit was made, and main was clean at `b224098`. From now on, every chained worktree command checks `$LASTEXITCODE` and the current directory before any git write.
+
+## CI run 37528867756 (`94cdafb`, Windows plus Ubuntu): Windows green, Ubuntu timed out again (2026-10-07, PM)
+
+- **Windows: success.** 12,878 passed and 57 skipped in 52 min 28 s. The serial lifecycle step passed 628, with 18 skipped. Lint, mypy and every other step passed. The CI fix 3 flake class did not recur.
+- **Ubuntu: cancelled at the 60-minute job limit.**
+  - The run was at 97 % when the test step was cancelled, with 0 failures and 0 errors reported up to then. The `serial_lifecycle` step and the 85 % coverage gate did not run.
+  - This is the second consecutive Ubuntu timeout at 97 % (runs 37489438993 and 37528867756). Run 37446467035 finished in 36.5 min on a faster runner.
+  - No single test dominates: the slowest Ubuntu tests take 30-64 s each, out of about 13,000. The cause is the 2-core private runner's speed plus coverage tracing, which runs on Ubuntu only (decision 118).
+- **Blocked on the user (decision 115 keeps 60 minutes).** The PM did not raise the limit and does not redispatch, so no quota is spent on a likely repeat. The options are unchanged:
+  - **(A)** raise only the Ubuntu job limit, for example to 75-90 minutes. **This is the PM recommendation.**
+  - **(B)** keep 60 minutes and retry (about 100 billed minutes each, with no guarantee).
+  - **(C)** trim the slowest Hypothesis and copied-source tests. Even then, the estimated wall-clock gain is only 2-4 minutes, which is not enough on its own.
+- **Waiting on a green run:** P8, the R2 final report and the R2 artifact.
