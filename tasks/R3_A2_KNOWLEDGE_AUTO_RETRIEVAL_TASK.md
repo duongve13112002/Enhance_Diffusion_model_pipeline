@@ -424,3 +424,24 @@ REVIEWING. Attempt 1 is complete and awaits the independent review (high-risk: a
 - Comparing bundle JSON with `.json() ==` across processes or reads; compare canonical bytes or parsed models.
 - Mutation runs without the unchanged control.
 - Running `test_cli` doctor or the FLUX.2 venv-launcher test in a worktree without `.venv` and reading the failure as a regression.
+
+## PM triage of attempt 1 reviews (2026-10-07)
+
+**Inputs.** Reviewer 1 is in `tasks/R3_A2_REVIEW_1.md` and reviewer 2 in `tasks/R3_A2_REVIEW_2.md`. Both returned the attempt with RETURN. The list below is deduplicated, and its severities are confirmed. Attempt 2 fixes the whole list in one attempt, class by class, each with a sibling sweep.
+
+| ID | Sev | Class | Source | Required fix |
+|---|---|---|---|---|
+| T1 | P1 | Currency of authorization records | R1 F-1, R2 F1 | The snapshot can disagree with the store on the rights records or the transfer-policy records. Both freeze routes call the shared `_require_current_selection`, so both are affected: the auto route and the curator `/bundles` route. Each selected candidate's current rights head and transfer-policy head must be ACTIVE and APPROVED, and its payload must equal the snapshot copy. Otherwise the request returns 409 `evidence_not_current`. Expiry is evaluated against the current record and `min_rights_validity_seconds`. The bundle's claimed validity must never outlive the current rights. The blob route rechecks the rights head and the cloud right for a cloud bundle. Tests: one tracked table covering revoke, withdraw, cloud revoke, expiry inside the horizon and transfer narrowing, at freeze and on the blob route. Facets and applicability stay tolerated by design (CON-01) and are recorded as residual T1-r. |
+| T2 | P2 | Script-family classification refuses valid keywords | R1 F-2 | Classify by script property, not by the first word of the Unicode name. `Lm` and the Katakana-Hiragana prolonged sound mark are neutral or joined to the adjacent script. ª and º are Latin. Letterlike symbols such as ℓ are neutral. Test cases: "コーヒー", "ビール", "1ª edición", "3º andar", "5ℓ bottle". Add a Hypothesis property: a keyword built from one script plus neutral characters is never `keyword_mixed_script`. |
+| T3 | P3 | Ingress normalization leaves invisible characters | R2 F2 | Remove default-ignorable code points (combining grapheme joiner, variation selectors) and fold blank-like symbols such as the braille blank, so visually identical keywords give one request digest. This is the same normalization class as T2. Extend the property that equivalent inputs give equal digests. |
+| T4 | P3 | Fixed cap overrides configuration | R1 F-3, R2 F3 | A fixed 4096-character contract cap can conflict with `index.max_query_characters`. Either cross-check at config load (refuse a setting above the contract cap) or derive the cap from the setting. Check the length after casefolding and before the embedding call. Add a non-default override test. |
+| T5 | P3 | Non-finite numeric handling | R2 F4 | `_raw_cosine` must refuse non-finite vectors, norms or results (fail closed) instead of mapping NaN to 1.0. Sweep the other score paths for the same pattern. |
+| T6 | P3 | Test gap | R2 F5 | Add a test that kills the "bundle outlives entry rights" mutant at `knowledge_auto_bundles.py:974`. |
+| T7 | P3 | Deadline and lifecycle | R1 notes | The request deadline covers the currentness recheck and blob decoding. The read routes honour the service-closed state. Reading a bundle uses the bound frozen with it, not the current settings. |
+
+**PM decisions on the pending items** (PM decision pending user review; the user is away):
+- **D2.** The idempotency key also includes the destination (local or cloud), so a job with both routes does not get a 409. Replaying an expired bundle returns 410 `bundle_expired`; it is never served, and it does not refreeze under the same key.
+- **D7.** Configured size limits are applied consistently. A blob that exceeds either the byte or the pixel bound drops only that candidate. Integrity faults (hash mismatch, decode error) fail the request with 409. A candidate that the multiplicity clamp would discard is not fetched and cannot fail the request.
+- **D8, D19, D20.** Accepted.
+
+**Not to repeat.** The research, the pre-mortem, the reviewers' probes (turn F1's scenarios into tracked tests), the author's attempt-1 mutants, and the hash-seed sweep.
