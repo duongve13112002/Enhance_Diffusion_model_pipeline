@@ -457,6 +457,7 @@ def _is_valid_json(text: str) -> bool:
     def reject_constant(value: str) -> None:
         raise ValueError(f"non-finite JSON number is unsupported: {value}")
 
+    json_shaped = text.lstrip().startswith(("[", "{"))
     try:
         parsed = loads_bounded(
             text,
@@ -466,7 +467,9 @@ def _is_valid_json(text: str) -> bool:
         )
         _validate_json_nesting(parsed)
     except JsonDepthError:
-        raise KnowledgeImportError("JSON nesting exceeds the security bound") from None
+        if json_shaped:
+            raise KnowledgeImportError("JSON nesting exceeds the security bound") from None
+        return False
     except (json.JSONDecodeError, RecursionError, ValueError):
         return False
     return True

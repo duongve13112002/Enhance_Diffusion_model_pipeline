@@ -399,6 +399,7 @@ def test_closed_capability_inventory() -> None:
         "DEFERRED-B3",
     }
     for row in manifest:
+        assert row["parser"] != "UNKNOWN-PARSER-CAPABILITY"
         assert row["class"] in classes and row["reason"]
         if row["class"] == "GENERATED-from-bounded-source":
             assert row["upstream"]

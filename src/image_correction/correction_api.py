@@ -379,7 +379,7 @@ def create_correction_app(
             body = bytearray()
             async for chunk in request.stream():
                 if len(body) + len(chunk) > active_limits.max_metadata_bytes:
-                    raise ValueError("request metadata exceeds its bound")
+                    return _error(413, "correction_request_too_large")
                 body.extend(chunk)
             envelope = validate_json_bounded(
                 ReviewedCorrectionExecutionEnvelope, bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH
@@ -395,7 +395,7 @@ def create_correction_app(
 
     @app.post("/v1/reviewed-corrections/execute")
     async def execute(request: Request) -> JSONResponse:
-        from .correction_jobs import CorrectionJobStoreError
+        from .correction_jobs import CorrectionJobIntegrityError
         from .reviewed_authorizations import ReviewedAuthorizationError
 
         if resolver is None:
@@ -410,7 +410,7 @@ def create_correction_app(
             _validate_binary_payloads(envelope, binary, media_types, active_limits)
             try:
                 binding = resolver(envelope.execution_id)
-            except (ReviewedAuthorizationError, CorrectionJobStoreError):
+            except (ReviewedAuthorizationError, CorrectionJobIntegrityError):
                 return _error(422, "reviewed_execution_invalid")
             except Exception:
                 return _error(500, "reviewed_execution_registry_failed")

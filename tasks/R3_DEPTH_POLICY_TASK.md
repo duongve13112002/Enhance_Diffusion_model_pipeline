@@ -533,3 +533,166 @@ The reviews are by fresh Sol 6.1 and Opus 5.5, copied to `.tmp/review-sol.md` an
 - The worktree has no `.venv` of its own, so about 51 venv-ownership tests fail there by design.
 - The PM updates the B3 sentinel test at the R3 merge.
 - Do not rerun the broad importing delta. Run only the test files that import a module changed in attempt 2, plus the inventory and `json_depth` tests, with `-n 2`.
+
+## Attempt 2
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name:** R3-D attempt 2, PM-triaged class repair.
+- **Responsible role:** Implementer in the assigned worktree.
+- **Task difficulty and assigned model:** high-risk parsing hardening; assignment retains Sol 6.1, tier 2. No additional agents.
+- **Reasoning effort and reason:** inherited session setting; not independently overridden.
+- **Preloaded skills:** no applicable callable config-audit or handoff-report skill is available; use the checked-in template and rules.
+- **Objective:** close all ten PM-triaged items together, with per-class sibling regressions.
+- **Current status:** REVIEWING; all ten PM-triaged items implemented, scoped final regressions and static checks pass; PM delta acceptance remains pending.
+- **What was already done:** read guidance, pre-existing implementation, both reviews and the PM triage; branch/HEAD verified as r3-depth-20261006 / 6e1d6d2; initial tracked status clean.
+- **Scope and affected files:** inventory support/tests; knowledge filesystem/classification; correction admission/store/recovery/API; artifact-lock cleanup; stored images capability evidence; focused refusal tests.
+- **Expected output:** local delta, focused checks, 3-6 changed-line mutants and this handoff.
+- **Acceptance criteria:** complete triage closure, fail-closed inventory, typed 422 integrity versus 500 operational errors, isolated recovery, pre-write depth refusal, original-exception preservation, 413 size cap.
+- **Constraints and security cautions:** canonical read-only venv; two CPU workers; task-local scratch; no installs/network/GPU/secrets/runs/commit/push/protected records.
+- **What must not be repeated:** broad delta/full suite, historical mutant replay, old evidence rebinding, shared scratch deletion, already triaged residual changes.
+
+### Configuration impact
+
+No new deployment settings or profiles. Existing stored ceiling `MAX_STORED_JSON_DEPTH=64` governs persisted request/bundle admission and images evidence. Existing `CorrectionApiLimits.max_metadata_bytes` governs streamed validate admission and now maps overflow to 413. Typed integrity subclass and recovery reason are protocol-bound. Artifact-lock cleanup preserves active exceptions while recording lost ownership. Inventory spelling grammar and synthetic fixtures are test-only. All model/provider/device/resource/inference/deadline/lifecycle deployment settings remain unchanged; audit delta and exact tests follow at completion.
+
+### Implementation plan
+
+1. Resolve parser capabilities through imports/assignments/getattr/partial/decoder state; reject unknown capability indirection; detect every triaged framework body form and add additive-module regressions.
+2. Translate knowledge filesystem depth/encoding to stored integrity and preserve it across broad catches; isolate submitted recovery; distinguish store integrity from operational failures.
+3. Guard both runtime submission paths before writes, keep ordinary text classification, preserve cleanup exceptions, correct stored evidence policy and validate overflow mapping.
+4. Add targeted refusal/boundary/ASGI/regression tests; regenerate the inventory without weakening classifications; run only importing test files plus depth/inventory and static checks; run 3-6 changed-line mutants.
+5. Self-review every triage/audit row, record hashes and residuals, and remove only recorded owned scratch.
+
+### Fixes and bug-class sibling sweep
+
+| PM item / class | Fix and sibling sweep | Tracked regression |
+|---|---|---|
+| F1: callable indirection / incomplete body inventory | Qualified imports, callable name/attribute aliases, constant getattr, partials, aliased decoder constructors, assigned/annotated decoder attributes (including optional/forward types), assigned decoder/model/HTTP/websocket methods; body keyword-only/dict/list/union/forward annotations, api_route/add_api_route, model/dependency/Annotated body forms. Rebinding, dynamic parser-member lookup, unproved higher-order/container/return/destructuring flows emit UNKNOWN; the closed gate rejects it. orjson/ujson loads are recognized. Existing local Request-only authentication dependencies are proved body-free from their signatures; unresolved dependencies remain sinks. | `test_json_inventory_indirection.py`: additive-module grammar, bounded-origin proof, unknown rebinding and generated alias-chain property; `test_closed_capability_inventory` forbids UNKNOWN. |
+| F2: filesystem integrity loses its type | `_read_model` translates depth and encoding to `KnowledgeStoredJsonError`; `_read_owned_model` retains it; candidate and active restoration explicitly preserve it before broad catches. Bundle GET, operation-file reads and idempotent reloads share that reader. Selected-document depth/encoding keeps 422 `evidence_not_current`. SQL readers already typed; build/retrieval/cleanup catches do not enclose this filesystem decoder. | Matching size/hash snapshot with parser forbidden; bundle GET ASGI 422 `invalid_request`; operation/idempotent/selected-document refusal siblings. |
+| R1: corrupt row aborts recovery | Added `CorrectionJobIntegrityError`; stored request depth/encoding and immutable artifact size/hash/identity failures preserve it. SUBMITTED recovery catches it per job, fails that job as `submission_integrity_invalid`, then continues. Readiness/queued startup in `CorrectionJobDispatcher.recover` already catches per job. `runnable_jobs`, artifact lists and nonterminal lists decode scalar rows, not request JSON. Candidate reports intentionally refuse a corrupt requested report as a batch integrity error; they are not startup recovery loops. | Bad and healthy SUBMITTED jobs; depth/encoding/hash variants; bad FAILED with distinct reason, healthy QUEUED and runnable. |
+| R2: text classification over-refusal | A depth refusal is fatal only for first-non-whitespace `[`/`{`. Valid scalar JSON still retains its old JSON classification; non-JSON prose returns text/plain. No other arbitrary-text content sniffer was found. | Both reviewed prose examples; quoted brackets, number, null and boolean scalar positives; existing deep JSON tests. |
+| R3: persisted writer/reader asymmetry | Shared pre-write guard checks serialized request/reference bundle in submit and request/reference/lineage/review bundle in reviewed-fork submission, including the reserved-placement path. The normal path still checks byte size first and stores the exact guarded request bytes. Sweep found only these two submission writers; ordinary reviewed fork delegates to submit. | Both submission entry points forbid first row/artifact writes on deep metadata; exact stored request 64 accepted/reloaded, 65 refuses with no row. |
+| R4: default-return coverage | New regressions for Linux non-ASCII/NUL plus escaped ASCII positive, lock owner/heartbeat/ensure-held/exit/still-held, both Qwen health/models reads, llama marker reuse, Gemini held-lock read, service-info fetch and selected bundle document. HTTP uses labelled in-memory transport/opener doubles; no provider calls. | `test_r3_depth_attempt2.py` typed-refusal table; no default-return success accepted. |
+| R5: cleanup masks active exception | Owner depth marks `_lost`; `__exit__` preserves supplied in-flight exception; `still_held` snapshots `sys.exception()` before reading and returns False only during unwinding. Normal depth checks still raise. Heartbeat already catches the typed error and records loss. Bootstrap exception cleanup is the only production still-held caller; ensure-held remains an irreversible-step refusal. | Original RuntimeError/KeyboardInterrupt/SystemExit identity survives both cleanup paths; ordinary checks raise and retain the owner file. |
+| R6: untyped composite encoding | Composite depth and `JsonEncodingError` map to the integrity subclass; hash/size checking still precedes parse. Existing malformed/schema defaults retain their former behavior. | Matching-hash depth and invalid-encoding composite payloads both raise `CorrectionJobIntegrityError`. |
+| R7: operational error misclassified | Execute resolver maps only reviewed-authorization and store-integrity types to 422; store-open/I/O base failures still reach 500 `reviewed_execution_registry_failed`. The subclass remains a store error for all existing catch contracts. | Same valid multipart envelope, injected integrity versus operational errors; 422 versus 500. |
+| R8: stored evidence policy and cap audit | Images capability evidence uses stored depth 64 with byte/hash checks first. Validate stream overflow returns 413 before the parser; existing injectable max_metadata_bytes remains the cap. | Real guard/parser at evidence 33/64/65; validate cap overrides 64/128 and over-limit refusal before model parser. |
+
+### Configuration audit delta
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Stored images capability evidence ceiling 64 | `json_depth.MAX_STORED_JSON_DEPTH`; `external_openai_services.load_openai_images_capability_evidence` | Existing size/hash first; iterative pre-parse guard | Existing images evidence format; no profile setting | Evidence depths 33 and 64 reach model validation; 65 refuses before json.loads | protocol-bound |
+| Request/reference/lineage/review persistence ceiling 64 | Existing stored constant; `DurableCorrectionRuntime._require_persistable_json` | UTF-8 guard before both submission writers | Existing correction profiles unchanged | submit/fork no-write refusal; request 64 reload and 65 no row | protocol-bound |
+| Validate body cap, existing default 2097152 bytes | Injected `CorrectionApiLimits.max_metadata_bytes` in `correction_api.py` | Existing positive exact-int/body-total validation; cumulative streamed size; overflow 413 | `CorrectionApiLimits(max_metadata_bytes=64/128)` injection examples in regression; sibling `correction.service.max_metadata_bytes=2097152` appears in `configs/services/correction.example.yaml` and `configs/dev.yaml`. No standalone profile wiring is introduced or claimed. | Non-default 64/128 overrides exceed by one byte before model parser | configurable |
+| Knowledge depth/encoding integrity → 422 | Existing `KnowledgeStoredJsonError` handler and codes `invalid_request` / `evidence_not_current` | Shared decoder and pre-broad-catch type preservation | Existing knowledge filesystem schemas/API | Matching-hash snapshot, ASGI GET, operation/reload/document siblings | protocol-bound |
+| Store integrity → 422; operational resolver failure → 500 | `CorrectionJobIntegrityError` subclass and existing execute error contract | Depth/encoding and immutable-artifact integrity checks; narrow typed API catch | Existing correction API | Composite encoding/depth and valid-envelope resolver matrix | protocol-bound |
+| Per-job recovery reason `submission_integrity_invalid` / FAILED | Existing state machine; distinct immutable reason code | Per-row typed refusal; CAS transition, conflict handling unchanged | Existing job store/recovery profiles | Depth/encoding/hash bad row plus healthy row | protocol-bound |
+| Lock loss and active-exception preservation | Existing lock ownership event and exception lifecycle | `sys.exception()` only determines cleanup unwinding; no timing or warm-pool changes | Existing artifact-lock config | Typed owner/heartbeat/ensure/exit checks; exception identity matrix | safety-bound |
+| Content classification prefix, JSON token literals and scalar behavior | Existing `_is_valid_json` and MIME classifier | Only JSON-shaped over-depth input is a fatal import refusal | Existing knowledge import/media contract | Prose examples, scalar JSON positives and existing 128/129 JSON | protocol-bound |
+| Qualified parser names/unknown marker, AST method/body spelling sets and ordinal bookkeeping | Test inventory only | Finite capability closure, unproved escapes reported; exact manifest comparison | `tests/fixtures/r3_depth_inventory.json` | Additive modules plus alias-chain Hypothesis property | test-only |
+| Synthetic metadata, hashes, caps, payloads, status expectations and test-owned paths | Test fixtures only | Bounded CPU regression/doubles | No runtime defaults | New tracked tests and focused mutants | test-only |
+
+All changed-path retained error strings, state labels, statuses, media/schema strings, encoding labels and JSON prefix characters are protocol-bound; `_lost`/unwinding decisions are safety-bound; hash comparisons are artifact-bound; fixture values and inventory grammar are test-only. No model/provider/endpoint/device/topology/dtype/RAM/VRAM/worker/concurrency/batch/geometry/steps/guidance/strength/seed/retry/deadline/cache/temp/output/lifecycle deployment default changed. No literal is unclassified or accepted as a defect.
+
+### Checks and exact commands
+
+Evidence below is Windows CPU unit/contract/property evidence with labelled doubles, not GPU, provider, visual, E2E, quality or service-performance qualification. Reports live in `.tmp/r3depth/attempt2/reports/`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Canonical interpreter, pip and import origin | Python 3.12.10, pip 25.0.1; no user-site or bytecode writes; worktree source asserted in master and pytest workers | `environment.json`, `originplug.txt`, test logs |
+| Permitted direct-import selection, 63 files | 3335 passed, 19 skipped, 12 failed, 755.55 s. This run was not a final-byte qualification: source edits during execution caused four implementation-hash refusals. | `selection.json`, `delta-tests.txt` |
+| Frozen-source affected regressions and four hash-refusal reruns | **306 passed, 2 host-link skips**, 39.64 s | `final-tests.txt` |
+| Final inventory/additive regressions, including the last registration-alias sweep | **52 passed**, 12.19 s; closed production inventory stays 161 rows, all existing classifications retained, zero UNKNOWN/unexplained rows | `inventory-last.txt`, tracked inventory fixture |
+| Ruff check `src tests scripts` | exit 0 | `final-ruff.txt`, `static.json` |
+| Ruff format `--check src tests scripts` | exit 0; 447 files formatted | `final-format.txt` |
+| flake8 `--jobs=2 src tests` | exit 0 | `final-flake8.txt` |
+| mypy | exit 0; 173 source files | `final-mypy.txt` |
+| Six valid changed-line mutants | **6/6 killed**, copied runtime/support origins asserted; focused tests, at most two workers | `mutants.json`, six `mutant-*.txt` logs |
+| Diff/self-review | `git diff --check` passes; protected files unchanged; AGENTS.md/CLAUDE.md hashes equal; no staged changes | Git inspection; `changed-files.json` |
+
+The 12 initial failures break down as follows: four hash-binding refusals caused by editing source during that run (two B3 TLS qualifier cases and two placement cases), one corrected depth-message regression, one corrected new positive fixture using model_copy instead of validated metadata, and six unchanged baseline/environment failures. The frozen-source rerun passes all six corrected/invalidated cases. The remaining six are: the PM-triaged profile count 10 versus 6; four Qwen acquisition child-environment tests that require an owned worktree `.venv`; and `test_composite_transforms.test_stored_dilated_and_downscaled_composite_rechecks_from_artifacts`, whose unchanged SimpleNamespace fixture lacks `result_sha256`. `baseline.json` proves the composite reader/test and profile loader/test are byte-equivalent after newline normalization to HEAD; the composite failure occurs at that missing attribute before any changed decoder. No baseline test was weakened, no venv was installed/rebound and no old evidence was rebound.
+
+Canonical commands used the following environment (task-local scratch scripts have been removed; the small fixture/origin hook is retained as `originplug.txt` for reproduction):
+
+```powershell
+$py = 'D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe'
+$taskRoot = Join-Path (Get-Location) '.tmp/r3depth/attempt2'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$(Join-Path (Get-Location) 'src');$taskRoot"
+$env:R3_SCRATCH = $taskRoot
+$env:TEMP = Join-Path $taskRoot 'temp'
+$env:TMP = $env:TEMP
+$env:XDG_CACHE_HOME = Join-Path $taskRoot 'cache'
+$env:HF_HOME = Join-Path $taskRoot 'hf'
+$env:HF_HUB_CACHE = Join-Path $taskRoot 'hf/hub'
+$env:TORCH_HOME = Join-Path $taskRoot 'torch'
+$env:PIP_CACHE_DIR = Join-Path $taskRoot 'pip'
+$env:RUFF_CACHE_DIR = Join-Path $taskRoot 'ruff'
+$env:MYPY_CACHE_DIR = Join-Path $taskRoot 'mypy'
+$env:HYPOTHESIS_STORAGE_DIRECTORY = Join-Path $taskRoot 'hypothesis'
+$env:MPLCONFIGDIR = Join-Path $taskRoot 'matplotlib'
+$env:NUMBA_CACHE_DIR = Join-Path $taskRoot 'numba'
+$env:OMP_NUM_THREADS = '1'
+$env:MKL_NUM_THREADS = '1'
+# Initial permitted selection is exactly selection.json:test_files (63 direct-import files).
+& $py -m pytest @testFiles -n 2 -p originplug -p no:cacheprovider --no-cov --basetemp .tmp/r3depth/attempt2/pytest-delta
+& $py -m pytest tests/unit/test_correction_jobs.py tests/unit/test_knowledge_import.py tests/unit/test_json_depth.py tests/unit/test_json_inventory_indirection.py tests/unit/test_r3_depth_attempt2.py tests/unit/test_b3_tls_qualifier.py::test_tls_runner_publishes_fresh_report_consumed_by_another_run tests/unit/test_b3_tls_qualifier.py::test_repeated_valid_ca_certificates_form_the_same_unique_set 'tests/unit/test_reviewed_placement.py::test_t01_t05_accept_exact_proposal_executes_once[C02-1]' 'tests/unit/test_reviewed_placement.py::test_t01_t05_accept_exact_proposal_executes_once[C05-3]' -n 2 -p originplug -p no:cacheprovider --no-cov --basetemp .tmp/r3depth/attempt2/pytest-final
+& $py -m pytest tests/unit/test_json_inventory_indirection.py tests/unit/test_json_depth.py::test_closed_capability_inventory -n 2 -p originplug -p no:cacheprovider --no-cov --basetemp .tmp/r3depth/attempt2/pytest-inventory-last
+& $py -m ruff check src tests scripts
+& $py -m ruff format --check src tests scripts
+& $py -m flake8 --jobs=2 src tests
+& $py -m mypy
+git diff --check
+```
+
+The hook intercepts only `project_tmp` fixture creation and records test scratch under the owned task tree as `.tmp/tests/<uuid>`, retaining helper assumptions about the parent's project-local `.tmp` directory. It does not replace runtime code. Hypothesis uses the existing deterministic CI profile. Tested versions: pytest 9.1.1, xdist 3.8.0, Hypothesis 6.168.3, Ruff 0.16.7, flake8 7.3.0, mypy 2.3.1, Pydantic 2.13.5 and httpx 0.28.1.
+
+### Mutants
+
+| Mutant | Exact changed-line fault | Focused selection | Observed kill |
+|---|---|---|---|
+| inventory-alias-erasure | New `if spelling in aliases` lookup disabled | `test_json_inventory_indirection.py -k generated_alias_chains` | Alias-chain property sees no parser rows |
+| filesystem-untyped-refusal | New filesystem typed raise changed to bare raise | `test_r3_depth_attempt2.py -k matching_hash_snapshot` | Both depth/encoding escape as KnowledgeApiError/409 instead of KnowledgeStoredJsonError |
+| recovery-batch-abort | New per-job integrity catch changed to limit catch | `test_r3_depth_attempt2.py -k corrupt_submitted_job` | All depth/encoding/hash bad-row cases escape before healthy recovery |
+| admission-write-before-depth | New submit pre-write guard changed to pass | `test_r3_depth_attempt2.py -k 'in_process_submission_depth and submit and not fork'` | Forbidden first-write sentinel reached |
+| lock-owner-default-return | Only new `_lost.set()` changed to return False; original raise retained unreachable | `test_r3_depth_attempt2.py -k 'lock_owner_depth and owner'` | Owner/still-held/heartbeat/ensure-held fail DID NOT RAISE |
+| operational-store-as-integrity | New narrow API import aliased back to the base store error | `test_r3_depth_attempt2.py -k execute_separates` | Operational failure wrongly returns 422 instead of 500 |
+
+Each copied-source command used the canonical interpreter, `PYTHONPATH=<copy>/src`, `-o pythonpath=<copy>/src` (plus the copied support package where needed), `-n 2 -p originplug -p no:cacheprovider --no-cov`, a task-local basetemp and the table's test file/filter. All six retained logs were inspected for the intended failure rather than relying on runner labels. The first inventory harness exited at its import-origin assertion before collection: not a kill. The corrected hook loads only the copied support module by exact file spec before collection and asserts both support and runtime origins. A first lock mutant also removed an unchanged raise; its result was excluded and replaced with the valid added-line-only mutant above. One valid filesystem kill was initially mislabelled by the runner's narrow exception-spelling classifier; its retained log proved the wrong typed/status result, so that result was reused without rerunning it. These harness corrections are recorded in `mutant-harness-notes.txt`.
+
+The reviewed Linux ASCII/NUL and Qwen readiness mutants are superseded by explicit tracked refusal regressions. Their unchanged runtime lines were not mutated again, per the changed-lines-only limit. The changed lock-owner path has a killed default-return mutant. No historical/broad mutation replay occurred.
+
+### Hash-scoped files changed
+
+These are all seven runtime source files changed in Attempt 2. Each also stales the package-wide placement implementation digest; PM requalifies once in the R3 merge, without rebinding existing evidence. Exact hashes for every changed source/test/fixture/task file are in `changed-files.json`.
+
+| File | SHA-256 |
+|---|---|
+| `src/image_correction/correction_api.py` | `d01c1ebf3e8495f2b2497d141e59dd1334c310b201bbee4e7a95481d0c464c95` |
+| `src/image_correction/correction_jobs.py` | `b9d06d3a6836834f36559f4666c236f405fe936c02048afea26a1d7b5801e3e5` |
+| `src/image_correction/correction_runtime.py` | `a3e8d945782a3a7dc188751a5c2b2d671ef5365403e6656ff167e542bcdf87df` |
+| `src/image_correction/external_openai_services.py` | `8c87dba981390e43fdf022b9b5040064aadc39de44d36fe052e35ad65c852526` |
+| `src/image_correction/knowledge_import.py` | `5982e1945cd75c9a05b25dc5112815be5ca7b966b80d1eaaca0251fc717d2bd1` |
+| `src/image_correction/knowledge_production.py` | `1d9e7b99b69906c748a2d010fdad3a571706d2a13a7ae8746d2fdf435ecb88df` |
+| `src/image_correction/model_artifacts.py` | `432cb4f8798445834a30ce258375de1e57e8dfda4003a2c87a9f3418dbf6e0b2` |
+
+### Self-review, residuals and not_run
+
+Self-review covered every triage row, the allowlist invariant, pre-parser/pre-write order, error/status preservation, corrupted-row isolation, cleanup and original-exception identity, configuration rows/literals, exact imports/callers, parser/body aliases, privacy of constant error messages, inventory classification, positive boundaries, Git diff and small-report cleanup. No fresh independent review is claimed. The template's current/next/not-repeat labels are below.
+
+Execution lessons for PM acceptance documentation: never edit hash-scoped source while a qualification test is running (four correct hash refusals required a frozen-source rerun here); construct positive metadata fixtures through model validation rather than model_copy, which bypasses immutable normalization; assert copied support-module origins, because pytest conftest may prebind the canonical tests package; classify unexpected typed exceptions as mutant kills only after inspecting the exact trace; mutate only added/changed statements, retaining surrounding old statements.
+
+Unchanged PM residuals: gateway zero margin at minimum 2 / dataclass accepts 1; schema max+2 gives invalid_request; missing Content-Type checks on manual readers; embedding's 422 versus 400 split; separate YAML composer guard; library-owned decoding and three uncapped contract-only framework routes; protected B3 deferred boundaries and sentinel update. The six unchanged test/environment failures above remain PM inputs. General docs, notes/index, lessons/status/context/plan and integration updates are PM-owned at acceptance and were not edited.
+
+`not_run`: full suite and broad Attempt-1 importing delta; CI; new independent review; integration/release/evidence requalification; Linux/GPU/cloud live, model inference, visual/E2E/quality/performance qualification; external network/provider calls; installs; real credentials, real `.secrets/` and `runs/` inspection; commits/pushes; historical mutants and unchanged Linux/Qwen source-mutant replay; baseline failure replays. Selected CPU tests include test-owned loopback fixtures/dummy credentials and labelled in-memory HTTP/opener doubles. No persistent service was started by the implementer; all execution sessions completed before cleanup. No canonical environment/artifact or pre-existing review tree was removed.
+
+- **Current status:** REVIEWING; Attempt 2 triage implemented and scoped final checks pass. Repository-wide/release acceptance remains NOT READY pending PM delta re-review and baseline/environment ownership decisions.
+- **What was already done:** all ten fixes with sibling sweeps, closed 161-row inventory, new adversarial properties/refusal tests, frozen-source 306-test and final 52-test runs, static checks, six valid killed mutants, source hashes and audit delta.
+- **What the next agent must do:** perform the PM-triaged delta-only re-review against the recorded hashes, resolve the six existing baseline/environment failures with their owners, and integrate/requalify only in the R3 batch. Update PM-owned records/docs at acceptance.
+- **What must not be repeated:** broad/full suites or valid mutant replays without new changed bytes; source edits during hash-bound tests; protected records/B3 edits; secrets/real evidence inspection or rebinding; installs/network/provider/GPU work; commits/pushes; deletion of shared or pre-existing scratch.
+
+Cleanup completed: **479905079 bytes (457.67 MiB)** reclaimed, 25326 owned entries removed, no links/junctions traversed. Only 22 cited small reports remain under `.tmp/r3depth/attempt2/reports/`; `cleanup.json` records the exact owned root and removals. Basetemps, copied sources/mutants, generated test credentials, redirected temp/cache trees and scratch scripts were removed. No other root was deleted. Final branch remains `r3-depth-20261006`, HEAD `6e1d6d27098019e859a73ad3b82054dd1462742e`; 13 intended changed/new tracked-path files are unstaged, with no commit or push.

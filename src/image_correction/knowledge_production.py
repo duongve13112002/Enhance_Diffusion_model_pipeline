@@ -23,6 +23,7 @@ from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLI
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
+    JsonEncodingError,
     loads_bounded,
     validate_json_bounded,
 )
@@ -59,7 +60,7 @@ from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     load_external_embedding_capability_evidence,
 )
-from image_correction.knowledge_store import KnowledgeStore
+from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoredJsonError
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendFactory,
     ManagedEmbeddingError,
@@ -746,7 +747,7 @@ class ConcreteKnowledgeProductionService:
                         for entry in snapshot_document["evidence"]
                     }
                 )
-            except JsonDepthError:
+            except (JsonDepthError, JsonEncodingError):
                 raise KnowledgeApiError(
                     422, "evidence_not_current", "Selected evidence is not current."
                 ) from None
@@ -1233,6 +1234,8 @@ class ConcreteKnowledgeProductionService:
             if active.snapshot.descriptor.snapshot_id != pointer.snapshot_id:
                 raise ValueError("active pointer snapshot identity mismatch")
             return active
+        except KnowledgeStoredJsonError:
+            raise
         except Exception as error:
             raise KnowledgeRuntimeConfigurationError(
                 "active knowledge snapshot could not be restored"
@@ -1253,6 +1256,8 @@ class ConcreteKnowledgeProductionService:
                 manifest_size_bytes=self._required_candidate_manifest_size(),
                 manifest_sha256=self._required_candidate_manifest_sha256(),
             )
+        except KnowledgeStoredJsonError:
+            raise
         except Exception:
             raise KnowledgeApiError(
                 409, "index_candidate_invalid", "Index candidate failed integrity validation."
@@ -1782,7 +1787,10 @@ def _read_model[T: BaseModel](
         )
     except FileNotFoundError:
         return None
-    return validate_json_bounded(model, encoded, max_depth=MAX_STORED_JSON_DEPTH)
+    try:
+        return validate_json_bounded(model, encoded, max_depth=MAX_STORED_JSON_DEPTH)
+    except (JsonDepthError, JsonEncodingError):
+        raise KnowledgeStoredJsonError("stored knowledge artifact integrity check failed") from None
 
 
 def _ensure_safe_artifact_directory(path: Path, *, project_root: Path) -> Path:

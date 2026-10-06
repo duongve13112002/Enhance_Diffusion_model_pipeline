@@ -398,7 +398,7 @@
     "function": "load_openai_images_capability_evidence",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(encoded.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_json_constant, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "call": "loads_bounded(encoded.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_json_constant, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -738,7 +738,7 @@
   {
     "file": "json_depth.py",
     "function": "decode_string_token",
-    "parser": "decoder.raw_decode",
+    "parser": "json.JSONDecoder.raw_decode",
     "ordinal": 1,
     "call": "decoder.raw_decode(raw, index)",
     "bounded": false,

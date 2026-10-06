@@ -39,6 +39,7 @@ from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
     loads_bounded,
+    require_json_depth,
     validate_json_bounded,
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
@@ -379,6 +380,7 @@ class DurableCorrectionRuntime:
         total_request_bytes = len(request_bytes) + len(source_bytes) + len(bundle_bytes)
         if total_request_bytes > self._settings.max_request_bytes:
             raise ValueError("correction request exceeds its configured byte bound")
+        self._require_persistable_json(request_bytes, bundle_bytes)
         validate_encoded_image_header(
             source_bytes,
             expected_sha256=request.source_sha256,
@@ -463,6 +465,13 @@ class DurableCorrectionRuntime:
             raise TypeError("reviewed fork bundle is invalid")
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
             raise TypeError("correction request has an unsupported schema")
+        request_bytes = request.model_dump_json().encode("utf-8")
+        self._require_persistable_json(
+            request_bytes,
+            b"" if reference_bundle is None else reference_bundle.model_dump_json().encode("utf-8"),
+            lineage_payload,
+            review_bundle.model_dump_json().encode("utf-8"),
+        )
         # Refuse a lineage that cannot bind this child before any job is created, so a
         # mismatched packet never leaves a queued child behind.
         lineage = self._decode_fork_lineage(lineage_payload)
@@ -521,7 +530,7 @@ class DurableCorrectionRuntime:
                 job.job_id,
                 CorrectionArtifactKind.REQUEST,
                 "application/json",
-                request.model_dump_json().encode("utf-8"),
+                request_bytes,
             )
             self._store.add_artifact(
                 job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, source_media_type, source_bytes
@@ -577,6 +586,17 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("a new reviewed child job was not queued")
         self._require_identical_fork(job, lineage_payload, review_bundle)
         return job, False
+
+    @staticmethod
+    def _require_persistable_json(*payloads: bytes) -> None:
+        """Refuse JSON that recovery cannot read, before any durable submission write."""
+
+        try:
+            for payload in payloads:
+                if payload:
+                    require_json_depth(payload, max_depth=MAX_STORED_JSON_DEPTH, utf8_only=True)
+        except ValueError:
+            raise CorrectionRuntimeError("correction submission JSON is invalid") from None
 
     def import_reviewed_fork(
         self,

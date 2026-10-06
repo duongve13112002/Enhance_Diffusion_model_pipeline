@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 import zipfile
 from collections.abc import Callable, Iterator
@@ -1059,7 +1060,8 @@ class InterProcessArtifactLock:
                 self._path.unlink(missing_ok=True)
         except JsonDepthError:
             self._lost.set()
-            raise ArtifactLockLostError("artifact lock nesting is invalid") from None
+            if _type is None:
+                raise ArtifactLockLostError("artifact lock nesting is invalid") from None
         except (OSError, UnicodeError, ValueError, AttributeError):
             return
 
@@ -1090,13 +1092,21 @@ class InterProcessArtifactLock:
 
         Stricter than :meth:`ensure_held`: an unreadable lock file also counts as not
         held, so a cleanup that touches shared state is skipped when in doubt.
-        Excessive nesting raises an integrity refusal rather than a transient miss.
+        Integrity failures mark ownership lost. During exception cleanup they return
+        False to preserve the active exception; otherwise they raise a typed refusal.
         """
 
+        unwinding = sys.exception() is not None
         self._expire_refresh_budget()
         if self._lost.is_set():
             return False
-        return self._read_owner()
+        try:
+            return self._read_owner()
+        except ArtifactLockLostError:
+            self._lost.set()
+            if unwinding:
+                return False
+            raise
 
     def _expire_refresh_budget(self) -> None:
         if not self._lost.is_set() and (
@@ -1115,6 +1125,7 @@ class InterProcessArtifactLock:
                 self._path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
             )
         except JsonDepthError:
+            self._lost.set()
             raise ArtifactLockLostError("artifact lock nesting is invalid") from None
         except FileNotFoundError:
             self._lost.set()
