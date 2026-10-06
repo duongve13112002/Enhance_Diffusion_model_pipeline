@@ -148,7 +148,11 @@ def integrated(
                 cancel_and_cleanup=lambda _: None,
             ),
         ),
-        settings=candidate_settings("sdxl-images-edit"),
+        # Test-only bounds for a CPU double: the shared 1 s/5 s defaults expired on a loaded
+        # Windows CI runner (run 37479964155, TIMED_OUT). These tests do not test timeouts.
+        settings=candidate_settings(
+            "sdxl-images-edit", support_timeout_seconds=60.0, candidate_timeout_seconds=120.0
+        ),
     )
     composition = CorrectionProductionComposition(
         FastAPI(), runtime, registry, resolved, {"sdxl-images-edit": capability.capability_id}

@@ -762,6 +762,12 @@ async def test_header_validation_does_not_block_event_loop(
     assert result.status_code == 200
 
 
+# Test-only hang bound for awaiting a test's own task. It is not the deadline under test,
+# which is the service's request_deadline_seconds, asserted through the response status.
+# The earlier 0.2-1.0 s bounds expired on a loaded Windows CI runner (run 37479964155).
+_HANG_BOUND_SECONDS = 30.0
+
+
 def _single_admission_service(adapter: FakeAdapter, deadline: float) -> Sam3ManagedService:
     return Sam3ManagedService(
         Sam3ServiceConfig(
@@ -805,7 +811,7 @@ async def test_simultaneous_slow_upload_is_backpressured_and_slot_is_released() 
             first_send,
         )
     )
-    await asyncio.wait_for(entered.wait(), timeout=0.2)
+    await asyncio.wait_for(entered.wait(), timeout=_HANG_BOUND_SECONDS)
     second_status, second_reads, second_body = await _raw_asgi_request(
         app,
         headers=[(b"content-type", b"multipart/form-data; boundary=safe-boundary")],
@@ -816,7 +822,7 @@ async def test_simultaneous_slow_upload_is_backpressured_and_slot_is_released() 
     assert json.loads(second_body)["error"]["code"] == "overloaded"
 
     release.set()
-    await asyncio.wait_for(first, timeout=0.5)
+    await asyncio.wait_for(first, timeout=_HANG_BOUND_SECONDS)
     assert any(message.get("status") == 422 for message in first_messages)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://sam.example:443"
@@ -849,7 +855,7 @@ async def test_stalled_upload_times_out_and_does_not_leak_admission() -> None:
             stalled_receive,
             send,
         ),
-        timeout=1.0,
+        timeout=_HANG_BOUND_SECONDS,
     )
     status = next(
         message["status"] for message in messages if message["type"] == "http.response.start"
@@ -1036,7 +1042,7 @@ async def test_endpoint_deadline_bounds_inference_wait() -> None:
     ) as client:
         result = await client.post("/v1/segment", files=multipart(request(13)))
     elapsed = time.monotonic() - started_at
-    await asyncio.wait_for(asyncio.to_thread(finished.wait), timeout=1.0)
+    await asyncio.wait_for(asyncio.to_thread(finished.wait), timeout=_HANG_BOUND_SECONDS)
     service.close()
     assert result.status_code == 504
     assert result.json()["error"]["code"] == "deadline_exceeded"

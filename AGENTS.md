@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.20. Updated: 2026-10-03.
+Documentation release: 0.21. Updated: 2026-10-06.
 
 AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identical. Update and validate both in one change set. Neither file is a pointer to the other. Also apply the parent-workspace instructions, and reconcile them rather than overwrite another repository's rules.
 
@@ -30,6 +30,7 @@ AGENTS.md and CLAUDE.md hold the same complete rules and must stay byte-identica
 
 - **Read before changing.** Read the relevant code, callers, tests, configuration, manifests and docs. Never invent modules or claim to have read files that do not exist. In a documentation-only repository, identify the missing implementation honestly.
 - **Plan in the repository.** Write the detailed plan in [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md): modules, interfaces, configuration, failure handling, tests, docs, risks and steps. Keep [tasks/STATUS.md](tasks/STATUS.md) current.
+- **Research gate (user rule, 2026-10-06).** Every brief names the questions to answer from primary sources before code (`Research required before code`), and every handoff carries a `Research evidence` table (source and version, raw or summary, finding, evidence class) per [tasks/AGENT_TASK_TEMPLATE.md](tasks/AGENT_TASK_TEMPLATE.md). Reuse existing notes instead of repeating research. A missing table fails the handoff, and reviewers check it first.
 - **Verify every external function or class you use** in the selected version: its existence, arguments, return types, and device, dtype and lifecycle behaviour. Record the evidence and the version. Never invent parameters, copy incompatible examples, or label an untested configuration as tested.
 
 ## 4. Python environment and platforms

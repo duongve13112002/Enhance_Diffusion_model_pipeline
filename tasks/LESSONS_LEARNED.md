@@ -1258,3 +1258,57 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom 3:** a timing test widened its deadlines and still failed on the runner.
   - **Root cause:** it raced a 30 ms sampling window, not a deadline.
   - **Prevention:** gate a labelled double on the observation it must produce.
+
+## 2026-10-06: agents implemented without researching first
+
+- **Symptom.** The user observed that agents rarely research before coding, although sections 2-3 require it. Example: today's Qwen editor route names references by opaque ids (`REFERENCE:<asset_id>`). Research N058 then found that Qwen-Image-2.1 documents `<imageN>` tags, which the pipeline injects itself. The route had shipped without that check.
+- **Root cause.** Briefs asked for code and tests but had no research slot, and handoffs had no place to show sources. Research was therefore optional in practice, and reviewers did not check it.
+- **Prevention** (user rule, 2026-10-06):
+  - **Brief.** Every brief has `Research required before code`.
+  - **Handoff.** Every completion report has a `Research evidence` table: the source with its version, raw or summary, the finding and the evidence class (`tasks/AGENT_TASK_TEMPLATE.md`).
+  - **PM.** The PM commissions a research note before the design of any new external integration or algorithm.
+  - **Reviewers.** Reviewers check the table first and report unbacked external claims as findings.
+
+## 2026-10-06: an agy prompt with double quotes failed before Gemini ran
+
+- **Symptom.** The pre-mortem job exited with code 2 and `unexpected argument "outside"`.
+- **Root cause.** The restricted-account wrapper passes the prompt as a native argument through Windows PowerShell 5.1, which splits on embedded double quotes.
+- **Prevention.** Before submitting, replace double quotes in agy prompt files with single quotes. A wrapper fix (stdin or a file argument) is a separate task.
+
+## 2026-10-06: short test-only wait bounds expired on a loaded CI runner
+
+- **Symptom.** CI run 37479964155 on `6e1ccc7` failed 6 Windows tests, all of which pass locally:
+  - an outer `asyncio.wait_for(..., 1.0)` in the SAM 3 stalled-upload test;
+  - a 5 s operator-thread handshake in 4 `test_b3_wire_ownership.py` cases;
+  - the shared 1 s and 5 s candidate timeouts in `test_reviewed_placement.py` (`TIMED_OUT`).
+
+  The Ubuntu leg was about 1.5 times slower than run 37446467035 and hit the 60 minute job limit at 98 %, with no failures.
+- **Root cause.** Bounds that only guard a test against hanging were sized to local timings, which are 2 to 6 times shorter. On a slow runner they expired before the work under test finished. It is the same class as the decision-118 lifecycle-deadline flakes recorded in `tests/conftest.py`.
+- **Prevention.**
+  - A bound whose only job is to stop a hang is a named test-only constant of at least 30 s, with a comment saying it is not the deadline under test.
+  - Tests that do not test timeouts pass generous coordinator timeouts explicitly instead of inheriting short shared defaults.
+  - Latency assertions that are the behaviour under test stay tight and are listed as known load-sensitive tests.
+  - A shared fixture counts as a short shared default (CI runs 37446467035 and 37489438993, B3 cluster smoke). Its millisecond bounds (readiness 0.06 s, job barrier 0.05 s, jobs 0.25 s, probe 0.2 s) ran against doubles on real threads, so a healthy run reported `unexpected_exception` (`BrokenBarrierError`), `jobs_timeout`, `probe_refused` or `incomplete` under load. The fixture now holds every bound at a guard value of at least 30 s, a test that checks an expiry lowers exactly that bound, and a test asserts the reason as well as `failed`, because a bound expiring under load also reports `failed`. Reproduce such a flake with a CPU-burning helper (more busy processes than cores) and an assertion message that carries the reason code.
+
+## 2026-10-06: a stale-evidence inventory looked only at tracked profiles
+
+- **Symptom.** The WeeLLM bump phase-1 stale list missed:
+  - a B3 SDXL HTTP report;
+  - the sealed WP8 freezes;
+  - three served reports bound only by ignored WP8 profiles.
+
+  The independent review found them by hash.
+- **Root cause.** The dry analysis ran the checkers over the 12 tracked profiles. Evidence bound by ignored profiles, or by no profile, was never inspected.
+- **Prevention.** Before claiming a stale set, hash every file the change touches at the base commit, and search all of `runs/**/*.json` for those hashes. Classify each hit: requalify, historical, or out of scope.
+
+## 2026-10-06: an empty CUDA_VISIBLE_DEVICES did not hide CUDA on Windows
+
+- **Symptom.** A probe meant to run CPU-only saw CUDA.
+- **Root cause.** On Windows, `os.environ["CUDA_VISIBLE_DEVICES"] = ""` removes the variable instead of setting it to empty, so all devices stay visible.
+- **Prevention.** Set `CUDA_VISIBLE_DEVICES=-1`, and assert that `torch.cuda.is_available()` is false before any other Torch call.
+
+## 2026-10-07: `-o pythonpath=<Windows path>` was silently ignored in a worktree
+
+- **Symptom.** A worktree pytest run passed, but `test_source_origin` failed: `image_correction` came from the canonical checkout's editable install, so the run did not test the worktree source (child-process tests failed the same way once the path worked).
+- **Root cause.** pytest parses the `pythonpath` ini value with `shlex`, which treats the backslashes of a Windows path as escapes, so the entry is mangled without a warning (for example `D:\a\src` becomes `D:asrc`) and no longer names the worktree. Child processes inherit only the environment, not pytest's `sys.path`.
+- **Prevention.** Pass the path with forward slashes in `-o pythonpath=`, set `PYTHONPATH` to the worktree `src` for child processes, and run the import-origin test (`test_b3_best_effort.py::test_source_origin`) before trusting any worktree or mutant result.

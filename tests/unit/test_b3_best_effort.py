@@ -791,25 +791,24 @@ def test_counter_interrupt_aborts_work_and_cannot_interrupt_cleanup(settings: An
 
 @pytest.mark.parametrize("policy", ["guaranteed", "best_effort"])
 @pytest.mark.parametrize(
-    "flags,expected",
+    "flags,expected,reason,bounds",
     [
-        ({"ignore": True}, "boundary_observed"),
-        ({"miss": True}, "incomplete"),
-        ({"wrong_device": True}, "failed"),
-        ({"gpu_leak": True}, "failed"),
+        ({"ignore": True}, "boundary_observed", None, {}),
+        ({"miss": True}, "incomplete", None, {}),
+        ({"wrong_device": True}, "failed", "device_mismatch", {}),
+        # The device-return bound expiring is the behaviour under test; no other bound may.
+        ({"gpu_leak": True}, "failed", "gpu_not_returned", {"gpu_return_seconds": 0.03}),
     ],
 )
 def test_both_policies_preserve_lifecycle_and_observation(
-    root: Path, settings: Any, policy: str, flags: Any, expected: str
+    root: Path, settings: Any, policy: str, flags: Any, expected: str, reason: Any, bounds: Any
 ) -> None:
     selected = b3.LauncherSettings.model_validate(
-        settings.model_dump()
-        | {
-            "lease_budget_policy": policy,
-        }
+        settings.model_dump() | {"lease_budget_policy": policy} | bounds
     )
     report, runtime = run_double(root, job_inputs(root, selected), **flags)
-    assert report.outcome == expected
+    # The reason is asserted too: a bound expiring under load also reports `failed`.
+    assert (report.outcome, report.reason) == (expected, reason)
     assert report.scratch_removed and report.ports_free
     assert all(child.reaped and child.tree_reaped for child in report.children)
     if flags.get("ignore"):
@@ -925,8 +924,13 @@ def test_probe_timeout_counter_normal_return_or_ambiguous_http(
 def test_cluster_timeout_requires_every_proof(
     root: Path, settings: Any, monkeypatch: Any, failure: Any
 ) -> None:
+    # The gpu and ports cases are the return and release bounds expiring; no other bound may.
+    expiring_bounds = {
+        "gpu": {"gpu_return_seconds": 0.03},
+        "ports": {"port_release_seconds": 0.03},
+    }.get(failure, {})
     selected = b3.LauncherSettings.model_validate(
-        settings.model_dump() | {"lease_budget_policy": "best_effort"}
+        settings.model_dump() | {"lease_budget_policy": "best_effort"} | expiring_bounds
     )
     selected = job_inputs(root, selected)
 
