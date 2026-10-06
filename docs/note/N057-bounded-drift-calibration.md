@@ -1,6 +1,11 @@
 # N057 Bounded-drift threshold calibration (R3-P)
 
-Status: measured on synthetic pairs; **the sets did not separate**, so no threshold was adopted and no profile selects `bounded_drift`. The held-out WP8 evaluation and the Qwen noise floor were deliberately not run. Pending a user decision (see the end). Owner: R3-P Attempt 1 (Opus 5.5, Claude-only mode), 2026-10-06.
+Status:
+- **Run 3 (attempt 2) separated** the synthetic sets on every scope.
+- **The held-out WP8 evaluation agreed with only 4 of 16 labels.** The thresholds were frozen first. Every labelled bad was caught, but 12 of 12 labelled goods were refused.
+- **Outcome.** No threshold is adopted, and no profile selects `bounded_drift`.
+- **Pending a user decision** (see the end).
+- **Owners.** R3-P attempt 1 (runs 1 and 2, 2026-10-06) and attempt 2 (run 3, the held-out evaluation and the noise floor, 2026-10-07). Both were Opus 5.5 in Claude-only mode.
 
 ## Question and purpose
 
@@ -22,10 +27,13 @@ Used by: `src/image_correction/bounded_drift.py` (threshold model), `bounded_dri
   - edge threshold 8.0;
   - component opening 2 px;
   - working budget 512 MiB;
-  - seam band 3 px.
+  - seam band 3 px;
+  - from run 3, the `seam_geometry` block of inputs schema v2: tone guard 4 px, tone cell 64 px, at least 96 ring pixels per judged cell.
 - Outputs (scratch reports cited by the handoff, archived by the PM):
   - `.tmp/calibration/synthetic-1.json` (sha256 `11ca1434…`, thresholds `3bcaf66d…`);
-  - `.tmp/calibration/synthetic-2.json` (sha256 `e627b966…`, thresholds `b0d61724…`, 334 s).
+  - `.tmp/calibration/synthetic-2.json` (sha256 `e627b966…`, thresholds `b0d61724…`, 334 s);
+  - `.tmp/calibration/synthetic-3.json` (sha256 `f27fc01d…`, thresholds `2dcad4b8…`, 379 s);
+  - `.tmp/calibration/held-out-3.json` (sha256 `83afc4e7…`, the same thresholds, 108 s). Run 3's frozen thresholds were applied with the real technical verifier to the stored WP8 candidates. This file also holds the noise floor.
 
 ## Method
 
@@ -39,13 +47,17 @@ The generators are tracked code: `iter_synthetic_samples` in `bounded_drift_cali
   - a hue rotation of +20° over the far half-frame;
   - an 8 px block scramble of a 88 px textured box;
   - a (3, 0) px shift.
-- **Protected:** a 123 px region around a distinct object, outside the edit. The local goods are its known-good set. Its known-bads are a +10° hue rotation of the region and a 23 px deletion inside it.
+- **Protected:** a 123 px region around a distinct object, outside the edit. The local goods are its known-good set. Its known-bads are a recolour of the region and a 23 px deletion inside it. The recolour was a +10° hue rotation in runs 1-2 and, from run 3, a luma-preserving YIQ Q offset of +16 (`PROTECTED_TINT_Q`).
 - **Global (approved global edit):**
   - known-good: a warm relight, a soften-and-desaturate edit, the compound regeneration, and the warm relight followed by the compound;
   - known-bad, on the last of these: a 92 px object deletion, a 92 px foreign patch, a whole-scene replacement and a 3 px shift.
 - **Seam (composite route):**
   - known-good: composites of clean raws (compound, JPEG q90, noise σ2);
-  - known-bad: composites of raws with a whole-raw +32 brightness step, a 12 px box blur, or a (6, 4) px offset.
+  - known-bad: composites of raws with a whole-raw +32 brightness step, a 12 px box blur, or a (6, 4) px offset. Run 3 adds a Q+12 colour cast (`SEAM_TINT_Q`).
+  - From run 3 there are two mask geometries:
+    - `seam_*`: the mask is the support dilated by 16 px, so the raw has no edit edge near the boundary. Goods and bads are decisive.
+    - `seam_tight_*`: run 2's geometry and seeds; the mask is the support. Goods are decisive, and defects are probes, because the edit's own edge lies on the boundary.
+- **Seam metric** (from run 3, report schema `bounded-drift-v2`). The luma Sobel excess in the band across the boundary is unchanged. A tone term is added: the CIEDE2000 between the raw's and the composite's mean CIELAB in a ring 5-7 px outside the mask, judged over the whole ring and per 64 px cell. Outside the mask the composite equals the source, so this is the coherent step, in lightness or chroma, that the composite adds at its boundary.
 - **Visibility rule.** A content defect is decisive only if its mean CIEDE2000 against its own base, inside the defect region, is at least 3.5, a clear difference. A geometric defect (the shift) is decisive by definition. The remaining samples are reported probes:
   - invisible defects;
   - the 2 px native halo;
@@ -78,7 +90,7 @@ Most thresholds sat within 0.5% of the worst good. A diagnosis, made before run 
 | Seam defects ended 3 px outside the support, inside the seam band | The raw carried the same step, so the excess cancelled | Defects apply to the whole raw |
 | Midpoint placement had no good-side margin | Thresholds were pinned next to the worst good | The good-side bound |
 
-## Run 2 (final run of this attempt)
+## Run 2 (final run of attempt 1)
 
 **Result: not separated.**
 
@@ -134,38 +146,119 @@ Probes (reported, never decisive):
 - **Detection floor:** visible deletions of 23 px and 12 px (1.5% and 0.75% of the long side, ΔE00 4.0-13.3) are detected 1 time in 10. Visible 46 px deletions (3%) are detected 5/5, so the small-object floor lies between 23 and 46 px at 1536 px.
 - **Invisible recolours:** two background recolours below visibility (ΔE00 2.8 and 3.2) were still detected.
 
+## Run 3 (attempt 2, option 1)
+
+The task file pre-registered run 3 before it ran: the sample sets, seeds, separation criterion and stop rule. It is the only run of attempt 2. The changes from run 2:
+- the seam tone term;
+- the dilated seam geometry, with run 2's tight geometry kept as decisive goods and defect probes;
+- the seam colour cast;
+- the visible protected recolour.
+
+Local and global samples, seeds and derivation rules are unchanged.
+
+**Result: separated.** No overlap and no coverage gap; 200 samples.
+
+| Scope | Goods passed | Decisive bads detected |
+|---|---|---|
+| Local | 35/35 | 23/23 |
+| Global | 20/20 | 20/20 |
+| Protected | – | 9/9 (5 recolours, ΔE00 13.6-17.9; 4 deletions) |
+| Seam | 30/30 (15 dilated, 15 tight) | 18/18 |
+
+- **Seam bads.**
+  - The tone term alone detects 11 of the 18 decisive seam bads: all five casts and three each of the blurs and offsets.
+  - Two blurs and two offsets on 6118 stayed below visibility (ΔE00 1.2 and 1.5), so they are probes.
+- **Tight probes.** All 20 tight-mask defect probes are detected. That includes the c41a brightness step that run 2 missed, now caught by its tone step of 14.6.
+- **Unchanged probes.** The dusk relight, the native halo and the detection floor behave as in run 2.
+
+Changed derived values (the 19 local and global values equal run 2's):
+
+| Field | Worst good | Bound | Nearest bad beyond | Value | Bads inside margin |
+|---|---|---|---|---|---|
+| protected.max_leak_ratio | 0.0954 | 0.1441 | 0.9987 | 0.5 (midpoint, clipped to the safety cap) | 1 |
+| protected.max_delta_e_mean | 3.494 | 5.340 | 13.48 | 8.486 | 1 |
+| protected.max_delta_e_p95 | 7.6 | 11.5 | 17.44 | 12.52 | 1 |
+| seam.max_seam_excess_mean | 2.453 | 3.779 | 3.991 | 3.779 | 4 |
+| seam.max_seam_excess_p95 | 12.43 | 18.745 | 20.0 | 18.75 | 5 |
+| seam.max_tone_step_delta_e (new) | 2.73 | 4.195 | 5.29 | 4.195 | 0 |
+
+The protected colour limits loosened against run 2, as the pre-registered midpoint rule implies once visible recolours exist. The protected deletions are still caught by the component and local ΔE limits.
+
+### Held-out WP8 evaluation (frozen run-3 thresholds `2dcad4b8…`)
+
+The held-out candidates were opened only after the freeze, and the evaluation ran once. The real technical verifier ran in `bounded_drift` mode on every stored image, and agreement was scored against the labels in the inputs file.
+
+**Result: 4 of 16 labels agree.** All four labelled bads are refused. All 12 labelled goods are refused as well (failed or review): fail-closed, but no automatic acceptance.
+
+| Labelled image | Label | Outcome | Main measurements |
+|---|---|---|---|
+| Qwen native raws C01, C07, C10, C12 | good | failed | best alignment shift 2 px, at the tolerance (fail-closed); tile ΔE00 p95 34-73; structural components 208-9712 px |
+| Qwen native raw C03 | good | failed | leak 0.63, edge SSIM 0.48 (the scene outside the support changed) |
+| Qwen global C06 | good | failed | shift 2 px; edge SSIM 0.80, Dice 0.91 (limits 0.972 and 0.990) |
+| FLUX global C06 | good | failed | edge SSIM 0.51, Dice 0.41, structural component 139 968 px |
+| SDXL global C06 | bad | failed (agrees) | edge SSIM 0.44, Dice 0.65 |
+| Qwen composites C03, C07, C12 | bad | review (agree) | tone step 44.3-63.3; luma excess mean 4.3-10.2 |
+| FLUX composites tags-mug, vi-mug, zh-mug, xml-umbrella, C10 | good | review | tone step 15.6-22.1; luma excess mean 1.6-7.9 |
+
+**Across all rows, labelled or not.**
+- Native raws passing as `bounded_drift_verified`: 4 of 9 SDXL and 1 of 10 FLUX.
+- Composites passing: 4 of 9 SDXL (tone 2.1-3.5) and none of 10 FLUX (tone 5.6-26.0).
+
+### Noise floor (native raws more than 64 px from the support, the same thresholds)
+
+| Route | Rows passing | What fails |
+|---|---|---|
+| Qwen-Image | 0/5 | The 2 px shift at the tolerance on 4 rows, and the C03 whole-scene change. Far-field structural components reach 96-49 440 px. |
+| FLUX.2 Klein | 4/10 | Changed-pixel components of 1456-7581 px far from the edit (the four mug and umbrella diagnostics, json-lake and C10). |
+| SDXL | 5/9 | Structural components and edge SSIM on four rows |
+
+Far from any edit, Qwen raws are displaced and regenerated beyond every synthetic known-good. FLUX raws change object-sized clusters by more than 16 levels.
+
 ## Findings
 
-- **What separates.** On these synthetic sets, the local and global metrics separate visible defects from benign regeneration with at least 50% good-side headroom. The protected deletion metrics separate the four visible protected deletions.
-- **What does not separate.**
-  - The seam metric misses two visible seam defects. The causes are its luma-only gradient comparison against the raw, and the stand-in edit's hard edge on the support boundary.
-  - The protected colour limits are unproven, because the +10° protected recolour never became visible.
-- **Residuals the calibration measured:**
+- **What separates on synthetic data (run 3).** All four scopes separate:
+  - the local and global metrics, with at least 50% good-side headroom;
+  - the protected deletions and the visible protected recolours;
+  - the seam defects.
+
+  The seam tone term closes both run-2 seam misses: the chroma-only offset and the step hidden by an edit edge.
+- **What the held-out WP8 set shows.** The synthetic known-good set does not cover real-editor drift. With the frozen thresholds, no labelled good image passes. No labelled bad image passes either.
+  - **Qwen-Image native raws.** Each is displaced by a best alignment shift of 2 px, which is the tolerance and so fails closed. Each also changes content far from the support: the noise floor fails 5 of 5 rows. Under these metrics, Qwen's native output is not a near-preserving edit, whatever its visual quality.
+  - **FLUX.2 Klein composites accepted in the PM review.** Each has a coherent colour step of ΔE00 15.6-22.1 in the ring 5-7 px outside the mask. The raw therefore differs from the source just beyond the support, and the composite shows the source there. This is consistent with the mask-edge fringe noted in the C10 review, but it was not visually re-checked here. The labelled bad Qwen composites measure 44.3-63.3.
+  - **Approved global relights by real editors** lose far more edge structure than the synthetic relights: edge SSIM 0.51-0.80 against a limit of 0.972. Under PM triage 2 they go to review, not to automatic acceptance.
+  - **SDXL** is the route closest to the synthetic model: 4 of 9 native raws pass and 4 of 9 composites pass. None of them is labelled.
+- **Residuals measured on synthetic data** (unchanged from run 2):
   - small objects below about 3% of the long side (detection floor);
   - soft native halos;
   - heavy relights, which fail closed to review.
-- **Still unknown** (the held-out set was kept unseen):
-  - real-editor behaviour: the WP8 raws and composites, and the Qwen VAE floor;
-  - whether the synthetic good set covers real regeneration drift.
+- **Not retuned.** Retuning on the held-out set would make it a training set. The pre-registration forbids that, so the frozen thresholds stay as measured and are not adopted.
 
 ## Decision impact and options (user decision)
 
-1. **Second calibration attempt (recommended).** The current misses trace to the seam metric and to generator strength, not to the core local and global metrics. Changes:
-   - an object-shaped stand-in edit inside a dilated support, so the raw has no edge on the support boundary;
-   - a seam magnitude measured across the boundary;
-   - a chroma (ΔE) term in the seam metric;
-   - a visible protected recolour (larger hue or chroma change).
+Option 1 of attempt 1 (a second synthetic calibration) is done. Its synthetic goal was met, but its thresholds refuse every real known-good. The remaining options:
 
-   Then one run 3, the held-out WP8 evaluation once, and the noise floor.
-2. **Adopt with a partial seam check.** Use the run-2 local, global and protected-deletion limits for native routes. Keep the seam check on composite routes as a named partial residual: it misses seams hidden by an edit edge on the boundary, and chroma-only seams. Composite finals stay pixel-exact outside the mask, and before R3-P they had no seam check at all. This still needs the held-out run, and leaves protected colour limits uncalibrated.
-3. **Learned metric** (LPIPS or DINO as its own service), the brief's default on overlap. The evidence does not show that a learned metric is needed for the local and global scopes.
+1. **Calibrate on real editor output, per route (recommended if `bounded_drift` is still wanted).**
+   - Labels: the user labels several native raws and composites per route, image by image. The current Qwen labels are a general statement.
+   - Thresholds: derived per route from those real goods, plus the synthetic and real bads.
+   - Held-out set: a separate real set kept unseen until the thresholds freeze.
+   - Cost: user review time, and probably a new WP8-style GPU batch to get enough real samples.
+   - Precondition, CPU only and cheap: diagnose the Qwen 2 px displacement (a fixed translation, a scale from resize or padding, or a sub-pixel resample). A systematic offset would need an explicit, declared per-route registration step. Without it, Qwen native routes cannot meet any outside-pixel bound.
+2. **Keep `pixel_exact` and use the seam check only as a review signal on composite routes.** No `bounded_drift` adoption.
+   - What it gives: the luma and tone seam terms already refused the three labelled bad Qwen composites, and composite finals stay pixel-exact outside the mask.
+   - Limitation: the FLUX composite fringes would also go to review, so the user should confirm whether those labels hold.
+   - What it needs: no new calibration, but the seam check's use as a review-only signal is a PM or user decision.
+3. **Learned metric** (LPIPS or DINO as its own service). The held-out failures come from geometric displacement and real regeneration outside the support, which any metric must be calibrated for on real data. A learned metric alone does not remove the need for option 1's real labels.
 
-Until the user decides, every tracked profile keeps `preservation_mode: pixel_exact` (now written explicitly) and no route declares a `bounded_drift` threshold set. A `bounded_drift` request on such a route is refused before the editor call.
+Until the user decides:
+- every tracked profile keeps `preservation_mode: pixel_exact` (written explicitly);
+- no route declares a `bounded_drift` threshold set;
+- a `bounded_drift` request on such a route is refused before the editor call.
+
+The run-3 thresholds (`2dcad4b8…`) are recorded evidence, not an adopted configuration.
 
 ## Validation still required
 
-- Run 3, under whichever option is chosen.
-- The held-out WP8 evaluation, run once with frozen thresholds; the labels are in the inputs file.
-- The Qwen noise floor.
-- The profile flip (phase A) and the decision 156 profile strategies.
-- Linux determinism of the metrics: Ubuntu CI.
+- The user's choice among the options above; any new calibration is pre-registered first.
+- Under option 1: per-image real-editor labels, the Qwen displacement diagnosis and a new held-out set.
+- The profile flip (phase A) and the decision 156 profile strategies. These are blocked on calibrated thresholds and on the NumPy runtime-manifest decision.
+- Linux determinism of the metrics: Ubuntu CI. The golden report digest was regenerated for report schema v2 on Windows only.

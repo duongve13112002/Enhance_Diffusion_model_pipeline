@@ -33,13 +33,13 @@ from image_correction.contracts import Sha256Digest
 
 # Protocol-bound: the report schema, the digest domains and the rounding of every metric
 # before comparison (6 decimals), so the same bytes give the same verdict on any host.
-BOUNDED_DRIFT_SCHEMA_VERSION: Literal["bounded-drift-v1"] = "bounded-drift-v1"
+BOUNDED_DRIFT_SCHEMA_VERSION: Literal["bounded-drift-v2"] = "bounded-drift-v2"
 THRESHOLDS_DIGEST_DOMAIN = b"image-correction/bounded-drift-thresholds/v1\n"
 ROUTE_PROFILE_DIGEST_DOMAIN = b"image-correction/bounded-drift-route-profile/v1\n"
 METRIC_DECIMALS = 6
-# Protocol-bound: CIEDE2000 and seam gradients are quantized to 1/100 per pixel, so their
-# statistics are exact integer sums (research table: transcendental ufuncs may differ by
-# about 1 ulp across CPUs).
+# Protocol-bound: CIEDE2000, seam gradients and seam tone steps are quantized to 1/100,
+# so their statistics are exact integer sums (research table: transcendental ufuncs may
+# differ by about 1 ulp across CPUs).
 METRIC_QUANTUM_SCALE = 100
 # Protocol-bound: the p95 statistics use the inverted-CDF definition (an element).
 P95_PERCENT = 95
@@ -83,6 +83,13 @@ MAX_DELTA_E_P95 = 25.0
 MAX_LOCAL_DELTA_E = 40.0
 MAX_SEAM_BAND_PX = 32
 MAX_SEAM_EXCESS = 128.0
+# The tone ring must stay near the seam it judges: a guard beyond 16 px measures content
+# that no longer borders the mask. Cells follow the tile bounds; a mean-colour step above
+# 25 CIEDE2000 is far past "different colours", so a larger limit could never fail.
+MAX_TONE_GUARD_PX = 16
+MIN_TONE_CELL_PX = 16
+MAX_TONE_CELL_PX = 1_024
+MAX_TONE_STEP_DELTA_E = 25.0
 # Bounded parser limit equal to the technical verifier's canvas bound.
 MAX_CANVAS_PIXELS = 268_435_456
 
@@ -196,12 +203,49 @@ class BoundedDriftProtectedThresholds(_SettingsModel):
     max_local_delta_e: StrictFloat = Field(gt=0.0, le=MAX_LOCAL_DELTA_E, allow_inf_nan=False)
 
 
-class BoundedDriftSeamThresholds(_SettingsModel):
-    """Composite-final seam limits: excess Sobel magnitude across the mask boundary."""
+class BoundedDriftSeamGeometry(_SettingsModel):
+    """Where a composite final's seam is measured (every value required).
+
+    * ``seam_band_px``: the half-width of the band straddling the mask boundary in which
+      the composite's luma gradient is compared with the raw's; also the width of the
+      tone ring.
+    * ``tone_guard_px``: the tone ring starts this far outside the mask, beyond the
+      raw's own edge spill, and is ``seam_band_px`` wide.
+    * ``tone_cell_px`` and ``min_tone_cell_pixels``: the ring is judged per square cell
+      of the canvas grid, so a local seam is not diluted by a long clean boundary; a cell
+      with fewer ring pixels is judged only through the whole ring.
+    """
 
     seam_band_px: StrictInt = Field(ge=1, le=MAX_SEAM_BAND_PX)
+    tone_guard_px: StrictInt = Field(ge=0, le=MAX_TONE_GUARD_PX)
+    tone_cell_px: StrictInt = Field(ge=MIN_TONE_CELL_PX, le=MAX_TONE_CELL_PX)
+    min_tone_cell_pixels: StrictInt = Field(ge=1, le=MAX_TONE_CELL_PX * MAX_TONE_CELL_PX)
+
+    @model_validator(mode="after")
+    def validate_tone_cell_minimum(self) -> Self:
+        if self.min_tone_cell_pixels > self.tone_cell_px * self.tone_cell_px:
+            raise ValueError("min_tone_cell_pixels exceeds one tone cell's area")
+        return self
+
+
+class BoundedDriftSeamThresholds(BoundedDriftSeamGeometry):
+    """Composite-final seam limits.
+
+    Two terms, both measured against the raw candidate behind the composite:
+
+    * luma: the excess Sobel magnitude of the composite over the raw in the band across
+      the mask boundary (texture, ghost outlines);
+    * tone: the CIEDE2000 between the raw's and the composite's mean colour in the ring
+      just outside the mask, per cell and over the whole ring. Outside the mask the
+      composite is the source, so this is the coherent step, in lightness or chroma, the
+      composite adds at its boundary.
+    """
+
     max_seam_excess_mean: StrictFloat = Field(gt=0.0, le=MAX_SEAM_EXCESS, allow_inf_nan=False)
     max_seam_excess_p95: StrictFloat = Field(gt=0.0, le=MAX_SEAM_EXCESS, allow_inf_nan=False)
+    max_tone_step_delta_e: StrictFloat = Field(
+        gt=0.0, le=MAX_TONE_STEP_DELTA_E, allow_inf_nan=False
+    )
 
 
 class BoundedDriftSettings(_SettingsModel):
@@ -340,10 +384,30 @@ class BoundedDriftProtectedRegion(_ReportModel):
 
 
 class BoundedDriftSeamMetrics(_ReportModel):
+    """The luma band excess and the tone ring step of one composite final.
+
+    ``tone_step_ring`` is ``None`` exactly when the ring has no pixel, and
+    ``tone_step_cell_max`` exactly when no cell has enough ring pixels.
+    """
+
     band_px: StrictInt = Field(ge=1, le=MAX_SEAM_BAND_PX)
     band_pixels: Count
     excess_mean: NonNegativeMetric
     excess_p95: NonNegativeMetric
+    tone_guard_px: StrictInt = Field(ge=0, le=MAX_TONE_GUARD_PX)
+    tone_cell_px: StrictInt = Field(ge=MIN_TONE_CELL_PX, le=MAX_TONE_CELL_PX)
+    tone_ring_pixels: Count
+    tone_cells: StrictInt = Field(ge=0, le=MAX_TILE_GROUPS)
+    tone_step_ring: NonNegativeMetric | None
+    tone_step_cell_max: NonNegativeMetric | None
+
+    @model_validator(mode="after")
+    def validate_tone(self) -> Self:
+        if (self.tone_step_ring is None) != (self.tone_ring_pixels == 0):
+            raise ValueError("a ring tone step is reported exactly for a non-empty ring")
+        if (self.tone_step_cell_max is None) != (self.tone_cells == 0):
+            raise ValueError("a cell tone step is reported exactly for judged cells")
+        return self
 
 
 BoundedDriftVerdict = Literal["passed", "failed", "unverifiable"]
@@ -357,7 +421,7 @@ class BoundedDriftReport(_ReportModel):
     unavailable metric makes the check unverifiable; otherwise it passes.
     """
 
-    schema_version: Literal["bounded-drift-v1"] = BOUNDED_DRIFT_SCHEMA_VERSION
+    schema_version: Literal["bounded-drift-v2"] = BOUNDED_DRIFT_SCHEMA_VERSION
     scope: Literal["local", "global"]
     thresholds_sha256: Sha256Digest
     canvas_width: StrictInt = Field(gt=0)

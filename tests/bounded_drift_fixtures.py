@@ -55,7 +55,15 @@ _PAYLOAD: dict[str, dict[str, Any]] = {
         "max_delta_e_p95": 3.0,
         "max_local_delta_e": 5.0,
     },
-    "seam": {"seam_band_px": 2, "max_seam_excess_mean": 2.0, "max_seam_excess_p95": 8.0},
+    "seam": {
+        "seam_band_px": 2,
+        "tone_guard_px": 2,
+        "tone_cell_px": 32,
+        "min_tone_cell_pixels": 16,
+        "max_seam_excess_mean": 2.0,
+        "max_seam_excess_p95": 8.0,
+        "max_tone_step_delta_e": 4.0,
+    },
 }
 
 

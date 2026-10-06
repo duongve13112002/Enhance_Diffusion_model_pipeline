@@ -544,3 +544,231 @@ Other configuration values:
   - Runs 1 and 2. Their method defects are recorded, and rerunning them adds nothing.
   - Opening the held-out WP8 candidates before thresholds are frozen by a separating run.
   - Adding a learned metric without the user's decision.
+
+## Attempt 2 (Opus 5.5, tier 3, Claude-only mode)
+
+- **Assignment.** Claude Code, Opus 5.5 (`claude-opus-5-5`), tier 3 attempt 2, base `8926998` (attempt 1). Skills `config-audit`, `gpu-live-run` (preloaded; no live run is in scope), `handoff-report`.
+- **PM decision pending user review** (the user is away): N057 option 1. One more pre-registered calibration attempt with a stronger seam check and a visible protected recolour. No learned metric, no new dependency, no requirements edit. Phase A stays out of scope (it waits for the NumPy runtime-manifest decision).
+
+### Research evidence (attempt 2)
+
+Attempt 1's rows above are reused, not repeated: CIEDE2000 and its reference data, the sRGB to CIELAB path, SSIM, Sobel, Dice, components, NumPy dtype behaviour, cross-platform float reproducibility, Pillow luma, the perceptual ΔE scale, N035 seams and the reused validators. The rows below answer only the questions attempt 2 adds. The scratch probe is `.tmp/research/probe_a2.py` (deleted at handoff); its output is quoted in the rows.
+
+| Question | Source (URL or file plus version, commit or tag) | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Why did the run-2 seam check miss the two seams? | N057 run-2 table; `bounded_drift_metrics._seam_metrics` and `bounded_drift_calibration._seam_samples` at `8926998` | raw (repo) | The metric is the positive part of `Sobel(luma final) - Sobel(luma raw)` in a band straddling the mask boundary. It is blind to a chroma-only step, and a step that lowers an existing edit edge gives a negative excess. The run-2 seam samples used the support as the composite mask, so the stand-in edit's own edge sits on the boundary. | source-verified |
+| What does a composite add at its boundary? | Derivation from the composite definition `F = R` inside the mask, `F = S` outside (`deterministic_composite`, CLAUDE.md section 10) | n/a (algebra) | For a pixel pair across the boundary (p inside, q outside), `F(p) - F(q) = [R(p) - R(q)] + [R(q) - S(q)]`. The first term is the raw's own content; the second, the raw's departure from the source just outside the mask, is the only discontinuity the composite adds. A coherent (low-frequency) departure is a tone or colour seam whatever the edit does inside. | design (derivation) |
+| Can CIEDE2000 compare region-mean colours? | Sharma, Wu and Dalal 2005 (attempt 1 row); CIE 15:2004 via `https://en.wikipedia.org/wiki/CIELAB_color_space` | summary | CIEDE2000 is defined for any pair of CIELAB colours. CIELAB was designed to be approximately perceptually uniform, so averaging L*, a*, b* over a region and comparing the means is standard practice for a region colour. Averaging cancels zero-mean noise and texture and keeps a coherent cast. | documented (summary); assumption (mean as the region colour) |
+| How far does the calibration's VAE-like resample spread a hard edge? | Experiment: `.venv` Pillow 12.3.0 `Image.resize(..., LANCZOS)` halve-and-restore across a hard two-colour edge (probe section 3) | experiment | The largest channel change outside the edge is 35 at 0 px, 7-8 at 1-2 px and at most 1 from 3 px on; CIEDE2000 9.33, 1.34, 1.49, then at most 0.22 from 3 px. A tone ring that starts 4 px outside the mask is therefore beyond the stand-in regeneration's spill, with 1 px to spare. Real editors may spread further; the held-out run measures that. | experiment |
+| Which chroma change is visible on neutral and saturated colours alike? | Experiment: `delta_e00_rgb` on eight colours (neutral 40/128/220, saturated red, blue and green, cream, brown) for a YIQ hue rotation and luma-preserving YIQ offsets (probe section 2); YIQ (FCC NTSC 1953) via `https://en.wikipedia.org/wiki/YIQ` | experiment; summary (YIQ) | A +10° hue rotation gives ΔE00 0.0 on neutrals (the run-2 protected recolour coverage gap). A Q offset of +12 gives 4.35-16.25 (smallest on saturated blue); +16 I gives 2.87-12.12. A luma-preserving Q offset is therefore visible on every probed colour, and the smallest value scales roughly linearly (about 5.8 at +16). | experiment; documented (YIQ) |
+| `np.bincount` semantics for per-cell sums | NumPy 2.5.3 in `.venv` (probe section 1); NumPy `bincount` reference documentation | experiment; summary | Counts are `int64`; float weights give `float64` sums; `minlength` pads to the cell count; a negative id raises `ValueError`. The C loop adds weights in input order, so partial sums per strip are deterministic for the same bytes. | experiment; documented |
+| Does the CIEDE2000 path stay deterministic for mean colours? | Attempt 1 row on cross-platform float reproducibility | reuse | Mean Lab values pass through `cbrt`, `atan2`, `cos` and `exp`, which may differ by about 1 ulp across CPUs. The per-cell step is quantized to 0.01 and rounded to `METRIC_DECIMALS`, so a different verdict needs a value within a few ulp of a quantum (residual R-NUM-1 covers it). | documented; assumption |
+
+### Design (attempt 2)
+
+- **Seam tone term (new, report schema `bounded-drift-v2`).** In a ring outside the composite mask, from `tone_guard_px` + 1 to `tone_guard_px + seam_band_px` px away (square distance), the check compares the raw's and the composite's mean CIELAB with CIEDE2000, quantized to 0.01. It judges the whole ring and every `tone_cell_px` cell holding at least `min_tone_cell_pixels` ring pixels. The worst value above `max_tone_step_delta_e` is the violation `seam_tone_step`. The luma Sobel excess term is unchanged and still catches ghosts and texture seams.
+- **Fail-closed paths.** An empty ring gives `seam_tone_ring_empty`, and a cell grid beyond `MAX_TILE_GROUPS` gives `seam_tone_cells_unavailable` (ring judged, verdict unverifiable). A non-finite step becomes the largest quantum (655.35) and fails. Every new code starts with `seam_`, so the verifier maps it to `COMPOSITE_SEAM` by its existing prefix rule.
+- **Visible protected recolour.** A YIQ Q offset of +16 (`PROTECTED_TINT_Q`) replaces the +10° hue rotation. Target: CIEDE2000 at least 5 on every colour, including neutrals. Above 5 an observer sees two different colours (attempt-1 perceptual-scale row), and the probe gives about 5.8 at +16 for the least-moved colour. The run-2 hue rotation gave 0.0 on a neutral.
+- **Seam cast defect.** A Q offset of +12 (`SEAM_TINT_Q`) on the whole raw. That is CIEDE2000 4.35 or more on every probed colour, so it is above `VISIBLE_DELTA_E` 3.5.
+
+### Run 3 pre-registration (written before running)
+
+Run 3 is the only synthetic run of attempt 2. It runs once, whatever it shows. The held-out WP8 candidates are not opened before its thresholds are frozen.
+
+- **Command.** `python scripts/bounded_drift_calibration.py synthetic --project-root <main checkout> --inputs .tmp/worktrees/r3-bounded-drift/docs/note/N057-bounded-drift-calibration-inputs.json --run runs/r2-editor-comparison/wp8-final-q --run runs/r2-editor-comparison/wp8-final-e --output .tmp/worktrees/r3-bounded-drift/.tmp/calibration/synthetic-3.json`.
+- **Inputs.**
+  - Common geometry: unchanged from run 2.
+  - Seam geometry (`seam_geometry`): `seam_band_px` 3 (as before); `tone_guard_px` 4 (beyond the measured 3 px spill with 1 px to spare); `tone_cell_px` 64; `min_tone_cell_pixels` 96 (half of a straight 64 px crossing of a 3 px ring).
+- **Sources.** The same five WP8 sources and support masks as runs 1 and 2, read from the two runs. Only source images and support masks are read; no candidate is measured.
+- **Seeds.** Every seed is `_seed(source name, label)`, as in run 2:
+  - local, global and protected labels are unchanged from run 2;
+  - tight seam: `seam`, `seam-n`, `seam-bad`. Run 2's seeds; the bad generator draws in run 2's order, and the cast comes last;
+  - dilated seam: `seam-dilated`, `seam-dilated-n`, `seam-dilated-bad`.
+- **Sample sets.**
+  - Local and global: unchanged from run 2 (generators, placements, probes and the visibility rule).
+  - Protected: the deletion is unchanged. The recolour is the Q+16 tint of the protected region, and it is decisive when its magnitude is at least 3.5.
+  - Seam, dilated geometry (`seam_*`): the composite mask is the support dilated by `SEAM_MASK_MARGIN_PX` 16; the stand-in edit stays inside the support.
+    - Goods: `clean_regen`, `clean_jpeg_q90` and `clean_noise` are decisive.
+    - Bads: `blurred_raw` (12 px box), `offset` (6, 4), `brightness_step` (+32) and `colour_cast` (Q+12). Each is applied to the whole raw and then regenerated. Each is decisive when its magnitude (mean CIEDE2000, edited against defective, in the 3 px inner seam band) is at least 3.5.
+  - Seam, tight geometry (`seam_tight_*`, run 2's geometry): the mask is the support. The same three goods are decisive known-goods. The four defects are probes: reported, never setting a threshold, never an overlap.
+- **Derivation.** Unchanged rules: `NON_SEPARATING_HEADROOM` 1.5 plus the field's step. A threshold sits at the midpoint between the worst decisive good and the nearest decisive bad beyond that bound, otherwise at the bound, clipped to the safety range. The new field `seam.max_tone_step_delta_e` reads the metric `seam_tone_step`, the worse of the ring and the judged-cell maximum, with step 0.1 and range 0.01-25.
+- **Separation (acceptance criterion).** All of the following must hold:
+  - every decisive good passes;
+  - every decisive bad is detected by a violation of its own scope (`seam_*` codes for seam bads);
+  - every required defect has at least one decisive sample. The seam defects are `seam_blurred_raw`, `seam_offset`, `seam_brightness_step` and `seam_colour_cast` (dilated names only); `protected_recolour` must also be covered.
+
+  Probes are reported and never count.
+- **If run 3 separates.**
+  1. Record the thresholds digest. The thresholds are then frozen; nothing is retuned after that point.
+  2. Run `held-out` once with `--thresholds .tmp/worktrees/r3-bounded-drift/.tmp/calibration/synthetic-3.json` and output `.../held-out-3.json`. That run includes the Qwen noise floor (`--far-px 64`, CPU only, from the recorded raws).
+  3. Report the held-out agreement per label as is. A disagreement is a finding for the user, never a reason to retune.
+- **If run 3 does not separate.** Stop. No held-out run and no noise floor. Record the result in N057 and recommend the next option.
+
+### Run 3 result and the threshold freeze
+
+Run 3 ran once: `.tmp/calibration/synthetic-3.json`, sha256 `f27fc01d53381a079ef05dcff8976c0114d2cde3eb8d549ef5ac240b543c3da8`, 379 s, exit 0. **It separated**: no overlap and no coverage gap. **Frozen thresholds: `2dcad4b87691b3ff6e1ff6d82440e600235cf491204300a0a18c484da6db0462`.** They were frozen before any held-out candidate was opened.
+
+| Scope | Goods passed | Decisive bads detected |
+|---|---|---|
+| Local | 35/35 | 23/23 |
+| Global | 20/20 | 20/20 |
+| Protected | – | 9/9 (5 visible recolours, ΔE00 13.6-17.9; 4 deletions) |
+| Seam | 30/30 (15 dilated, 15 tight) | 18/18; the tone term alone catches 11 |
+
+- **Probes.** All 20 tight-mask seam probes are detected. That includes run 2's c41a miss, now caught by its tone step of 14.6.
+- **New field.** `seam.max_tone_step_delta_e` = 4.195. The worst good is 2.73, the bound 4.195 and the nearest bad 5.29.
+- **Changed protected limits.** They loosened, as the midpoint rule implies once visible recolours exist: `max_leak_ratio` 0.5 (clipped), `max_delta_e_mean` 8.486 and `max_delta_e_p95` 12.52.
+- **Unchanged.** The local and global values equal run 2's.
+
+N057 has the full table.
+
+### Held-out WP8 evaluation and noise floor (run once, frozen thresholds)
+
+`.tmp/calibration/held-out-3.json`, sha256 `83afc4e724dd89b364a0f2536e4f240d6727f53bc809677ff4b7e0fc14e51efa`, 108 s, exit 0, no unmatched label.
+
+**Agreement: 4 of 16.**
+
+| Role | Labelled | Agreed |
+|---|---|---|
+| Composite finals | 8 | 3 |
+| Native raws | 5 | 0 |
+| Global raws | 3 | 1 |
+
+- **Labelled bads: 4 of 4 refused.** These are the Qwen composites C03, C07 and C12 (tone 44.3-63.3) and the SDXL C06 global.
+- **Labelled goods: 12 of 12 refused,** fail-closed: the outcome is failed or review, never a pass.
+  - Qwen native raws: alignment shift 2 px at the tolerance, plus far-field changes.
+  - FLUX composites: tone step 15.6-22.1.
+  - Qwen and FLUX global relights: edge SSIM 0.80 and 0.51.
+
+**Noise floor** (native raws more than 64 px from the support): Qwen 0/5 pass, FLUX 4/10, SDXL 5/9.
+
+Per the pre-registration nothing was retuned, and the thresholds are **not** recommended for adoption. N057 records the rows, the findings and the next options.
+
+### Completion report (attempt 2)
+
+**Changed files** (base `8926998`):
+- `src/image_correction/bounded_drift.py`:
+  - report schema `bounded-drift-v2`;
+  - `BoundedDriftSeamGeometry` (`seam_band_px`, `tone_guard_px`, `tone_cell_px`, `min_tone_cell_pixels`, with a cross-field area check);
+  - `BoundedDriftSeamThresholds` adds `max_tone_step_delta_e`;
+  - the tone fields of `BoundedDriftSeamMetrics`, with a consistency validator;
+  - four safety constants.
+- `src/image_correction/bounded_drift_metrics.py`:
+  - `_seam_metrics` returns its unavailable codes, takes the raw's luma itself and frees the luma copies before the tone pass;
+  - the new `_tone_steps` and `_mean_colour_steps`;
+  - the violation `seam_tone_step`, and the unavailable codes `seam_tone_ring_empty` and `seam_tone_cells_unavailable`.
+- `src/image_correction/bounded_drift_calibration.py`:
+  - schema v2 for the calibration output and its inputs, which carry `seam_geometry`;
+  - `tint`, with the protected recolour as Q+16;
+  - the two seam geometries and the Q+12 seam cast;
+  - the `seam_tone_step` metric and field; the required seam defect `seam_colour_cast`.
+- `scripts/bounded_drift_calibration.py`: passes `inputs.seam_geometry`.
+- `docs/note/N057-bounded-drift-calibration-inputs.json`: schema v2 with the seam geometry.
+- `docs/note/N057-bounded-drift-calibration.md` and its index row in `docs/note/README.md`: run 3, the held-out evaluation, the noise floor, the findings and the options.
+- Tests:
+  - new `tests/unit/test_bounded_drift_seam_tone.py` (11 tests, one Hypothesis property);
+  - `tests/bounded_drift_fixtures.py`;
+  - `test_bounded_drift_metrics.py`: the golden digest was regenerated with its reason in a comment (report schema v2 and the new fixture fields), and 5 range cases were added;
+  - `test_bounded_drift_calibration.py`: the geometry signatures, the v1 inputs refusal, and 3 new tests.
+- Verifier: unchanged. The new codes start with `seam_`, so the existing prefix rule maps them to `COMPOSITE_SEAM`.
+
+**Checks** (canonical `.venv` read-only, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, TEMP, TMP, basetemps and caches under `<worktree>/.tmp`):
+
+| Check | Result | Label |
+|---|---|---|
+| `ruff check`, `ruff format --check`, `flake8` and `mypy` on the 8 changed Python files | all pass (mypy: no issues in 8 files) | static |
+| Delta tests, `-n 2`: the 9 bounded-drift modules plus `test_technical_verifier.py` and `test_composite_pipeline.py` | 231 passed | unit, contract |
+| Import origin, parent and child process | `<worktree>/src/image_correction` | environment |
+| Targeted mutants (`.tmp/mutants/attempt2-mutants.json`, sha256 `26be8548…`) | 10/10 killed; 3 controls passed | mutation |
+| Synthetic run 3 (once) | separated | CPU experiment |
+| Held-out evaluation and noise floor (once) | 4/16 agreement, see above | CPU replay on stored WP8 artifacts |
+
+| Mutant | Change | Result |
+|---|---|---|
+| M1 | the tone ring has no guard | killed |
+| M2 | the tone limit compares with `>=` | killed (by the equality case in `test_tone_limit_is_the_configured_value`) |
+| M3 | the cell maximum becomes a minimum | killed |
+| M4 | the verdict ignores the cell maximum | killed |
+| M5 | a non-finite step becomes 0 | killed |
+| M6 | a grid beyond the cell bound is still judged per cell | killed |
+| M7 | `min_tone_cell_pixels` is ignored | killed |
+| M8 | tight seam defects are decisive | killed |
+| M9 | the protected recolour reverts to the hue rotation | survived at first, because the tiny scene's protected object is saturated. Killed after the tracked test was moved to a neutral source. |
+| M10 | the calibration reads only the ring step | killed |
+
+**Configuration audit.** Each value lives under `correction.technical_verification.<route>.bounded_drift.seam.*` (`BoundedDriftSeamThresholds`). Each is required, strict-typed and has no source default. No tracked profile declares a threshold set (unchanged: phase A, and calibrated thresholds are not available). Shared tests:
+- REQ: `test_every_threshold_is_required`;
+- DIG: `test_settings_digest_changes_with_every_threshold`;
+- RNG: `test_vacuous_or_out_of_range_thresholds_are_refused`.
+
+| Value | Validation | Override or failure tests | Class |
+|---|---|---|---|
+| `seam.tone_guard_px` | int 0..16 (`MAX_TONE_GUARD_PX`) | REQ, DIG, RNG (17); `test_tone_guard_keeps_the_raw_edge_spill_out_of_the_ring` (0 instead of 2 flags a 1 px spill); M1 | configurable |
+| `seam.tone_cell_px` | int 16..1024 | REQ, DIG, RNG (8); `test_tone_cells_localize_a_seam_on_one_side` (256 gives one cell, and the verdict flips) | configurable |
+| `seam.min_tone_cell_pixels` | int ≥ 1 and ≤ `tone_cell_px`² (cross-field) | REQ, DIG, RNG (32² + 1); the same test (1024 judges no cell); M7 | configurable |
+| `seam.max_tone_step_delta_e` | float > 0..25 (`MAX_TONE_STEP_DELTA_E`) | REQ, DIG, RNG (30 and 0.0); `test_tone_limit_is_the_configured_value` (step − 0.01 fails; step and step + 0.01 pass); the Hypothesis property; M2 | configurable |
+| `seam.seam_band_px` | unchanged (int 1..32); now also the tone-ring width | the existing tests, plus every tone test through the ring | configurable |
+| Calibration `seam_geometry` | inputs schema v2 (`BoundedDriftSeamGeometry`); a v1 file is refused | `test_inputs_file_is_validated`; `test_cli_synthetic_then_held_out` | configurable (tool input) |
+
+**Retained literals in the changed path.** No defects were found.
+- **safety-bound:** `MAX_TONE_GUARD_PX` 16, `MIN_TONE_CELL_PX` 16, `MAX_TONE_CELL_PX` 1024 and `MAX_TONE_STEP_DELTA_E` 25. Each has its reason in a comment.
+- **protocol-bound:**
+  - the schema strings `bounded-drift-v2`, `bounded-drift-calibration-v2` and `bounded-drift-calibration-inputs-v2`;
+  - the codes `seam_tone_step`, `seam_tone_ring_empty` and `seam_tone_cells_unavailable`;
+  - the pre-registered method constants `PROTECTED_TINT_Q` 16, `SEAM_TINT_Q` 12 and `SEAM_MASK_MARGIN_PX` 16;
+  - the `FieldSpec` range 0.01-25 and the step 0.1 for the tone field.
+- **test-only:** the fixture's seam values, and the canvases, colours and the 655.35 quantum in the tests.
+
+**Self-review** (every dimension):
+- **Correctness:** the ring algebra, the per-cell ids, the `fsum` totals and the quantization.
+- **Edge and failure paths:**
+  - an empty ring, a grid beyond its bound and a non-finite value all fail closed;
+  - no new early return skips a violation.
+- **Determinism:** strip-ordered `bincount` and quantized output. The golden digest is pinned on Windows; Linux runs in CI.
+- **Memory:** the luma copies are freed before the ring, and the working-memory test still holds.
+- **Security and secrets:** nothing touched.
+- **Lifecycle:** CPU only, and no process was left running.
+- **Docs:** N057 and its index row were updated, because the calibration is this task's deliverable. Other docs wait for acceptance.
+- **Acceptance steps 1-5 of the assignment:** all met. Phase A was not started.
+
+**Hash-scope impact.** `bounded_drift.py` and `bounded_drift_metrics.py` are in the four implementation-hash scopes that attempt 1 listed, so their digests change again. The PM requalifies at the R3 batch merge.
+
+**not_run:**
+- `test_flux2_private_http.py` and `test_qwen21_capacity_one.py`: they need `<project_root>/.venv` and cannot run in a worktree.
+- The full suite: worktrees never run it.
+- Linux determinism: Ubuntu CI.
+- The Hypothesis `explore` profile: it is for reviewers.
+- Phase A, including the profile thresholds, `native_only` for FLUX and Qwen, and the WP8 harness fix: out of scope, and blocked on the NumPy runtime-manifest decision and now on the held-out result.
+- Visual re-inspection of the held-out disagreements: labels are user or PM evidence, not this agent's.
+- GPU, network and providers: none were in scope.
+
+**Lessons learned** (proposed for `tasks/LESSONS_LEARNED.md` at acceptance):
+- **A synthetic separation is not a real-data calibration.**
+  - **Symptom:** run 3 separated every synthetic scope, but the frozen thresholds refused all 12 real known-goods.
+  - **Root cause:** the synthetic known-goods model codec and resample noise, not editor regeneration. They miss the geometric displacement (Qwen 2 px), changes far from the support and edit spill beyond the support.
+  - **Prevention:** before a synthetic calibration, measure a small labelled real-editor set (the noise floor) and include real goods in the pre-registered sets.
+- **A mutant test passed for the wrong reason.**
+  - **Symptom:** the protected-recolour mutant survived its test.
+  - **Root cause:** the tiny test scene's protected object was saturated, where a hue rotation is visible too.
+  - **Prevention:** a test of a visibility property uses the input class that motivated the change (here, a neutral region).
+
+### Handoff (attempt 2)
+
+- **Current status:** BLOCKED (user decision). Run 3 separated on synthetic data. The held-out WP8 evaluation with frozen thresholds agreed with 4/16 labels: every bad and every good was refused. No threshold was adopted, and phase A was not started. The worktree holds uncommitted changes for the PM.
+- **What was already done:**
+  - the seam tone term with its configuration and tests;
+  - the visible protected recolour and the two seam geometries;
+  - the pre-registered run 3;
+  - the held-out evaluation and the noise floor, each run once;
+  - N057 and its index row;
+  - the mutants and checks above.
+- **What the next agent must do:**
+  1. Wait for the user's choice among the N057 options: real-data per-route calibration, a review-only seam signal with `pixel_exact`, or a learned metric.
+  2. For option 1, start with a CPU diagnosis of the Qwen 2 px displacement on the stored raws.
+  3. Then obtain per-image user labels and pre-register the real-data sets before any run.
+  4. Phase A only after calibrated thresholds exist and the NumPy runtime-manifest decision is made.
+- **What must not be repeated:**
+  - runs 1-3 and the held-out evaluation with `2dcad4b8…`: the held-out set is no longer unseen for these thresholds;
+  - retuning on the held-out results;
+  - the research rows;
+  - the Fable consultation and the WP8 regeneration.

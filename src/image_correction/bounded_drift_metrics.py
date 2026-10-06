@@ -13,10 +13,14 @@ The research evidence for every formula is recorded in ``tasks/R3_BOUNDED_DRIFT_
 * Structure compares Sobel magnitude maps of block-mean luma: SSIM (Wang et al. 2004
   formula, uniform 7x7 window, population statistics) and a hysteresis edge Dice.
 * Components are 8-connected (fail-closed: diagonal contact never splits a change).
+* A composite final's seam has a luma term (Sobel excess over the raw across the mask
+  boundary) and a tone term (CIEDE2000 between the raw's and the composite's mean
+  CIELAB in a ring just outside the mask, per cell and over the ring; R3-P attempt 2).
 
 Determinism: integer arithmetic wherever possible; CIEDE2000 and seam gradients are
-quantized to 1/100 per pixel and summarized with exact integer sums; float means use
-``math.fsum``; every metric is rounded to ``METRIC_DECIMALS`` before comparison. A
+quantized to 1/100 per pixel and seam tone steps to 1/100 per cell, and summarized with
+exact integer sums; float means use ``math.fsum`` or per-strip sums in input order;
+every metric is rounded to ``METRIC_DECIMALS`` before comparison. A
 transcendental result within a few ulp of a quantization boundary can still differ
 across CPUs (named residual R-NUM-1).
 """
@@ -338,16 +342,28 @@ def measure_bounded_drift(
 
     seam_metrics: BoundedDriftSeamMetrics | None = None
     if seam is not None:
-        seam_metrics = _seam_metrics(
-            luma_candidate, _luma(seam.raw_rgb), seam.composite_mask, settings, should_stop
+        seam_metrics, seam_unavailable = _seam_metrics(
+            candidate_rgb,
+            seam.raw_rgb,
+            luma_candidate,
+            seam.composite_mask,
+            settings,
+            should_stop,
         )
-        if seam_metrics is None:
-            unavailable.add("seam_band_empty")
-        else:
-            if seam_metrics.excess_mean > settings.seam.max_seam_excess_mean:
+        unavailable |= seam_unavailable
+        if seam_metrics is not None:
+            seam_limits = settings.seam
+            if seam_metrics.excess_mean > seam_limits.max_seam_excess_mean:
                 violations.add("seam_excess_mean")
-            if seam_metrics.excess_p95 > settings.seam.max_seam_excess_p95:
+            if seam_metrics.excess_p95 > seam_limits.max_seam_excess_p95:
                 violations.add("seam_excess_p95")
+            tone_steps = [
+                value
+                for value in (seam_metrics.tone_step_ring, seam_metrics.tone_step_cell_max)
+                if value is not None
+            ]
+            if tone_steps and max(tone_steps) > seam_limits.max_tone_step_delta_e:
+                violations.add("seam_tone_step")
 
     ordered_violations = tuple(sorted(violations))
     ordered_unavailable = tuple(sorted(unavailable))
@@ -1126,19 +1142,28 @@ def _structure_metrics(
 
 
 def _seam_metrics(
+    final_rgb: UInt8Array,
+    raw_rgb: UInt8Array,
     luma_final: UInt8Array,
-    luma_raw: UInt8Array,
     composite_mask: BoolArray,
     settings: BoundedDriftSettings,
     should_stop: StopPredicate,
-) -> BoundedDriftSeamMetrics | None:
-    """Excess gradient of the composite over the raw in a band across the mask boundary.
+) -> tuple[BoundedDriftSeamMetrics | None, set[str]]:
+    """The two seam terms of a composite final and the codes of what was unmeasurable.
 
-    The frame border is not a seam: erosion treats outside the frame as inside the mask.
-    Only pixels whose full 3x3 Sobel stencil lies in the frame are measured.
+    Luma term: the excess Sobel magnitude of the composite over the raw in a band across
+    the mask boundary (PM triage 3). The frame border is not a seam: erosion treats
+    outside the frame as inside the mask. Only pixels whose full 3x3 Sobel stencil lies
+    in the frame are measured.
+
+    Tone term: for a pixel pair across the boundary, ``F(p) - F(q)`` equals the raw's own
+    step ``R(p) - R(q)`` plus ``R(q) - S(q)``, where ``F = S`` outside the mask. The
+    second part is what the composite adds; its coherent component is the difference of
+    the raw's and the composite's mean colour in a ring outside the mask (``_tone_steps``).
     """
 
-    band_px = settings.seam.seam_band_px
+    geometry = settings.seam
+    band_px = geometry.seam_band_px
     band = _dilate(composite_mask, band_px) & ~_erode(composite_mask, band_px, border=True)
     band[0, :] = False
     band[-1, :] = False
@@ -1148,7 +1173,7 @@ def _seam_metrics(
     values: list[UInt16Array] = []
     rows_per_strip = max(1, STRIP_PIXELS // max(1, width))
     final = luma_final.astype(np.int32)
-    raw = luma_raw.astype(np.int32)
+    raw = _luma(raw_rgb).astype(np.int32)
     for start in range(1, height - 1, rows_per_strip):
         _poll(should_stop)
         stop = min(height - 1, start + rows_per_strip)
@@ -1159,17 +1184,120 @@ def _seam_metrics(
         excess = _pointwise_sobel(final, rows, cols) - _pointwise_sobel(raw, rows, cols)
         scaled = np.rint(np.maximum(excess, 0.0) * METRIC_QUANTUM_SCALE)
         values.append(np.minimum(scaled, _QUANTUM_MAX).astype(np.uint16))
+    # Free the full-canvas luma copies before the tone pass allocates its ring.
+    del final, raw, band
     if not values:
-        return None
+        return None, {"seam_band_empty"}
     joined = np.concatenate(values)
     count = joined.size
     rank = _p95_index(count)
-    return BoundedDriftSeamMetrics(
-        band_px=band_px,
-        band_pixels=count,
-        excess_mean=_round(int(joined.sum(dtype=np.int64)) / (count * METRIC_QUANTUM_SCALE)),
-        excess_p95=_round(int(np.partition(joined, rank)[rank]) / METRIC_QUANTUM_SCALE),
+    excess_mean = _round(int(joined.sum(dtype=np.int64)) / (count * METRIC_QUANTUM_SCALE))
+    excess_p95 = _round(int(np.partition(joined, rank)[rank]) / METRIC_QUANTUM_SCALE)
+    del joined
+    tone = _tone_steps(final_rgb, raw_rgb, composite_mask, settings, should_stop)
+    return (
+        BoundedDriftSeamMetrics(
+            band_px=band_px,
+            band_pixels=count,
+            excess_mean=excess_mean,
+            excess_p95=excess_p95,
+            tone_guard_px=geometry.tone_guard_px,
+            tone_cell_px=geometry.tone_cell_px,
+            tone_ring_pixels=tone.ring_pixels,
+            tone_cells=tone.cells,
+            tone_step_ring=tone.ring_step,
+            tone_step_cell_max=tone.cell_max,
+        ),
+        tone.unavailable,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _ToneSteps:
+    ring_pixels: int
+    cells: int
+    ring_step: float | None
+    cell_max: float | None
+    unavailable: set[str]
+
+
+def _tone_steps(
+    final_rgb: UInt8Array,
+    raw_rgb: UInt8Array,
+    composite_mask: BoolArray,
+    settings: BoundedDriftSettings,
+    should_stop: StopPredicate,
+) -> _ToneSteps:
+    """CIEDE2000 between the raw's and the composite's mean CIELAB in the tone ring.
+
+    The ring is the pixels outside the mask farther than ``tone_guard_px`` and at most
+    ``tone_guard_px + seam_band_px`` away (square distance), so the raw's own edge spill
+    stays out of it. It is judged as a whole and per ``tone_cell_px`` cell with at least
+    ``min_tone_cell_pixels`` ring pixels. A grid with more than ``MAX_TILE_GROUPS`` cells
+    is judged as a whole only and reported unavailable per cell (fail-closed). Sums are
+    accumulated per strip in input order, so the result is deterministic.
+    """
+
+    geometry = settings.seam
+    guard = geometry.tone_guard_px
+    ring = _dilate(composite_mask, guard + geometry.seam_band_px)
+    ring &= ~_dilate(composite_mask, guard)
+    ring_pixels = int(np.count_nonzero(ring))
+    if ring_pixels == 0:
+        return _ToneSteps(0, 0, None, None, {"seam_tone_ring_empty"})
+    height, width = ring.shape
+    cell = geometry.tone_cell_px
+    cells_x = -(-width // cell)
+    cell_count = cells_x * -(-height // cell)
+    per_cell = cell_count <= MAX_TILE_GROUPS
+    bins = cell_count if per_cell else 1
+    counts = np.zeros(bins, dtype=np.int64)
+    # Rows 0-2 hold the raw's L*, a*, b* sums and rows 3-5 the composite's.
+    sums = np.zeros((6, bins), dtype=np.float64)
+    rows_per_strip = max(1, STRIP_PIXELS // max(1, width))
+    for start in range(0, height, rows_per_strip):
+        _poll(should_stop)
+        stop = min(height, start + rows_per_strip)
+        rows, cols = np.nonzero(ring[start:stop])
+        if rows.size == 0:
+            continue
+        rows = rows + start
+        ids = (
+            (rows // cell) * cells_x + cols // cell
+            if per_cell
+            else np.zeros(rows.size, dtype=np.int64)
+        )
+        counts += np.bincount(ids, minlength=bins)
+        for offset, image in ((0, raw_rgb), (3, final_rgb)):
+            for channel, values in enumerate(_srgb_to_lab(image[rows, cols])):
+                sums[offset + channel] += np.bincount(ids, weights=values, minlength=bins)
+    del ring
+    totals = np.asarray([math.fsum(row.tolist()) for row in sums], dtype=np.float64)
+    ring_step = _mean_colour_steps(totals[:, None] / ring_pixels)[0]
+    cells = 0
+    cell_max: float | None = None
+    unavailable: set[str] = set()
+    if not per_cell:
+        unavailable.add("seam_tone_cells_unavailable")
+    else:
+        judged = counts >= geometry.min_tone_cell_pixels
+        cells = int(np.count_nonzero(judged))
+        if cells:
+            cell_max = max(_mean_colour_steps(sums[:, judged] / counts[judged]))
+    return _ToneSteps(ring_pixels, cells, ring_step, cell_max, unavailable)
+
+
+def _mean_colour_steps(means: FloatArray) -> list[float]:
+    """Quantized CIEDE2000 of each column's raw mean (rows 0-2) and final mean (rows 3-5).
+
+    A non-finite difference becomes the largest quantum, so it can only fail.
+    """
+
+    differences = ciede2000(means[0], means[1], means[2], means[3], means[4], means[5])
+    scaled = np.rint(differences * METRIC_QUANTUM_SCALE)
+    scaled[~np.isfinite(scaled)] = _QUANTUM_MAX
+    quantized = np.minimum(scaled, _QUANTUM_MAX).astype(np.int64)
+    return [_round(int(value) / METRIC_QUANTUM_SCALE) for value in quantized.tolist()]
 
 
 def _pointwise_sobel(luma: npt.NDArray[np.int32], rows: Int64Array, cols: Int64Array) -> FloatArray:

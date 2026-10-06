@@ -555,7 +555,9 @@ def test_odd_canvases_measure_deterministically(width: int, height: int, seed: i
 # Test-only golden digest, generated on Windows 11 (NumPy 2.5.3, Python 3.12.10). The
 # Ubuntu CI run of the same test is the cross-platform determinism check (acceptance
 # criterion 1); a mismatch there is a finding against residual R-NUM-1, not a flake.
-GOLDEN_REPORT_SHA256 = "961eb2059b1571d8ec1bc856b81f7c3287dfe6308bf428a4dbfe4f31d5a4a3d8"
+# Regenerated in R3-P attempt 2: report schema bounded-drift-v2 adds the seam tone fields
+# and the fixture adds the tone settings (so the thresholds digest changed too).
+GOLDEN_REPORT_SHA256 = "ff37c21926a65e1b20f0a0b79296a409d0a35267b76a18f1fdd7e3bb03428106"
 
 
 def test_report_digest_is_pinned_across_platforms() -> None:
@@ -739,6 +741,11 @@ def test_settings_digest_changes_with_every_threshold() -> None:
         ("common", "per_pixel_tolerance", 255),
         ("common", "min_tile_outside_pixels", 32 * 32 + 1),
         ("seam", "max_seam_excess_mean", math.nan),
+        ("seam", "max_tone_step_delta_e", 30.0),
+        ("seam", "max_tone_step_delta_e", 0.0),
+        ("seam", "tone_guard_px", 17),
+        ("seam", "tone_cell_px", 8),
+        ("seam", "min_tone_cell_pixels", 32 * 32 + 1),
     ],
 )
 def test_vacuous_or_out_of_range_thresholds_are_refused(

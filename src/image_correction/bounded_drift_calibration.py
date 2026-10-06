@@ -10,7 +10,8 @@ The calibration has three steps; ``scripts/bounded_drift_calibration.py`` runs t
    background recolour, a patch scramble and a 3 px shift. Every defect sits on top of
    a known-good sample of its scope, so detection must beat a realistic floor.
    Protected-region, composite-seam and approved-global-edit samples follow the same
-   pattern. A content defect is decisive only when it is visible: its mean CIEDE2000
+   pattern; seam samples use a dilated and a tight composite mask (``_seam_samples``).
+   A content defect is decisive only when it is visible: its mean CIEDE2000
    against its own base, inside the defect region, is at least ``VISIBLE_DELTA_E``.
    Invisible defects, the 2 px native halo and the dusk relight are reported probes.
 2. ``run_synthetic_calibration`` measures every sample with permissive limits, places
@@ -47,7 +48,7 @@ from typing import Any, Literal
 import numpy as np
 import numpy.typing as npt
 from PIL import Image, ImageFilter
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field
 
 from image_correction.bounded_drift import (
     MAX_BAND_OR_TILE_LEAK_RATIO,
@@ -57,11 +58,12 @@ from image_correction.bounded_drift import (
     MAX_DELTA_E_P95,
     MAX_LEAK_RATIO,
     MAX_LOCAL_DELTA_E,
-    MAX_SEAM_BAND_PX,
     MAX_SEAM_EXCESS,
+    MAX_TONE_STEP_DELTA_E,
     MIN_EDGE_AGREEMENT,
     BoundedDriftCommonSettings,
     BoundedDriftReport,
+    BoundedDriftSeamGeometry,
     BoundedDriftSettings,
     route_profile_sha256,
 )
@@ -89,8 +91,8 @@ Expectation = Literal["good", "bad"]
 HeldOutRole = Literal["native_raw", "composite_final", "global_raw"]
 Label = Literal["good", "bad", "unlabelled"]
 
-CALIBRATION_SCHEMA_VERSION = "bounded-drift-calibration-v1"
-INPUTS_SCHEMA_VERSION = "bounded-drift-calibration-inputs-v1"
+CALIBRATION_SCHEMA_VERSION = "bounded-drift-calibration-v2"
+INPUTS_SCHEMA_VERSION = "bounded-drift-calibration-inputs-v2"
 
 # Synthetic geometry (protocol-bound for this method; see the module docstring). Sizes
 # scale with the canvas long side so the same definitions hold on any canvas.
@@ -104,7 +106,17 @@ PROTECTED_DEFECT_SIDE_FRACTION = 0.015
 SCRAMBLE_BLOCK_PX = 8
 MIN_DEFECT_SIDE_PX = 4
 RECOLOUR_HUE_DEGREES = 20.0
-PROTECTED_RECOLOUR_HUE_DEGREES = 10.0
+# Luma-preserving chroma offsets on the YIQ Q axis (8-bit units). A hue rotation leaves a
+# neutral region unchanged (run 2's protected recolour reached only CIEDE2000 1.2-2.7); a
+# Q offset of +12 gave 4.35-16.25 on every probed colour, neutral or saturated (attempt 2
+# research table). The protected recolour uses +16 so its smallest expected value is
+# above 5, a different colour on the perceptual scale; the seam cast uses +12.
+PROTECTED_TINT_Q = 16.0
+SEAM_TINT_Q = 12.0
+# The dilated seam geometry: the composite mask is the support dilated by this margin,
+# and the stand-in edit stays inside the support, so the raw has no edit edge within the
+# seam band, the tone ring or a 6 px offset of the edit (6 + 3 + 4 < 16).
+SEAM_MASK_MARGIN_PX = 16
 JPEG_QUALITY = 90
 COMPOUND_JPEG_QUALITY = 92
 NOISE_SIGMA = 2.0
@@ -142,7 +154,7 @@ REQUIRED_DEFECTS: dict[Scope, tuple[str, ...]] = {
     ),
     "global": ("object_deletion", "foreign_patch", "scene_replacement", "shift_3px"),
     "protected": ("protected_recolour", "protected_deletion"),
-    "seam": ("seam_blurred_raw", "seam_offset", "seam_brightness_step"),
+    "seam": ("seam_blurred_raw", "seam_offset", "seam_brightness_step", "seam_colour_cast"),
 }
 
 # ITU-R 601 luma and the NTSC YIQ chroma axes; the inverse is computed, not transcribed.
@@ -482,6 +494,17 @@ THRESHOLD_FIELDS: tuple[FieldSpec, ...] = (
         MAX_SEAM_EXCESS,
         0.1,
     ),
+    FieldSpec(
+        "seam",
+        "max_tone_step_delta_e",
+        "seam",
+        "seam_tone_step",
+        "max",
+        False,
+        0.01,
+        MAX_TONE_STEP_DELTA_E,
+        0.1,
+    ),
 )
 
 
@@ -497,9 +520,9 @@ class HeldOutLabel(_InputModel):
 class CalibrationInputs(_InputModel):
     """The tracked calibration inputs: measurement geometry and held-out labels."""
 
-    schema_version: Literal["bounded-drift-calibration-inputs-v1"]
+    schema_version: Literal["bounded-drift-calibration-inputs-v2"]
     geometry: BoundedDriftCommonSettings
-    seam_band_px: StrictInt = Field(ge=1, le=MAX_SEAM_BAND_PX)
+    seam_geometry: BoundedDriftSeamGeometry
     held_out_labels: dict[str, HeldOutLabel] = Field(default_factory=dict)
 
 
@@ -515,7 +538,7 @@ def load_inputs(path: Path) -> CalibrationInputs:
 
 
 def permissive_settings(
-    common: BoundedDriftCommonSettings, seam_band_px: int
+    common: BoundedDriftCommonSettings, seam_geometry: BoundedDriftSeamGeometry
 ) -> BoundedDriftSettings:
     """The loosest valid limits, so the first pass only records metric values."""
 
@@ -551,9 +574,10 @@ def permissive_settings(
                 "max_local_delta_e": MAX_LOCAL_DELTA_E,
             },
             "seam": {
-                "seam_band_px": seam_band_px,
+                **seam_geometry.model_dump(),
                 "max_seam_excess_mean": MAX_SEAM_EXCESS,
                 "max_seam_excess_p95": MAX_SEAM_EXCESS,
+                "max_tone_step_delta_e": MAX_TONE_STEP_DELTA_E,
             },
         }
     )
@@ -598,6 +622,10 @@ def extract_metrics(report: BoundedDriftReport) -> dict[str, float | None]:
         "protected_local_delta_e": None if protected is None else protected.max_local_delta_e,
         "seam_excess_mean": None if seam is None else seam.excess_mean,
         "seam_excess_p95": None if seam is None else seam.excess_p95,
+        # The tone limit applies to the worst of the ring and its judged cells.
+        "seam_tone_step": None
+        if seam is None or seam.tone_step_ring is None
+        else max(seam.tone_step_ring, seam.tone_step_cell_max or 0.0),
     }
 
 
@@ -786,6 +814,17 @@ def rotate_hue(image: UInt8Array, degrees: float) -> UInt8Array:
     return result
 
 
+def tint(image: UInt8Array, i_shift: float, q_shift: float) -> UInt8Array:
+    """Offset the YIQ chroma axes by fixed 8-bit amounts (luma is kept up to clipping)."""
+
+    yiq = image.astype(np.float64) @ _YIQ.T
+    yiq[..., 1] += i_shift
+    yiq[..., 2] += q_shift
+    shifted = yiq @ _YIQ_INVERSE.T
+    result: UInt8Array = np.clip(np.rint(shifted), 0, 255).astype(np.uint8)
+    return result
+
+
 def scale_channels(image: UInt8Array, gains: tuple[float, float, float]) -> UInt8Array:
     scaled = image.astype(np.float64) * np.asarray(gains, dtype=np.float64)
     result: UInt8Array = np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
@@ -948,7 +987,9 @@ def _defect(
 
 
 def iter_synthetic_samples(
-    sources: Sequence[CalibrationSource], common: BoundedDriftCommonSettings
+    sources: Sequence[CalibrationSource],
+    common: BoundedDriftCommonSettings,
+    seam_geometry: BoundedDriftSeamGeometry,
 ) -> Iterator[SampleOrSkip]:
     """Yield every synthetic sample lazily (each holds full-size arrays)."""
 
@@ -960,7 +1001,7 @@ def iter_synthetic_samples(
             continue
         support = item.supports[0]
         yield from _local_samples(item, foreign, support, common)
-        yield from _seam_samples(item, support, common)
+        yield from _seam_samples(item, support, seam_geometry)
 
 
 def _good_degradations(image: UInt8Array, name: str) -> Iterator[tuple[str, UInt8Array]]:
@@ -1104,7 +1145,7 @@ def _local_samples(
         "protected_recolour",
         item,
         base,
-        np.where(region[..., None], rotate_hue(base, PROTECTED_RECOLOUR_HUE_DEGREES), base),
+        np.where(region[..., None], tint(base, 0.0, PROTECTED_TINT_Q), base),
         region,
         support,
         protected,
@@ -1145,53 +1186,76 @@ def _far_half(support: BoolArray, forbidden: BoolArray) -> BoolArray:
 
 
 def _seam_samples(
-    item: CalibrationSource, support: BoolArray, common: BoundedDriftCommonSettings
+    item: CalibrationSource, support: BoolArray, seam_geometry: BoundedDriftSeamGeometry
 ) -> Iterator[SampleOrSkip]:
+    """Composite finals in two mask geometries (pre-registered for run 3).
+
+    * Dilated (``seam_*``): the composite mask is the support dilated by
+      ``SEAM_MASK_MARGIN_PX`` and the stand-in edit stays inside the support, so the raw
+      continues the source across the mask boundary. Its defects are decisive when
+      visible.
+    * Tight (``seam_tight_*``, run 2's geometry): the composite mask is the support, so
+      the edit's own edge lies on the boundary. Its clean composites are decisive
+      known-goods, because production masks are tight (``mask_dilation_px: 0``). Its
+      defects are probes: a whole-raw change there also changes the edit next to the
+      original background, which is not necessarily a seam.
+
+    Each defect changes the whole raw. Its magnitude is the mean CIEDE2000 between the
+    edited and the defective image (before regeneration) in the inner seam band. The
+    outer side is the unchanged source, so this is the step the defect adds across the
+    boundary. The tight geometry keeps run 2's seeds.
+    """
+
     source = item.rgb
     edited = edit_inside(source, support)
-    composite_band = support & dilate(~support, common.boundary_band_px)
-    goods: list[tuple[str, UInt8Array]] = [
-        ("seam_clean_regen", compound_regeneration(edited, _seed(item.name, "seam"))),
-        (f"seam_clean_jpeg_q{JPEG_QUALITY}", jpeg_roundtrip(edited, JPEG_QUALITY)),
-        ("seam_clean_noise", add_noise(edited, NOISE_SIGMA, _seed(item.name, "seam-n"))),
-    ]
-    for generator, raw in goods:
-        yield CalibrationSample(
-            "seam",
-            "good",
-            generator,
-            item.name,
-            True,
-            source,
-            composite(source, raw, support),
-            support,
-            (),
-            SeamInput(raw_rgb=raw, composite_mask=support),
-        )
-    # Each defect changes the whole raw, so only the composite has a step at the mask
-    # boundary; its magnitude is measured just inside that boundary.
-    rng = _seed(item.name, "seam-bad")
     stepped = np.clip(edited.astype(np.int16) + SEAM_STEP, 0, 255).astype(np.uint8)
     defects = (
-        ("seam_blurred_raw", _box_blur(edited, SEAM_BLUR_PX)),
-        ("seam_offset", translate(edited, *SEAM_OFFSET)),
-        ("seam_brightness_step", stepped),
+        ("blurred_raw", _box_blur(edited, SEAM_BLUR_PX)),
+        ("offset", translate(edited, *SEAM_OFFSET)),
+        ("brightness_step", stepped),
+        ("colour_cast", tint(edited, 0.0, SEAM_TINT_Q)),
     )
-    for generator, defective in defects:
-        raw = compound_regeneration(defective, rng)
-        final = composite(source, raw, support)
-        yield _defect(
-            "seam",
-            generator,
-            item,
-            final,
-            final,
-            composite_band,
-            support,
-            (),
-            SeamInput(raw_rgb=raw, composite_mask=support),
-            magnitude_of=(edited, defective),
+    geometries = (
+        ("seam_", "seam-dilated", dilate(support, SEAM_MASK_MARGIN_PX), False),
+        ("seam_tight_", "seam", support, True),
+    )
+    for prefix, seed, mask, probe in geometries:
+        inner_band = mask & dilate(~mask, seam_geometry.seam_band_px)
+        goods = (
+            ("clean_regen", compound_regeneration(edited, _seed(item.name, seed))),
+            (f"clean_jpeg_q{JPEG_QUALITY}", jpeg_roundtrip(edited, JPEG_QUALITY)),
+            ("clean_noise", add_noise(edited, NOISE_SIGMA, _seed(item.name, f"{seed}-n"))),
         )
+        for name, raw in goods:
+            yield CalibrationSample(
+                "seam",
+                "good",
+                prefix + name,
+                item.name,
+                True,
+                source,
+                composite(source, raw, mask),
+                mask,
+                (),
+                SeamInput(raw_rgb=raw, composite_mask=mask),
+            )
+        rng = _seed(item.name, f"{seed}-bad")
+        for name, defective in defects:
+            raw = compound_regeneration(defective, rng)
+            final = composite(source, raw, mask)
+            yield _defect(
+                "seam",
+                prefix + name,
+                item,
+                final,
+                final,
+                inner_band,
+                mask,
+                (),
+                SeamInput(raw_rgb=raw, composite_mask=mask),
+                probe=probe,
+                magnitude_of=(edited, defective),
+            )
 
 
 def _global_samples(item: CalibrationSource, foreign: CalibrationSource) -> Iterator[SampleOrSkip]:
@@ -1333,7 +1397,7 @@ def _round_threshold(value: float, low: float, high: float) -> float:
 def derive_thresholds(
     results: Sequence[SampleResult],
     common: BoundedDriftCommonSettings,
-    seam_band_px: int,
+    seam_geometry: BoundedDriftSeamGeometry,
 ) -> tuple[BoundedDriftSettings, list[dict[str, Any]]]:
     """Place every threshold between the good and bad distributions of its metric."""
 
@@ -1341,7 +1405,7 @@ def derive_thresholds(
         "local": {},
         "global_edit": {},
         "protected": {},
-        "seam": {"seam_band_px": seam_band_px},
+        "seam": dict(seam_geometry.model_dump()),
     }
     derivation: list[dict[str, Any]] = []
     for spec in THRESHOLD_FIELDS:
@@ -1526,7 +1590,7 @@ class SyntheticCalibration:
 def run_synthetic_calibration(
     sources: Sequence[CalibrationSource],
     common: BoundedDriftCommonSettings,
-    seam_band_px: int,
+    seam_geometry: BoundedDriftSeamGeometry,
     *,
     progress: Callable[[str], None] | None = None,
 ) -> SyntheticCalibration:
@@ -1536,14 +1600,17 @@ def run_synthetic_calibration(
         raise CalibrationError("calibration needs at least one source image")
     skipped: list[SkippedSample] = []
     first = measure_samples(
-        iter_synthetic_samples(sources, common),
-        permissive_settings(common, seam_band_px),
+        iter_synthetic_samples(sources, common, seam_geometry),
+        permissive_settings(common, seam_geometry),
         skipped=skipped,
         progress=progress,
     )
-    thresholds, derivation = derive_thresholds(first, common, seam_band_px)
+    thresholds, derivation = derive_thresholds(first, common, seam_geometry)
     second = measure_samples(
-        iter_synthetic_samples(sources, common), thresholds, skipped=[], progress=progress
+        iter_synthetic_samples(sources, common, seam_geometry),
+        thresholds,
+        skipped=[],
+        progress=progress,
     )
     return SyntheticCalibration(
         thresholds=thresholds,

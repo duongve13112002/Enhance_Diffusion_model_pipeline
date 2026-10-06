@@ -161,7 +161,7 @@ def run(argv: Sequence[str] | None, *, checkout: Path) -> dict[str, Any]:
     if arguments.command == "synthetic":
         sources = load_calibration_sources(candidates, max_image_pixels=arguments.max_image_pixels)
         result = run_synthetic_calibration(
-            sources, inputs.geometry, inputs.seam_band_px, progress=progress
+            sources, inputs.geometry, inputs.seam_geometry, progress=progress
         )
         payload = result.as_json(sources)
         payload["skipped_rows"] = skipped

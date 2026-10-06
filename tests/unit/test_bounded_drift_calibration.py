@@ -20,7 +20,11 @@ import pytest
 from PIL import Image
 
 import image_correction.bounded_drift_calibration as calibration
-from image_correction.bounded_drift import BoundedDriftCommonSettings, BoundedDriftSettings
+from image_correction.bounded_drift import (
+    BoundedDriftCommonSettings,
+    BoundedDriftSeamGeometry,
+    BoundedDriftSettings,
+)
 from image_correction.bounded_drift_calibration import (
     THRESHOLD_FIELDS,
     CalibrationError,
@@ -44,6 +48,7 @@ from image_correction.bounded_drift_calibration import (
     scramble_blocks,
     select_box,
     separation_summary,
+    tint,
     translate,
 )
 from image_correction.bounded_drift_metrics import delta_e00_rgb
@@ -62,6 +67,14 @@ COMMON = BoundedDriftCommonSettings.model_validate(
     bounded_drift_payload(common={"per_pixel_tolerance": 16})["common"]
 )
 SUPPORT_BOX = (80, 44, 112, 76)
+# The fixture's seam geometry (test-only values for the tiny canvases).
+SEAM_GEOMETRY = BoundedDriftSeamGeometry.model_validate(
+    {
+        key: value
+        for key, value in bounded_drift_payload()["seam"].items()
+        if key in BoundedDriftSeamGeometry.model_fields
+    }
+)
 
 
 def _png(rgb: npt.NDArray[np.uint8]) -> bytes:
@@ -105,6 +118,20 @@ def test_hue_rotation_keeps_luma_and_zero_degrees_is_the_identity() -> None:
     # Clipping at the gamut boundary moves luma a little; most pixels keep it.
     error = np.abs(_luma(rotated) - _luma(image))
     assert float(np.median(error)) <= 1.0
+
+
+def test_tint_keeps_luma_and_visibly_moves_neutral_colours() -> None:
+    image = scene(seed=4)
+    assert np.abs(tint(image, 0.0, 0.0).astype(int) - image.astype(int)).max() <= 1
+    tinted = tint(image, 0.0, calibration.PROTECTED_TINT_Q)
+    assert float(np.median(np.abs(_luma(tinted) - _luma(image)))) <= 1.0
+    # A hue rotation cannot move a neutral; the Q offset moves it past CIEDE2000 5.
+    greys = np.array([[[v, v, v] for v in (40, 90, 128, 180, 230)]], dtype=np.uint8)
+    assert float(delta_e00_rgb(greys[0], rotate_hue(greys, 10.0)[0]).max()) <= 0.5
+    shifted = delta_e00_rgb(greys[0], tint(greys, 0.0, calibration.PROTECTED_TINT_Q)[0])
+    assert float(shifted.min()) >= 5.0
+    cast = delta_e00_rgb(greys[0], tint(greys, 0.0, calibration.SEAM_TINT_Q)[0])
+    assert float(cast.min()) >= calibration.VISIBLE_DELTA_E
 
 
 def test_coons_fill_keeps_the_border_and_erases_the_inside() -> None:
@@ -224,7 +251,7 @@ def _all_scopes(*extra: SampleResult) -> list[SampleResult]:
 
 
 def _derived(results: list[SampleResult]) -> tuple[BoundedDriftSettings, dict[str, Any]]:
-    settings, derivation = derive_thresholds(results, COMMON, 2)
+    settings, derivation = derive_thresholds(results, COMMON, SEAM_GEOMETRY)
     return settings, {f"{item['section']}.{item['field']}": item for item in derivation}
 
 
@@ -283,20 +310,27 @@ def test_protected_and_seam_limits_come_from_their_own_samples() -> None:
         _all_scopes(
             _result("local", "good", protected_delta_e_mean=0.4),
             _result("protected", "bad", protected_delta_e_mean=2.4),
-            _result("seam", "good", seam_excess_p95=3.0),
-            _result("seam", "bad", seam_excess_p95=9.0),
+            _result("seam", "good", seam_excess_p95=3.0, seam_tone_step=1.0),
+            _result("seam", "bad", seam_excess_p95=9.0, seam_tone_step=5.0),
             # A local bad sample never sets a protected limit.
             _result("local", "bad", protected_delta_e_mean=0.6),
         )
     )
     assert settings.protected.max_delta_e_mean == pytest.approx(1.4)
     assert settings.seam.max_seam_excess_p95 == pytest.approx(6.0)
-    assert settings.seam.seam_band_px == 2
+    # The bad lies beyond the good-side bound: the midpoint of 1.0 and 5.0.
+    assert settings.seam.max_tone_step_delta_e == pytest.approx(3.0)
+    # The seam geometry is the input, never derived.
+    assert settings.seam.model_dump(include=set(BoundedDriftSeamGeometry.model_fields)) == (
+        SEAM_GEOMETRY.model_dump()
+    )
 
 
 def test_a_field_without_good_samples_is_refused() -> None:
     with pytest.raises(CalibrationError, match=r"global_edit\.min_edge_ssim"):
-        derive_thresholds([_result("local", "good"), _result("seam", "good")], COMMON, 2)
+        derive_thresholds(
+            [_result("local", "good"), _result("seam", "good")], COMMON, SEAM_GEOMETRY
+        )
 
 
 def test_a_bad_just_past_the_bound_keeps_the_bound() -> None:
@@ -403,7 +437,7 @@ def _tiny_sources() -> list[CalibrationSource]:
 
 def test_synthetic_calibration_runs_both_passes_on_every_scope() -> None:
     sources = _tiny_sources()
-    result = run_synthetic_calibration(sources, COMMON, 2)
+    result = run_synthetic_calibration(sources, COMMON, SEAM_GEOMETRY)
     payload = result.as_json(sources)
     assert {item["scope"] for item in payload["samples"]} == {
         "local",
@@ -426,12 +460,17 @@ def test_synthetic_calibration_runs_both_passes_on_every_scope() -> None:
         "relight_warm_regen",
         "object_deletion",
         "seam_blurred_raw",
+        "seam_colour_cast",
+        "seam_tight_clean_regen",
+        "seam_tight_colour_cast",
         "scene_replacement",
     } <= generators
-    # Probes by design: the dusk envelope, the native halo and the deletion floor.
+    # Probes by design: the dusk envelope, the native halo, the deletion floor and the
+    # tight-mask seam defects (their edit edge lies on the composite boundary).
     by_design = ("relight_dusk", "native_halo_", "object_deletion_floor_")
     for item in result.first_pass:
-        if item.generator.startswith(by_design):
+        tight_defect = item.generator.startswith("seam_tight_") and item.expected == "bad"
+        if item.generator.startswith(by_design) or tight_defect:
             assert not item.decisive
         elif item.expected == "bad" and item.generator != "shift_3px":
             assert item.magnitude is not None
@@ -439,19 +478,19 @@ def test_synthetic_calibration_runs_both_passes_on_every_scope() -> None:
         else:
             assert item.decisive
     with pytest.raises(CalibrationError, match="at least one source"):
-        run_synthetic_calibration([], COMMON, 2)
+        run_synthetic_calibration([], COMMON, SEAM_GEOMETRY)
 
 
 def test_synthetic_samples_are_deterministic() -> None:
     sources = _tiny_sources()
     first = [
         (item.generator, item.candidate.tobytes())
-        for item in calibration.iter_synthetic_samples(sources, COMMON)
+        for item in calibration.iter_synthetic_samples(sources, COMMON, SEAM_GEOMETRY)
         if isinstance(item, calibration.CalibrationSample)
     ]
     second = [
         (item.generator, item.candidate.tobytes())
-        for item in calibration.iter_synthetic_samples(sources, COMMON)
+        for item in calibration.iter_synthetic_samples(sources, COMMON, SEAM_GEOMETRY)
         if isinstance(item, calibration.CalibrationSample)
     ]
     assert first == second
@@ -482,7 +521,7 @@ def test_an_invisible_defect_is_a_probe_and_a_visible_one_is_decisive() -> None:
     ]
     samples = {
         (item.scope, item.generator): item
-        for item in calibration.iter_synthetic_samples(sources, COMMON)
+        for item in calibration.iter_synthetic_samples(sources, COMMON, SEAM_GEOMETRY)
         if isinstance(item, calibration.CalibrationSample) and item.source_name == "flat"
     }
     # Deleting part of a flat field changes nothing an observer could see.
@@ -494,6 +533,56 @@ def test_an_invisible_defect_is_a_probe_and_a_visible_one_is_decisive() -> None:
     assert patch.magnitude is not None
     assert patch.magnitude >= calibration.VISIBLE_DELTA_E and patch.decisive
     assert samples[("local", "shift_3px")].decisive
+
+
+def test_seam_samples_use_both_mask_geometries() -> None:
+    sources = _tiny_sources()
+    support = sources[0].supports[0]
+    dilated = dilate(support, calibration.SEAM_MASK_MARGIN_PX)
+    seams = [
+        item
+        for item in calibration.iter_synthetic_samples(sources, COMMON, SEAM_GEOMETRY)
+        if isinstance(item, calibration.CalibrationSample) and item.scope == "seam"
+    ]
+    names = [item.generator for item in seams]
+    defects = ("blurred_raw", "offset", "brightness_step", "colour_cast")
+    goods = ("clean_regen", "clean_jpeg_q90", "clean_noise")
+    assert names == [
+        prefix + name for prefix in ("seam_", "seam_tight_") for name in (*goods, *defects)
+    ]
+    for item in seams:
+        assert item.seam is not None and item.support is not None
+        expected_mask = support if item.generator.startswith("seam_tight_") else dilated
+        assert np.array_equal(item.seam.composite_mask, expected_mask)
+        assert np.array_equal(item.support, expected_mask)
+        # A composite: the source outside the mask, the raw inside it.
+        assert np.array_equal(item.candidate[~expected_mask], item.source[~expected_mask])
+        assert np.array_equal(item.candidate[expected_mask], item.seam.raw_rgb[expected_mask])
+    by_name = {item.generator: item for item in seams}
+    cast = by_name["seam_colour_cast"]
+    assert cast.magnitude is not None and cast.magnitude >= calibration.VISIBLE_DELTA_E
+    assert cast.decisive and not by_name["seam_tight_colour_cast"].decisive
+    assert by_name["seam_tight_clean_regen"].decisive
+
+
+def test_protected_recolour_is_visible_and_decisive() -> None:
+    """Run 2's hue rotation could not move a neutral region; the Q tint must (N057)."""
+
+    neutral = np.full((128, 192, 3), 110, dtype=np.uint8)
+    neutral[10:40, 140:170] = 205
+    support = box_mask(192, 128, SUPPORT_BOX)
+    sources = [
+        CalibrationSource(name="neutral", rgb=neutral, supports=(support,)),
+        CalibrationSource(name="textured", rgb=scene(seed=13), supports=()),
+    ]
+    recolour = next(
+        item
+        for item in calibration.iter_synthetic_samples(sources, COMMON, SEAM_GEOMETRY)
+        if isinstance(item, calibration.CalibrationSample)
+        and item.generator == "protected_recolour"
+    )
+    assert recolour.magnitude is not None and recolour.magnitude >= 5.0
+    assert recolour.decisive
 
 
 def _write_row(
@@ -657,7 +746,17 @@ def test_noise_floor_measures_native_raws_far_from_the_support(tmp_path: Path) -
 
 def test_inputs_file_is_validated(tmp_path: Path) -> None:
     tracked = load_inputs(ROOT / "docs" / "note" / "N057-bounded-drift-calibration-inputs.json")
-    assert tracked.seam_band_px >= 1 and tracked.held_out_labels
+    assert tracked.seam_geometry.seam_band_px >= 1 and tracked.held_out_labels
+    # A v1 file (one seam_band_px field) is refused, not read with defaults.
+    legacy = {
+        "schema_version": "bounded-drift-calibration-inputs-v1",
+        "geometry": bounded_drift_payload()["common"],
+        "seam_band_px": 2,
+        "held_out_labels": {},
+    }
+    (tmp_path / "legacy.json").write_text(json.dumps(legacy), encoding="utf-8")
+    with pytest.raises(CalibrationError, match="invalid"):
+        load_inputs(tmp_path / "legacy.json")
     path = tmp_path / "inputs.json"
     path.write_text(json.dumps({"schema_version": "other"}), encoding="utf-8")
     with pytest.raises(CalibrationError, match="invalid"):
@@ -679,9 +778,9 @@ def _script() -> ModuleType:
 def _cli_project(tmp_path: Path) -> Path:
     _fake_run(tmp_path)
     inputs = {
-        "schema_version": "bounded-drift-calibration-inputs-v1",
+        "schema_version": "bounded-drift-calibration-inputs-v2",
         "geometry": bounded_drift_payload()["common"],
-        "seam_band_px": 2,
+        "seam_geometry": SEAM_GEOMETRY.model_dump(),
         "held_out_labels": {
             "wp8-tiny/main--C01--N--route-a--off--initial--0px/native_raw": {
                 "label": "good",

@@ -1,5 +1,5 @@
 {
-  "schema_version": "bounded-drift-calibration-inputs-v1",
+  "schema_version": "bounded-drift-calibration-inputs-v2",
   "geometry": {
     "per_pixel_tolerance": 16,
     "downsample_long_side": 384,
@@ -12,7 +12,12 @@
     "component_opening_px": 2,
     "max_working_bytes": 536870912
   },
-  "seam_band_px": 3,
+  "seam_geometry": {
+    "seam_band_px": 3,
+    "tone_guard_px": 4,
+    "tone_cell_px": 64,
+    "min_tone_cell_pixels": 96
+  },
   "held_out_labels": {
     "wp8-final-q/main--C01--N--qwen-image-images-edit--off--initial--0px/native_raw": {
       "label": "good",
