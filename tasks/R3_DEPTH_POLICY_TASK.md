@@ -725,3 +725,150 @@ All triaged items are verified fixed except the F1 class. Both reviewers indepen
 2. **D2 (P3).** Knowledge service startup must convert `KnowledgeStoredJsonError` from the active-snapshot load into `KnowledgeRuntimeConfigurationError`, or an equivalent error. Then `cli._knowledge_serve` reports `{"status": "failed", "reason": "knowledge_service_setup"}` with exit 2. Request-time reads keep 422. Add a test that calls the CLI startup entry point.
 
 **Out of scope:** nothing else changes. Do not reopen the verified items (R1-R8, F2).
+
+
+## Attempt 3 (Sonnet 5.5, `claude-sonnet-5-5`, implementer; scope: "PM decision after review round 2")
+
+Host: Claude Code, delegated implementer. Worktree `.tmp/worktrees/r3-depth`, branch `r3-depth-20261006`, base `707bc57`. Nothing was committed or pushed. Effort and skills were not set by an agent definition for this run; `config-audit` and `handoff-report` were loaded by invocation.
+
+### Result
+
+- **D1/F1-R (P2): fixed as one sweep, not one rule per form.** `tests/support/json_parser_inventory.py::tree_inventory` now judges every reference to a parser origin. A reference the resolver cannot prove is consumed by a recorded bounded row emits an `UNKNOWN-PARSER-CAPABILITY` row, which fails `test_closed_capability_inventory`.
+- **D2 (P3): fixed.** `ConcreteKnowledgeProductionService.__init__` converts `KnowledgeStoredJsonError` from the startup state and active-snapshot loads into `KnowledgeRuntimeConfigurationError` (cause chained). `cli._knowledge_serve` already maps that error to `{"status": "failed", "reason": "knowledge_service_setup"}` with exit 2, so `cli.py` is unchanged. Request-time reads are untouched (422).
+- **Real `src` inventory:** the approved manifest still matches. One new row was classified with evidence (`wp8_contracts.py`, `<module>`, `class-base:yaml.SafeLoader`, `class _StrictYamlLoader(yaml.SafeLoader)`, `bounded: false`, class `YAML-separate`). The loader subclass is only used by the already classified `yaml.load` row in `load_strict_yaml`. The manifest now has 162 rows and no `UNKNOWN-PARSER-CAPABILITY` row. No other row changed (`diff_manifest.py`: sets equal apart from the one added row).
+
+### Invariant as implemented (allowlist, fail closed)
+
+A parser origin is a JSON or YAML parser module, callable, decoder or loader class, model JSON method (`parse_raw`, `parse_file` added), HTTP `.json`, or a framework body type. After all call rows are built, the sweep takes the chain-top Name/Attribute of every Load reference (annotations excluded) whose resolved origin is tracked. A reference is accounted for only when one of these holds:
+
+1. it is the callee of a recorded parser call (`call_consumed`);
+2. it sits inside a recorded UNKNOWN site, is a decoder or loader class base that has its own `class-base:` row, or is a direct decoder-typed argument of a bounded-origin call (`all_consumed`);
+3. it is the source of an alias flow that is live, meaning some recorded call goes through the alias target by a fixpoint over `flows`, and every origin of the source is flowable (`spine_consumed`).
+
+Everything else emits `UNKNOWN-PARSER-CAPABILITY`. An alias that is never called (for example `parse = json.loads` exported from a module) therefore leaves its source reference unproven.
+
+Tracked origins:
+
+- the parser roots `json`, `orjson`, `ujson`, `yaml`, `pydantic_core`;
+- the refused roots `simplejson`, `rapidjson`, `ijson`, `jiter`, `msgspec`, `ruamel`, `json5`, `hjson`, `demjson`, `demjson3`, `jsonpickle`, `json_repair`, `jsonlines`. Any import of these emits an UNKNOWN row (explicit refusal);
+- dotted origins rooted there, minus `SAFE_MEMBERS` (serialization-only members such as `json.dumps`, `json.JSONDecodeError`, `yaml.safe_dump`, `orjson.dumps`, `pydantic_core.PydanticCustomError`);
+- dotted-identifier origins only, so call-result spellings like `json.dumps(x).encode` are not tracked.
+
+Dynamic escapes, all fail closed:
+
+- `__import__`, `importlib.import_module`, `builtins.__import__`: allowed only with a constant name, none of whose dotted parts is a parser root or starts with `json`;
+- `eval` / `exec`;
+- no-argument `globals()`, `locals()`, `vars()` when the scope binds a parser;
+- `sys.modules` and `builtins.__dict__` access when the file imports a parser.
+
+Class and body handling:
+
+- Decoder and loader class bases emit a `class-base:<origin>` row, and the subclass name is aliased to the decoder origin.
+- Star imports from parser roots or `json_depth` emit UNKNOWN.
+- Re-exports normalise to the parser (`from X import json` and `X.json` on `image_correction.*` or relative-import bases).
+- Framework body types close over subclasses, `@dataclass`, ImportFrom `as` names and plain assignment aliases (`Payload = dict`, chains, `Annotated`, `|` unions, generic subscripts). Parameters with a Depends/Security/Query/Header/Cookie/Path/Form/File default are not body-typed.
+
+### Sibling sweep (class: unproven reference to a parser origin)
+
+Scratch script `sweep_forms.py` classifies each form on an additive module. Result with the new code: `problems 0`. The same script run against the previous (HEAD) `json_parser_inventory.py` reports `problems 72`, so the sweep, not a form list, closes the class. Forms probed (all FLAGGED unless marked control):
+
+- default args: positional, keyword-only, lambda default;
+- binders: for target, comprehension, walrus at module and function level, decorator, lambda return, dict of parsers, conditional expression, alias never called, class attribute alias;
+- dunder and namespace access: `json.loads.__call__`, `__wrapped__`, `__globals__`, `json.__dict__["loads"]`, an assigned `__dict__`, `__getattribute__`, `getattr(json.loads, "__call__")`;
+- dynamic import: `__import__("json")`, `builtins.__import__`, `importlib.import_module("json")` and aliased `import_module`, a non-constant name, `import_module("image_correction.json_depth").json`, `sys.modules["json"]`, `sys.modules.get("json")`, `globals()["json"]`, `locals()["parse"]`, `eval("json.loads")`;
+- decoder and scanner: decoder subclass with `D().decode`, super call, subclass of a subclass, `scan_once`, an exported unused decoder, `json.scanner.make_scanner`, `json.decoder.JSONObject`, `from json import decoder` internals;
+- other parsers: `simplejson` (plain, from-import, aliased), `rapidjson`, `ruamel`, `msgspec`, `orjson.loads.__call__`, `ujson.decode`, `pydantic_core.__dict__["from_json"]`, `yaml.compose`, `yaml.parse`, loader subclasses (dotted and from-import);
+- imports and re-exports: `from json import *`, star import from `json_depth` (absolute and relative), re-exports of `json` from `image_correction.json_depth` / `knowledge_import`, relative re-export (`from . import knowledge_import as k`);
+- bounded-call hiding: a walrus parser hidden as the data argument of `loads_bounded`, a parser passed as `object_hook`;
+- model methods: `parse_raw`, `parse_file`; bare module and bare `json.loads` references;
+- body types: `Payload = dict`, alias chain, `typing.Dict[...]`, `dict | None`, `Annotated[dict, Body()]`, `list`, `Mapping[...]`, a dotted `pydantic.BaseModel` model, `@dataclass`, `TypedDict`, an opaque `type(...)` alias, a `dict` subclass.
+
+Positive controls (not flagged): `loads_bounded` / `validate_json_bounded` calls, an aliased bounded call, a `partial` bounded alias, serialization-only use of `json.dumps` / `yaml.safe_dump` / `PydanticCustomError` / `json.detect_encoding`, a decoder passed to `decode_string_token`, constant imports of non-parsers, `locals()` without a parser, `vars(socket)`, a Depends-defaulted dataclass parameter, `Request`-only and scalar route parameters.
+
+Sweep gaps found by my own run and closed in the same pass: `parse_raw` / `parse_file`, `sys.modules.get`, a parser hidden inside a bounded call argument, unused alias exports, call-result spellings, `vars()` / `locals()` false positives, the Depends dataclass false positive.
+
+### Tests
+
+Tracked, in `tests/unit/test_json_inventory_indirection.py` (additive-module regressions plus bounded positive controls; names listed in the diff):
+
+- `test_reference_sweep_forms_change_the_closed_inventory`: every PM-listed form, Sol's forms A-D and the sibling forms above.
+- `test_unproven_reference_emits_the_unknown_marker`.
+- `test_parser_subclass_is_a_recorded_class_base_row`.
+- `test_aliased_body_types_are_framework_body_rows`.
+- `test_bounded_and_serialization_references_add_no_unproven_rows`.
+- `test_bounded_origin_positive_control_is_recorded_as_bounded`.
+- Hypothesis (existing derandomized `ci` profile): `test_any_parser_reference_in_any_position_is_recorded_unbounded` and `test_serialization_members_never_create_parser_rows`.
+
+New file `tests/unit/test_r3_depth_attempt3.py` (13 tests, D2): three corrupt sites (`state`, `active_pointer`, `active_snapshot_manifest`) times two payloads (70-deep JSON, invalid encoding) assert the typed error and its `__cause__`. `test_knowledge_serve_cli_reports_structured_setup_failure` calls `main(["knowledge-serve", ...])` with `serve_curator_service` replaced by a labelled composition double that builds the real `ConcreteKnowledgeProductionService`, and expects exit 2 with `{"status": "failed", "reason": "knowledge_service_setup"}`. `test_unrelated_startup_error_is_not_masked` shows a `PermissionError` still passes through.
+
+### Checks (all with canonical `.venv` read-only, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src`, TEMP/TMP/caches under `.tmp/r3depth-a3/`, `-n 2 -p no:cacheprovider --no-cov`, origin plugin `a3origin.py` asserting `image_correction` comes from the worktree `src`)
+
+| Check | Result |
+|---|---|
+| `test_json_inventory_indirection.py` + `test_json_depth.py` + `test_r3_depth_attempt3.py` | 330 passed |
+| Knowledge and CLI tests importing changed modules (`test_knowledge_index`, `test_knowledge_server`, `test_knowledge_external_qualification`, `test_r3_depth_attempt2`, `test_cli`, `test_wp12_service_boundary`, `test_loopback_composition_security`, `test_gpu_lease`) | 477 passed, 6 skipped (host symlink, DOS-name and Linux-mount skips), 1 baseline failure (see not_run) |
+| `test_evidence_hash_scopes` + `test_b3_correction_setup` | 74 passed |
+| `ruff check` and `ruff format --check` on the four changed Python files | pass |
+| `flake8` on the four changed Python files | pass |
+| `mypy` (project config, `src`, 173 files) | no issues; standalone mypy on `json_parser_inventory.py` also passes |
+| `git diff --check` | clean |
+| Sibling sweep script (`sweep_forms.py`) | `problems 0` (HEAD inventory: 72 problems) |
+| Real `src` inventory vs manifest (`diff_manifest.py`) | equal apart from the one classified added row; zero UNKNOWN rows |
+| `AGENTS.md` / `CLAUDE.md` | untouched |
+
+### Mutants (changed lines only, copied trees, focused tests, `-n 2`; log excerpts kept in `.tmp/r3depth-a3/reports/`)
+
+| Mutant | Change | Result |
+|---|---|---|
+| m1 | startup conversion replaced by a bare `raise` | killed: 12 failed, 1 passed (`KnowledgeStoredJsonError` escapes) |
+| m2 | `accounted(...)` forced True | killed: 54 failed |
+| m3 | alias liveness ignored (`if index not in live`) | killed: 5 failed (`alias_unused_export`, `decoder_unused_export`, ...) |
+| m4 | `DOTTED_NAME` check removed from `tracked_origin` | killed: `serialization_only` positive control fails |
+| m5 | `safe_module_name` always True | killed: 3 failed (`dunder_import`, `importlib`, `importlib_alias`) |
+| m6 | class-base row disabled | killed: 8 failed |
+| m7 | body alias closure disabled | killed: 6 failed |
+
+### Configuration impact and audit delta
+
+Expected and confirmed: no deployment or user-controlled setting is added or changed.
+
+| Changed value | Configuration path | Validation | Example or profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Parser roots, refused roots, `SAFE_MEMBERS`, `LOADER_CLASSES`, dynamic-import and body-seed sets in `tests/support/json_parser_inventory.py` | none (static analysis grammar of the test gate) | the closed inventory test and the sweep tests | none needed (not a deployment setting) | the tracked sweep forms, positive controls and mutants m2-m7 | `test-only` |
+| New manifest row `class-base:yaml.SafeLoader` | `tests/fixtures/r3_depth_inventory.json` | `test_closed_capability_inventory` (exact row set) | none | m6 | `test-only` (the approved inventory) |
+| Startup error mapping `KnowledgeStoredJsonError` to `KnowledgeRuntimeConfigurationError` and the message text | none (error contract, no setting) | typed error plus chained cause tests | none | 13 tests in `test_r3_depth_attempt3.py`, mutant m1 | `protocol-bound` (documented CLI failure reason `knowledge_service_setup`, exit 2) |
+
+Retained literals in the changed path: none classified `defect`.
+
+### Self-review (single-pass checklist, own diff)
+
+Correctness, edge and failure paths, security and secrets, evidence binding, configuration audit, lifecycle and cleanup, tests and docs were each checked. No secrets or model files were touched, and no service, worker, GPU or process was started. `knowledge_production.py` is evidence-hash-scoped: the PM must requalify the scope if it is part of a sealed hash set (see not_run).
+
+### Residuals and judgement calls
+
+- Conservative choice: a reference that cannot be proven bounded is refused even when it is harmless in context (for example a stored alias that is never called). The sweep is allowlist-driven, so false positives are accepted and resolved by recording a classified manifest row.
+- `ast.literal_eval` and non-JSON/YAML parsers are out of scope, as in earlier attempts. Alias liveness is spelling-based, not a full data-flow analysis; a flow the resolver cannot spell stays UNKNOWN (fail closed).
+- Dynamic escapes (`sys.modules`, `builtins.__dict__`) are flagged only in files that import a parser. A file with no parser import cannot reach a parser by name, but could do so through a constant string passed to a function that is not an import call; that is outside this gate.
+- A relative-import `loads_bounded` stays unbounded as before (existing behaviour, unchanged).
+- The manifest row for `class _StrictYamlLoader` is classified `YAML-separate`: the YAML composer guard stays the documented residual from earlier attempts.
+
+### not_run
+
+- Full suite, CI, and any independent review of this attempt (PM owns them).
+- Live, GPU and network tests: none apply.
+- `tests/unit/test_cli.py::test_doctor_reports_project_environment_without_checking_secret_values` fails with "Required project path does not exist". This is a baseline environment failure (the worktree has no `.venv`) and is unrelated to this change; it was not fixed.
+- Windows symlink and DOS-name tests: skipped by the host.
+- Evidence-hash requalification of `knowledge_production.py` (PM decision, affects hash-scoped evidence).
+- Docs, notes index, `implementation-notes.md` and `tasks/LESSONS_LEARNED.md` are not updated in this intermediate attempt (docs once at acceptance). `tasks/STATUS.md` is not edited by instruction.
+
+### Lessons learned (for the PM to merge at acceptance)
+
+- Symptom: five review rounds each found one more spelling of "parser reached without a recorded row". Root cause: the inventory built rows from recognised call shapes (denylist of forms). Prevention: build rows first, then sweep all references to parser origins and refuse every reference no recorded row accounts for (allowlist). Sibling-sweep scripts against the previous implementation (72 misses) show the class, not an instance, is closed.
+- A reference sweep needs alias liveness; otherwise an exported alias hides its source.
+
+### Four labels
+
+- **Current status:** D1/F1-R and D2 implemented, self-reviewed, focused checks green, 7 mutants killed, uncommitted in the worktree; awaiting PM review.
+- **What was already done:** reference sweep, class-base rows, dynamic-escape and body-alias closure, the one classified manifest row, D2 startup conversion and its CLI test, about 100 additive sweep forms with positive controls, two Hypothesis properties.
+- **What the next agent must do:** review the delta (inventory support, the manifest row, the D2 conversion), requalify the hash scope of `knowledge_production.py` if sealed, update docs, notes and lessons once at acceptance, integrate.
+- **What must not be repeated:** do not add per-form rules to the inventory; add forms only as tracked sweep-test entries. Do not reopen R1-R8 or F2. Do not rerun the 7 mutants or the full sweep unless the cited lines change.

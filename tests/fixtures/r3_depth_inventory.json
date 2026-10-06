@@ -1543,6 +1543,16 @@
   },
   {
     "file": "wp8_contracts.py",
+    "function": "<module>",
+    "parser": "class-base:yaml.SafeLoader",
+    "ordinal": 1,
+    "call": "class _StrictYamlLoader(yaml.SafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Loader subclass whose only use is the separately classified yaml.load row in load_strict_yaml (YAML composer guard residual); the base class reference is a parser capability the sweep must account for, and no JSON decoding is reachable."
+  },
+  {
+    "file": "wp8_contracts.py",
     "function": "load_strict_yaml",
     "parser": "yaml.load",
     "ordinal": 1,

@@ -464,8 +464,15 @@ class ConcreteKnowledgeProductionService:
         self._retrieval_tasks: set[asyncio.Task[object]] = set()
         self._close_task: asyncio.Task[None] | None = None
         self._closed = False
-        self._state = self._load_state()
-        self._active = self._load_active_snapshot()
+        try:
+            self._state = self._load_state()
+            self._active = self._load_active_snapshot()
+        except KnowledgeStoredJsonError as error:
+            # Startup reports corrupt persisted state as a setup failure (the CLI's
+            # structured exit 2); request-time reads keep their 422 integrity mapping.
+            raise KnowledgeRuntimeConfigurationError(
+                "persisted knowledge production state could not be restored"
+            ) from error
         if (
             self._active is not None
             and self._state.active_revision != self._active.snapshot.descriptor.snapshot_id
