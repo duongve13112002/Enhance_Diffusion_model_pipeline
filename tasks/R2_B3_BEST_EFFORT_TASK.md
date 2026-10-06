@@ -330,3 +330,121 @@ Reviewed delta: `c1e00b0..a5110d2`. Reviewers: a fresh Sol 6.1 (NOT READY) and O
 7. **R3-T1, folded in.** Widen the 5-250 ms fixture deadlines of `test_probe_setting_override_applied` in `tests/unit/test_b3_cluster_smoke.py`, which is timing-sensitive under full-suite load. Change test data only.
 
 The re-review covers only this delta.
+
+## Attempt 2
+
+### Task brief (copied from AGENT_TASK_TEMPLATE.md)
+
+- **Task name:** B3 best_effort round-1 triage remediation.
+- **Responsible role:** Implementer; assigned Codex GPT-6.1 Sol, high effort, attempt 2.
+- **Task difficulty and assigned model:** Tier 2; high-risk evidence/lifecycle change; no delegation.
+- **Reasoning effort and reason:** High; request provenance, snapshot consistency and refusal evidence.
+- **Preloaded skills:** None; scoped repository tools only.
+- **Objective:** Fix all seven PM triage items as bug classes with tracked regressions.
+- **Current status:** BLOCKED at scratch cleanup by automatic approval review; local remediation and scoped verification complete and ready for independent code review.
+- **What was already done:** Read rules, parent rules, onboarding indexes, template, lessons, rulings, Attempt 1, triage and relevant runtime/tests.
+- **Scope and affected files:** User-allowlisted B3 runtime, tests, profile comments, scripts README, deployment docs and this handoff only.
+- **Expected output:** Reviewed local delta, bounded CPU/static/mutation reports and cleaned scratch.
+- **Acceptance criteria:** Per-item regressions, sibling sweeps, prescribed delta/static checks, 3-6 killed targeted mutants, configuration audit and four labels.
+- **Constraints and security cautions:** Canonical read-only environment; all scratch under `.tmp/b3be2/`; no installs, network, GPU, real secrets, full suite, commits, hash-scoped or PM-state edits.
+- **What must not be repeated:** Counter evidence overriding unrelated failures, profile re-reading between budget proof and overlays, ambiguous HTTP timeout inference, hidden test deadlines.
+
+### Configuration impact
+
+No new deployment setting or service-profile field. Existing `LauncherSettings.lease_budget_policy`, per-service waits and validated profile topology/caller deadlines in `b3_cluster_smoke.py` must share the preflight snapshot with overlays. Report refusal evidence follows the selected runtime category; gap kinds add protocol-bound `own_deadline`, and legacy names identify the violating waiter. Timeout typing is a safety-bound request/path rule, with no retry/deadline/resource changes. Both editor B3 profile comments describe the existing configured 240 s wait. Only the override-test fixture deadlines change (test-only). All other model/provider/artifact/path/device/resource/concurrency/inference/lifecycle settings are unchanged.
+
+### Plan
+
+1. Preserve non-lease reasons and bind relabeling to the exception/probe's own waiter evidence; sweep all relabel sites.
+2. Pass the validated snapshot into overlays; sweep CLI/API and every profile consumer; test drift and valid refusal reports.
+3. Correct own-deadline identity/kind and refused-live evidence category; fix profile comments and test-only override deadlines.
+4. Extend the independent oracle with accepted four-waiter and SAM-queue precedence cases; run scoped tests, static checks and focused mutants.
+5. Review the allowed diff/configuration rows, retain cited small reports and remove owned scratch.
+
+### Per-item result and tracked regressions
+
+`N` = `tests/unit/test_b3_best_effort.py`; `O` = `tests/unit/test_b3_cluster_smoke.py`.
+
+| PM triage item | Result / bug-class fix | Tracked regressions |
+|---|---|---|
+| 1 / P2-A, including correction gap R1b | Non-lease failures retain their original reason. Plausible deadlines/refusals require the same exception's probe-local waiter rise. Unrelated aggregate counters cannot overwrite a failure. Correction probes observe their own downstream GPU path. | N `counter_rise_preserves_failure_provenance` (18 cases: invalid response, boundary refusal, jobs refusal, request/jobs deadline and probe refusal; own/unrelated/editor/correction paths), `unwrapped_timeout_cannot_borrow_another_probe_rise`; existing timeout and cleanup-proof matrices |
+| 2 / P2-B | CLI/API budget evidence and overlays consume one validated profile snapshot. Explicit later budget refusals downgrade to `not_evaluated` and retain a valid failure report. | N `overlays_use_preflight_snapshot` (both policies, topology, SAM/editor/embedding caller drift, malformed late source), `budget_refusal_preserves_runtime_evidence_and_valid_report`; O existing pre-scratch CLI/API regressions |
+| 3 / P3 identity/kind | Own-deadline precedence names the first violating waiter; finite unsafe waits use allowlisted `own_deadline`. Coverage refusals preserve the first pair. | N `finite_own_deadline_names_waiter_and_gap_kind`, updated independent oracle and mixed-precedence test; O shortened-VLM refusal regression |
+| 4 / P3 refused-live category | Preflight refusal keeps a runtime factory's declared category; the real-runtime/uninstantiated default remains `gpu_live`. Dry-run stays `cpu_dry_run`; no runtime is created before budget acceptance. | N both-policy early/late refusal and report round-trip matrix |
+| 5 / P3 stale comments | Both editor profiles describe 240 s below the existing 300 s earliest caller deadline. No profile value changes. | Existing shipped/single-GPU schema, budget and overlay tests; source/comment cross-check |
+| 6 / oracle gap R2 | Explicit Hypothesis examples force four valid waiters through acceptance and an unbounded SAM queue through queue/reason precedence. The independent oracle checks every gap and legacy identity. | N `budget_oracle_all_pairs`, guaranteed accept and SAM `queue_unbounded` explicit examples |
+| 7 / R3-T1 | Only test data changed: override probe deadlines 2 s (override 1.5 s); request/cleanup budgets 2 s, readiness/jobs 5 s, observation window 2 s. Keep the 5 ms polling interval below the double's 30 ms active window. | O `probe_setting_override_applied` (all ten parameter cases) |
+
+### Sibling sweeps and self-review
+
+- **Outcome provenance:** inspected all `lease_wait_timed_out` assignments, launcher/probe reason maps, dedicated SAM/editor/embedding paths, correction job wrapping, parallel future propagation, interruption/cancellation and cluster teardown. Preserve `response_invalid`, `boundary_refused`, `jobs_refused`, unsupported/setup/transport/cleanup reasons; only allowlisted plausible reasons are overridden. Association uses exception identity under the diagnostics lock, not exception text or unrelated finished probes. Aggregate rises still block success. Existing timeout-proof cases exercise GPU return, ports, unreaped trees, post-reap handle-close failure, scratch removal and TLS.
+- **Snapshot consistency:** swept `load_launcher_profiles`, `server_lease_budgets`, `build_overlays`, CLI and direct API callers, and all six profile consumers. CLI passes its validated snapshot to the API; direct API loads once; overlay construction dumps that snapshot and reloads only its own generated overlay. Source changes to topology, deadlines or YAML cannot change the evaluated run. The standalone helper's optional load remains for existing direct consumers/tests. Internal snapshot parameters are not deployment settings.
+- **Refusal/report semantics:** swept early and late budget errors, both policies, proof booleans, additive/historical labels, create-only reports and original CLI exit codes. Late explicit budget refusal carries its gaps and `not_evaluated`; it never fails report validation by claiming guaranteed coverage. An existing/invalid report destination still refuses create-only writing.
+- **Arithmetic/diagnostics:** swept own wait equality/positivity/finite checks, unbounded holders, queues, pair/sum coverage and deterministic ordering. A finite own-deadline violation has a distinct kind; true non-finite inputs retain `non_finite`, while unbounded holder provenance remains `hold_unbounded`. Own-deadline legacy identity overrides an earlier unrelated pair. The oracle includes deterministic accepted and queue-precedence examples.
+- **Comments/test timing:** inspected all B3 editor comments, launcher waits and earliest caller bounds. Fixture widening affects only the override test, including sibling SAM/editor parameter cases; polling intervals are sampling cadence, not request deadlines. Production profiles, retries and lifecycle budgets are unchanged.
+
+### Configuration audit delta
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Profile snapshot/topology | Existing `LauncherSettings.profile_paths`, validated `ResolvedRuntimeSettings`; internal `profiles` parameters | Preflight schema/shape and pure budget checks; overlay source from the same models | Both B3 launchers and six existing profile paths | Both-policy topology/invalid-late-YAML drift | safety-bound |
+| SAM caller deadline snapshot | Existing correction `segmentation.request_deadline_seconds`, launcher `sam_probe.deadline_seconds`, support/server/jobs minima | Validated values; no late source re-read | Existing correction and SAM B3 profiles | Both-policy SAM caller drift from 300 to 100 s | configurable |
+| Editor caller deadline snapshot | Existing correction route `editor.openai_images_routes.editor-images-edit.request_timeout_seconds`, probe/server/candidate/jobs minima | Validated values; snapshot retained | Existing correction and editor B3 profiles | Both-policy editor route drift from 480 to 100 s | configurable |
+| Embedding caller deadline snapshot | Existing knowledge `knowledge.embedding.request_timeout_seconds`, embedding server/API/jobs minima | Validated values; snapshot retained | Existing knowledge and embedding B3 profiles | Both-policy knowledge client drift from 60 to 10 s | configurable |
+| Lease timeout relabeling / waiter identity | Existing counters, fixed `Reason` / `ProbeReason` / GPU-service identities | Plausible-reason allowlist; same exception/probe path and observed rise; non-lease reasons retained | Reports / scripts README / deployment contract | 18-case provenance matrix, unrelated prior-probe rise, existing timeout/proof matrix | safety-bound |
+| Own-deadline gap kind and legacy waiter | `LeaseBudgetGap.kind`, existing W/D and fixed service ordering | Allowlisted `own_deadline`; finite/positive/strict own inequality; legacy single waiter | Additive v1 report contract | Both-policy own-deadline regression, oracle and shortened VLM | protocol-bound |
+| Refused-run category and budget label | `ClusterReport.evidence_type`, `lease_budget_evaluated`, `lease_budget` | Declared factory category for preflight; explicit budget refusal never guaranteed; report round-trip | Existing B3 report schema / deployment docs | Both-policy early/late refused-live matrix | protocol-bound |
+| Editor comment values (no operational change) | Existing launcher `service_lease_timeout_seconds.editor=240.0`, earliest caller deadline 300.0 | Existing launcher/profile validation | `editor-sdxl-b3.example.yaml`, `editor-sdxl-b3-single-gpu.example.yaml` | Shipped/single-GPU budget and overlay regressions | configurable |
+| Override-test margins | Test-local launcher dictionaries only | Strict launcher schema; every override observed in actual wire request | No production profile change | Ten `probe_setting_override_applied` parameter cases | test-only |
+| Oracle examples / mutant operands | Labelled CPU tests and disposable copied-source mutants | Finite four-waiter values; independent gap/reason/identity oracle; asserted copy import origin | Tests only | Accepted and SAM-queue Hypothesis examples; focused mutation runs | test-only |
+
+No new model/provider/path/device/resource/inference setting, service field, hidden material default or unclassified runtime literal is introduced. Fixed JSON keys, service/reason identities and report labels are protocol-bound. Finite checks, exception identity and snapshot consistency are safety-bound. Existing approved artifact identity is unchanged (`artifact-bound`); unchanged operational values remain `configurable`. No retained changed-path literal is `defect`.
+
+### Checks and mutants
+
+Canonical executable: `D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe` (Python 3.12.10, pip 25.0.1). Every invocation used `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, absolute worktree `PYTHONPATH` / `B3_EXPECTED_SRC`, and worktree-local `TMP`, `TEMP`, Hypothesis, Ruff, mypy and pip cache paths under `.tmp/b3be2/`. The interpreter prefix, disabled user site and source origin were asserted before testing. No dependency modification occurred. Reports below are relative to `.tmp/b3be2/reports/`.
+
+| Check | Actual command (canonical Python abbreviated as `python`) | Result / report |
+|---|---|---|
+| Required delta modules | `python -m pytest tests/unit/test_b3_best_effort.py tests/unit/test_b3_cluster_smoke.py -n 2 -p no:cacheprovider --no-cov --basetemp=.tmp/b3be2/pytest-final --tb=short` | **396 passed, 2 skipped**, 112.41 s; `delta-tests-final.txt` |
+| Final snapshot/refusal delta | Same two modules and flags, `--basetemp=.tmp/b3be2/pytest-snapshot -k 'overlays_use_preflight_snapshot or malformed_preflight or refusal_before_scratch or cli_refuses or budget_refusal'` | **30 passed**, 10.66 s; `snapshot-final.txt`. Includes the final CLI drift parameterization and malformed-preflight YAML refusal. These are separate runs, not an added single-run count. Final inventory: 410 cases. |
+| Ruff lint | `python -m ruff check src tests scripts` | Passed; `ruff-check.txt` |
+| Ruff formatting | `python -m ruff format --check src tests scripts` | Passed, 443 files; `ruff-format.txt` |
+| flake8 | `python -m flake8 src tests` | Passed, empty diagnostic output; `flake8.txt` |
+| mypy | `python -m mypy` | Passed, 172 source files; `mypy.txt` |
+| Scope and self-review | `git diff HEAD --name-only`, `git diff --cached --name-only`, `git diff --check`, branch/HEAD/status checks | Passed, exactly eight allowlisted files; no index change; every other tracked source and PM state file unchanged against HEAD; `self-review.json` |
+| Environment | Canonical project Python assertion script | Passed; `environment.json` |
+
+The initial delta run found six failures (390 passed / 2 skipped): CLI preflight behavior, an old pair-only assertion, and three override fixture observations. The corrected run above closes them. The fixture initially widened a polling interval beyond the double's active window; keeping sampling cadence while widening deadlines fixed the test-data error. No source/test edit occurred while that delta run was active. The final extra refusal sweep catches malformed source YAML before scratch as an allowlisted `setup_refused` report. No broad suite replay was used.
+
+All six mutants change only attempt-2 lines. Each uses a disposable full source copy and the same canonical interpreter, focused tracked tests, `-n 2 -p no:cacheprovider --no-cov`, `-o pythonpath=<mutant>/src` and mutant-local basetemp. A pytest plugin asserts `image_correction` and B3 origins plus user-site/bytecode isolation in the controller and **both workers**; eighteen `M*-{controller,gw0,gw1}-origin.json` reports record that proof. `mutants.json` contains exact commands, source/mutant SHA-256 and origin records. Preliminary execution was replaced by the final run with explicit worker assertions, closing the harness-provenance concern; six distinct mutants, no old-target replay.
+
+| Mutant / log | Changed behavior | Focused tracked regression | Result |
+|---|---|---|---|
+| `M1-probe-nonlease.txt` | Override every probe reason on an own-path counter rise | Provenance matrix | Killed by six non-lease cases |
+| `M2-request-binding.txt` | Remove failing-exception/waiter association at cluster typing | Provenance matrix plus unrelated prior-probe rise | Killed by four unrelated-evidence cases |
+| `M3-profile-reread.txt` | Force source profile reload despite supplied snapshot | Both-policy API/CLI snapshot drift matrix | Killed by all twenty cases |
+| `M4-own-waiter.txt` | Restore first-pair legacy identity despite own-deadline violation | Own-deadline identity/kind | Killed under both policies |
+| `M5-gap-kind.txt` | Relabel finite unsafe waits as non-finite | Own-deadline identity/kind | Killed under both policies |
+| `M6-refusal-category.txt` | Restore hardcoded dry-run category in refused live report | Early/late refused-live matrix | Killed by both early live-refusal cases |
+
+Final self-review covered all seven triage items, all changed paths and literal classes, the exact reason maps, exception/path association, all six snapshot consumers, early/late/schema refusal reports, finite arithmetic and queue/sum precedence, unchanged cleanup proof gates, production-versus-test timing, documentation consistency and Git scope. This is implementer self-review, not independent acceptance.
+
+### not_run
+
+No installs, network, GPU/model/provider calls, production credentials or `.secrets/` inspection, full suite, Linux-native/POSIX live tests, quality or performance evaluation, fresh independent review, integration, CI, release, commits or pushes. Two existing Windows platform skips remain explicit in the delta log. Old mutants and broad replays are `not_run`: their targets are unchanged. CPU fixtures are labelled doubles and owned dummy loopback contract tests, not application/model/GPU qualification. No application service was launched for live qualification.
+
+### Handoff
+
+- **Current status:** All seven PM triage items implemented and scoped CPU/static/mutation checks passed; READY FOR INDEPENDENT CODE REVIEW, but task completion is BLOCKED at scratch cleanup by automatic approval review. Branch `r2-b3-best-effort-20261006`, HEAD `d7aff1d9b4e88f3e24572354d5add36b8618f439`; no commit, push or index mutation.
+- **What was already done:** Request/path timeout provenance, immutable preflight snapshot across CLI/API/overlays, valid early/late/YAML refusal reports, own-deadline identity/kind, refused-live evidence category, both profile comments, oracle branch coverage and override-test-only deadline widening. Per-item table, sibling sweeps, exact commands, six killed mutants and audit delta rows are above.
+- **What the next agent must do:** PM/operator completes only the attempt-2 `.tmp/b3be2/` cleanup through an authorized local surface, retaining its cited reports; the restricted agent tool rejected cleanup without execution. Then review only the attempt-2 delta against `d7aff1d`, its tracked regressions and cited reports. PM owns independent acceptance, commit/integration and separately authorized GPU/live qualification. For a custom callable runtime factory, declare its evidence category when preflight reports need a CPU-double category; without a declaration the uninstantiated runtime follows the existing `gpu_live` category convention.
+- **What must not be repeated:** No rejected cleanup retry or alternate deletion surface, old full-suite/mutant replay, hash-scoped or PM-state edits, real secrets, installs/network/GPU/provider use, evidence rebinding, commits or pushes. Do not infer lease timeout from HTTP status, overwrite a non-lease failure, borrow another probe's rise, re-read source profiles after budget proof, or count CPU doubles as live acceptance. Leave attempt-1 scratch and other agents' trees untouched.
+
+### Final cleanup record and reports
+
+**Cleanup is BLOCKED.** Automatic approval review rejected the command that would delete the uncited initial log, refresh the scope report and invoke the containment/link-checked native PowerShell cleanup helper. Stated reason: **`blocked by policy`**. The whole command was rejected before execution. No alternate deletion surface or retry was attempted; **0 bytes reclaimed**.
+
+A subsequent read-only metadata inventory verified the exact absolute `.tmp/b3be2/` root is inside this worktree and contains **zero links/junctions**. Disposable scratch contains **334,312,607 bytes in 15,435 files**: task caches, two copied-mutant sets, three pytest basetemps, redirected temp and task helpers. Those trees remain. `reports/cleanup.json` records the boundary checks, child roots, measurements and rejection. No application qualification service remains running; all owned check/mutant tool sessions finished. Attempt-1 scratch, real secrets, models, canonical `.venv`, durable runs and other tasks were untouched.
+
+Retain only these small reports after operator cleanup: `delta-tests-final.txt`, `snapshot-final.txt`, the initial corrected-run evidence `delta-tests.txt`, `environment.json`, `ruff-check.txt`, `ruff-format.txt`, `flake8.txt`, `mypy.txt`, `self-review.json`, `mutants.json`, six `M*.txt` mutant logs, eighteen `M*-{controller,gw0,gw1}-origin.json` files and `cleanup.json`. Every non-report child of `.tmp/b3be2/` is this attempt's disposable scratch. Required cleanup and fresh independent review remain open; implementation, scoped CPU checks, static checks, six targeted mutants and the configuration audit are complete.

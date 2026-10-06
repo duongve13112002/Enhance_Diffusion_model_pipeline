@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import test_b3_cluster_smoke as harness
 import yaml
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 from test_b3_cluster_smoke import RuntimeDouble, _share_gpu_zero, job_inputs, run_double
@@ -28,6 +28,255 @@ def test_source_origin() -> None:
     expected = Path(os.environ.get("B3_EXPECTED_SRC", str(Path(__file__).parents[2] / "src")))
     assert Path(image_correction.__file__).resolve().is_relative_to(expected.resolve())
     assert Path(b3.__file__).resolve().is_relative_to(expected.resolve())
+
+
+@pytest.mark.parametrize("policy", ["guaranteed", "best_effort"])
+@pytest.mark.parametrize("drift", ["topology", "sam3", "editor", "embedding", "invalid_yaml"])
+@pytest.mark.parametrize("entrypoint", ["api", "cli"])
+def test_overlays_use_preflight_snapshot(
+    root: Path, monkeypatch: Any, policy: str, drift: str, entrypoint: str
+) -> None:
+    selected = shipped(root, policy)
+    before = b3.load_launcher_profiles(selected, root)
+    expected = b3.server_lease_budgets(selected, before)
+    real_material = b3.generate_material
+    real_load = b3.load_launcher_profiles
+    real_build = b3.build_overlays
+    reads = 0
+
+    def load(*args: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        assert reads == 1, "profiles re-read after preflight"
+        return real_load(*args)
+
+    def material(owned: Any, host: Any) -> None:
+        real_material(owned, host)
+        if drift == "topology":
+            _share_gpu_zero(root, selected, b3.GPU_SERVICES)
+            return
+        service = "knowledge" if drift == "embedding" else "correction"
+        path = root / selected.profile_paths[service]
+        if drift == "invalid_yaml":
+            path.write_text("[invalid: yaml")
+            return
+        raw = yaml.safe_load(path.read_text())
+        if drift == "sam3":
+            raw["segmentation"]["request_deadline_seconds"] = 100.0
+        elif drift == "editor":
+            raw["editor"]["openai_images_routes"]["editor-images-edit"][
+                "request_timeout_seconds"
+            ] = 100.0
+        else:
+            raw["knowledge"]["embedding"]["request_timeout_seconds"] = 10.0
+        path.write_text(yaml.safe_dump(raw))
+
+    def build(s: Any, owned: Any, profiles: Any) -> Any:
+        assert profiles == before
+        assert b3.server_lease_budgets(s, profiles) == expected
+        overlays = real_build(s, owned, profiles)
+        rebuilt = {name: overlay.resolved for name, overlay in overlays.items()}
+        assert b3.server_lease_budgets(s, rebuilt) == expected
+        return overlays
+
+    monkeypatch.setattr(b3, "load_launcher_profiles", load)
+    monkeypatch.setattr(b3, "generate_material", material)
+    monkeypatch.setattr(b3, "build_overlays", build)
+    if entrypoint == "cli":
+        path = root / "scripts/snapshot.json"
+        path.write_text(selected.model_dump_json())
+        assert b3.main(["--project-root", str(root), "--settings", str(path), "--dry-run"]) == 0
+        report = b3.ClusterReport.model_validate_json((root / selected.report_path).read_bytes())
+    else:
+        report = b3.run_cluster(
+            selected,
+            root,
+            dry_run=True,
+            confirm_live=False,
+            qualify_editor=False,
+            runtime_factory=RuntimeDouble,
+        )
+    assert report.outcome == "dry_run_validated"
+    assert report.lease_budget == ("guaranteed" if policy == "guaranteed" else "not_guaranteed")
+    assert not report.lease_budget_uncovered_pairs
+    assert reads == 1
+    assert (
+        b3.ClusterReport.model_validate_json((root / selected.report_path).read_bytes()) == report
+    )
+
+
+@pytest.mark.parametrize("policy", ["guaranteed", "best_effort"])
+@pytest.mark.parametrize("late", [False, True])
+def test_budget_refusal_preserves_runtime_evidence_and_valid_report(
+    root: Path, monkeypatch: Any, policy: str, late: bool
+) -> None:
+    selected = shipped(root, policy)
+    if late:
+
+        def refuse(*_args: Any) -> Any:
+            raise b3.LauncherError("shared_gpu_lease_budget_unsatisfiable", ("embedding",))
+
+        monkeypatch.setattr(b3, "build_overlays", refuse)
+    else:
+        raw = selected.model_dump()
+        raw["service_lease_timeout_seconds"]["embedding"] = 60.0
+        selected = b3.LauncherSettings.model_validate(raw)
+        monkeypatch.setattr(b3.OwnedScratch, "create", lambda *_: pytest.fail("scratch created"))
+    report = b3.run_cluster(
+        selected,
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=RuntimeDouble,
+    )
+    assert report.evidence_type == "cpu_process_double"
+    assert report.outcome == "failed" and report.lease_budget == "not_evaluated"
+    assert report.lease_budget_services == ("embedding",)
+    assert (
+        b3.ClusterReport.model_validate_json((root / selected.report_path).read_bytes()) == report
+    )
+
+
+@pytest.mark.parametrize("policy", ["guaranteed", "best_effort"])
+def test_finite_own_deadline_names_waiter_and_gap_kind(policy: Any) -> None:
+    budgets = {name: b3.ServiceLeaseBudget((0,), 1.0, 8.0, 4.0) for name in b3.GPU_SERVICES}
+    budgets["embedding"] = b3.ServiceLeaseBudget((0,), 1.0, 4.0, 4.0)
+    with pytest.raises(b3.LauncherError) as caught:
+        b3.validate_shared_gpu_budgets(budgets, policy)
+    assert caught.value.services == ("embedding",)
+    assert {gap.kind for gap in caught.value.uncovered_pairs} == {"own_deadline"}
+
+
+@pytest.mark.parametrize(
+    "service,rise", [("editor", "embedding"), ("editor", "editor"), ("correction", "vlm")]
+)
+@pytest.mark.parametrize(
+    "code",
+    [
+        "response_invalid",
+        "boundary_refused",
+        "jobs_refused",
+        "request_timeout",
+        "jobs_timeout",
+        "probe_refused",
+    ],
+)
+def test_counter_rise_preserves_failure_provenance(
+    root: Path, settings: Any, monkeypatch: Any, service: Any, rise: Any, code: Any
+) -> None:
+    selected = job_inputs(
+        root,
+        b3.LauncherSettings.model_validate(
+            settings.model_dump() | {"lease_budget_policy": "best_effort"}
+        ),
+    )
+
+    class CounterRuntime(RuntimeDouble):
+        timed_out = False
+
+        def request(self, target: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+            status, doc = super().request(target, method, path, **kwargs)
+            if path == "/v1/service-info" and status == 200:
+                doc["gpu_lease"]["timeouts_total"] = int(self.timed_out and target == rise)
+            return status, doc
+
+    def exercise(
+        runtime: Any, _s: Any, _o: Any, _p: Any, checks: Any, _c: Any, _a: Any, diagnostics: Any
+    ) -> Any:
+        for name in b3.GPU_SERVICES:
+            checks[name] = checks[name].model_copy(update={"device_observation": "observed"})
+
+        def action() -> None:
+            runtime.timed_out = True
+            if code == "probe_refused":
+                raise b3.ProbeRefusedError("service_http_refused")
+            raise b3.LauncherError(code)
+
+        diagnostics.run(service, "failing-request", action)
+
+    monkeypatch.setattr(b3, "exercise", exercise)
+    report = b3.run_cluster(
+        selected,
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=CounterRuntime,
+    )
+    plausible = code in {"request_timeout", "jobs_timeout", "probe_refused"}
+    tied = service == "correction" or service == rise
+    expected = "lease_wait_timed_out" if plausible and tied else code
+    assert report.reason == expected
+    assert report.outcome == ("incomplete" if expected == "lease_wait_timed_out" else "failed")
+    record = next(p for p in report.probes if p.probe_id == "failing-request")
+    assert record.reason == (
+        "lease_wait_timed_out"
+        if plausible and tied
+        else b3.LAUNCHER_PROBE_REASONS.get(code, "service_http_refused")
+    )
+    assert record.lease_timeout_services == ((rise,) if tied else ())
+
+
+def test_unwrapped_timeout_cannot_borrow_another_probe_rise(
+    root: Path, settings: Any, monkeypatch: Any
+) -> None:
+    selected = job_inputs(
+        root,
+        b3.LauncherSettings.model_validate(
+            settings.model_dump() | {"lease_budget_policy": "best_effort"}
+        ),
+    )
+
+    class CounterRuntime(RuntimeDouble):
+        timed_out = False
+
+        def request(self, target: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+            status, doc = super().request(target, method, path, **kwargs)
+            if path == "/v1/service-info" and status == 200:
+                doc["gpu_lease"]["timeouts_total"] = int(self.timed_out and target == "embedding")
+            return status, doc
+
+    def exercise(
+        runtime: Any, _s: Any, _o: Any, _p: Any, _ch: Any, _c: Any, _a: Any, diagnostics: Any
+    ) -> Any:
+        diagnostics.run("embedding", "other-request", lambda: setattr(runtime, "timed_out", True))
+        raise b3.LauncherError("jobs_timeout")
+
+    monkeypatch.setattr(b3, "exercise", exercise)
+    report = b3.run_cluster(
+        selected,
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=CounterRuntime,
+    )
+    assert report.reason == "jobs_timeout" and report.outcome == "failed"
+    assert report.probes[-1].reason == "lease_wait_timed_out"
+
+
+@pytest.mark.parametrize("policy", ["guaranteed", "best_effort"])
+def test_malformed_preflight_profile_produces_valid_refusal(
+    root: Path, monkeypatch: Any, policy: str
+) -> None:
+    selected = shipped(root, policy)
+    (root / selected.profile_paths["editor"]).write_text("malformed: [")
+    monkeypatch.setattr(b3.OwnedScratch, "create", lambda *_: pytest.fail("scratch created"))
+    report = b3.run_cluster(
+        selected,
+        root,
+        dry_run=False,
+        confirm_live=True,
+        qualify_editor=True,
+        runtime_factory=RuntimeDouble,
+    )
+    assert report.reason == "setup_refused" and report.outcome == "failed"
+    assert report.lease_budget == "not_evaluated"
+    assert report.evidence_type == "cpu_process_double"
+    assert (
+        b3.ClusterReport.model_validate_json((root / selected.report_path).read_bytes()) == report
+    )
 
 
 def shipped(root: Path, policy: str = "guaranteed") -> b3.LauncherSettings:
@@ -64,6 +313,21 @@ budget_strategy = st.builds(
     order=st.permutations(b3.GPU_SERVICES),
     policy=st.sampled_from(["guaranteed", "best_effort"]),
 )
+@example(
+    values=[b3.ServiceLeaseBudget((0,), 1.0, 8.0, 4.0)] * 4,
+    order=b3.GPU_SERVICES,
+    policy="guaranteed",
+)
+@example(
+    values=[
+        b3.ServiceLeaseBudget((0,), 1.0, 8.0, 4.0),
+        b3.ServiceLeaseBudget((0,), 1.0, 8.0, 4.0, queue_bounded=False),
+        b3.ServiceLeaseBudget((0,), 1.0, 8.0, 4.0),
+        b3.ServiceLeaseBudget((0,), 1.0, 8.0, 4.0),
+    ],
+    order=b3.GPU_SERVICES,
+    policy="guaranteed",
+)
 def test_budget_oracle_all_pairs(
     values: list[b3.ServiceLeaseBudget], order: Any, policy: Any
 ) -> None:
@@ -71,6 +335,7 @@ def test_budget_oracle_all_pairs(
     budgets = dict(zip(b3.GPU_SERVICES, values, strict=True))
     expected = []
     own_bad = False
+    own_waiter = None
     impossible = False
     for waiter in b3.GPU_SERVICES:
         w = budgets[waiter]
@@ -80,6 +345,8 @@ def test_budget_oracle_all_pairs(
             and (0 < w.wait_seconds < w.deadline_seconds)
         )
         own_bad |= not valid
+        if not valid and own_waiter is None:
+            own_waiter = waiter
         sharers = [
             h for h in b3.GPU_SERVICES if h != waiter and set(w.gpu_ids) & set(budgets[h].gpu_ids)
         ]
@@ -97,8 +364,15 @@ def test_budget_oracle_all_pairs(
             h = budgets[holder].hold_seconds
             if h is None:
                 kind = "hold_unbounded"
-            elif not valid or not math.isfinite(h) or h < 0:
+            elif (
+                not math.isfinite(w.wait_seconds)
+                or not math.isfinite(w.deadline_seconds)
+                or not math.isfinite(h)
+                or h < 0
+            ):
                 kind = "non_finite"
+            elif not valid:
+                kind = "own_deadline"
             elif not w.queue_bounded:
                 kind = "queue_unbounded"
             elif h > min(w.wait_seconds, w.deadline_seconds):
@@ -127,7 +401,9 @@ def test_budget_oracle_all_pairs(
             b3.validate_shared_gpu_budgets(shuffled, policy)
         assert caught.value.code == reason
         gaps = caught.value.uncovered_pairs
-        if expected:
+        if own_waiter is not None:
+            assert caught.value.services == (own_waiter,)
+        elif expected:
             assert caught.value.services == expected[0][:2]
     assert [(g.waiter, g.holder, g.gpu_ids, g.kind) for g in gaps] == expected
 
@@ -157,7 +433,7 @@ def test_mixed_reason_precedence_and_first_pair() -> None:
         b3.validate_shared_gpu_budgets(budgets)
     assert caught.value.code == "shared_gpu_lease_budget_unsatisfiable"
     assert len(caught.value.uncovered_pairs) == 12
-    assert caught.value.services == ("vlm", "sam3")
+    assert caught.value.services == ("embedding",)
 
 
 @pytest.mark.parametrize("idle,admission", [(0.0, 1), (10.0, 2)])
@@ -690,7 +966,13 @@ def test_cluster_timeout_requires_every_proof(
         if failure == "tls":
             checks["sam3"] = checks["sam3"].model_copy(update={"tls_verified": False})
         if failure in {"ambiguous_http", "handle_close"}:
-            raise b3.ProbeRefusedError("service_http_refused")
+
+            def refusal() -> None:
+                runtime.timed_out = failure == "handle_close"
+                raise b3.ProbeRefusedError("service_http_refused")
+
+            runtime.timed_out = False
+            _args[-1].run("sam3", "test-refusal", refusal)
         return [
             b3.JobCheck(job_id=f"job-{index}", state="awaiting_plan_review", durable_readback=True)
             for index in range(2)

@@ -2207,7 +2207,7 @@ def test_embedding_abort_does_not_wait_for_probe(
         ("request_count", 2),
         ("width", 80),
         ("height", 96),
-        ("deadline_seconds", 0.15),
+        ("deadline_seconds", 1.5),
         ("prompt", "A blue sphere"),
     ],
 )
@@ -2215,6 +2215,20 @@ def test_probe_setting_override_applied(
     root: Any, settings: Any, service: Any, field: Any, value: Any
 ) -> None:
     raw = settings.model_dump()
+    # Test-only margins allow loaded runners to schedule the labelled CPU doubles.
+    raw.update(
+        readiness_seconds=5.0,
+        request_seconds=2.0,
+        jobs_seconds=5.0,
+        graceful_seconds=2.0,
+        kill_seconds=2.0,
+        port_release_seconds=2.0,
+        gpu_return_seconds=2.0,
+        observation_window_seconds=2.0,
+        observation_interval_seconds=0.005,
+    )
+    raw["sam_probe"]["deadline_seconds"] = 2.0
+    raw["editor_probe"]["deadline_seconds"] = 2.0
     raw[service][field] = value
     current = driver.LauncherSettings.model_validate(raw)
     report, runtime = run_double(root, job_inputs(root, current))
@@ -3205,7 +3219,7 @@ def test_b3_single_gpu_is_unsatisfiable_and_dry_run_names_conflict(
         driver.LauncherError, match="shared_gpu_lease_budget_unsatisfiable"
     ) as caught:
         driver.load_launcher_profiles(selected, root)
-    assert "vlm" in caught.value.services and len(caught.value.services) == 2
+    assert caught.value.services == (("vlm",) if shorter_vlm else ("vlm", "sam3"))
     report = driver.run_cluster(
         selected,
         root,

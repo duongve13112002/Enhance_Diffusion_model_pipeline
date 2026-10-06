@@ -1,7 +1,7 @@
 # B3 uses distinct GPUs: SAM 0, editor 1, VLM 2, embedding 3.
 # Waits stay below own deadlines; only holders on a common GPU impose hold budgets.
 # Shared GPU layouts require explicit best_effort; use the tracked single-GPU profiles.
-# The editor's 420 s wait fits its unchanged 480 s combined deadline.
+# The launcher's 240 s editor wait stays below the earliest 300 s caller deadline.
 # Standalone SDXL inpainting editor service (GPU 1).
 # R2 WP12-A1 example: start it with the matching serve command. It validates only
 # its own section plus paths and model setup. Key, certificate and private-key files

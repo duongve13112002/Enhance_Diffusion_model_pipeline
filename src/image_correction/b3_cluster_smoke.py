@@ -267,7 +267,9 @@ class LeaseBudgetGap(StrictModel):
     waiter: GpuService
     holder: GpuService
     gpu_ids: tuple[StrictInt, ...]
-    kind: Literal["hold_unbounded", "queue_unbounded", "non_finite", "pair_hold", "multi_hold"]
+    kind: Literal[
+        "hold_unbounded", "queue_unbounded", "non_finite", "own_deadline", "pair_hold", "multi_hold"
+    ]
 
     @model_validator(mode="after")
     def directed_pair(self) -> LeaseBudgetGap:
@@ -978,12 +980,24 @@ def validate_shared_gpu_budgets(
             other = budgets[holder]
             hold = other.hold_seconds
             kind: Literal[
-                "hold_unbounded", "queue_unbounded", "non_finite", "pair_hold", "multi_hold"
+                "hold_unbounded",
+                "queue_unbounded",
+                "non_finite",
+                "own_deadline",
+                "pair_hold",
+                "multi_hold",
             ]
             if hold is None:
                 kind = "hold_unbounded"
-            elif not own_valid or not math.isfinite(hold) or hold < 0:
+            elif (
+                not math.isfinite(budget.wait_seconds)
+                or not math.isfinite(budget.deadline_seconds)
+                or not math.isfinite(hold)
+                or hold < 0
+            ):
                 kind = "non_finite"
+            elif not own_valid:
+                kind = "own_deadline"
             elif not budget.queue_bounded:
                 kind = "queue_unbounded"
             elif not effective_wait >= hold:
@@ -1004,8 +1018,8 @@ def validate_shared_gpu_budgets(
                 )
             )
     pairs = tuple(gaps)
-    # Stable precedence. The legacy diagnostic retains the first structured pair.
-    legacy = (pairs[0].waiter, pairs[0].holder) if pairs else own_violation
+    # Own-deadline refusal names its waiter; coverage refusal keeps the first pair.
+    legacy = own_violation or ((pairs[0].waiter, pairs[0].holder) if pairs else ())
     if own_violation or (policy == "guaranteed" and impossible):
         raise LauncherError("shared_gpu_lease_budget_unsatisfiable", legacy, pairs)
     if policy == "guaranteed" and pairs:
@@ -1177,10 +1191,15 @@ def server_lease_budgets(
     }
 
 
-def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str, Overlay]:
+def build_overlays(
+    settings: LauncherSettings,
+    owned: OwnedScratch,
+    profiles: Mapping[str, ResolvedRuntimeSettings] | None = None,
+) -> dict[str, Overlay]:
     """Preserve standalone deployment identities; only ephemeral wiring is overridden."""
     owned.assert_run()
-    profiles = load_launcher_profiles(settings, owned.root)
+    if profiles is None:
+        profiles = load_launcher_profiles(settings, owned.root)
     # Every mapping read below is from a validated model dump, never source YAML.
     documents = {
         service: resolved.settings.model_dump(
@@ -2033,7 +2052,15 @@ class ProbeDiagnostics:
         self.runtime, self.settings, self.owned, self.overlays = runtime, settings, owned, overlays
         self._lock = threading.Lock()
         self._records: dict[str, ProbeCheck] = {}
+        # Keep exception identity until the cluster consumes its probe-local evidence.
+        self._timeout_failures: list[tuple[BaseException, tuple[GpuService, ...]]] = []
         self._sealed = False
+
+    def timeout_services_for(self, error: BaseException) -> tuple[GpuService, ...]:
+        with self._lock:
+            return next(
+                (names for failure, names in self._timeout_failures if failure is error), ()
+            )
 
     def _observe(self) -> dict[str, tuple[DeviceMemoryObservation, tuple[str, ...]]]:
         ids = tuple(sorted({gpu for name in GPU_SERVICES for gpu in self.overlays[name].gpu_ids}))
@@ -2097,9 +2124,11 @@ class ProbeDiagnostics:
             self._records[identifier] = record
         outcome: Literal["passed", "refused", "aborted", "incomplete"] = "passed"
         reason: ProbeReason | None = None
+        failure: BaseException | None = None
         try:
             return function(*args)
         except BaseException as error:
+            failure = error
             outcome = "refused"
             reason = probe_failure_reason(error)
             if reason == "lease_wait_timed_out":
@@ -2130,7 +2159,12 @@ class ProbeDiagnostics:
                     for waiter in timed_out
                 )
             )
-            if timed_out:
+            plausible = reason in {None, "deadline_exceeded", "service_http_refused"} and (
+                not isinstance(failure, LauncherError)
+                or failure.code
+                in {"probe_refused", "jobs_timeout", "request_timeout", "lease_wait_timed_out"}
+            )
+            if timed_out and plausible:
                 outcome, reason = "incomplete", "lease_wait_timed_out"
             try:
                 after = self._observe()
@@ -2161,6 +2195,8 @@ class ProbeDiagnostics:
             with self._lock:
                 if not self._sealed:
                     self._records[identifier] = updated
+                    if failure is not None and reason == "lease_wait_timed_out":
+                        self._timeout_failures.append((failure, timed_out))
 
     def snapshot(self) -> tuple[ProbeCheck, ...]:
         """Freeze after teardown; never report an outstanding request as passed."""
@@ -2561,6 +2597,7 @@ def run_cluster(
     confirm_live: bool,
     qualify_editor: bool,
     runtime_factory: Callable[[LauncherSettings, OwnedScratch], Runtime] = SystemRuntime,
+    profiles: Mapping[str, ResolvedRuntimeSettings] | None = None,
 ) -> ClusterReport:
     settings = LauncherSettings.model_validate(settings.model_dump())
     report_path = ProjectPaths(project_root).resolve(
@@ -2570,14 +2607,19 @@ def run_cluster(
     if report_path.exists():
         raise LauncherError("setup_refused")
     try:
-        profiles = load_launcher_profiles(settings, project_root.resolve())
+        if profiles is None:
+            profiles = load_launcher_profiles(settings, project_root.resolve())
+        else:
+            validate_overlay_profiles(settings, profiles)
         pairs = validate_shared_gpu_budgets(
             server_lease_budgets(settings, profiles), settings.lease_budget_policy
         )
-    except (LauncherError, ValueError, OSError) as error:
+    except (LauncherError, ValueError, OSError, yaml.YAMLError) as error:
         refusal = error if isinstance(error, LauncherError) else LauncherError("setup_refused")
         report = ClusterReport(
-            evidence_type="cpu_dry_run",
+            evidence_type="cpu_dry_run"
+            if dry_run
+            else getattr(runtime_factory, "evidence_type", "gpu_live"),
             outcome="failed",
             reason=refusal.code,
             lease_budget_policy=settings.lease_budget_policy,
@@ -2613,6 +2655,7 @@ def run_cluster(
     ports_free = False
     abort = threading.Event()
     diagnostics: ProbeDiagnostics | None = None
+    failure_timeout_services: tuple[GpuService, ...] = ()
     try:
         runtime = runtime_factory(settings, owned)
         if not dry_run and not confirm_live:
@@ -2620,7 +2663,7 @@ def run_cluster(
         if not dry_run and not qualify_editor:
             raise LauncherError("editor_evidence_required")
         generate_material(owned, settings.bind_host)
-        overlays = build_overlays(settings, owned)
+        overlays = build_overlays(settings, owned, profiles)
         if not dry_run:
             diagnostics = ProbeDiagnostics(runtime, settings, owned, overlays)
             ports = {(settings.bind_host, port) for port in settings.ports.values()}
@@ -2672,6 +2715,10 @@ def run_cluster(
     except LauncherError as error:
         reason = "probe_refused" if error.code == "lease_wait_timed_out" else error.code
         lease_budget_services = error.services
+        if error.code in BUDGET_REFUSAL_REASONS:
+            pairs = error.uncovered_pairs
+        if diagnostics is not None:
+            failure_timeout_services = diagnostics.timeout_services_for(error)
     except BaseException:
         reason = "unexpected_exception"
     finally:
@@ -2742,17 +2789,15 @@ def run_cluster(
         for name in GPU_SERVICES
         if counter_rose(checks[name].lease_timeouts_before, checks[name].lease_timeouts_after)
     )
-    # Preserve a hard failure's reason. A transport/HTTP refusal can be typed only
-    # with the independent counter evidence, never from response/error text.
-    if timeout_services and reason in {
-        None,
-        "probe_refused",
-        "jobs_refused",
-        "jobs_timeout",
-        "request_timeout",
-        "response_invalid",
-        "boundary_refused",
-    }:
+    # A failure needs the same exception's probe-local waiter rise. Aggregate
+    # rises still prevent success, but cannot overwrite an unrelated failure.
+    if timeout_services and (
+        reason is None
+        or (
+            reason in {"probe_refused", "jobs_timeout", "request_timeout"}
+            and set(timeout_services).intersection(failure_timeout_services)
+        )
+    ):
         reason = "lease_wait_timed_out"
     if reason is None and any(probe.outcome != "passed" for probe in sealed_probes):
         reason = "probe_refused"
@@ -2778,8 +2823,10 @@ def run_cluster(
         reason=reason,
         lease_budget_services=lease_budget_services,
         lease_budget_policy=settings.lease_budget_policy,
-        lease_budget_evaluated=True,
-        lease_budget="guaranteed"
+        lease_budget_evaluated=reason not in BUDGET_REFUSAL_REASONS,
+        lease_budget="not_evaluated"
+        if reason in BUDGET_REFUSAL_REASONS
+        else "guaranteed"
         if settings.lease_budget_policy == "guaranteed"
         else "not_guaranteed",
         lease_budget_uncovered_pairs=pairs,
@@ -2879,13 +2926,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         no_links(path, args.project_root.resolve())
         settings = LauncherSettings.model_validate_json(path.read_bytes())
-        load_launcher_profiles(settings, args.project_root.resolve())
+        profiles = load_launcher_profiles(settings, args.project_root.resolve())
         report = run_cluster(
             settings,
             args.project_root,
             dry_run=args.dry_run,
             confirm_live=args.confirm_live,
             qualify_editor=args.qualify_editor,
+            profiles=profiles,
         )
     except ValidationError:
         print(
