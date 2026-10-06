@@ -21,7 +21,7 @@
   "gpu_return_seconds": 30.0,
   "gpu_probe_seconds": 5.0,
   "gpu_memory_tolerance_mib": 32,
-  "lease_timeout_seconds": 30.0,
+  "lease_timeout_seconds": 300.0,
   "observation_window_seconds": 300.0,
   "observation_interval_seconds": 0.05,
   "concurrency": 2,

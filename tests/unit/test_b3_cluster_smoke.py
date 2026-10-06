@@ -91,6 +91,7 @@ def settings(root: Path) -> driver.LauncherSettings:
         observation_window_seconds=0.06,
         observation_interval_seconds=0.005,
         request_seconds=0.05,
+        lease_timeout_seconds=30.0,
         sam_probe={
             "request_count": 1,
             "width": 64,
@@ -460,6 +461,322 @@ def test_overlay_identity_devices_and_shared_lease(root: Any, settings: Any) -> 
 def test_settings_refuse_unsafe_values(settings: Any, field: Any, value: Any) -> None:
     with pytest.raises(ValidationError):
         driver.LauncherSettings.model_validate(settings.model_dump() | {field: value})
+
+
+@pytest.mark.parametrize("service", ["sam_probe", "editor_probe"])
+def test_b3_lease_timeout_refuses_longer_probe_gpu_hold(settings: Any, service: str) -> None:
+    raw = settings.model_dump()
+    raw[service]["deadline_seconds"] = 300.0
+    raw["lease_timeout_seconds"] = 30.0
+    with pytest.raises(ValidationError, match="longest probe GPU hold"):
+        driver.LauncherSettings.model_validate(raw)
+    raw["lease_timeout_seconds"] = 300.0
+    selected = driver.LauncherSettings.model_validate(raw)
+    assert selected.lease_timeout_seconds == 300.0
+
+
+def test_b3_cli_reports_short_probe_lease_before_any_runtime_start(
+    root: Any,
+    settings: Any,
+    monkeypatch: Any,
+    capsys: Any,
+) -> None:
+    raw = settings.model_dump()
+    raw["editor_probe"]["deadline_seconds"] = 300.0
+    raw["lease_timeout_seconds"] = 30.0
+    path = root / "scripts/short-lease.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a refused lease must never create scratch or start runtime")
+
+    monkeypatch.setattr(driver, "run_cluster", forbidden)
+    assert driver.main(["--project-root", str(root), "--settings", str(path), "--dry-run"]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "outcome": "failed",
+        "reason": "lease_timeout_below_probe_hold",
+    }
+
+
+@given(
+    sam=st.floats(min_value=0.01, max_value=600, allow_nan=False, allow_infinity=False),
+    editor=st.floats(min_value=0.01, max_value=600, allow_nan=False, allow_infinity=False),
+    lease=st.floats(min_value=0.01, max_value=3600, allow_nan=False, allow_infinity=False),
+)
+def test_b3_lease_property_covers_both_probe_deadlines(sam: float, editor: float, lease: float):
+    raw = json.loads(
+        (Path(__file__).resolve().parents[2] / "scripts/b3-launcher.example.json").read_text()
+    )
+    raw["sam_probe"]["deadline_seconds"] = sam
+    raw["editor_probe"]["deadline_seconds"] = editor
+    raw["lease_timeout_seconds"] = lease
+    if lease < max(sam, editor):
+        with pytest.raises(ValidationError, match="longest probe GPU hold"):
+            driver.LauncherSettings.model_validate(raw)
+    else:
+        assert driver.LauncherSettings.model_validate(raw).lease_timeout_seconds == lease
+
+
+def test_b3_report_retains_per_probe_service_reasons_memory_and_redaction(
+    root: Any,
+    settings: Any,
+    monkeypatch: Any,
+) -> None:
+    original = RuntimeDouble.request
+    hostile = "UNTRUSTED-PUBLIC-DUMMY-KEY /outside-project/path"
+
+    def refuse(self, service, method, path, **kwargs):
+        if service == "editor" and method == "POST":
+            log = driver.owned_child_log(self.owned.root, self.owned.run.name, "vlm")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_bytes(
+                (
+                    "descendant_startup_model_load_refused\n"
+                    "descendant_reason_gpu_lease_timeout\n" + hostile + "\n"
+                ).encode("ascii"),
+            )
+            return 503, {"error": {"reason": hostile}}
+        return original(self, service, method, path, **kwargs)
+
+    monkeypatch.setattr(RuntimeDouble, "request", refuse)
+    report, runtime = run_double(root, job_inputs(root, settings))
+    assert report.reason == "probe_refused"
+    probe = next(item for item in report.probes if item.service == "editor")
+    assert probe.outcome == "refused" and probe.reason == "service_http_refused"
+    assert set(probe.services) == set(driver.GPU_SERVICES)
+    for name, observation in probe.services.items():
+        assert observation.before.status == observation.after.status == "observed"
+        assert (
+            observation.before.used_mib
+            == observation.after.used_mib
+            == dict.fromkeys(runtime.overlays[name].gpu_ids, 0)
+        )
+    assert "descendant_reason_gpu_lease_timeout" in probe.services["vlm"].events_after
+    assert hostile not in report.model_dump_json()
+    assert report.scratch_removed and all(child.tree_reaped for child in report.children)
+
+
+@pytest.mark.parametrize("failure", ["transport", "invalid", "deadline", "settings", "budget"])
+def test_b3_each_probe_failure_has_fixed_subreason_and_unknown_memory(
+    root: Any,
+    settings: Any,
+    monkeypatch: Any,
+    failure: str,
+) -> None:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        runtime.overlays = overlays
+
+        def no_memory(*args, **kwargs):
+            raise OSError("UNTRUSTED-public-dummy-output")
+
+        monkeypatch.setattr(runtime, "gpu_snapshot", no_memory)
+        probe = settings.editor_probe
+        if failure == "transport":
+
+            def transport(*args, **kwargs):
+                raise driver.LauncherError("boundary_refused")
+
+            monkeypatch.setattr(runtime, "request", transport)
+        elif failure == "invalid":
+            monkeypatch.setattr(runtime, "request", lambda *args, **kwargs: (200, {"data": []}))
+        elif failure == "settings":
+            overlays["editor"].raw["editor"]["local"]["source_min_side"] = 128
+        elif failure == "budget":
+            overlays["editor"].raw["editor"]["local"]["max_request_body_bytes"] = 1
+        diagnosis = driver.ProbeDiagnostics(runtime, settings, owned, overlays)
+        with pytest.raises(driver.LauncherError):
+            diagnosis.run(
+                "editor",
+                "probe-1",
+                driver.run_service_probe,
+                runtime,
+                "editor",
+                probe,
+                overlays["editor"],
+                "probe-1",
+                threading.Event(),
+                time.monotonic() + (-1 if failure == "deadline" else 10),
+            )
+        (record,) = diagnosis.snapshot()
+        expected = {
+            "transport": "request_transport_refused",
+            "invalid": "response_invalid",
+            "deadline": "deadline_exceeded",
+            "settings": "settings_refused",
+            "budget": "request_budget_refused",
+        }
+        assert record.reason == expected[failure] and record.outcome == "refused"
+        assert all(
+            observation.before.status == observation.after.status == "not_observed"
+            for observation in record.services.values()
+        )
+        assert "UNTRUSTED" not in record.model_dump_json()
+    finally:
+        owned.remove()
+
+
+@given(event=st.text(max_size=200))
+def test_b3_diagnostic_property_allows_only_fixed_events(event: str) -> None:
+    memory = driver.DeviceMemoryObservation(status="not_observed")
+    value = {"before": memory, "after": memory, "events_after": (event,)}
+    if event in driver.EVENTS:
+        assert driver.ProbeServiceObservation.model_validate(value).events_after == (event,)
+    else:
+        with pytest.raises(ValidationError, match="allowlisted"):
+            driver.ProbeServiceObservation.model_validate(value)
+
+
+def test_b3_diagnostic_reader_ignores_partial_and_hostile_child_lines(tmp_path: Path) -> None:
+    from image_correction.owned_service_diagnostics import failure_events
+
+    path = tmp_path / "public-dummy.log"
+    path.write_bytes(
+        b"descendant_reason_gpu_lease_timeout\n"
+        b"arbitrary-public-dummy-key /outside/path\n"
+        b"prefix descendant_reason_gpu_lease_conflict\n"
+        b"descendant_reason_child_spawn_failed"
+    )
+    assert failure_events(path) == ("descendant_reason_gpu_lease_timeout",)
+
+
+@pytest.mark.parametrize("cause", ["timeout", "conflict", "unknown"])
+def test_qwen_startup_diagnoses_typed_lease_failure_without_child_output(
+    tmp_path: Path,
+    monkeypatch: Any,
+    cause: str,
+) -> None:
+    from image_correction.gpu_lease import GpuLeaseConflictError, GpuLeaseTimeoutError
+    from image_correction.owned_service_events import event_sink
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_service import QwenServerSupervisor
+
+    config = SimpleNamespace(
+        validate=lambda _paths: config,
+        startup_timeout_seconds=1.0,
+        shutdown_timeout_seconds=1.0,
+        command=lambda: ["labelled-no-spawn"],
+    )
+    supervisor = QwenServerSupervisor(ProjectPaths(tmp_path), config)
+    monkeypatch.setattr(supervisor, "_require_available_port", lambda: None)
+    monkeypatch.setattr(supervisor, "_runtime_environment", lambda: {})
+    errors = {
+        "timeout": GpuLeaseTimeoutError("UNTRUSTED-public-dummy-key /outside/path"),
+        "conflict": GpuLeaseConflictError("UNTRUSTED-public-dummy-key /outside/path"),
+        "unknown": OSError("UNTRUSTED-public-dummy-key /outside/path"),
+    }
+
+    def refuse(_deadline):
+        raise errors[cause]
+
+    monkeypatch.setattr(supervisor, "_acquire_gpu_lease", refuse)
+    stops = []
+    monkeypatch.setattr(supervisor, "_stop_locked", lambda **kwargs: stops.append(True))
+    events = []
+    with event_sink(events.append), pytest.raises(type(errors[cause])):
+        supervisor.start()
+    expected = {
+        "timeout": "gpu_lease_timeout",
+        "conflict": "gpu_lease_conflict",
+        "unknown": "model_load_failed",
+    }
+    assert events == [
+        "startup_phase_model_load",
+        "descendant_startup_model_load_refused",
+        "descendant_reason_" + expected[cause],
+    ]
+    assert stops == [True] and supervisor.owned_pid is None
+    assert "UNTRUSTED" not in json.dumps(events)
+
+
+def test_qwen_unknown_readiness_failure_never_claims_a_deadline_expired(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    from image_correction.owned_service_events import event_sink
+    from image_correction.paths import ProjectPaths
+    from image_correction.qwen_service import QwenServerSupervisor
+
+    config = SimpleNamespace(
+        validate=lambda _paths: config,
+        startup_timeout_seconds=1.0,
+        shutdown_timeout_seconds=1.0,
+        probe_timeout_seconds=0.1,
+        base_url="http://127.0.0.1:18080/v1",
+        model_alias="labelled-double",
+        command=lambda: ["labelled-no-spawn"],
+    )
+
+    def refuse(*args):
+        raise OSError("UNTRUSTED-public-dummy-child-text")
+
+    supervisor = QwenServerSupervisor(
+        ProjectPaths(tmp_path),
+        config,
+        clock=lambda: 0.0,
+        process_factory=lambda *args, **kwargs: SimpleNamespace(pid=123, poll=lambda: None),
+        readiness_probe=refuse,
+    )
+    monkeypatch.setattr(supervisor, "_require_available_port", lambda: None)
+    monkeypatch.setattr(supervisor, "_runtime_environment", lambda: {})
+    stops = []
+
+    def stop(**kwargs):
+        stops.append(True)
+        supervisor._process = None
+
+    monkeypatch.setattr(supervisor, "_stop_locked", stop)
+    events = []
+    with event_sink(events.append), pytest.raises(OSError):
+        supervisor.start()
+    assert events[-1] == "descendant_reason_model_load_failed"
+    assert "descendant_reason_readiness_deadline_exceeded" not in events
+    assert stops == [True] and supervisor.owned_pid is None
+
+
+def test_b3_success_reports_every_probe_separately(root: Any, settings: Any) -> None:
+    report, _runtime = run_double(root, job_inputs(root, settings))
+    assert report.outcome == "boundary_observed"
+    assert len(report.probes) == settings.job_count + 1 + (
+        settings.sam_probe.request_count + settings.editor_probe.request_count
+    )
+    assert len({probe.probe_id for probe in report.probes}) == len(report.probes)
+    assert all(probe.outcome == "passed" and probe.reason is None for probe in report.probes)
+
+
+def test_b3_probe_memory_observation_uses_configured_probe_timeout(
+    root: Any,
+    settings: Any,
+    monkeypatch: Any,
+) -> None:
+    settings = driver.LauncherSettings.model_validate(
+        settings.model_dump() | {"gpu_probe_seconds": 2.5}
+    )
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        calls = []
+
+        def sample(ids, timeout):
+            calls.append((ids, timeout))
+            return dict.fromkeys(ids, 7)
+
+        monkeypatch.setattr(runtime, "gpu_snapshot", sample)
+        diagnosis = driver.ProbeDiagnostics(runtime, settings, owned, overlays)
+        # Labelled CPU callback; this checks observation plumbing, not inference.
+        diagnosis.run("editor", "probe-budget-double", lambda: None)
+        assert calls == [((0, 1, 2, 3), 2.5)] * 2
+        assert all(
+            observation.before.used_mib == observation.after.used_mib
+            for observation in diagnosis.snapshot()[0].services.values()
+        )
+    finally:
+        owned.remove()
 
 
 @pytest.mark.parametrize(
@@ -1079,13 +1396,16 @@ def test_native_owned_process_reaped_without_foreign_signals(
             f"Path({str(origin_file)!r}).write_text(str(origin)); time.sleep(30)"
         )
         argv = [sys.executable, "-c", code]
+        child_environment = dict(
+            os.environ, PYTHONPATH=str(Path(driver.__file__).resolve().parents[1])
+        )
         if platform == "win32":
             job = WindowsJob()
             process = job.spawn_project_python(
                 project_root=canonical_root,
                 argv=argv,
                 cwd=root,
-                env=dict(os.environ),
+                env=child_environment,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1096,7 +1416,7 @@ def test_native_owned_process_reaped_without_foreign_signals(
             process = LinuxOwnedProcess.spawn(
                 argv=argv,
                 cwd=root,
-                env=dict(os.environ),
+                env=child_environment,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2470,6 +2790,7 @@ def test_descendant_failure_survives_gateway_catch_and_thread(
         "child_started",
         "startup_phase_model_load",
         "descendant_startup_model_load_refused",
+        "descendant_reason_child_exited_before_ready",
     }
     assert diagnostics.startup_failure(log) is None
     assert children[0].poll() == 2 and supervisor.owned_pid is None
@@ -2535,7 +2856,13 @@ def test_descendant_startup_refusal_keeps_phase_and_cleanup(
             if stage == "bind"
             else ("configuration" if stage == "environment" else "model_load")
         )
-        assert events == ["startup_phase_" + phase, "descendant_startup_" + phase + "_refused"]
+        expected = ["startup_phase_" + phase, "descendant_startup_" + phase + "_refused"]
+        if stage in {"cancelled", "prior_cleanup"}:
+            expected.append(
+                "descendant_reason_"
+                + ("startup_cancelled" if stage == "cancelled" else "owned_cleanup_failed")
+            )
+        assert events == expected
         assert stops == ([True] if stage == "prior_cleanup" else [])
 
 

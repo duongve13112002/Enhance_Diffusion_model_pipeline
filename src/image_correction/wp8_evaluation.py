@@ -942,6 +942,29 @@ def validate_route_profile(
         "the WP8 harness drives only plain, keyless loopback owned editor listeners",
     )
     correction_service = correction.service
+    if qwen_route:
+        # Configurable budgets: the coordinator subtracts cleanup before executing.
+        # Never silently extend a frozen profile or confuse generation with the job.
+        candidate_floor = (
+            correction_service.support_timeout_seconds
+            + correction_service.reference_timeout_seconds
+            + max(settings.generation.generation_timeout_seconds, binding.request_timeout_seconds)
+            + correction_service.cleanup_timeout_seconds
+        )
+        _require(
+            correction_service.candidate_timeout_seconds >= candidate_floor,
+            "Qwen candidate deadline must cover support, reference, "
+            "generation/transport and cleanup",
+        )
+        _require(
+            correction_service.job_timeout_seconds
+            >= correction_service.planning_timeout_seconds
+            + correction_service.candidate_timeout_seconds
+            # The pre-debit deadline guard also reserves the bounded local dispatch.
+            + correction_service.cleanup_timeout_seconds
+            + settings.resources.local_http_timeout_seconds,
+            "Qwen job deadline must cover planning, dispatch and cleanup",
+        )
     correction_owned = route.owned_services[-1]
     _require(
         _bind_origin(correction_service.bind_host, correction_service.port)

@@ -744,6 +744,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
             + service.reference_timeout_seconds
             + service.candidate_timeout_seconds
         ),
+        candidate_timeout_seconds=service.candidate_timeout_seconds,
         cleanup_timeout_seconds=service.cleanup_timeout_seconds,
     )
 

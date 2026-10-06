@@ -47,6 +47,21 @@ _READ_BYTES = 4096
 _LOG_BYTES = 8192
 
 
+def failure_events(log_path: Path) -> tuple[str, ...]:
+    """Project only complete allowlisted failure events from a bounded owned log."""
+    allowed = {
+        event.encode("ascii"): event
+        for event in _EVENTS
+        if event not in {"child_started", "child_output_redacted"}
+    }
+    try:
+        with log_path.open("rb") as stream:
+            lines = stream.read(_LOG_BYTES).split(b"\n")[:-1]
+        return tuple(sorted({allowed[line] for line in lines if line in allowed}))
+    except OSError:
+        return ()
+
+
 def credential_failure(log_path: Path) -> bool:
     """Read only the fixed diagnostic vocabulary, never return arbitrary child text."""
     return startup_failure(log_path) == CREDENTIALS_REFUSED
