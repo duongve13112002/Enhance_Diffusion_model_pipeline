@@ -11,6 +11,10 @@ from pathlib import Path
 
 from .paths import ProjectPathError, ProjectPaths
 from .windows_acl_adapter import (
+    POWERSHELL_PIPE_ENCODING,
+    POWERSHELL_PIPE_ERRORS,
+    POWERSHELL_READ_PATH,
+    encode_powershell_path,
     trusted_powershell,
     trusted_powershell_environment,
     trusted_powershell_working_directory,
@@ -22,6 +26,19 @@ _SDDL_ACE_PATTERN = re.compile(
 )
 _SDDL_OWNER_PATTERN = re.compile(r"O:(?P<owner>.*?)(?=(?:G|D|S):|$)")
 _WINDOWS_ALLOW_ACE_TYPES = frozenset({"A", "OA", "XA", "ZA"})
+# Protocol-bound SID text grammar (S-1-<authority>-<subauthorities>).
+_SID_PATTERN = re.compile(r"S-1-\d+(?:-\d+){1,14}")
+# Safety-bound: Windows prints some account SIDs as SDDL aliases, so the identity of the
+# current user has two spellings. An alias is trusted only when the probe derived it from
+# the current SID and the SID has exactly the shape the alias stands for; a bare alias
+# that belongs to another account is never accepted.
+_CURRENT_IDENTITY_ALIASES = {
+    "SY": re.compile(r"S-1-5-18"),
+    "LS": re.compile(r"S-1-5-19"),
+    "NS": re.compile(r"S-1-5-20"),
+    "LA": re.compile(r"S-1-5-21-\d+-\d+-\d+-500"),
+    "LG": re.compile(r"S-1-5-21-\d+-\d+-\d+-501"),
+}
 # Safety-bound, not a user setting: it only stops a hung fail-closed ACL probe. The probe
 # starts PowerShell, whose cold start exceeded 5 seconds on a loaded CI runner and refused
 # a valid credential; a healthy host answers in well under a second.
@@ -120,8 +137,8 @@ class SecretLoader:
         """Reject secret files accessible to broad POSIX or Windows principals."""
 
         if os.name == "nt":
-            sddl, current_sid = SecretLoader._read_windows_security(path)
-            if not SecretLoader._windows_sddl_is_restricted(sddl, current_sid):
+            sddl, current_sid, current_token = SecretLoader._read_windows_security(path)
+            if not SecretLoader._windows_sddl_is_restricted(sddl, current_sid, current_token):
                 raise ValueError("Secret permissions are too broad.")
             return
         if os.name == "posix":
@@ -130,35 +147,61 @@ class SecretLoader:
                 raise ValueError("Secret permissions are too broad.")
 
     @staticmethod
-    def _read_windows_security(path: Path) -> tuple[str, str]:
+    def _read_windows_security(path: Path) -> tuple[str, str, str]:
+        """Return the file SDDL, the current SID and that SID in the SDDL spelling.
+
+        The third line comes from the same Win32 conversion that renders the file SDDL,
+        so an account that Windows abbreviates (for example the built-in Administrator
+        as ``LA``) is recognised without trusting any alias that was not derived here.
+        """
         script = (
-            "& { $p=[Console]::In.ReadLine(); "
+            f"& {{ $ErrorActionPreference='Stop'; {POWERSHELL_READ_PATH}; "
             "$identity=[Security.Principal.WindowsIdentity]::GetCurrent(); "
-            "(Get-Acl -LiteralPath $p).Sddl; $identity.User.Value }"
+            "(Get-Acl -LiteralPath $p).Sddl; $identity.User.Value; "
+            "([Security.AccessControl.RawSecurityDescriptor]::new("
+            "'O:'+$identity.User.Value+'D:')).GetSddlForm('Owner').Substring(2) }"
         )
         executable = trusted_powershell()
         completed = subprocess.run(
             [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
             check=False,
             capture_output=True,
-            text=True,
+            # Explicit codec on both pipe ends; never the ANSI code page.
+            encoding=POWERSHELL_PIPE_ENCODING,
+            errors=POWERSHELL_PIPE_ERRORS,
             timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
-            input=str(path) + "\n",
+            input=encode_powershell_path(path),
             env=trusted_powershell_environment(),
             cwd=trusted_powershell_working_directory(),
         )
         lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
         if (
             completed.returncode == 0
-            and len(lines) == 2
+            and len(lines) == 3
             and "D:" in lines[0]
-            and lines[1].startswith("S-1-")
+            and SecretLoader._current_identity_tokens(lines[1], lines[2]) is not None
         ):
-            return lines[0], lines[1]
+            return lines[0], lines[1], lines[2]
         raise ValueError("Secret ACL could not be verified.")
 
     @staticmethod
-    def _windows_sddl_is_restricted(sddl: str, current_sid: str) -> bool:
+    def _current_identity_tokens(current_sid: str, current_token: str) -> frozenset[str] | None:
+        """Return the SDDL spellings of the current user, or None when they do not bind."""
+
+        if _SID_PATTERN.fullmatch(current_sid) is None:
+            return None
+        if current_token == current_sid:
+            return frozenset({current_sid})
+        alias = _CURRENT_IDENTITY_ALIASES.get(current_token)
+        if alias is not None and alias.fullmatch(current_sid) is not None:
+            return frozenset({current_sid, current_token})
+        return None
+
+    @staticmethod
+    def _windows_sddl_is_restricted(sddl: str, current_sid: str, current_token: str) -> bool:
+        current = SecretLoader._current_identity_tokens(current_sid, current_token)
+        if current is None:
+            return False
         if "D:NO_ACCESS_CONTROL" in sddl or "D:" not in sddl:
             return False
         owner_match = _SDDL_OWNER_PATTERN.search(sddl)
@@ -166,7 +209,7 @@ class SecretLoader:
             return False
         owner = owner_match.group("owner")
         owner_allowlist = {
-            current_sid,
+            *current,
             "SY",
             "BA",
             "S-1-5-18",

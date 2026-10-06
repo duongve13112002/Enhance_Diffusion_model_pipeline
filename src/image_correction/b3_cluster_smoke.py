@@ -92,6 +92,10 @@ from .sam3_contracts import SamQuery, SamRequest, SamResponse
 from .sam3_process_ownership import WindowsJob
 from .secrets import _WINDOWS_ACL_PROBE_TIMEOUT_SECONDS, SecretLoader
 from .windows_acl_adapter import (
+    POWERSHELL_PIPE_ENCODING,
+    POWERSHELL_PIPE_ERRORS,
+    POWERSHELL_READ_PATH,
+    encode_powershell_path,
     trusted_powershell,
     trusted_powershell_environment,
     trusted_powershell_working_directory,
@@ -387,27 +391,39 @@ def restrict_file_permissions(path: Path) -> None:
 
 
 def _restrict_windows_file_permissions(path: Path) -> None:
-    """Replace the DACL with current-user access; never retain inherited grants."""
+    """Replace the DACL with current-user access; never retain inherited grants.
+
+    Only the protected DACL is written, through ``File.SetAccessControl``, which persists
+    just the modified sections. The owner is left as the OS assigned it: an elevated
+    administrator's new files are owned by BUILTIN\\Administrators, and reassigning
+    ownership needs WRITE_OWNER or a privilege the process may not hold. SecretLoader
+    accepts that owner and refuses any other one, so a non-allowlisted owner fails closed
+    in the verification that follows instead of being rewritten. ``Set-Acl`` is avoided:
+    on Windows PowerShell 5.1 it raised ``SeSecurityPrivilege`` not held when re-applied
+    to a file that already carried a protected DACL (reproduced on a standard account).
+    """
     executable = str(trusted_powershell())
     # Safety-bound access set: the current SID is accepted by SecretLoader. A fresh
     # DACL also removes arbitrary explicit trustees, not just known broad groups.
     script = (
-        "& { $ErrorActionPreference='Stop'; $p=[Console]::In.ReadLine(); "
+        f"& {{ $ErrorActionPreference='Stop'; {POWERSHELL_READ_PATH}; "
         "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; "
         "$acl=[Security.AccessControl.FileSecurity]::new(); "
-        "$acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); "
+        "$acl.SetAccessRuleProtection($true,$false); "
         "$rule=[Security.AccessControl.FileSystemAccessRule]::new("
         "$sid,[Security.AccessControl.FileSystemRights]::FullControl,"
         "[Security.AccessControl.AccessControlType]::Allow); "
-        "$acl.AddAccessRule($rule); Set-Acl -LiteralPath $p -AclObject $acl }"
+        "$acl.AddAccessRule($rule); [System.IO.File]::SetAccessControl($p,$acl) }"
     )
     subprocess.run(
         [executable, "-NoProfile", "-NonInteractive", "-Command", script],
         check=True,
         capture_output=True,
-        text=True,
+        # Explicit codec on both pipe ends; never the ANSI code page.
+        encoding=POWERSHELL_PIPE_ENCODING,
+        errors=POWERSHELL_PIPE_ERRORS,
         timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
-        input=str(path) + "\n",
+        input=encode_powershell_path(path),
         env=trusted_powershell_environment(),
         cwd=trusted_powershell_working_directory(),
     )
