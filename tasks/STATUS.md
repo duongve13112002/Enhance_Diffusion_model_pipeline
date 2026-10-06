@@ -3907,3 +3907,36 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - (b) An approved global edit may pass automatically when the visual verifier confirms the target and the structural metrics (edge agreement, largest changed component) show no lost or added object; colour metrics are exempt for it.
   - (c) Start now on its own worktree branch, in parallel with R2 completion; it merges in the R3 batch.
   - The user's reasoning: the corrected images are themselves generated, so users never see the original pixels and care about the output matching the prompt with content not changing much.
+- 2026-10-06 **R3-P launched:** Opus 5.5 tier 3 attempt 1 (`opus-implementer-xhigh`), branch `r3-bounded-drift-20261006`, brief `tasks/R3_BOUNDED_DRIFT_TASK.md`. The Gemini pre-mortem (agy job `premortem-bounded-drift-1006b`, 0 denied actions) is triaged into the brief.
+- 2026-10-06 **User decision 154:** the FLUX.2 Klein Images Edit route also becomes `native_only` under R3-P, like Qwen (a native t2i and reference model). SDXL keeps `deterministic_composite` unless calibration says otherwise.
+- 2026-10-06 **User decision 155:** R3 automatic in-request retrieval.
+  - The query comes from the prompt, option (a).
+  - Per keyword: top-k, but only above a threshold, plus a per-keyword limit and a total limit.
+  - The editor prompt names each reference by image index.
+  - The convention applies to the current correction pipeline too.
+  - Research and a clear design come before any code.
+- 2026-10-06 **User decision 156:**
+  - Mixed preservation strategies are allowed in one ordered chain, with each candidate binding its own strategy and evidence class (relayed to R3-P).
+  - A keyword with no match above the threshold drops only the reference part; text-only correction still runs.
+  - Trigger: `on_vlm_mismatch` is the default and `always` is an option, and a comparison flow evaluates both.
+  - Over the cap: the highest scores, with at least 1 image per keyword, then the lowest keywords dropped, recorded.
+  - The reference limit is set per deployment: about 2 on dev, about 10 on a server.
+- 2026-10-06 **R3 auto-retrieval design:**
+  - Branch `r3-auto-retrieval-20261006` (`3c82ebe`, `b442c24`): `tasks/R3_AUTO_RETRIEVAL_DESIGN.md`, the code map, and research note N058.
+  - **User decision 157:**
+    - unstated facets are unconstrained;
+    - the identity metric is VLM-judged first;
+    - qualify FLUX Klein references (2-3 at 1024) on dev and keep the order `[flux2-klein, sdxl]`;
+    - start A1 now.
+- 2026-10-06 **R3-A1 launched** (prompt compiler plus index naming in the current routes): Opus 5.5 tier 3 attempt 1, brief `tasks/R3_A1_PROMPT_COMPILER_TASK.md` on that branch.
+- 2026-10-06 **User rule (research gate):** agents must research primary sources before code and show a `Research evidence` table. Recorded in AGENTS.md/CLAUDE.md §3 (release 0.21), `tasks/AGENT_TASK_TEMPLATE.md` and LESSONS_LEARNED (`cdecd3c`), and relayed to the running agents.
+- 2026-10-06 **In parallel:**
+  - the Gemini pre-mortem for A2 and A3 (agy job `premortem-r3-retrieval-1006`);
+  - research note N059 on calibration and evaluation design (Sonnet 5.5).
+- 2026-10-06 PM: the user is away again (no-blocking-questions rule applies). Next steps:
+  - finish the requalification;
+  - commit the rebinding;
+  - push and run one Windows+Ubuntu CI;
+  - P8 (Fable 5.1);
+  - the R2 report and artifact;
+  - A2/A3 after the pre-mortem, when an Opus slot frees up.
