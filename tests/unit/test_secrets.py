@@ -10,6 +10,7 @@ import pytest
 
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader, SecretLoadError
+from image_correction.windows_acl_adapter import encode_powershell_path
 
 _READ_WINDOWS_SECURITY = SecretLoader._read_windows_security
 
@@ -243,7 +244,8 @@ def test_windows_acl_probe_passes_only_the_path_through_stdin(
 
     def run(command: list[str], **kwargs: object) -> object:
         assert str(path) not in command
-        assert kwargs["input"] == str(path) + "\n"
+        assert kwargs["input"] == encode_powershell_path(path)
+        assert kwargs["input"].isascii() and kwargs["encoding"] == "ascii"
         # A slow PowerShell cold start on a loaded host must not refuse a valid secret.
         assert kwargs["timeout"] == 30.0
         assert kwargs.get("env") == {"PSModulePath": "native"}

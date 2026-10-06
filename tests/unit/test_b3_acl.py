@@ -16,6 +16,7 @@ import pytest
 import image_correction.b3_cluster_smoke as driver
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader, SecretLoadError
+from image_correction.windows_acl_adapter import encode_powershell_path
 
 
 def _restore_inherited_windows_acl(path: Path) -> None:
@@ -50,6 +51,34 @@ def test_windows_restriction_passes_real_loader_and_removes_broad_grants(
         assert "D:P" in sddl
     finally:
         _restore_inherited_windows_acl(directory)
+        _restore_inherited_windows_acl(path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Real Windows DACL test")
+@pytest.mark.parametrize("name", ["dummy-ascii.token", "dummy ü ' \U0001f600.token"])
+def test_windows_restriction_writes_dacl_only_and_keeps_the_assigned_owner(
+    tmp_path: Path, name: str
+) -> None:
+    """Each stage reports its own detail on a failing runner (dummy file, no secret)."""
+    from image_correction.secrets import _SDDL_OWNER_PATTERN
+
+    path = tmp_path / name
+    path.write_text("dummy-test-owned-key", encoding="utf-8")
+    try:
+        before, _ = SecretLoader._read_windows_security(path)
+        try:
+            driver._restrict_windows_file_permissions(path)
+        except subprocess.CalledProcessError as error:
+            pytest.fail(f"DACL write failed ({error.returncode}): {error.stderr!r}")
+        after, sid = SecretLoader._read_windows_security(path)
+        owner_before = _SDDL_OWNER_PATTERN.search(before)
+        owner_after = _SDDL_OWNER_PATTERN.search(after)
+        assert owner_before is not None and owner_after is not None
+        assert owner_after.group("owner") == owner_before.group("owner"), (before, after)
+        assert SecretLoader._windows_sddl_is_restricted(after, sid), f"validator refused {after}"
+        assert "D:P" in after and "(A;" in after
+        driver.restrict_file_permissions(path)
+    finally:
         _restore_inherited_windows_acl(path)
 
 
@@ -89,7 +118,8 @@ def test_windows_adapter_uses_stdin_and_bounded_checked_command(
 
     def run(command: list[str], **kwargs: Any) -> None:
         assert str(path) not in command
-        assert kwargs["input"] == str(path) + "\n"
+        assert kwargs["input"] == encode_powershell_path(path)
+        assert kwargs["input"].isascii() and kwargs["encoding"] == "ascii"
         assert kwargs["check"] is True and kwargs["capture_output"] is True
         assert kwargs["timeout"] == 30
         assert "shell" not in kwargs

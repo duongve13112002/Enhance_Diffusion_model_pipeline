@@ -11,6 +11,10 @@ from pathlib import Path
 
 from .paths import ProjectPathError, ProjectPaths
 from .windows_acl_adapter import (
+    POWERSHELL_PIPE_ENCODING,
+    POWERSHELL_PIPE_ERRORS,
+    POWERSHELL_READ_PATH,
+    encode_powershell_path,
     trusted_powershell,
     trusted_powershell_environment,
     trusted_powershell_working_directory,
@@ -132,7 +136,7 @@ class SecretLoader:
     @staticmethod
     def _read_windows_security(path: Path) -> tuple[str, str]:
         script = (
-            "& { $p=[Console]::In.ReadLine(); "
+            f"& {{ {POWERSHELL_READ_PATH}; "
             "$identity=[Security.Principal.WindowsIdentity]::GetCurrent(); "
             "(Get-Acl -LiteralPath $p).Sddl; $identity.User.Value }"
         )
@@ -141,9 +145,11 @@ class SecretLoader:
             [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
             check=False,
             capture_output=True,
-            text=True,
+            # Explicit codec on both pipe ends; never the ANSI code page.
+            encoding=POWERSHELL_PIPE_ENCODING,
+            errors=POWERSHELL_PIPE_ERRORS,
             timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
-            input=str(path) + "\n",
+            input=encode_powershell_path(path),
             env=trusted_powershell_environment(),
             cwd=trusted_powershell_working_directory(),
         )

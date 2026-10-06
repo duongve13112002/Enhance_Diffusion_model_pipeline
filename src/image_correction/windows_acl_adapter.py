@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import os
 import sys
@@ -10,6 +11,35 @@ from pathlib import Path
 # Protocol-bound Win32 UTF-16 path ceiling and DLL system-directory search flag.
 _PATH_CHARACTERS = 32768
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
+
+# Protocol-bound framing between this project and its own native PowerShell scripts.
+# A path travels on stdin as one ASCII line holding the base64 of its UTF-8 bytes, and
+# both pipe ends use this explicit codec. ASCII decodes identically under every ANSI and
+# OEM code page, so neither Python's ANSI default nor the child's console input code
+# page (OEM 437 on a runner without a console) can change a path in transit.
+POWERSHELL_PIPE_ENCODING = "ascii"
+# The input line is ASCII by construction. Replies are validated structurally (an SDDL
+# and a SID), so a replacement character in a localized diagnostic can only fail a
+# match, never forge one, and it cannot turn a successful run into a decode crash.
+POWERSHELL_PIPE_ERRORS = "replace"
+# Script fragment that reverses ``encode_powershell_path`` into ``$p``. It is ASCII-only,
+# and a missing or malformed line makes the script fail instead of targeting another path.
+POWERSHELL_READ_PATH = (
+    "$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))"
+)
+
+
+def encode_powershell_path(path: str | os.PathLike[str]) -> str:
+    """Return the code-page-independent stdin line that carries ``path`` to PowerShell.
+
+    Raises ``ValueError`` for a non-text path and ``UnicodeEncodeError`` (also a
+    ``ValueError``) for text with no UTF-8 form, such as a lone surrogate, so an
+    unencodable path fails closed instead of reaching the child in a changed form.
+    """
+    text = os.fspath(path)
+    if not isinstance(text, str):
+        raise ValueError("A PowerShell path must be text.")
+    return base64.b64encode(text.encode("utf-8")).decode("ascii") + "\n"
 
 
 def _system_directory() -> Path:

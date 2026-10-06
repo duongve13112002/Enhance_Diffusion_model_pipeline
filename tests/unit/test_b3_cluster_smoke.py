@@ -217,6 +217,11 @@ class RuntimeDouble:
         self.readbacks = 0
         self.posts = 0
         self.overlap = threading.Barrier(settings.concurrency)
+        self.overlap_timeout = 1.0
+
+    def hold(self, service: str) -> None:
+        """Keep a request active long enough for the launcher to sample it."""
+        time.sleep(0.03)
 
     def qualify(self, overlays: Any, owned: Any, settings: Any) -> Any:
         self.qualifications += 1
@@ -268,14 +273,14 @@ class RuntimeDouble:
             count = self.posts
             self.active = True
             self.active_requests["vlm"] += 1
-            self.overlap.wait(timeout=1)
-            time.sleep(0.03)
+            self.overlap.wait(timeout=self.overlap_timeout)
+            self.hold("vlm")
             self.active_requests["vlm"] -= 1
             return 202, self.receipt(f"job-{count}", "queued", 1)
         if method == "POST" and service == "embedding":
             self.active = True
             self.active_requests["embedding"] += 1
-            time.sleep(0.03)
+            self.hold("embedding")
             self.active_requests["embedding"] -= 1
             embedding = self.overlays[service].raw["knowledge"]["embedding"]
             return 200, {
@@ -310,7 +315,7 @@ class RuntimeDouble:
             self.probe_requests.append((service, parts, timeout))
             self.active_requests[service] += 1
             try:
-                time.sleep(0.03)
+                self.hold(service)
                 if service == "sam3":
                     metadata = json.loads(parts["metadata"])
                     return 200, {
@@ -358,6 +363,41 @@ class RuntimeDouble:
         return dict.fromkeys(ids, 100 if self.gpu_leak and self.children else 0)
 
 
+class SampleGatedRuntimeDouble(RuntimeDouble):
+    """Load-independent variant: a request ends only after its service was sampled active.
+
+    Wall-clock sleeps let a loaded runner skip the whole 30 ms active window, so the
+    launcher recorded no device observation. Here the request stays active until a
+    ``/v1/service-info`` read by the launcher's own observation loop has returned its held
+    devices, so observation cannot be missed and no fixture deadline can expire while the
+    gate is open. Reads made by the probe worker threads (their before and after
+    snapshots) do not open the gate: they are not recorded as device observations. The
+    wait bound only turns a launcher that never samples into a failure instead of a hang.
+    """
+
+    gate_timeout_seconds = 60.0
+
+    def __init__(self, settings: driver.LauncherSettings, owned: driver.OwnedScratch) -> None:
+        super().__init__(settings, owned)
+        self.overlap_timeout = self.gate_timeout_seconds
+        self.sampled = {name: threading.Event() for name in driver.GPU_SERVICES}
+        # The runtime is built on the launcher thread, which also runs the observation loops.
+        self.observer = threading.current_thread()
+
+    def hold(self, service: str) -> None:
+        assert self.sampled[service].wait(self.gate_timeout_seconds), service
+
+    def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
+        status, document = super().request(service, method, path, **kwargs)
+        if (
+            path == "/v1/service-info"
+            and threading.current_thread() is self.observer
+            and document.get("gpu_lease", {}).get("held_gpu_ids")
+        ):
+            self.sampled[service].set()
+        return status, document
+
+
 def job_inputs(root: Path, settings: driver.LauncherSettings) -> driver.LauncherSettings:
     from image_correction.images_edit_qualification import uniform_png
 
@@ -395,11 +435,11 @@ def job_inputs(root: Path, settings: driver.LauncherSettings) -> driver.Launcher
     )
 
 
-def run_double(root: Any, settings: Any, **flags: Any) -> Any:
+def run_double(root: Any, settings: Any, double_class: Any = RuntimeDouble, **flags: Any) -> Any:
     instances = []
 
     def factory(current: Any, owned: Any) -> Any:
-        instance = RuntimeDouble(current, owned)
+        instance = double_class(current, owned)
         for name, value in flags.items():
             setattr(instance, name, value)
         instances.append(instance)
@@ -2207,7 +2247,7 @@ def test_embedding_abort_does_not_wait_for_probe(
         ("request_count", 2),
         ("width", 80),
         ("height", 96),
-        ("deadline_seconds", 1.5),
+        ("deadline_seconds", 25.0),
         ("prompt", "A blue sphere"),
     ],
 )
@@ -2215,24 +2255,41 @@ def test_probe_setting_override_applied(
     root: Any, settings: Any, service: Any, field: Any, value: Any
 ) -> None:
     raw = settings.model_dump()
-    # Test-only margins allow loaded runners to schedule the labelled CPU doubles.
+    # Test-only margins no scheduling delay can reach: every request ends only after the
+    # launcher sampled it (SampleGatedRuntimeDouble), so these bounds are never waited on
+    # in a passing run and the observation outcome cannot depend on wall-clock timing.
     raw.update(
-        readiness_seconds=5.0,
-        request_seconds=2.0,
-        jobs_seconds=5.0,
-        graceful_seconds=2.0,
-        kill_seconds=2.0,
-        port_release_seconds=2.0,
-        gpu_return_seconds=2.0,
-        observation_window_seconds=2.0,
+        readiness_seconds=60.0,
+        request_seconds=60.0,
+        jobs_seconds=120.0,
+        graceful_seconds=60.0,
+        kill_seconds=60.0,
+        port_release_seconds=60.0,
+        gpu_return_seconds=60.0,
+        observation_window_seconds=120.0,
         observation_interval_seconds=0.005,
     )
-    raw["sam_probe"]["deadline_seconds"] = 2.0
-    raw["editor_probe"]["deadline_seconds"] = 2.0
+    raw["sam_probe"]["deadline_seconds"] = 30.0
+    raw["editor_probe"]["deadline_seconds"] = 30.0
     raw[service][field] = value
     current = driver.LauncherSettings.model_validate(raw)
-    report, runtime = run_double(root, job_inputs(root, current))
-    assert report.outcome == "boundary_observed"
+    report, runtime = run_double(
+        root, job_inputs(root, current), double_class=SampleGatedRuntimeDouble
+    )
+    observed = {
+        name: (
+            check.device_observation,
+            check.idle_lease,
+            check.lease_timeouts_before,
+            check.lease_timeouts_after,
+        )
+        for name, check in report.services.items()
+    }
+    assert report.outcome == "boundary_observed", (
+        report.reason,
+        report.lease_budget_policy,
+        observed,
+    )
     requests = [
         entry
         for entry in runtime.probe_requests
@@ -2255,6 +2312,36 @@ def test_probe_setting_override_applied(
             assert parts["size"].decode() == f"{probe.width}x{probe.height}"
             with Image.open(io.BytesIO(parts["mask"])) as mask:
                 assert mask.size == (probe.width, probe.height)
+
+
+def test_gated_probe_observation_is_independent_of_the_sampling_interval(
+    root: Any, settings: Any
+) -> None:
+    """Models a loaded runner: the sampling interval is far longer than a 30 ms window.
+
+    A timed double would usually record no observation here (the CI symptom), so this
+    asserts only the gated double, whose outcome cannot depend on timing.
+    """
+    raw = settings.model_dump()
+    raw.update(
+        readiness_seconds=60.0,
+        request_seconds=60.0,
+        jobs_seconds=120.0,
+        graceful_seconds=60.0,
+        kill_seconds=60.0,
+        port_release_seconds=60.0,
+        gpu_return_seconds=60.0,
+        observation_window_seconds=120.0,
+        observation_interval_seconds=0.4,
+    )
+    raw["sam_probe"]["deadline_seconds"] = 30.0
+    raw["editor_probe"]["deadline_seconds"] = 30.0
+    report, _ = run_double(
+        root,
+        job_inputs(root, driver.LauncherSettings.model_validate(raw)),
+        double_class=SampleGatedRuntimeDouble,
+    )
+    assert report.outcome == "boundary_observed", report.reason
 
 
 @pytest.mark.parametrize("field,value", [("seed", 123), ("strength", 0.6)])
