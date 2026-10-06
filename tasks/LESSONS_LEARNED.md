@@ -1258,3 +1258,19 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom 3:** a timing test widened its deadlines and still failed on the runner.
   - **Root cause:** it raced a 30 ms sampling window, not a deadline.
   - **Prevention:** gate a labelled double on the observation it must produce.
+
+## 2026-10-06: agents implemented without researching first
+
+- **Symptom.** The user observed that agents rarely research before coding, although sections 2-3 require it. Example: today's Qwen editor route names references by opaque ids (`REFERENCE:<asset_id>`). Research N058 then found that Qwen-Image-2.1 documents `<imageN>` tags, which the pipeline injects itself. The route had shipped without that check.
+- **Root cause.** Briefs asked for code and tests but had no research slot, and handoffs had no place to show sources. Research was therefore optional in practice, and reviewers did not check it.
+- **Prevention** (user rule, 2026-10-06):
+  - **Brief.** Every brief has `Research required before code`.
+  - **Handoff.** Every completion report has a `Research evidence` table: the source with its version, raw or summary, the finding and the evidence class (`tasks/AGENT_TASK_TEMPLATE.md`).
+  - **PM.** The PM commissions a research note before the design of any new external integration or algorithm.
+  - **Reviewers.** Reviewers check the table first and report unbacked external claims as findings.
+
+## 2026-10-06: an agy prompt with double quotes failed before Gemini ran
+
+- **Symptom.** The pre-mortem job exited with code 2 and `unexpected argument "outside"`.
+- **Root cause.** The restricted-account wrapper passes the prompt as a native argument through Windows PowerShell 5.1, which splits on embedded double quotes.
+- **Prevention.** Before submitting, replace double quotes in agy prompt files with single quotes. A wrapper fix (stdin or a file argument) is a separate task.
