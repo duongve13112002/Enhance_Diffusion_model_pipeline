@@ -258,7 +258,7 @@ Compare-Object (Get-Content "$work\pip-freeze-before.txt") (Get-Content "$work\p
 # 6. Import smoke with CUDA hidden ("-1"; an empty string deletes the variable on Windows):
 #    every stage must be ok, and triton must now load through torchao.
 $env:CUDA_VISIBLE_DEVICES = '-1'
-& $py "$helpers\triton_import_probe.py" (Join-Path $root 'src') "$work\triton-import-after.json"; Assert-Exit 'triton import probe'
+& $py "$helpers\triton_import_probe.py" (Join-Path $root 'src') "$work\triton-import-after.json" --require-triton; Assert-Exit 'triton import probe'
 # 7. Header-only checks against the installed build: provenance, key maps, FLUX cover and
 #    verifier, Qwen closure and verifier, triton-windows pin, Torch triton override off.
 & $py "$helpers\phase2_header_checks.py" --project-root $root --out "$work\header-checks.json"; Assert-Exit 'header checks'
@@ -304,6 +304,11 @@ Phase-2 acceptance:
 | Served route `sdxl-images-edit` (`runs/r2-final/20261006-122105/sdxl-images-edit/`) | OK | served report stale (same four files) | served hash scope at merge; after phase 2 also `git_installs.weellm` (read from its `images-edit-qualification.json`) | must requalify on GPU |
 | SDXL service concurrency `runs/r2-final/20261003-191432/sdxl-service/sdxl-editor-service-concurrency.json` | composition `not_run` (see below) | `not_run` | `editor_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES` includes `qwen_prompt_contract.py`. `.tmp/r3wb/scope_hash_probe.py`: main computes `7eed786a…` (equal to the report), the worktree computes `696ef102…` | must requalify on GPU (reproduced by hash) |
 | SDXL base `runs/r2-final/20261003-191432/sdxl-base/sdxl-editor-qualification.json` | composition `not_run` | `not_run` | scope `editor_smoke.py` + `local_editor.py` unchanged, label `diffusers-0.41.0.dev0-e0118ade2f60` unchanged, no WeeLLM identity in the report | stays current (reasoned) |
+| B3 SDXL HTTP report `runs/r2-final-b3be/20261006T094054Z/b3/http/images-edit-qualification.json` (no tracked profile binds it) | current at base (review F1, hash search) | stale: binds the base hashes of the four changed files | hash scope | B3 is not qualified on 1 GPU (decision 152); requalify only with the R3 B3 residual work |
+| Sealed R2 WP8 records `runs/r2-editor-comparison/wp8-final-{d,e,q}/freeze.json` | current at base (review F1) | stale by hash scope | hash scope | sealed R2 evaluation records; kept as historical R2 evidence, never requalified or relabelled |
+| Served reports `runs/r2-final/20261006-031449/{flux,qwen-wp8,sdxl}-images-edit/`, bound only by the ignored `configs/evaluation/wp8q-wp8-*.local.yaml` and `wp8-wp8-final-q-*-plan.local.yaml` profiles | current at base (review F1) | stale: served hash scope and runtime label | hash scope and label | requalify only for a later WP8-style evaluation run (R3 A5 comparison runs bind new reports) |
+
+PM addition at integration (review F1): the dry analysis above covered the 12 tracked profiles only. The reviewer hash-searched all of `runs/` for the base hashes of the changed files and found the three rows above.
 
 - **CPU rebinding:** no item can be rebound on CPU. Each one needs a regenerated report, and `runs/` is never edited.
 - **SDXL listener `not_run`:** the SDXL listener check needs a visible CUDA device. With CUDA hidden it fails before and after the change with `EditorLiveSmokeError: configured CUDA device is unavailable` (`.tmp/r3wb/sdxl_cause_probe.py`).
@@ -456,3 +461,20 @@ Scratch was deleted after use:
   - Treating a cached or locally archived wheel (research 5a) as proof of a clean-runner build.
   - Reusing any `de0fa799` report as `f9330d1` evidence.
   - Setting `CUDA_VISIBLE_DEVICES=""` on Windows to hide CUDA.
+
+## PM acceptance of phase 1 (2026-10-06)
+
+- **Review.** A fresh Opus 5.5 reviewer (`opus-qa-high`, Claude-only mode) found the candidate e2e93c8 READY WITH FIXES, with no P0-P2.
+  - It reran the delta: 511 passed and 5 skipped.
+  - All 3 of its own mutants were killed.
+  - It spot-checked the research table against raw upstream source at both commits and found every claim holds.
+- **PM fixes at integration** (P3, no attempt consumed):
+  - **F1:** stale-evidence rows added here and in N031 for the B3 SDXL HTTP report, the sealed WP8 freezes and the WP8-profile-bound served reports.
+  - **F2:** `docs/editors.md` and the N031 huggingface_hub row now name `f9330d1`.
+  - **F3:** `.tmp/r3wb/handoff/triton_import_probe.py` takes `--require-triton` and exits 1 unless every stage is `ok` and, on win32, triton loaded. The phase-2 block passes the flag.
+- **Residuals for the R3 integration (before the GPU batch):**
+  - add `triton` and `triton-windows` to `SERVED_RUNTIME_DISTRIBUTIONS` (an evidence-hashed module; a separate small task);
+  - check in phase 2 that `%USERPROFILE%\.triton` is not created;
+  - record the wheel's per-file `RECORD` hashes beside the wheel SHA-256, because wheel bytes depend on mtimes.
+- **Correction to decision 158 notes.** The Qwen2.5-VL visual-offload change does not reach our routes: the Qwen-Image-2.1 model index names `Qwen3VLForConditionalGeneration`. The VRAM risk recorded in STATUS was wrong.
+- **State:** accepted for the R3 batch. Phase 2 (the install) runs right after the merge, together with the GPU requalification of every stale item.
