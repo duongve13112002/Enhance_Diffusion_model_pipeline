@@ -1222,3 +1222,14 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** a Sol delta review reported a missing copied file during its run.
 - **Root cause:** an Opus reviewer cleaned the shared worktree `.tmp/tests` by creation time while a parallel reviewer's pytest run was using it.
 - **Prevention:** reviewers delete only directories they created (record the paths at creation); parallel reviewers of one worktree use separate basetemp and TEMP roots named after the reviewer.
+## 2026-10-06: a deadline fix landed on the wrong budget twice
+
+- **Symptom:** Qwen WP8 rows ended `timed_out` at `result_gate` in `wp8-final-e` (305 s) and again in `wp8-final-q` (306.7 s, 310.6 s), after `61eecac` had raised `candidate_timeout_seconds`.
+- **Root cause:** the timeout was diagnosed from receipt arithmetic ("job-level deadline"), not by tracing which `deadline_monotonic` the failing stage reads. The real cap was `support_timeout_seconds`, which leaked from support assembly into the whole pipeline. The new floor tests checked only profile sums, and no test ran a stage past the old deadline.
+- **Prevention:** for every `deadline_exceeded` finding, name the exact deadline variable that the failing stage checks (file:line) before choosing a fix. Prove the fix with a test that runs that stage past the old deadline and inside the new one.
+
+## 2026-10-06: the report accounting allowlist was not probed before a create-only seal
+
+- **Symptom:** after `seal`, the `wp8-final-q` report could not count Qwen C01 and C10 as processed, because their stop reason `candidate_outcome_not_retry_safe` is missing from `wp8_report.py` `_TERMINAL_STOPS`.
+- **Root cause:** the receipts' stop reasons were never checked against the report allowlist before a run froze. The allowlist was written for the stop reasons seen earlier.
+- **Prevention:** before `seal`, the operator lists every receipt's terminal stop reason and checks it against the report's allowlists. An unmapped reason is reported to the PM before any create-only freeze.
