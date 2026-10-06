@@ -488,3 +488,48 @@ No full suite, CI, independent review, integration, release, GPU/Linux live infe
 - **What must not be repeated:** protected-file/secrets/evidence mutation; provider/GPU/live/full-suite work in this worktree; old mutant replay; unsupported READY/visual/E2E/release claims.
 
 Owned cleanup completed: 1193613893 bytes (1138.32 MiB) reclaimed; 69456 entries removed; no junction or link traversed. Removed task caches, basetemps, copies, mutants, generated test credentials, temporary tools, 97 attributable worktree .tmp/tests directories and empty default launcher scratch. Only cited small reports remain under .tmp/r3depth/reports; cleanup.json records exact roots. Canonical artifacts/environments, real secrets and production runs/ledgers were untouched. Automatic approval review rejected the initial bulk PowerShell cleanup with 'blocked by policy'; this verified, staged cleaner succeeded using individual unlink/rmdir operations.
+
+## PM triage of the attempt 1 reviews (2026-10-06)
+
+The reviews are by fresh Sol 6.1 and Opus 5.5, copied to `.tmp/review-sol.md` and `.tmp/review-opus.md` in this worktree. Fix the whole list in attempt 2, in one pass, and record a sibling sweep for each class. The delta re-review checks only these items and your changed lines.
+
+**Blocking (P2):**
+1. **Sol F1: the closed inventory is escapable.**
+   - Make `tests/support/json_parser_inventory.py` resolve, or explicitly reject as an unknown parser capability, the forms named in the reviews:
+     - `getattr(module, "<const>")`, direct or assigned;
+     - name and attribute aliases (`parse = json.loads`);
+     - `functools.partial`;
+     - aliased decoder constructors;
+     - decoder instances stored on annotated or assigned attributes, and their assigned methods;
+     - subclass `model_validate_json` aliases and HTTP `.json` method aliases;
+     - FastAPI body forms: keyword-only and `dict`/`list` body parameters, `api_route`/`add_api_route`, body models through `Depends`, websocket `receive_json`.
+   - Rule: any indirection the resolver cannot prove bounded fails the test. Fail closed, never skip.
+   - Add an additive-module regression for each form.
+2. **Sol F2: a knowledge filesystem depth refusal escapes as raw `JsonDepthError`, giving 409 or 500.**
+   - Translate it at the shared filesystem boundary (`knowledge_production._read_model` and its siblings) into the typed stored-integrity error, and keep that type through broad downstream catches.
+   - Map it to 422, the existing integrity code. Never 409 and never 500.
+   - Add regressions for a snapshot with a matching hash, bundle GET, operation-file reads and idempotent bundle reloads.
+3. **Opus R1: one over-deep stored SUBMITTED job makes `recover_interrupted` raise, so the jobs API never starts.**
+   - Catch the store integrity error per job, move only that job to FAILED with a distinct reason (for example `submission_integrity_invalid`), and continue with the other jobs.
+   - Sweep every other loop over stored rows (recovery, startup, list or report loops) for the same escape.
+   - Add a regression with one bad and one healthy SUBMITTED job.
+
+**Fix in the same attempt (P3):**
+
+4. **R2: knowledge import refuses ordinary text that contains many `[`.** Apply the JSON depth refusal only when the content is JSON-shaped (the first non-whitespace character is `[` or `{`). Plain text keeps its `text/plain` classification. This keeps ruling 4's intent, that deep JSON is never relabelled as text.
+5. **R3: the in-process `correction_runtime.submit` can persist a request its own reader refuses.** Guard request depth before the first write, on every submission entry point, not only HTTP.
+6. **R4: three surviving mutants.** Add tests that kill each of them: Linux frame non-ASCII refusal, lock owner depth that returns `False`, and Qwen readiness depth that returns `False`. Then add depth tests for the other typed-refusal sites that have none.
+7. **R5: lock `__exit__` and `still_held()` can raise a depth error during cleanup.** Never replace an in-flight exception. Record the integrity failure instead; fail closed when no exception is in flight.
+8. **R6: `_composite_link` lets an encoding error escape as a raw `ValueError`.** Map it to the same typed store error as a depth refusal.
+9. **R7: the `correction_api` execute route maps every `CorrectionJobStoreError` to 422.** Only integrity, depth and encoding refusals give 422. Store-open or I/O failures keep 500.
+10. **R8: configuration audit.**
+    - The OpenAI-images evidence file is stored data, so it uses `MAX_STORED_JSON_DEPTH` (64), not the request limit.
+    - The validate route's new `max_metadata_bytes` cap needs an audit row and an oversize test. Return 413, like its sibling size-limited routes.
+
+**Recorded, no change in this attempt:** gateway zero margin at its configured minimum of 2 (the dataclass accepts 1); schema depth max+2 giving `invalid_request`; missing Content-Type checks on the new body readers; embedding returning 422 versus 400. These are notes and go to the residual list.
+
+**Merge facts (PM):**
+- The base `6235a08` lacks `041eaba` (the profile-count fix).
+- The worktree has no `.venv` of its own, so about 51 venv-ownership tests fail there by design.
+- The PM updates the B3 sentinel test at the R3 merge.
+- Do not rerun the broad importing delta. Run only the test files that import a module changed in attempt 2, plus the inventory and `json_depth` tests, with `-n 2`.
