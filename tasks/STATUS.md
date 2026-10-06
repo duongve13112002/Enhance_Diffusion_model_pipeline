@@ -4057,3 +4057,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - P1-P10 are PM decisions pending user review (see the task file).
   - At the R3 merge, all Qwen evidence must be requalified as v7 and all FLUX reference evidence as v2.
   - The user's ignored local file `configs/evaluation/wp8-flux2-reference.local.yaml` needs the v2 projection (P10).
+
+## R3-A2 attempt 1 returned; attempt 2 started (2026-10-07, PM)
+
+- **Reviews.** Both reviewers returned attempt 1 (RETURN). The shared P1: rights and transfer-policy records are used from the index snapshot, not the current store. A curator who revokes the cloud right still has the reference reach a cloud editor until the index is rebuilt. The same gap exists in the curator `/bundles` freeze, which uses the same helper.
+- **Triage.** T1-T7, recorded in the A2 task file as commit `b941157`:
+  - T1: the P1 above.
+  - T2: a P2, script classification that refuses valid Japanese and Latin keywords.
+  - T3-T7: P3s on invisible characters, the query cap, non-finite cosine, a test gap, and the deadline and lifecycle.
+- **PM decisions pending user review:**
+  - **D2:** the idempotency key includes the destination, and replaying an expired bundle returns 410.
+  - **D7:** byte and pixel limits drop only that candidate, while integrity faults fail the request with 409.
+  - **Facets and applicability:** revisions stay tolerated (residual T1-r).
+- **Attempt 2.** Opus 5.5, tier 3, attempt 2 of 4, is running.
