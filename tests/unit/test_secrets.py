@@ -247,6 +247,7 @@ def test_windows_acl_probe_passes_only_the_path_through_stdin(
         # A slow PowerShell cold start on a loaded host must not refuse a valid secret.
         assert kwargs["timeout"] == 30.0
         assert kwargs.get("env") == {"PSModulePath": "native"}
+        assert kwargs.get("cwd") == project_tmp
         return SimpleNamespace(
             returncode=0,
             stdout=f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})\n{current_sid}\n",
@@ -259,6 +260,9 @@ def test_windows_acl_probe_passes_only_the_path_through_stdin(
     monkeypatch.setattr(
         "image_correction.secrets.trusted_powershell_environment",
         lambda: {"PSModulePath": "native"},
+    )
+    monkeypatch.setattr(
+        "image_correction.secrets.trusted_powershell_working_directory", lambda: project_tmp
     )
 
     assert _READ_WINDOWS_SECURITY(path) == (

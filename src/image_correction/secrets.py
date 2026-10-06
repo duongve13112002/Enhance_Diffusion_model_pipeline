@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .paths import ProjectPathError, ProjectPaths
-from .windows_acl_adapter import trusted_powershell, trusted_powershell_environment
+from .windows_acl_adapter import (
+    trusted_powershell,
+    trusted_powershell_environment,
+    trusted_powershell_working_directory,
+)
 
 _SDDL_ACE_PATTERN = re.compile(
     r"\((?P<type>[^;]+);[^;]*;(?P<rights>[^;]*);[^;]*;[^;]*;"
@@ -141,6 +145,7 @@ class SecretLoader:
             timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
             input=str(path) + "\n",
             env=trusted_powershell_environment(),
+            cwd=trusted_powershell_working_directory(),
         )
         lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
         if (

@@ -85,6 +85,7 @@ def test_windows_adapter_uses_stdin_and_bounded_checked_command(
     monkeypatch.setattr(
         driver, "trusted_powershell_environment", lambda: {"PSModulePath": "native"}
     )
+    monkeypatch.setattr(driver, "trusted_powershell_working_directory", lambda: tmp_path)
 
     def run(command: list[str], **kwargs: Any) -> None:
         assert str(path) not in command
@@ -93,6 +94,7 @@ def test_windows_adapter_uses_stdin_and_bounded_checked_command(
         assert kwargs["timeout"] == 30
         assert "shell" not in kwargs
         assert kwargs.get("env") == {"PSModulePath": "native"}
+        assert kwargs.get("cwd") == tmp_path
 
     monkeypatch.setattr(subprocess, "run", run)
     driver._restrict_windows_file_permissions(path)

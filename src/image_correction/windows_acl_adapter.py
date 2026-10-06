@@ -50,6 +50,11 @@ def trusted_powershell() -> Path:
     return executable
 
 
+def trusted_powershell_working_directory() -> Path:
+    """Keep native child cwd under the same validated executable authority."""
+    return trusted_powershell().parent
+
+
 def trusted_powershell_environment() -> dict[str, str]:
     """Isolate native module authority; retain only caller-owned scratch locations.
 
