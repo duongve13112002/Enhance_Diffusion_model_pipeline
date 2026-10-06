@@ -1192,3 +1192,33 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** the plural merge (`70fee65`) left 8 failing tests in `tests/unit/test_missing_object_placement.py` (`sam_frozen_preview_missing`). Nobody noticed until an R3 agent ran a broad delta set. The R2 push would have failed CI.
 - **Root cause:** the PM's merge-time delta selection covered the files the branch touched, not every test file that imports the changed gating module (`support_assembly`). The new fail-closed rule (every `all` region needs a frozen preview) changed behaviour for hosted placement, whose host region is `all`.
 - **Prevention:** when a merge changes a shared gate module (`support_assembly`, `support_preview`, `correction_review_operator`, `reviewed_authorizations`, `audit_plan`), the merge-time delta must include every test file that imports that module (`rg -l "<module>" tests`).
+
+## 2026-10-06: the local full suite passed but CI failed on Windows (shell environment)
+
+- **Symptom:** the R2 code-freeze suite passed locally, then CI run 37387858647 failed 221 Windows tests: every credential load reported `Secret ACL could not be verified`.
+- **Root cause:** `4b61a5e` made the ACL probe run only the native Windows PowerShell 5.1, which inherited `PSModulePath` from its parent. CI steps run under `pwsh` 7, so the child loaded the PowerShell 7 `Microsoft.PowerShell.Security` module and `Get-Acl` failed. The PM's local shell is Windows PowerShell 5.1, so the inherited path was harmless there. The inheritance was also a module-redirection gap in the "trusted" executable.
+- **Prevention:** a subprocess that acts as an authority (ACL probe, credential tool) gets an explicit minimal environment and a fixed working directory, never the parent's. Code-freeze runs on Windows also run the ACL and credential modules once with a hostile `PSModulePath` (a fake `Microsoft.PowerShell.Security` first on the path).
+
+## 2026-10-06: Linux-only CI failures from Windows-shaped test doubles and stack-dependent refusals
+
+- **Symptom:** 11 Ubuntu failures that Windows never showed.
+- **Root cause:** tests patched `sys.platform` to `win32` on a POSIX host and built Windows executable layouts, and one decoder's deep-nesting refusal relied on the platform's recursion behaviour rather than an explicit bound.
+- **Prevention:** a test that simulates another platform either uses the host's real layout or is guarded with a labelled skip and paired with a test of the host path. A refusal limit is an explicit pre-parse bound with its own error class, never stack exhaustion.
+
+## 2026-10-06: WP8 resume after a first-row stop closed the whole family
+
+- **Symptom:** in `wp8-final-e` the Qwen phase stopped after its first row; one resume then closed every remaining Qwen row `step_baseline_missing` without generating.
+- **Root cause:** the step baseline stays `calibrating` until a row completes; a stop on the first row left no frozen baseline, and the operator brief allowed a resume without checking that precondition. The release-check false stop (host memory moved 1.13 GB with GPU delta 0) caused the first stop.
+- **Prevention:** before any WP8 resume, read the family's baseline status; never resume a family whose baseline is `calibrating` without a recoverable calibration. A harness block must seal as an explicit not-run reason, never as a planner or reviewer outcome.
+
+## 2026-10-06: `select-dilation` ran before scoring and froze an empty selection
+
+- **Symptom:** dilation became `not_run` for `wp8-final-e` and could not be redone.
+- **Root cause:** the operator ran `select-dilation` before the scores existed; the command freezes its selection once.
+- **Prevention:** WP8 operator briefs order `import-scores` and `seal` before `select-dilation`, and check that scores exist first.
+
+## 2026-10-06: a reviewer deleted a parallel reviewer's live test roots
+
+- **Symptom:** a Sol delta review reported a missing copied file during its run.
+- **Root cause:** an Opus reviewer cleaned the shared worktree `.tmp/tests` by creation time while a parallel reviewer's pytest run was using it.
+- **Prevention:** reviewers delete only directories they created (record the paths at creation); parallel reviewers of one worktree use separate basetemp and TEMP roots named after the reviewer.
