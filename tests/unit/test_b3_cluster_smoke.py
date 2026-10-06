@@ -106,6 +106,10 @@ PROBE_GUARD_SECONDS = 30.0
 # test, not a hang guard: a launcher that waits behind the request needs at least this
 # long to start teardown, a prompt one needs milliseconds.
 BLOCKED_REQUEST_SECONDS = 2.0
+# Teardown must start well inside the blocked request, not merely before it ends: the
+# request starts before the failure, so a launcher that waits behind it still shows a gap
+# just under BLOCKED_REQUEST_SECONDS. Half the hold keeps about 100x the real latency.
+TEARDOWN_LATENCY_BOUND_SECONDS = BLOCKED_REQUEST_SECONDS / 2
 
 
 @pytest.fixture
@@ -1601,7 +1605,7 @@ def test_native_owned_process_reaped_without_foreign_signals(
                 shutdown_seconds=0.2,
                 kill_seconds=2.0,
             )
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + HANG_GUARD_SECONDS
         while not origin_file.exists() and time.monotonic() < deadline:
             assert process.poll() is None
             time.sleep(0.01)
@@ -2252,7 +2256,7 @@ def test_abort_stops_children_promptly_and_no_queued_submission(
     )
     assert report.reason == failure and report.scratch_removed
     # Teardown began before the blocked request could have ended by itself.
-    assert 0 <= stop_times[0] - failure_time[0] < BLOCKED_REQUEST_SECONDS
+    assert 0 <= stop_times[0] - failure_time[0] < TEARDOWN_LATENCY_BOUND_SECONDS
     assert completed.wait(HANG_GUARD_SECONDS)
     time.sleep(0.05)  # Let the test-owned current request finish; queued jobs remain cancelled.
     assert instances[0].posts == current.concurrency
@@ -2308,7 +2312,7 @@ def test_embedding_abort_does_not_wait_for_probe(
         )
         assert report.reason == failure
         # Teardown began before the blocked probe request could have ended by itself.
-        assert 0 <= stop_times[0] - failure_time[0] < BLOCKED_REQUEST_SECONDS
+        assert 0 <= stop_times[0] - failure_time[0] < TEARDOWN_LATENCY_BOUND_SECONDS
     finally:
         release.set()
         assert finished.wait(HANG_GUARD_SECONDS)
@@ -2825,7 +2829,7 @@ def test_late_worker_failure_starts_teardown_promptly(
         release.set()
     assert report.reason == reason and report.scratch_removed
     # Teardown began before the earlier blocked request could have ended by itself.
-    assert 0 <= stop_at[0] - failure_at[0] < BLOCKED_REQUEST_SECONDS
+    assert 0 <= stop_at[0] - failure_at[0] < TEARDOWN_LATENCY_BOUND_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -3758,7 +3762,7 @@ def test_correction_job_producer_keeps_http_identity_and_deadline_reason(
                 source,
                 selected,
                 threading.Barrier(1),
-                time.monotonic() + (-1 if failure == "deadline" else 1),
+                time.monotonic() + (-1 if failure == "deadline" else HANG_GUARD_SECONDS),
                 threading.Event(),
             )
         assert diagnostics.snapshot()[0].reason == expected

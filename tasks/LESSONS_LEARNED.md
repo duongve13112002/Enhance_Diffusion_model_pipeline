@@ -1310,5 +1310,5 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 ## 2026-10-07: `-o pythonpath=<Windows path>` was silently ignored in a worktree
 
 - **Symptom.** A worktree pytest run passed, but `test_source_origin` failed: `image_correction` came from the canonical checkout's editable install, so the run did not test the worktree source (child-process tests failed the same way once the path worked).
-- **Root cause.** pytest parses the `pythonpath` ini value with `shlex`, which treats the backslashes of a Windows path as escapes, so the entry was dropped without a warning. Child processes inherit only the environment, not pytest's `sys.path`.
+- **Root cause.** pytest parses the `pythonpath` ini value with `shlex`, which treats the backslashes of a Windows path as escapes, so the entry is mangled without a warning (for example `D:\a\src` becomes `D:asrc`) and no longer names the worktree. Child processes inherit only the environment, not pytest's `sys.path`.
 - **Prevention.** Pass the path with forward slashes in `-o pythonpath=`, set `PYTHONPATH` to the worktree `src` for child processes, and run the import-origin test (`test_b3_best_effort.py::test_source_origin`) before trusting any worktree or mutant result.

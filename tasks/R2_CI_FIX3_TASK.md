@@ -61,7 +61,7 @@ Root cause (experiment): the shared fixture used millisecond bounds against doub
 - **Fixture first, not instances.** The same defect hit five distinct bounds (barrier, `jobs_seconds`, probe wave, readiness, the 30 ms sampling window), so the shared fixture and double defaults changed. Tests that need an expiry opt in explicitly, which also makes each timeout test name the one bound it checks.
 - **Expiry is load-safe, completion is not.** A test that waits for a bound to expire passes whatever the load, provided no other bound expires first; the baseline showed that second case failing. Hence "only that bound is lowered".
 - **Rejected:** keeping millisecond bounds and retrying; scaling all bounds by a load factor; adding a test-only clock to the launcher (runtime change, out of scope); making every double event-gated (a gate waits forever when an abort ends sampling).
-- **Latency tests keep a tight property, not a tight number.** Their bound is now "before the blocked request could end by itself" (2 s, 100x the real latency). Mutant M5 shows it still detects a late stop (2.4 s gap).
+- **Latency tests keep a tight property, not a tight number.** Their bound is now "before the blocked request could end by itself" (2 s, 100x the real latency). Mutant M5 shows it still detects a late stop (2.4 s gap), but the review (F1) showed that a launcher waiting behind the earlier blocked request still passed this bound; the PM fix halves it (see "PM fix after review").
 
 ### Problems, risks and remaining work
 
@@ -112,3 +112,16 @@ Configuration impact is `None` (no runtime setting, schema, profile or example c
 - **What was already done:** class fixed in the shared fixture and doubles; expiry and latency tests converted; 6 of 6 mutants killed; 410 passed, 2 skipped in both modules idle (4 runs) and under 24 to 32 CPU burners (4 runs in total); flake8, ruff, ruff format and mypy clean. No `src/` change, no commit.
 - **What the next agent must do:** review the diff of the two test modules, `tasks/LESSONS_LEARNED.md` and this file; PM integrates, pushes and reads the Windows CI once.
 - **What must not be repeated:** shrinking a bound to make a test fast; fixing the failing parameter sets one by one; running worktree pytest with a backslash `-o pythonpath` value; a full load run of both modules at 32 burners (12 minutes, heavy on the laptop).
+
+## PM fix after review (2026-10-07)
+
+The review is in `tasks/R2_CI_FIX3_REVIEW.md`. Its verdict was RETURN, on F1 (P2). The PM fixed the whole list directly, since the fix is small and the reviewer had already verified it on a scratch copy.
+
+| ID | Fix |
+|---|---|
+| F1 (P2) | The teardown gap assertions (both abort tests, `test_embedding_abort_does_not_wait_for_probe` and `test_late_worker_failure...`) now use `TEARDOWN_LATENCY_BOUND_SECONDS = BLOCKED_REQUEST_SECONDS / 2`. The blocked request starts before the failure, so a launcher that waits behind it shows a gap just under 2 s. |
+| R1 (P3) | The non-deadline rows of `test_correction_job_producer_keeps_http_identity_and_deadline_reason` now use `HANG_GUARD_SECONDS` instead of a 1 s job deadline. |
+| R2 (P3) | The native-process test now waits `HANG_GUARD_SECONDS` instead of 3 s for the real child to write its origin file. |
+| R7 | Lesson wording corrected: shlex mangles a backslash path rather than dropping it. |
+
+The configuration impact stays `None`: these are test-only constants.
