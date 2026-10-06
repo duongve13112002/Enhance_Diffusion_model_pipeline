@@ -401,3 +401,84 @@ As in round 4: run `select-dilation` before `seal-families` even when dilation i
 | C12 | v2, `hat` alternative | `a9a54b309c20dff9` |
 
 - **Next:** the operator runs `fork`, then `support-preview`, and stops at the Qwen preview approval gate. At that gate the Qwen v3 decisions must accept the same candidates as the SDXL q decisions.
+
+## Attempt 1 (round 5: Qwen fork and support preview; stopped at the Qwen support-preview approval gate)
+
+Host and model as before. HEAD `7eb81be` (only `tasks/` changed); `git diff --quiet HEAD -- src scripts configs` clean. 7 PM Qwen fork packets present. Run `wp8-final-q`.
+
+### Result
+
+| Phase | Result |
+|---|---|
+| Preflight | VRAM 0 MiB, free RAM 20.1 GiB (gate 16.3), no listener on 8070/8090/8100-8102; last GPU use 14:15 (SDXL execute), fork started 14:36:20 |
+| `fork --confirm-live` (14:36:20-14:37:00) | exit 0: forked 7 (C01, C03, C04, C06, C07, C10, C12), refused 0, invalid 0 |
+| `support-preview --confirm-live` (14:37:00-14:40:19) | exit 0: previewed 7, refused 0, `failure_reasons` empty. SAM owned by the harness; no Qwen editor started, no generation debit |
+| Teardown | VRAM 0 MiB, no listener, no operator process |
+
+### Rows closed at preview
+
+None. All 7 rows have a decision request. C04 carries the reason code `envelope_area_fraction_exceeded` as a hint (envelope not built), exactly as the SDXL q preview; it is a hint for the reviewer, not a stored refusal, and without a decision it will stay `decision_absent`. The Qwen rows have only a `01-plan` receipt so far, no preview-stage closure receipt.
+
+### Per-row approval material
+
+- Table (decision request, decision path, job ID, deadline, preview bundle and digest, `expected_bundle_sha256`, `expected_job_etag`, `approved_plan_sha256`, regions and candidates with scores, areas, boxes, mask SHA-256, mask and overlay paths): `.tmp/wp8-operator/previews-qq.json` (script `summarize_previews_qq.py`).
+- Decision requests: `runs/r2-editor-comparison/wp8-final-q/review-requests/main--<case>--N--qwen-image-images-edit--off--initial--0px.decision.json`. Decision file to write (v3): `runs/r2-editor-comparison/wp8-final-q/review/<same slug>.decision.json`.
+- Full-size masks and overlays: `.tmp/wp8-operator/support-masks-q/main--<case>--N--qwen-image-images-edit--off--initial--0px/`.
+- Deadlines (child `deadline_at`, UTC, 2026-10-07): C01 07:36:27, C03 07:36:33, C04 07:36:38, C06 07:36:43, C07 07:36:48, C10 07:36:53, C12 07:36:58.
+
+| Case | Regions: candidates (id, score, area px) | Reason code |
+|---|---|---|
+| C01, C12 | cap: `0000-5251fdc6d4e3` 0.9102, 277881 | none |
+| C03 | lake: `0000-009104207207` 0.8203, 362138; `0001-1072d9330801` 0.5469, 18045 | `sam_review_required` |
+| C04 | children: `0000-0fb891a14556` 0.9805, 137023; `0001-5a77ed6e021a` 0.9805, 140357; `0002-3144b309b471` 0.9766, 159162 | `envelope_area_fraction_exceeded` |
+| C06 | none (global edit) | none |
+| C07 | woman: `0000-0ca3adc533a9` 0.9805, 165424; `0001-7deccaac7730` 0.5391, 2119. umbrella: `0000-80c52a597b6c` 0.9766, 94106 | `sam_review_required` (woman) |
+| C10 | left shirt: `0000-dcf86e1c0595` 0.9844, 62003; `0001-c3b739454a4a` 0.9844, 57760. right shirt: `0000-e2cb7680a65b` 0.9883, 62125; `0001-229f937881f6` 0.9883, 57764 | `sam_review_required` (both) |
+
+### Programmatic comparison with the SDXL q previews of the same cases
+
+For all 7 rows (`summarize_previews_qq.py`): region IDs, candidate IDs, scores, areas, boxes, mask SHA-256, envelopes and reason codes are **identical**; the hash of the candidate lists is **identical**; and the hash of the whole stored SAM `response` object is **identical** (e.g. C01 `6123d2248923...` on both, C10 `f79ae086a28f...`). The SAM output is therefore reproducible across routes, and the decisions can accept the same candidate IDs as the SDXL q decisions (C01/C12 cap 0000; C03 lake 0000; C07 woman 0000 and umbrella 0000; C10 left shirt `dcf86e...`, right shirt `229f93...`). The bundle digests differ per row by design (they bind each row's own job).
+
+Consuming command (do not run before the PM files decisions): `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-q --phase execute --family qwen_image_2_1 --confirm-live`, wrapped in `sample_resources.ps1 -Out .tmp/wp8-operator/qwen-resources-q.csv`, after the 300 s cool-down (last GPU use 14:40 SAM) and the 16.3 GiB RAM gate; foreign python PIDs listed at the start.
+
+### Configuration audit
+
+No configuration value changed. No source, test or contract change.
+
+### not_run
+
+Decisions, Qwen execute (telemetry), Qwen candidate-review, seal, validate, emitted-image list, scoring, report, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING, blocked on the PM's Qwen v3 decisions (6 rows need one; C04 will probably stay `decision_absent`). Nothing is running.
+- **What was already done:** Qwen fork 7 of 7, support preview 7 of 7, masks extracted, comparison with SDXL q (identical), teardown clean.
+- **What the next agent must do:** after the decisions, run `execute --family qwen_image_2_1` with telemetry, cool-down and RAM gate; if it stops on the first row, read the family baseline state and report before any resume; then Qwen `candidate-review`, `seal`, `validate`, emitted-image list.
+- **What must not be repeated:** do not rerun Qwen fork or support-preview; do not hand-edit `forks/`, `support-previews/` or `store/`.
+
+### Lessons
+
+None new.
+## PM support-preview gate review, Qwen-Image-2.1 (2026-10-06, decision 141)
+
+- **Drafter:** the same Opus 5.5 drafter as the SDXL gate. It rebound the PM's `wp8-final-e` Qwen v3 decisions; its sheet is `.tmp/wp8-operator/decision-drafts-qq/DECISION_SHEET.md`.
+  - The Qwen and SDXL q previews differ only in `job_id` and `config_sha256`; the SAM output and the response hashes are byte-equal.
+  - Each draft passed the harness checks, the real `bind_comparison` against the existing SDXL q comparison records, and the real plan registration on a scratch store copy. The real run tree (477 files) was unchanged.
+  - Two negative controls on C10 were refused by both the harness and the store.
+- **PM check:** a script compared every draft with the e Qwen decision and with the filed SDXL q decision.
+  - **Changed fields:** exactly the 9 identity values from the q Qwen request, plus `reviewed_at` (`2026-10-06T07:42:57+00:00`).
+  - **Unchanged from the q request:** plan digest, capability, service, actor and seed.
+  - **Equal to the SDXL q decision:** accepted and plural candidates.
+- **C04** stays `decision_absent`.
+- **Filed byte for byte into `review/`** (SHA-256 prefix):
+
+| Case | SHA-256 prefix |
+|---|---|
+| C01 | `622950bce078bbcd` |
+| C03 | `4330315dcef3bcaf` |
+| C06 | `e5860b37ba5372c3` |
+| C07 | `6fcffab3e6242dfc` |
+| C10 | `fd3cf611294a2f06` |
+| C12 | `1e666a6666eed2d6` |
+
+- **Next:** the operator runs `execute --family qwen_image_2_1` with telemetry, after the cool-down and the RAM gate.
