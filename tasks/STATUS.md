@@ -3876,3 +3876,16 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Windows: 6 failed, 12718 passed. Real-ACL tests fail on the runner only (local code page is 65001): the ACL probe and the B3 DACL restriction pass the path to Windows PowerShell 5.1 through stdin in the ANSI code page while the script decodes it with the console code page (non-ASCII names, reasoned); every real `Set-Acl` restriction also fails there, ASCII names included (owner change on an elevated-admin runner, hypothesis). The timing-sensitive `test_probe_setting_override_applied` double (R3-T1) failed again.
   - R3-T accepted on `r3-deadline-20261006` (`5bf6376`, acceptance `a5aa8d0`): round 2 by fresh Opus 5.5 and Sonnet 5.5, both READY; 24-file delta 4418 passed. Merges in the R3 batch.
   - **Fix task `tasks/R2_CI_FIX2_TASK.md`** (Sonnet 5.5, branch `r2-ci-fix2-20261006`). **PM decision pending user review:** fix the real defects rather than skip tests. `secrets.py` sits in the FLUX/Qwen HTTP and served Images Edit hash scopes, so a GPU requalification of the stale reports follows the merge, then one CI dispatch, then P8.
+- 2026-10-06 PM: **CI fix 2 accepted and merged** (`9a4e30e`; branch commits `bbcc99d`, `442452f`; Sonnet 5.5 implementer, 2 attempts).
+  - **Round 1:** Opus 5.5 NOT READY with one P1: the SDDL alias `LA` for the RID-500 Administrator was refused by the text comparison of SIDs, and this is the probable cause of the runner's ASCII-path failures. Sonnet 5.5 NOT READY with one P1: a Windows-simulating test failed on Ubuntu.
+  - **Round 2 (delta):** both READY.
+  - **What changed:**
+    - Paths go to PowerShell as ASCII base64 of UTF-8.
+    - DACLs are written with `File.SetAccessControl`, without an owner write.
+    - The probe derives the current SID's SDDL spelling, and the validator accepts only that and the canonical SID.
+    - The B3 sampling double is gated.
+    - The CI gate step uses the release 0.20 headings, and the Windows job prints `whoami /user`.
+  - **PM integration on main:** ruff, format, flake8 and mypy (172 files) pass; 26 delta test files, 1479 passed, 8 skipped.
+  - `check_evidence_composition`: 7 stale (FLUX and Qwen HTTP, 5 served routes), as expected. The requalification (`tasks/R2_CIFIX2_REQUAL_TASK.md`, Sonnet GPU operator) is running.
+  - Lessons recorded in `tasks/LESSONS_LEARNED.md`.
+  - Residual: that the GitHub runner account is RID 500 is reasoned; the next CI log shows it.

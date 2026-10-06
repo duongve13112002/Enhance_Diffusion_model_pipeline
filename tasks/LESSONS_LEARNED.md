@@ -1233,3 +1233,28 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** after `seal`, the `wp8-final-q` report could not count Qwen C01 and C10 as processed, because their stop reason `candidate_outcome_not_retry_safe` is missing from `wp8_report.py` `_TERMINAL_STOPS`.
 - **Root cause:** the receipts' stop reasons were never checked against the report allowlist before a run froze. The allowlist was written for the stop reasons seen earlier.
 - **Prevention:** before `seal`, the operator lists every receipt's terminal stop reason and checks it against the report's allowlists. An unmapped reason is reported to the PM before any create-only freeze.
+
+## 2026-10-06: Windows ACL checks passed locally and failed on the CI runner
+
+- **Symptom:** after CI fix 1, 5 real-ACL tests still failed only on the GitHub Windows runner (non-ASCII and ASCII paths), while the local suite passed.
+- **Root cause:** three environment differences were invisible locally, where every code page is 65001 and the account is a standard user.
+  - A path crossed the process boundary to PowerShell 5.1 as text in the ANSI code page and was decoded in the console code page.
+  - One SID has two SDDL spellings (`LA` for the RID-500 Administrator, `LG`, `LS`, `NS`), and the validator compared text.
+  - `Set-Acl` needs `SeSecurityPrivilege` when it re-applies to an already restricted file.
+- **Prevention:**
+  - Send text to native children only in an ASCII-safe encoding (base64 of UTF-8), with an explicit codec on both pipe ends.
+  - Derive every SID spelling from the same converter that renders the data, bind it to the SID shape, and never accept a bare alias.
+  - Write only the security section you need through the narrowest API.
+  - Prove each with tests that do not depend on the host code page or account. The Windows CI job prints `whoami /user` for diagnosis.
+
+## 2026-10-06: test and mutant isolation mistakes
+
+- **Symptom 1:** a test that simulated Windows passed locally and failed on Ubuntu.
+  - **Root cause:** it patched the platform in one module while another module it depends on still saw the host OS.
+  - **Prevention:** patch every module that branches on the platform, and run the affected tests under a simulated other-platform plugin before handoff.
+- **Symptom 2:** copied-tree mutants survived because the tests ran the unmutated source.
+  - **Root cause:** `pyproject.toml` sets `pythonpath=["src"]`, which overrides `PYTHONPATH`.
+  - **Prevention:** pass `-o pythonpath=<tree>` and assert the import origin first.
+- **Symptom 3:** a timing test widened its deadlines and still failed on the runner.
+  - **Root cause:** it raced a 30 ms sampling window, not a deadline.
+  - **Prevention:** gate a labelled double on the observation it must produce.
