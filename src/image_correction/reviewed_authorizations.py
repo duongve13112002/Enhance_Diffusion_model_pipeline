@@ -991,9 +991,13 @@ class ReviewedExecutionRegistry:
                 value[key] = item
             return value
 
+        from .prompts import require_stored_json_depth
+
         try:
+            stored_bytes = self._store.read_artifact(record.artifact_id)
+            require_stored_json_depth(stored_bytes)
             payload = json.loads(
-                self._store.read_artifact(record.artifact_id),
+                stored_bytes,
                 parse_constant=lambda _: (_ for _ in ()).throw(
                     ValueError("non-finite review bundle value")
                 ),
@@ -1435,6 +1439,8 @@ def _encode_authorization(
 def _decode_authorization(
     payload: bytes, *, placement_authority: object = None
 ) -> ReviewedExecutionAuthorization:
+    from .prompts import require_stored_json_depth
+
     def reject_constant(_: str) -> None:
         raise ValueError("non-finite authorization value")
 
@@ -1447,6 +1453,7 @@ def _decode_authorization(
         return value
 
     try:
+        require_stored_json_depth(payload)
         raw = json.loads(
             payload,
             parse_constant=reject_constant,
@@ -1564,6 +1571,10 @@ def _canonical_json(value: Any) -> bytes:
 
 
 def _strict_json(payload: bytes) -> dict[str, Any]:
+    from .prompts import require_stored_json_depth
+
+    require_stored_json_depth(payload)
+
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:

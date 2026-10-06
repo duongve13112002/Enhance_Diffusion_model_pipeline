@@ -232,7 +232,12 @@ async def _planned_parent(
     else:
         auditor = ScriptedAuditor(mode="fail" if mode == "fail" else "edit")
     runtime = composed_runtime(project_tmp, auditor=cast(ScriptedAuditor, auditor))
-    runtime._settings = replace(runtime_settings(), config_sha256=config_hash)
+    # Test-only: this fixture exercises many independent durable refusal probes.
+    # Its lifetime must cover the whole scenario on a loaded CI worker; deadline
+    # enforcement has its own focused runtime tests.
+    runtime._settings = replace(
+        runtime_settings(), config_sha256=config_hash, job_timeout_seconds=120.0
+    )
     submission = runtime.submit(
         parent_request,
         actor_id="actor-1",
@@ -744,6 +749,10 @@ async def test_reviewed_forks_bind_route_and_reference_variants(
         assert _artifact_identity(h, h.parent_id) == parent_before
 
         # Ambiguous child planning evidence refuses registration.
+        assert (
+            cast(Any, store.get_job(n.child_job_id)).state
+            is CorrectionJobState.AWAITING_PLAN_REVIEW
+        )
         store.add_artifact(
             n.child_job_id,
             CorrectionArtifactKind.PLANNING_EVIDENCE,

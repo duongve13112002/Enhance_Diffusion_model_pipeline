@@ -1643,6 +1643,13 @@ def _verify_qwen_live_receipt(
 
 
 def _strict_json(payload: bytes) -> Any:
+    from .prompts import require_stored_json_depth
+
+    try:
+        require_stored_json_depth(payload)
+    except ValueError as error:
+        raise OperatorReviewError("stored review bundle is invalid JSON") from error
+
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:

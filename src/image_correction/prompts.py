@@ -30,6 +30,9 @@ from image_correction.immutables import deep_freeze, deep_thaw
 
 PARSER_REVISION = "prompt-envelope-v1"
 TAG_PARSER_REVISION = "prompt-envelope-tags-v2"
+# Protocol-bound stored JSON container ceiling, below recursive parser limits on
+# both supported platforms. The root object/array counts as one container.
+MAX_STORED_JSON_DEPTH = 64
 
 
 class PromptRole(StrEnum):
@@ -319,6 +322,13 @@ def _contains_non_finite_number(value: Any) -> bool:
         elif isinstance(current, list):
             stack.extend(current)
     return False
+
+
+def require_stored_json_depth(payload: bytes) -> None:
+    """Refuse excessive nesting before recursive decoding, ignoring string data."""
+    text = payload.decode(json.detect_encoding(payload))
+    if _json_nesting_exceeds(text, MAX_STORED_JSON_DEPTH):
+        raise ValueError("JSON payload nesting is too deep")
 
 
 def _json_nesting_exceeds(raw_content: str, maximum: int) -> bool:

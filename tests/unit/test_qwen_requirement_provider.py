@@ -419,12 +419,26 @@ async def test_qwen_provider_cancellation_waits_for_owned_client_context_exit() 
 
 
 @pytest.mark.asyncio
-async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout() -> None:
+async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     exited = asyncio.Event()
+    cancelled = asyncio.Event()
+    deadlines: list[float | None] = []
+    real_timeout_at = asyncio.timeout_at
+
+    def timeout_at(deadline: float | None) -> asyncio.Timeout:
+        deadlines.append(deadline)
+        return real_timeout_at(deadline)
+
+    monkeypatch.setattr(asyncio, "timeout_at", timeout_at)
 
     class IgnoringClient(_Client):
         async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
-            await asyncio.Event().wait()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
             raise AssertionError("local work cutoff must cancel the ignored transport timeout")
 
     @asynccontextmanager
@@ -432,7 +446,6 @@ async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout() 
         try:
             yield cast(AsyncQwenClient, IgnoringClient())
         finally:
-            await asyncio.sleep(0.01)
             exited.set()
 
     provider = QwenRequirementPlannerProvider(
@@ -442,21 +455,27 @@ async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout() 
         cleanup_reserve_seconds=0.04,
     )
     loop = asyncio.get_running_loop()
+    invocation = _invocation()
+    prompt = _prompt()
     started = loop.time()
 
-    with pytest.raises(PlannerProviderError) as caught:
-        await provider.complete(
-            invocation=_invocation(),
-            prompt=_prompt(),
-            attempt=PlannerAttemptKind.NORMAL,
-            deadline=started + 0.06,
-            work_deadline=started + 0.01,
-        )
+    work_deadline = started + 0.1
+    # Test-only watchdog bounds a missing cutoff; direct deadline identity and
+    # transport cancellation assertions distinguish work from cleanup authority.
+    async with asyncio.timeout(2.0):
+        with pytest.raises(PlannerProviderError) as caught:
+            await provider.complete(
+                invocation=invocation,
+                prompt=prompt,
+                attempt=PlannerAttemptKind.NORMAL,
+                deadline=started + 1.0,
+                work_deadline=work_deadline,
+            )
 
     assert caught.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
     assert exited.is_set()
-    elapsed = loop.time() - started
-    assert 0.015 - 1e-6 <= elapsed < 0.06
+    assert cancelled.is_set()
+    assert deadlines == [work_deadline]
 
 
 @pytest.mark.asyncio
