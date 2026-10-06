@@ -101,6 +101,10 @@ jobs:
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
           & $python -m mypy
           exit $LASTEXITCODE
+      - name: Print runner account SID (diagnostic)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: whoami /user
       - name: Run CPU tests and coverage
         shell: pwsh
         run: |

@@ -137,3 +137,99 @@ Correctness: the transport is exact and bounded; the DACL write is idempotent (r
   - Symptom: Windows-only tests passed locally and failed on the runner for non-ASCII paths. Root cause: a path crossed a process boundary as text in the ANSI and console code pages, which differ between machines. Prevention: transport text to a native child as an ASCII-only encoding (base64 of UTF-8) with an explicit codec on both pipe ends, and prove it with captured-bytes tests under several decoders, never by a local pass.
   - Symptom: `restrict_file_permissions` failed on the runner but not locally. Root cause: the local account differs from the runner account (standard versus elevated administrator), and `Set-Acl` on Windows PowerShell 5.1 needs `SeSecurityPrivilege` when re-applied to an already restricted file. Prevention: write only the section you need through the narrowest API (`File.SetAccessControl` with a protected DACL), never reassign the owner when the validator already allowlists the OS-assigned owner, and add a staged real-OS test that applies twice.
   - Symptom: a timing test widened its deadlines yet still failed on the runner. Root cause: it raced a 30 ms sampling window, not a deadline. Prevention: gate a labelled double on the observation it must produce, and make the gate open only for the observer that records it (a probe worker's own snapshot must not open it).
+
+## Attempt 2 completion report (Claude Sonnet 5.5, tier 2 attempt 2, Claude-only mode)
+
+Scope: the triaged review list T1-T4 on top of `bbcc99d`. No commit. Repository docs untouched by design (intermediate attempt).
+
+### Root cause as found (T1, P1, reproduced by the reviewers)
+
+One SID has two SDDL spellings. `Get-Acl().Sddl` (a Win32 converter) prints an account as an alias when it has one: built-in Administrator (RID 500) as `LA`, Guest (RID 501) as `LG`, LocalService `LS`, NetworkService `NS`, SYSTEM `SY`. `SecretLoader._windows_sddl_is_restricted` compared the current user only as the canonical `S-1-5-21-...-500` text, so a file whose owner and only ACE named the current RID-500 user as `LA` was refused. This is the best explanation of the runner's first-apply failure (`runneradmin` is probably RID 500), but it is reasoned, not proven, until CI prints `whoami /user` (T4).
+
+Class: one identity compared as text in two spellings. Invariant chosen (fail-closed allowlist): the current user is trusted in exactly two spellings, the canonical SID and the token the same Win32 converter produces for that SID in the same probe; Python then checks that the token is a known alias whose SID shape matches the current SID. A bare alias that belongs to another account is never in any allowlist.
+
+### Changes by file
+
+- `src/image_correction/secrets.py`
+  - `_read_windows_security` returns `(sddl, current_sid, current_token)`. The probe script starts with `$ErrorActionPreference='Stop'` (T3) and derives the token with `RawSecurityDescriptor::new('O:'+SID+'D:').GetSddlForm('Owner').Substring(2)`. It requires returncode 0, exactly three lines, `D:` in line 1 and a binding identity.
+  - New `_current_identity_tokens(sid, token)` returns `{sid}` when token equals sid, `{sid, token}` when the token is in `_CURRENT_IDENTITY_ALIASES` and the SID matches that alias's shape (`fullmatch`), else `None`. A SID that fails `_SID_PATTERN` also yields `None`.
+  - `_windows_sddl_is_restricted(sddl, sid, token)` refuses everything when the identity does not bind. The owner allowlist is `{*current, SY, BA, S-1-5-18, S-1-5-32-544}`; ACE trustees use the same current set plus the existing extra trustees.
+- `.github/workflows/cpu-ci.yml` (T4): Windows-only step `Print runner account SID (diagnostic)` running `whoami /user`, before the test step.
+- `tests/unit/test_windows_identity_binding.py` (new, T1): alias tables LA/LG/LS/NS/SY accepted for the right account; the same alias refused for every other current user (generated, no skips); non-binding identities refuse everything; the 3-line probe contract fails closed on 11 malformed replies (two lines, one line, empty, four lines, garbage token, `WD`, SID/token mismatch, canonical text as token, non-SID, no DACL, nonzero exit); the script asserts `Stop` and the derivation; the alias table matches only its own SID shape; a Windows-only test runs the shipped derivation through real PowerShell.
+- `tests/unit/test_powershell_path_transport.py`, `test_b3_acl.py`, `test_secrets.py`, `test_ci_failure_invariants.py`, `test_b3_cluster_smoke.py`, `test_wp12_service_boundary.py`: 3-tuple mocks and unpacking, token argument in validator calls, third stdout line. The raw-SID runner models were updated. The staged real-OS test now also asserts the ACE is spelled `(A;;FA;;;{token})` and that the validator accepts it for the derived token.
+- T2 fix: `test_restriction_keeps_the_assigned_owner_and_lets_the_validator_decide` now patches `secrets_module.os` as well as `driver.os` (both modules branch on the platform).
+
+### Sibling sweep
+
+- Spellings: owner and trustee, SID and alias, for LA, LG, LS, NS, SY. `BA`, `BU`, `AU`, `WD` are group aliases, never the current user; they stay literal in the allowlists and are refused as the current token (tested).
+- Shape: `LA` matches only a domain SID ending in `-500`, not `-4-500` or `-5000` (tested); `_SID_PATTERN` uses `fullmatch`.
+- Output contract: line count, token form, SID/token binding, empty and nonzero exit (11 cases).
+- T2 class (a platform-simulating test must patch every dependent module): swept all tests that set `os.name` or patch `driver.os`. Only the owner test patched one module. Verified by running the affected files under a scratch plugin that forces `os.name == "posix"` for `secrets` and `b3_cluster_smoke` and deselects Windows-only tests (the Ubuntu shape): 173 passed, 2 failures that are simulation artifacts on untouched tests (`test_generated_material_restricts_every_sibling`, `test_secrets::test_loads_only_test_owned_single_line_secret` expect a mode that this Windows host reports as 0666); the owner test passes in this mode and fails with the mutant that removes the second patch (N9).
+
+### Checks (canonical `.venv` read-only, `-s`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONNOUSERSITE=1`, `PYTHONPATH=<worktree>\src`, TEMP/TMP under `<worktree>\.tmp\tmp`; import origin asserted as `<worktree>\src\image_correction\__init__.py`; at most 2 pytest workers)
+
+| Check | Result |
+|---|---|
+| `ruff check src tests` | pass |
+| `ruff format --check` | 445 files already formatted |
+| `flake8 src tests` | clean |
+| `mypy` (CI scope) | clean |
+| Delta tests, once: `pytest -q -p no:cacheprovider -n 2` over 33 files (every file importing `secrets`, `b3_cluster_smoke` or `windows_acl_adapter`, all `test_b3_*`, both new files) | 2170 passed, 8 skipped, 1 failed in 360 s |
+| The one failure | `test_cli.py::test_doctor_reports_project_environment_without_checking_secret_values`, the known environmental worktree failure (unchanged by this attempt, also failed in attempt 1) |
+| Ubuntu-shape run, simulated posix, affected files | 173 passed, 2 simulation artifacts (see sweep) |
+
+### Targeted mutants (9, each run only with its focused tests; every mutant killed; files restored byte-exact)
+
+Copied-tree note: `pyproject.toml` `pythonpath=["src"]` overrides `PYTHONPATH`, so mutants were applied in place on this worktree (its own `src` is the import origin; origin printed and asserted before each batch). A copied-tree run would need `-o pythonpath=<tree>` plus the same origin check.
+
+| Mutant | Result |
+|---|---|
+| N1 validator ignores the derived token | KILLED |
+| N2 alias accepted without SID binding | KILLED |
+| N3 probe without `ErrorActionPreference='Stop'` | KILLED |
+| N4 four-line reply tolerated (`>= 3`) | KILLED |
+| N5 `LA` matches any RID | KILLED |
+| N6 `WD` added to the current-user alias table | KILLED |
+| N7 `_SID_PATTERN.match` instead of `fullmatch` | KILLED |
+| N8 derived token not stripped of the `O:` prefix | KILLED |
+| N9 owner test patches only the driver platform (T2) | KILLED (under the posix simulation) |
+
+### not_run
+
+- Full suite (CI is canonical).
+- CI dispatch (PM).
+- A real RID-500 or elevated account: no such account on this machine, so the runner path is covered by the real-converter test (SY/LS/NS, and RID 500/501 when `Get-LocalUser` can list them) and the staged real-OS test, not by a real RID-500 run.
+- A real Ubuntu run (simulated posix plugin only, a model of the branch, not the platform).
+- Replays of attempt 1 mutants M1-M10: their targets are unchanged.
+
+### Configuration audit
+
+| Value | Configuration path | Validation | Example or profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| `_SID_PATTERN` (`S-1-<authority>-<1..15 subauthorities>`) | none | `fullmatch` in `_current_identity_tokens` | none | `test_current_identity_that_does_not_bind_refuses_everything` (malformed SIDs), mutant N7 | protocol-bound |
+| `_CURRENT_IDENTITY_ALIASES` (SY, LS, NS, LA, LG with SID shapes) | none | the alias is used only when the SID matches its shape | none | `test_alias_table_matches_only_the_shape_each_alias_stands_for`, `test_alias_that_belongs_to_another_account_is_refused`, mutants N2, N5, N6 | safety-bound |
+| Probe `$ErrorActionPreference='Stop'` | none | script prefix and nonzero exit refused | none | `test_probe_script_stops_on_error_and_derives_the_sddl_spelling`, mutant N3 | safety-bound |
+| Probe output contract (3 lines) | none | exact line count, `D:` present, identity binds | none | `test_probe_output_contract_fails_closed` (11 cases), mutant N4 | protocol-bound |
+| Owner allowlist `{*current, SY, BA, S-1-5-18, S-1-5-32-544}` | none | unchanged policy, current set now bound | none | `test_current_user_in_alias_spelling_is_accepted_as_owner_and_ace`, mutant N1 | safety-bound |
+| Workflow `whoami /user` diagnostic | `.github/workflows/cpu-ci.yml` | Windows-only `if` | the workflow | none (prints only) | test-only |
+
+No user-controlled setting was added or changed, so no configuration key, profile or override test applies. The 30 s probe timeout and the other attempt 1 rows are unchanged.
+
+### Self-review (single-pass checklist)
+
+Correctness: the token comes from the same Win32 conversion as the file SDDL, and Python validates its binding to the SID shape, so neither side trusts an unbound alias. Edge and failure paths: malformed, short, long and nonzero replies, a token for another account, empty and mixed-case tokens all refuse. Security and secrets: no `.secrets/` access, dummy files only, no path on the command line; the validator is stricter than before for non-binding identities and wider only by the derived alias of the current user. Evidence binding: see below. Configuration audit: complete, none user-facing. Lifecycle: no service or GPU started; the staged real-ACL tests restore inherited ACLs in `finally`. Tests: every changed line has a killed mutant. Docs: untouched by design. API verification: `RawSecurityDescriptor.GetSddlForm('Owner')` and `Get-Acl().Sddl` were exercised on Windows PowerShell 5.1 on this machine through the real-converter test; their documented behaviour was not re-read online.
+
+### Evidence hash scopes
+
+`src/image_correction/secrets.py` changed again and is listed in the source hash scopes of `flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py` and `gemini_reference_smoke.py`. `windows_acl_adapter.py` is unchanged in attempt 2 (its attempt 1 change stays in the same four scopes). `b3_cluster_smoke.py` is in none of them. The workflow, tests and task file are in none.
+
+## Attempt 2 handoff
+
+- **Current status:** REVIEWING (T1-T4 fixed, awaiting PM triage and the delta re-review; high-risk credential ACL path).
+- **What was already done:** the identity class fixed at its root (derived SDDL token plus strict binding, no bare alias accepted), the probe made fail-stop, the Ubuntu owner test fixed and the platform-simulation class swept, a Windows-only `whoami /user` diagnostic step added, tests written as tables and killed by 9 mutants; lint, mypy and the delta tests green except the known `test_cli` doctor failure.
+- **What the next agent must do:** (1) Re-review only the delta of attempt 2 (T1-T4 and the changed lines); the PM merges both reviewers' lists first. (2) Commit, then dispatch Windows plus Ubuntu CI once and read the log, including the `whoami /user` line: if the runner SID ends in `-500` the T1 cause is confirmed; if not, the first-apply failure still has an unproven cause and the staged real-OS test's stage message names it. (3) Requalify the evidence reports bound to the four hash scopes that list `secrets.py`. (4) At acceptance update the docs and `tasks/LESSONS_LEARNED.md` (lessons below).
+- **What must not be repeated:** the full suite; attempt 1's transport, DACL and timing work; trusting an alias or a text spelling of the current user that the probe did not derive; a Windows-simulating test that patches only one of the modules that branch on the platform; a copied-tree mutant run without `-o pythonpath=<tree>` and an import-origin check.
+- **Lessons learned (for `tasks/LESSONS_LEARNED.md`):**
+  - Symptom: a restricted file owned by the current user was refused on the runner. Root cause: one SID has two SDDL spellings (`LA` versus `S-1-5-21-...-500`) and the validator compared text. Prevention: derive every spelling from the same converter that renders the data, bind it to the SID shape in Python, never accept a bare alias, and test with an alias table for the right and the wrong account.
+  - Symptom: a test that simulated Windows passed locally and failed on Ubuntu. Root cause: it patched the platform in one module while another dependent module still saw the host OS. Prevention: patch every module that branches on the platform, and run affected tests under a simulated other-platform plugin before handoff.
+  - Symptom: a copied-tree mutant tested the wrong source. Root cause: `pyproject.toml` `pythonpath=["src"]` overrides `PYTHONPATH`. Prevention: pass `-o pythonpath=<tree>` and assert the import origin first.

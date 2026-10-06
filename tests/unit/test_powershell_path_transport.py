@@ -105,7 +105,9 @@ def _capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, module: Any) -> li
 
     def run(command: list[str], **kwargs: Any) -> Any:
         calls.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout="O:SYG:SYD:P(A;;FA;;;SY)\nS-1-5-21-1\n")
+        return SimpleNamespace(
+            returncode=0, stdout="O:SYG:SYD:P(A;;FA;;;SY)\nS-1-5-21-1\nS-1-5-21-1\n"
+        )
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(module, "trusted_powershell", lambda: Path("native-test-double"))
@@ -199,13 +201,13 @@ _RESTRICTED_DACL = f"D:P(A;;FA;;;{_CURRENT})"
 @pytest.mark.parametrize("owner", ["BA", "SY", "S-1-5-18", "S-1-5-32-544", _CURRENT])
 def test_validator_accepts_administrators_system_and_current_owner(owner: str) -> None:
     sddl = f"O:{owner}G:{owner}{_RESTRICTED_DACL}"
-    assert SecretLoader._windows_sddl_is_restricted(sddl, _CURRENT)
+    assert SecretLoader._windows_sddl_is_restricted(sddl, _CURRENT, _CURRENT)
 
 
 @pytest.mark.parametrize("owner", ["WD", "BU", "AU", "S-1-5-21-9-9-9-500", "S-1-5-32-545", "LS"])
 def test_validator_refuses_every_other_owner_even_with_a_restricted_dacl(owner: str) -> None:
     sddl = f"O:{owner}G:SY{_RESTRICTED_DACL}"
-    assert not SecretLoader._windows_sddl_is_restricted(sddl, _CURRENT)
+    assert not SecretLoader._windows_sddl_is_restricted(sddl, _CURRENT, _CURRENT)
 
 
 @pytest.mark.parametrize(
@@ -218,12 +220,15 @@ def test_restriction_keeps_the_assigned_owner_and_lets_the_validator_decide(
     # BUILTIN\Administrators. Without a runner we model the post-write security state.
     path = tmp_path / "dummy"
     path.write_bytes(b"dummy")
+    # Both modules branch on the platform: the driver picks the Windows writer and the
+    # loader picks the Windows verifier, so both must see "nt" on every host.
     monkeypatch.setattr(driver, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(secrets_module, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(driver, "_restrict_windows_file_permissions", lambda _path: None)
     monkeypatch.setattr(
         SecretLoader,
         "_read_windows_security",
-        staticmethod(lambda _path: (f"O:{owner}G:{owner}{_RESTRICTED_DACL}", _CURRENT)),
+        staticmethod(lambda _path: (f"O:{owner}G:{owner}{_RESTRICTED_DACL}", _CURRENT, _CURRENT)),
     )
     if accepted:
         driver.restrict_file_permissions(path)

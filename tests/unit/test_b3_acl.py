@@ -46,8 +46,8 @@ def test_windows_restriction_passes_real_loader_and_removes_broad_grants(
         driver.restrict_file_permissions(path)
         assert loader.load(Path(".secrets") / path.name).value == "dummy-test-owned-key"
         assert loader.validate_file(Path(".secrets") / path.name) == path
-        sddl, sid = SecretLoader._read_windows_security(path)
-        assert SecretLoader._windows_sddl_is_restricted(sddl, sid)
+        sddl, sid, token = SecretLoader._read_windows_security(path)
+        assert SecretLoader._windows_sddl_is_restricted(sddl, sid, token)
         assert "D:P" in sddl
     finally:
         _restore_inherited_windows_acl(directory)
@@ -65,17 +65,21 @@ def test_windows_restriction_writes_dacl_only_and_keeps_the_assigned_owner(
     path = tmp_path / name
     path.write_text("dummy-test-owned-key", encoding="utf-8")
     try:
-        before, _ = SecretLoader._read_windows_security(path)
+        before, _, _ = SecretLoader._read_windows_security(path)
         try:
             driver._restrict_windows_file_permissions(path)
         except subprocess.CalledProcessError as error:
             pytest.fail(f"DACL write failed ({error.returncode}): {error.stderr!r}")
-        after, sid = SecretLoader._read_windows_security(path)
+        after, sid, token = SecretLoader._read_windows_security(path)
         owner_before = _SDDL_OWNER_PATTERN.search(before)
         owner_after = _SDDL_OWNER_PATTERN.search(after)
         assert owner_before is not None and owner_after is not None
         assert owner_after.group("owner") == owner_before.group("owner"), (before, after)
-        assert SecretLoader._windows_sddl_is_restricted(after, sid), f"validator refused {after}"
+        assert SecretLoader._windows_sddl_is_restricted(after, sid, token), (
+            f"validator refused {after} for {sid} / {token}"
+        )
+        # The ACE the OS wrote spells the current user the way the probe derived it.
+        assert f"(A;;FA;;;{token})" in after, (after, sid, token)
         assert "D:P" in after and "(A;" in after
         driver.restrict_file_permissions(path)
     finally:

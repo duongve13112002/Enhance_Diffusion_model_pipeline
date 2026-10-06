@@ -58,7 +58,9 @@ def labelled_windows_acl_double(
         monkeypatch.setattr(
             SecretLoader,
             "_read_windows_security",
-            staticmethod(lambda _path: ("O:SYG:SYD:(A;;FA;;;SY)", "S-1-5-21-1000")),
+            staticmethod(
+                lambda _path: ("O:SYG:SYD:(A;;FA;;;SY)", "S-1-5-21-1000", "S-1-5-21-1000")
+            ),
         )
 
 

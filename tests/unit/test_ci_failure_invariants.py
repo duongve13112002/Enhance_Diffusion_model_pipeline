@@ -88,11 +88,11 @@ def test_real_acl_probe_and_provisioner_ignore_hostile_module_path(
     dummy = tmp_path / "public-dummy ü ' file"
     dummy.write_bytes(b"public-test-owned-data")
     try:
-        sddl, sid = SecretLoader._read_windows_security(dummy)
+        sddl, sid, _token = SecretLoader._read_windows_security(dummy)
         assert "D:" in sddl and sid.startswith("S-1-")
         driver.restrict_file_permissions(dummy)
-        restricted, current = SecretLoader._read_windows_security(dummy)
-        assert SecretLoader._windows_sddl_is_restricted(restricted, current)
+        restricted, current, token = SecretLoader._read_windows_security(dummy)
+        assert SecretLoader._windows_sddl_is_restricted(restricted, current, token)
     finally:
         from tests.unit.test_b3_acl import _restore_inherited_windows_acl
 
@@ -169,8 +169,8 @@ def test_real_acl_probe_ignores_loadable_forged_security_module(
         timeout=30,
     )
     assert control.stdout.strip() == forged
-    assert SecretLoader._windows_sddl_is_restricted(forged, "S-1-5-21-1000")
-    actual, sid = SecretLoader._read_windows_security(dummy)
+    assert SecretLoader._windows_sddl_is_restricted(forged, "S-1-5-21-1000", "S-1-5-21-1000")
+    actual, sid, _token = SecretLoader._read_windows_security(dummy)
     assert actual != forged and "D:" in actual and sid.startswith("S-1-")
 
 

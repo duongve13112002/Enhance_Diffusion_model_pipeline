@@ -79,11 +79,14 @@ def test_acl_probe_resolves_native_powershell_independently_of_path(
 
     def run(argv: list[str], **kwargs: object) -> SimpleNamespace:
         observed.append(argv[0])
-        return SimpleNamespace(returncode=0, stdout="O:SYG:SYD:(A;;FA;;;SY)\nS-1-5-21-1000\n")
+        return SimpleNamespace(
+            returncode=0, stdout="O:SYG:SYD:(A;;FA;;;SY)\nS-1-5-21-1000\nS-1-5-21-1000\n"
+        )
 
     monkeypatch.setattr(subprocess, "run", run)
     assert _READ_WINDOWS_SECURITY(tmp_path / "dummy-key") == (
         "O:SYG:SYD:(A;;FA;;;SY)",
+        "S-1-5-21-1000",
         "S-1-5-21-1000",
     )
     assert observed == [str(native)]
@@ -153,7 +156,9 @@ def use_test_owned_windows_acl_probe(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             SecretLoader,
             "_read_windows_security",
-            staticmethod(lambda _path: ("O:SYG:SYD:(A;;FA;;;SY)", "S-1-5-21-1000")),
+            staticmethod(
+                lambda _path: ("O:SYG:SYD:(A;;FA;;;SY)", "S-1-5-21-1000", "S-1-5-21-1000")
+            ),
         )
 
 
@@ -220,17 +225,21 @@ def test_windows_acl_parser_requires_an_explicit_principal_allowlist() -> None:
     assert SecretLoader._windows_sddl_is_restricted(
         f"O:{current_sid}G:SYD:(A;;FA;;;SY)(A;;FR;;;{current_sid})",
         current_sid,
+        current_sid,
     )
     assert not SecretLoader._windows_sddl_is_restricted(
         f"O:{current_sid}G:SYD:(A;;FR;;;S-1-5-21-9999)",
+        current_sid,
         current_sid,
     )
     assert not SecretLoader._windows_sddl_is_restricted(
         f"O:{current_sid}G:SYD:(ZA;;FR;;;S-1-5-21-9999)",
         current_sid,
+        current_sid,
     )
     assert not SecretLoader._windows_sddl_is_restricted(
         f"O:{current_sid}G:SYD:NO_ACCESS_CONTROL",
+        current_sid,
         current_sid,
     )
 
@@ -252,7 +261,7 @@ def test_windows_acl_probe_passes_only_the_path_through_stdin(
         assert kwargs.get("cwd") == project_tmp
         return SimpleNamespace(
             returncode=0,
-            stdout=f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})\n{current_sid}\n",
+            stdout=f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})\n{current_sid}\n{current_sid}\n",
         )
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -270,6 +279,7 @@ def test_windows_acl_probe_passes_only_the_path_through_stdin(
     assert _READ_WINDOWS_SECURITY(path) == (
         f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})",
         current_sid,
+        current_sid,
     )
 
 
@@ -283,7 +293,9 @@ def test_windows_loader_fails_closed_on_broad_acl(
     monkeypatch.setattr(
         SecretLoader,
         "_read_windows_security",
-        staticmethod(lambda _path: ("O:SYG:SYD:(A;;FA;;;S-1-5-21-9999)", "S-1-5-21-1000")),
+        staticmethod(
+            lambda _path: ("O:SYG:SYD:(A;;FA;;;S-1-5-21-9999)", "S-1-5-21-1000", "S-1-5-21-1000")
+        ),
     )
 
     with pytest.raises(SecretLoadError):
