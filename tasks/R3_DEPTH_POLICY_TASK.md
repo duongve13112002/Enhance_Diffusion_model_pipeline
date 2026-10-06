@@ -52,3 +52,33 @@ Append "Attempt 1" here with:
 - the Configuration audit (literal classes);
 - the not_run items;
 - the four labels.
+
+## PM rulings after the pre-mortem (2026-10-06)
+
+The attack catalogue is `tasks/R3_DEPTH_POLICY_PREMORTEM.md`. Turn every row into a tracked test-table entry in attempt 1, or name the existing test that covers it, and design to its allowlist invariant. These rulings override the sections above where they differ.
+
+1. **Inventory (issue 1, C1, C8).** Regenerate the inventory at the base commit. Select by parser capability, meaning anything that turns bytes or text into containers: `json.loads`, `json.load`, `JSONDecoder.decode` and `raw_decode`, `model_validate_json`, `TypeAdapter.validate_json`, `pydantic_core.from_json`, HTTP `.json()`, FastAPI body models, and `yaml` loaders. Selecting by function name is not enough. Make the inventory a tracked AST allowlist test with closed classes (`GENERATED-from-bounded-source` with an `upstream` field, `STRING-TOKEN`, `LIBRARY-INTERNAL` with its byte cap, `YAML-separate`, `DEFERRED-B3`). An unknown call fails the test.
+2. **B3 (issue 2).** Defer all four `b3_cluster_smoke.py` sites as `DEFERRED-B3`.
+3. **One scanner, named per-family limits (issue 3, P1, P2).** Do not silently change any existing limit:
+   - Keep Linux frame 2, knowledge import 128, prompt nesting 32/256 and WP8 64.
+   - Stored artifacts keep `MAX_STORED_JSON_DEPTH = 64`.
+   - Network request admission gets a separate `MAX_REQUEST_JSON_DEPTH`, no greater than 64 minus the deepest wrapping that any stored read-back path adds. Measure that wrapping and record it. Use 32 unless the measurement requires a lower value.
+   - The VLM gateway body limit is derived from the existing validated `max_json_schema_depth` plus its fixed envelope offset, so that schema depths up to 64 stay reachable with their current error code. Do not add a new setting or edit `config.py`.
+4. **Fail-closed mapping (issue 4, E1, E2, E3).** A depth refusal never maps to `None`, `False`, a default value or "not JSON".
+   - At `correction_jobs._composite_link` it raises the store's conflict or store error, and no row is inserted.
+   - Knowledge import refuses depth above 128 rather than classifying the content as text.
+   - Admission routes return their existing 422 code; stored-integrity paths use their existing integrity code. Never a 500, never a retryable 409.
+5. **Tests patch the real parser (issue 5, C2).** Each family's forbidden-parser test patches the parser that site actually uses: jiter/pydantic, `raw_decode`, the httpx `.json()` path or `json.loads`.
+6. **Configuration impact (issue 6).** The gateway body limit is derived, not configured. Record it in the audit as derived from `max_json_schema_depth`, with a test at the value 64.
+7. **Guard module (issue 7, S1-S4, P5).** Add a new stdlib-only leaf module with these properties:
+   - It accepts `str`, `bytes`, `bytearray` and `memoryview`.
+   - It reads the parser's own characters (`json.detect_encoding` for `json.loads` bytes; UTF-8 only for jiter).
+   - It floors depth at 0.
+   - It has a fast path (count of `[` and `{` not above the limit) and a C-speed slow path, property-tested equal to a reference scanner.
+   - The guard and the parse take the same object (C9).
+   - `prompts.require_stored_json_depth` delegates to it and keeps its API.
+   - Fix the Linux PRE2 frame bypass (S3) by refusing non-ASCII frames.
+   - Add the new module to every evidence hash scope that includes a caller (R1).
+8. **YAML (issue 8, C8).** Out of scope for the JSON scanner. Classify YAML loaders as `YAML-separate` in the allowlist. A YAML composer depth guard is a recorded R3 residual, because those files are operator-owned configuration.
+9. **FastAPI body models (C1, E7).** Where a byte cap already exists, convert them to a bounded `request.stream()` read plus `validate_json_bounded`, keeping the hand-parsed siblings' 422 code. Otherwise allowlist them as `LIBRARY-INTERNAL` with the cap named, and list them as residuals.
+10. **Ordering and secrecy (E4, E5, E6).** The order is size cap, then hash or identity check, then depth, then parse. Refusal messages are constants. Guard every unit before the first write.
