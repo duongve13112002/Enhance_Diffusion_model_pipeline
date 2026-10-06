@@ -15,6 +15,7 @@ import hashlib
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -43,6 +44,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     ValidationError,
@@ -153,18 +155,27 @@ Reason = Literal[
     "cleanup_failed",
     "gpu_not_returned",
     "secret_scan_refused",
+    "lease_wait_timed_out",
 ]
 
 
 class LauncherError(RuntimeError):
     """Fixed, non-sensitive failure code only."""
 
-    def __init__(self, code: Reason, services: tuple[str, ...] = ()):
+    def __init__(
+        self,
+        code: Reason,
+        services: tuple[str, ...] = (),
+        uncovered_pairs: tuple[LeaseBudgetGap, ...] = (),
+    ):
         self.code = code
         # Fixed service identities only; never arbitrary settings or exception text.
         if any(service not in GPU_SERVICES for service in services):
             raise ValueError("unknown GPU service")
+        if len(services) > 2 or len(set(services)) != len(services):
+            raise ValueError("budget services must be a unique waiter or directed pair")
         self.services = services
+        self.uncovered_pairs = uncovered_pairs
         super().__init__(code)
 
 
@@ -179,6 +190,7 @@ ProbeReason = Literal[
     "response_invalid",
     "unexpected_failure",
     "interrupted",
+    "lease_wait_timed_out",
 ]
 
 # Protocol-bound projections: only known typed codes carry provenance across wrappers.
@@ -195,6 +207,7 @@ LAUNCHER_PROBE_REASONS: dict[str, ProbeReason] = {
     "device_mismatch": "response_invalid",
     "idle_lease_refused": "response_invalid",
     "interrupted": "interrupted",
+    "lease_wait_timed_out": "lease_wait_timed_out",
 }
 EMBEDDING_PROBE_REASONS: dict[str, ProbeReason] = {
     "embedding_timeout": "deadline_exceeded",
@@ -241,6 +254,31 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
     )
+
+
+# Protocol-bound diagnostic identities; neither settings nor response text is retained.
+GpuService = Literal["vlm", "sam3", "editor", "embedding"]
+BUDGET_REFUSAL_REASONS = frozenset(
+    {"shared_gpu_lease_budget_unsatisfiable", "lease_timeout_below_probe_hold"}
+)
+
+
+class LeaseBudgetGap(StrictModel):
+    waiter: GpuService
+    holder: GpuService
+    gpu_ids: tuple[StrictInt, ...]
+    kind: Literal["hold_unbounded", "queue_unbounded", "non_finite", "pair_hold", "multi_hold"]
+
+    @model_validator(mode="after")
+    def directed_pair(self) -> LeaseBudgetGap:
+        if (
+            self.waiter == self.holder
+            or not self.gpu_ids
+            or self.gpu_ids != tuple(sorted(set(self.gpu_ids)))
+            or any(gpu < 0 for gpu in self.gpu_ids)
+        ):
+            raise ValueError("gap requires distinct services and sorted common GPU IDs")
+        return self
 
 
 class QualificationSettings(StrictModel):
@@ -292,6 +330,8 @@ class LauncherSettings(StrictModel):
     gpu_probe_seconds: StrictFloat = Field(gt=0, le=60)
     gpu_memory_tolerance_mib: StrictInt = Field(ge=0, le=1024)
     lease_timeout_seconds: StrictFloat = Field(gt=0, le=3600)
+    # Compatibility default; the opt-in policy never advertises guaranteed coverage.
+    lease_budget_policy: Literal["guaranteed", "best_effort"] = "guaranteed"
     # None preserves the explicitly configured uniform wait for existing launchers.
     service_lease_timeout_seconds: dict[str, StrictFloat] | None = None
     observation_window_seconds: StrictFloat = Field(gt=0, le=14400)
@@ -380,6 +420,8 @@ class ServiceCheck(StrictModel):
     configured_gpu_ids: tuple[StrictInt, ...] = ()
     device_observation: Literal["observed", "not_observed", "not_run", "mismatch"] = "not_run"
     samples: StrictInt = Field(default=0, ge=0)
+    lease_timeouts_before: StrictInt | None = Field(default=None, ge=0)
+    lease_timeouts_after: StrictInt | None = Field(default=None, ge=0)
 
 
 class ChildCheck(StrictModel):
@@ -409,6 +451,8 @@ class ProbeServiceObservation(StrictModel):
     after: DeviceMemoryObservation
     events_before: tuple[str, ...] = ()
     events_after: tuple[str, ...] = ()
+    lease_timeouts_before: StrictInt | None = Field(default=None, ge=0)
+    lease_timeouts_after: StrictInt | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def allowlisted(self) -> ProbeServiceObservation:
@@ -420,16 +464,41 @@ class ProbeServiceObservation(StrictModel):
 class ProbeCheck(StrictModel):
     probe_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
     service: Literal["sam3", "editor", "embedding", "correction"]
-    outcome: Literal["running", "passed", "refused", "aborted"]
+    outcome: Literal["running", "passed", "refused", "aborted", "incomplete"]
     reason: ProbeReason | None
     services: dict[str, ProbeServiceObservation]
+    lease_timeout_services: tuple[Literal["vlm", "sam3", "editor", "embedding"], ...] = ()
+    sharing_services: tuple[Literal["vlm", "sam3", "editor", "embedding"], ...] = ()
 
     @model_validator(mode="after")
     def consistent(self) -> ProbeCheck:
         if set(self.services) != set(GPU_SERVICES):
             raise ValueError("each probe observes every GPU service")
-        if (self.outcome in {"refused", "aborted"}) != (self.reason is not None):
+        if (self.outcome in {"refused", "aborted", "incomplete"}) != (self.reason is not None):
             raise ValueError("probe failure requires a fixed reason")
+        for names in (self.lease_timeout_services, self.sharing_services):
+            if tuple(name for name in GPU_SERVICES if name in names) != names:
+                raise ValueError("probe service identities must be unique and ordered")
+        waiters = GPU_SERVICES if self.service == "correction" else (self.service,)
+        if self.outcome == "passed" and any(
+            counter_rose(
+                self.services[name].lease_timeouts_before, self.services[name].lease_timeouts_after
+            )
+            for name in waiters
+        ):
+            raise ValueError("passed probe cannot contain a waiter timeout counter rise")
+        if self.reason == "lease_wait_timed_out" and (
+            self.outcome != "incomplete"
+            or not self.lease_timeout_services
+            or any(
+                not counter_rose(
+                    self.services[name].lease_timeouts_before,
+                    self.services[name].lease_timeouts_after,
+                )
+                for name in self.lease_timeout_services
+            )
+        ):
+            raise ValueError("typed lease timeout requires an observed counter rise")
         return self
 
 
@@ -450,6 +519,13 @@ class ClusterReport(StrictModel):
     outcome: Literal["dry_run_validated", "boundary_observed", "incomplete", "failed"]
     reason: Reason | None
     lease_budget_services: tuple[str, ...] = ()
+    lease_budget_policy: Literal["guaranteed", "best_effort"] | None = None
+    lease_budget: Literal["guaranteed", "not_guaranteed", "not_evaluated", "not_recorded"] = (
+        "not_recorded"
+    )
+    lease_budget_evaluated: StrictBool = False
+    lease_budget_uncovered_pairs: tuple[LeaseBudgetGap, ...] = ()
+    lease_timeout_services: tuple[Literal["vlm", "sam3", "editor", "embedding"], ...] = ()
     services: dict[str, ServiceCheck]
     children: tuple[ChildCheck, ...]
     jobs: tuple[JobCheck, ...]
@@ -459,21 +535,65 @@ class ClusterReport(StrictModel):
     host_lease_cross_check: Literal["not_available_read_only_api"] = "not_available_read_only_api"
     ports_free: bool
     scratch_removed: bool
+    # None is historical/unrecorded; reaping alone does not prove owner handles closed.
+    cleanup_completed: StrictBool | None = None
     reclaimed_bytes: StrictInt = Field(ge=0)
 
     @model_validator(mode="after")
     def honest_outcome(self) -> ClusterReport:
         if any(service not in GPU_SERVICES for service in self.lease_budget_services):
             raise ValueError("unknown GPU budget service")
+        if len(self.lease_budget_services) > 2 or len(set(self.lease_budget_services)) != len(
+            self.lease_budget_services
+        ):
+            raise ValueError("budget services must be a unique waiter or directed pair")
+        pairs = [(pair.waiter, pair.holder) for pair in self.lease_budget_uncovered_pairs]
+        order = {name: index for index, name in enumerate(GPU_SERVICES)}
+        if len(set(pairs)) != len(pairs) or pairs != sorted(
+            pairs, key=lambda pair: (order[pair[0]], order[pair[1]])
+        ):
+            raise ValueError("budget pairs must be unique and ordered")
+        if self.lease_budget != "not_recorded":
+            expected = (
+                "not_evaluated"
+                if not self.lease_budget_evaluated
+                else "not_guaranteed"
+                if self.lease_budget_policy == "best_effort"
+                else "guaranteed"
+            )
+            if self.lease_budget_policy is None or self.lease_budget != expected:
+                raise ValueError("lease budget label contradicts evaluated policy")
+            if self.lease_budget == "guaranteed" and (
+                self.lease_budget_uncovered_pairs or self.reason in BUDGET_REFUSAL_REASONS
+            ):
+                raise ValueError("guaranteed budget requires complete coverage")
+        elif self.lease_budget_evaluated or self.lease_budget_policy is not None:
+            raise ValueError("not_recorded is reserved for historical reports")
         if set(self.services) != set(SERVICES):
             raise ValueError("report needs exactly six services")
         if self.outcome in {"dry_run_validated", "boundary_observed"} and (
             self.reason or not self.ports_free or not self.scratch_removed
         ):
             raise ValueError("successful outcome requires cleanup")
+        if (
+            self.lease_budget != "not_recorded"
+            and self.outcome in {"dry_run_validated", "boundary_observed"}
+            and self.cleanup_completed is not True
+        ):
+            raise ValueError("successful outcome requires completed ownership cleanup")
         if self.outcome == "dry_run_validated" and (self.children or self.jobs):
             raise ValueError("dry run cannot contain live work")
         if self.outcome == "boundary_observed":
+            if self.lease_budget != "not_recorded" and any(
+                probe.outcome != "passed" for probe in self.probes
+            ):
+                raise ValueError("boundary observation cannot contain unfinished or failed probes")
+            if self.lease_budget_policy == "best_effort" and (
+                not counters_complete(self.services)
+                or self.lease_timeout_services
+                or any(self.services[name].lease_timeouts_after != 0 for name in GPU_SERVICES)
+            ):
+                raise ValueError("best effort boundary requires observed zero timeout counters")
             if (
                 not self.concurrent_submission
                 or len(self.jobs) < 2
@@ -498,7 +618,94 @@ class ClusterReport(StrictModel):
                     check.idle_lease != "passed" or check.device_observation != "observed"
                 ):
                     raise ValueError("boundary observation requires active devices")
+        if tuple(name for name in GPU_SERVICES if name in self.lease_timeout_services) != (
+            self.lease_timeout_services
+        ):
+            raise ValueError("timeout identities must be unique and ordered")
+        if self.reason == "lease_wait_timed_out":
+            if not self.lease_timeout_services or any(
+                not counter_rose(
+                    self.services[name].lease_timeouts_before,
+                    self.services[name].lease_timeouts_after,
+                )
+                for name in self.lease_timeout_services
+            ):
+                raise ValueError("typed cluster timeout requires an observed counter rise")
+            if self.outcome == "incomplete" and (
+                self.lease_budget_policy != "best_effort" or not cleanup_proven(self)
+            ):
+                raise ValueError("incomplete lease timeout requires all boundary/cleanup proofs")
         return self
+
+
+def counter_rose(before: int | None, after: int | None) -> bool:
+    return before is not None and after is not None and after > before
+
+
+def counters_complete(checks: Mapping[str, ServiceCheck]) -> bool:
+    for name in GPU_SERVICES:
+        before, after = checks[name].lease_timeouts_before, checks[name].lease_timeouts_after
+        if before is None or after is None or after < before:
+            return False
+    return True
+
+
+def cleanup_proven(report: ClusterReport) -> bool:
+    """A timeout cannot weaken ownership, authentication or resource-return gates."""
+    return (
+        report.cleanup_completed is True
+        and report.ports_free
+        and report.scratch_removed
+        and report.gpu_returned == "passed"
+        and len(report.children) == len(SERVICES)
+        and {child.service for child in report.children} == set(SERVICES)
+        and all(child.reaped and child.tree_reaped for child in report.children)
+        and all(
+            check.correct_key
+            and check.wrong_key_refused
+            and check.plaintext_refused
+            and check.tls_verified
+            for check in report.services.values()
+        )
+        and all(report.services[name].idle_lease == "passed" for name in GPU_SERVICES)
+    )
+
+
+def lease_timeout_counter(service: str, document: Mapping[str, Any]) -> int | None:
+    """Project one strict counter, deduplicating the VLM's shared lease manager.
+
+    All VLM replicas expose snapshots of the same manager. A disagreeing or
+    malformed snapshot is unknown, never a zero or a guessed sum.
+    """
+    raw = document.get("gpu_lease")
+    snapshots = raw if service == "vlm" and isinstance(raw, list) else [raw]
+    values = []
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict) or snapshot.get("mode") != "host_lease":
+            return None
+        value = snapshot.get("timeouts_total")
+        if type(value) is not int or value < 0:
+            return None
+        values.append(value)
+    return values[0] if values and len(set(values)) == 1 else None
+
+
+def read_lease_counter(
+    runtime: Runtime,
+    settings: LauncherSettings,
+    service: str,
+    *,
+    during_cleanup: bool = False,
+) -> int | None:
+    try:
+        status, document = runtime.request(
+            service, "GET", "/v1/service-info", timeout=settings.request_seconds
+        )
+        return lease_timeout_counter(service, document) if status == 200 else None
+    except BaseException as error:
+        if not during_cleanup and not isinstance(error, Exception):
+            raise
+        return None  # Observation failed; provider exception text is never retained.
 
 
 def no_links(path: Path, root: Path) -> None:
@@ -699,30 +906,111 @@ def _endpoint(host: str, port: int) -> str:
 @dataclass(frozen=True)
 class ServiceLeaseBudget:
     gpu_ids: tuple[int, ...]
-    hold_seconds: float
+    hold_seconds: float | None
     deadline_seconds: float
     wait_seconds: float
+    # False means no positive remaining wait is proven after queueing.
+    queue_bounded: bool = True
+    owned_request_count: int | None = None
 
 
-def validate_shared_gpu_budgets(budgets: Mapping[str, ServiceLeaseBudget]) -> None:
-    """Both inequalities are safety invariants; only common GPU IDs impose holds."""
-    for waiter, budget in budgets.items():
-        for holder, other in budgets.items():
-            if waiter == holder or not set(budget.gpu_ids).intersection(other.gpu_ids):
+def owned_request_counts(settings: LauncherSettings) -> dict[str, int]:
+    """Validated lower bounds, not concurrency caps or busy-period upper bounds.
+
+    Each job can reach every downstream service. Admission capacity and launcher
+    concurrency do not reduce this count: orphans and idle chaining can bridge
+    waves. The embedding probe precedes the jobs; counting it cannot shorten H.
+    """
+    return {
+        "vlm": settings.job_count,
+        "sam3": settings.job_count + settings.sam_probe.request_count,
+        "editor": settings.job_count + settings.editor_probe.request_count,
+        "embedding": settings.job_count + 1,  # Protocol: exactly one embedding probe.
+    }
+
+
+def validate_shared_gpu_budgets(
+    budgets: Mapping[str, ServiceLeaseBudget],
+    policy: Literal["guaranteed", "best_effort"] = "guaranteed",
+) -> tuple[LeaseBudgetGap, ...]:
+    """Pure fail-closed coverage, ordered independently of input mapping order.
+
+    The sum includes every service intersecting any selected GPU: acquiring a
+    group is all-or-nothing. No epsilon or finite surrogate for unbounded work.
+    """
+    if policy not in {"guaranteed", "best_effort"} or set(budgets) - set(GPU_SERVICES):
+        raise LauncherError("setup_refused")
+    gaps: list[LeaseBudgetGap] = []
+    own_violation: tuple[str, ...] = ()
+    impossible = False
+    for waiter in GPU_SERVICES:
+        if waiter not in budgets:
+            continue
+        budget = budgets[waiter]
+        own_valid = (
+            math.isfinite(budget.wait_seconds)
+            and math.isfinite(budget.deadline_seconds)
+            and 0 < budget.wait_seconds < budget.deadline_seconds
+        )
+        if not own_valid and not own_violation:
+            own_violation = (waiter,)
+        holders = [
+            holder
+            for holder in GPU_SERVICES
+            if holder in budgets
+            and holder != waiter
+            and set(budget.gpu_ids).intersection(budgets[holder].gpu_ids)
+        ]
+        finite_holds = [budgets[holder].hold_seconds for holder in holders]
+        sum_valid = all(
+            value is not None and math.isfinite(value) and value >= 0 for value in finite_holds
+        )
+        total = sum(value for value in finite_holds if value is not None) if sum_valid else None
+        total_valid = total is not None and math.isfinite(total)
+        effective_wait = min(budget.wait_seconds, budget.deadline_seconds)
+        if holders and (
+            not budget.queue_bounded
+            or not total_valid
+            or (total is not None and not total < budget.deadline_seconds)
+        ):
+            impossible = True
+        for holder in holders:
+            other = budgets[holder]
+            hold = other.hold_seconds
+            kind: Literal[
+                "hold_unbounded", "queue_unbounded", "non_finite", "pair_hold", "multi_hold"
+            ]
+            if hold is None:
+                kind = "hold_unbounded"
+            elif not own_valid or not math.isfinite(hold) or hold < 0:
+                kind = "non_finite"
+            elif not budget.queue_bounded:
+                kind = "queue_unbounded"
+            elif not effective_wait >= hold:
+                kind = "pair_hold"
+            elif total_valid and total is not None and not effective_wait >= total:
+                kind = "multi_hold"
+            elif not total_valid:
+                # This holder is finite, but the complete co-sharer sum is not proven.
+                kind = "multi_hold"
+            else:
                 continue
-            if other.hold_seconds >= budget.deadline_seconds:
-                raise LauncherError("shared_gpu_lease_budget_unsatisfiable", (waiter, holder))
-    for waiter, budget in budgets.items():
-        if budget.wait_seconds >= budget.deadline_seconds:
-            raise LauncherError("shared_gpu_lease_budget_unsatisfiable", (waiter,))
-    for waiter, budget in budgets.items():
-        for holder, other in budgets.items():
-            if (
-                waiter != holder
-                and set(budget.gpu_ids).intersection(other.gpu_ids)
-                and budget.wait_seconds < other.hold_seconds
-            ):
-                raise LauncherError("lease_timeout_below_probe_hold", (waiter, holder))
+            gaps.append(
+                LeaseBudgetGap(
+                    waiter=cast(GpuService, waiter),
+                    holder=cast(GpuService, holder),
+                    gpu_ids=tuple(sorted(set(budget.gpu_ids).intersection(other.gpu_ids))),
+                    kind=kind,
+                )
+            )
+    pairs = tuple(gaps)
+    # Stable precedence. The legacy diagnostic retains the first structured pair.
+    legacy = (pairs[0].waiter, pairs[0].holder) if pairs else own_violation
+    if own_violation or (policy == "guaranteed" and impossible):
+        raise LauncherError("shared_gpu_lease_budget_unsatisfiable", legacy, pairs)
+    if policy == "guaranteed" and pairs:
+        raise LauncherError("lease_timeout_below_probe_hold", legacy, pairs)
+    return pairs
 
 
 def load_launcher_profiles(
@@ -743,54 +1031,135 @@ def load_launcher_profiles(
         if resolved.settings.service_profile != service:
             raise LauncherError("setup_refused")
         profiles[service] = resolved
-    validate_shared_gpu_budgets(server_lease_budgets(settings, profiles))
+    validate_overlay_profiles(settings, profiles)
+    validate_shared_gpu_budgets(
+        server_lease_budgets(settings, profiles), settings.lease_budget_policy
+    )
     return profiles
+
+
+def validate_overlay_profiles(
+    settings: LauncherSettings, profiles: Mapping[str, ResolvedRuntimeSettings]
+) -> None:
+    """Refuse unsupported required shapes before any owned directory is created."""
+    correction = profiles["correction"].settings
+    vision = profiles["vlm"].settings.require_vision()
+    if (
+        profiles["editor"].settings.editor.local is None
+        or profiles["embedding"].settings.knowledge is None
+        or profiles["knowledge"].settings.knowledge is None
+        or correction.segmentation is None
+        or correction.vision is None
+        or correction.correction is None
+        or correction.correction.service is None
+        or "editor-images-edit" not in correction.editor.openai_images_routes
+        or vision.service is None
+    ):
+        raise LauncherError("setup_refused")
+    ids = gpu_ids_from_profile("vlm", profiles["vlm"].settings.model_dump(mode="json"))
+    count = len(ids) if vision.server_strategy == "replicated" else 1
+    private_ports = set(
+        range(settings.vlm_private_port_base, settings.vlm_private_port_base + count)
+    )
+    if (
+        not private_ports
+        or max(private_ports) > 65535
+        or private_ports & set(settings.ports.values())
+    ):
+        raise LauncherError("setup_refused")
 
 
 def server_lease_budgets(
     settings: LauncherSettings, profiles: Mapping[str, ResolvedRuntimeSettings]
 ) -> dict[str, ServiceLeaseBudget]:
-    """Bound server-owned holds from effective configuration, including schema defaults."""
+    """Keep holder lifecycle separate from every observing caller's deadline.
+
+    job_count is a lower bound on requests in a busy period, even with admission
+    capacity one: timed-out forwarding threads and idle chaining defeat that cap.
+    Embedding's load/encode drains are unbounded even for one request. SAM queue
+    time has no proven remaining lease budget. No hash-scoped server is changed.
+    """
     vision = profiles["vlm"].settings.require_vision()
     sam = profiles["sam3"].settings.require_segmentation()
     editor = profiles["editor"].settings.editor.local
     knowledge = profiles["embedding"].settings.knowledge
-    assert knowledge is not None
+    if knowledge is None or editor is None or vision.service is None:
+        raise LauncherError("setup_refused")
     embedding = knowledge.embedding
     embedding_api = knowledge.embedding_service
     correction_sam = profiles["correction"].settings.require_segmentation()
-    assert vision.service is not None and vision.shutdown_timeout_seconds is not None
-    assert vision.startup_timeout_seconds is not None and editor is not None
-    assert sam.worker_shutdown_seconds is not None and sam.worker_kill_seconds is not None
-    assert editor.worker_shutdown_seconds is not None and editor.worker_kill_seconds is not None
-    assert embedding_api.request_timeout_seconds is not None
-    assert embedding_api.cleanup_timeout_seconds is not None
-    assert embedding.request_timeout_seconds is not None
-    assert embedding.backend_close_timeout_seconds is not None
-    assert embedding.idle_timeout_seconds is not None
-    # VLM/embedding caller disconnects do not shorten server-owned request deadlines.
+    correction = profiles["correction"].settings
+    knowledge_client = profiles["knowledge"].settings.knowledge
+    if knowledge_client is None or correction.correction is None:
+        raise LauncherError("setup_refused")
+
+    def required(value: float | None) -> float:
+        if value is None:
+            raise LauncherError("setup_refused")
+        return value
+
+    requests = owned_request_counts(settings)
     holds = {
-        "vlm": vision.service.request_timeout_seconds + 2 * vision.shutdown_timeout_seconds,
+        "vlm": None
+        if requests["vlm"] > 1
+        else (
+            vision.service.request_timeout_seconds + 2 * required(vision.shutdown_timeout_seconds)
+        ),
         # SAM honours its request timeout; clamp both callers to the server limit.
         "sam3": min(
             sam.end_to_end_deadline_seconds,
             max(settings.sam_probe.deadline_seconds, correction_sam.end_to_end_deadline_seconds),
         )
-        + sam.worker_shutdown_seconds
-        + sam.worker_kill_seconds,
+        + required(sam.worker_shutdown_seconds)
+        + required(sam.worker_kill_seconds),
         "editor": editor.end_to_end_deadline_seconds
-        + editor.worker_shutdown_seconds
-        + editor.worker_kill_seconds,
-        "embedding": max(embedding.request_timeout_seconds, embedding_api.request_timeout_seconds)
-        + embedding_api.cleanup_timeout_seconds
-        + embedding.idle_timeout_seconds
-        + embedding.backend_close_timeout_seconds,
+        + required(editor.worker_shutdown_seconds)
+        + required(editor.worker_kill_seconds),
+        # One probe plus job_count possible knowledge callers; even a lone load/encode
+        # drain has no configured bound, so neither admission nor idle settings prove H.
+        "embedding": None,
     }
+    planner = correction.requirement_planner
+    vlm_callers = [
+        correction.require_vision().request_timeout_seconds,
+        correction.correction.service.planning_timeout_seconds,
+        settings.jobs_seconds,
+    ]
+    if planner is not None and planner.enabled:
+        vlm_callers.append(planner.request_timeout_seconds - planner.cleanup_timeout_seconds)
+    placement = correction.placement_planning
+    if placement is not None and placement.enabled:
+        vlm_callers.append(placement.request_timeout_seconds)
+    route_deadlines = [
+        route.request_timeout_seconds for route in correction.editor.openai_images_routes.values()
+    ]
     deadlines = {
-        "vlm": vision.startup_timeout_seconds,
-        "sam3": sam.end_to_end_deadline_seconds,
-        "editor": editor.end_to_end_deadline_seconds,
-        "embedding": embedding.request_timeout_seconds,
+        "vlm": min(
+            required(vision.startup_timeout_seconds),
+            vision.service.request_timeout_seconds,
+            *vlm_callers,
+        ),
+        "sam3": min(
+            sam.end_to_end_deadline_seconds,
+            settings.sam_probe.deadline_seconds,
+            correction_sam.end_to_end_deadline_seconds,
+            correction.correction.service.support_timeout_seconds,
+            settings.jobs_seconds,
+        ),
+        "editor": min(
+            editor.end_to_end_deadline_seconds,
+            settings.editor_probe.deadline_seconds,
+            *route_deadlines,
+            correction.correction.service.candidate_timeout_seconds,
+            settings.jobs_seconds,
+        ),
+        "embedding": min(
+            required(embedding.request_timeout_seconds),
+            required(embedding_api.request_timeout_seconds),
+            knowledge_client.embedding.request_timeout_seconds,
+            knowledge_client.api.request_timeout_seconds,
+            settings.jobs_seconds,
+        ),
     }
     waits = settings.service_lease_timeout_seconds or dict.fromkeys(
         GPU_SERVICES, settings.lease_timeout_seconds
@@ -801,6 +1170,8 @@ def server_lease_budgets(
             holds[service],
             deadlines[service],
             waits[service],
+            queue_bounded=service != "sam3",
+            owned_request_count=requests[service],
         )
         for service in GPU_SERVICES
     }
@@ -813,7 +1184,10 @@ def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str,
     # Every mapping read below is from a validated model dump, never source YAML.
     documents = {
         service: resolved.settings.model_dump(
-            mode="json", include=resolved.settings.model_fields_set | STANDALONE_COMMON_SECTIONS
+            mode="json",
+            include=resolved.settings.model_fields_set
+            | STANDALONE_COMMON_SECTIONS
+            | ({"policy", "requirement_planner"} if service == "correction" else set()),
         )
         for service, resolved in profiles.items()
     }
@@ -946,11 +1320,13 @@ def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str,
                 artifact_root=f"runs/{identifier}/corrections",
             )
             raw["policy"]["allow_cloud"] = False
-            raw["editor"]["gemini"]["enabled"] = False
-            raw["requirement_planner"]["gemini_fallback"]["enabled"] = False
-            raw["requirement_planner"]["gemini_call_ledger_path"] = (
-                f"{run_relative}/unused-ledger.sqlite3"
-            )
+            if raw["editor"].get("gemini") is not None:
+                raw["editor"]["gemini"]["enabled"] = False
+            if raw["requirement_planner"] is not None:
+                raw["requirement_planner"]["gemini_fallback"]["enabled"] = False
+                raw["requirement_planner"]["gemini_call_ledger_path"] = (
+                    f"{run_relative}/unused-ledger.sqlite3"
+                )
             client(raw["vision"], "vlm", external=True)
             raw["vision"]["reasoning_evidence"]["output_directory"] = (
                 f"runs/{identifier}/correction-vlm"
@@ -1500,6 +1876,9 @@ def wait_ready(
         tls_verified=True,
         idle_lease="passed" if service in GPU_SERVICES else "not_run",
         configured_gpu_ids=gpu_ids,
+        lease_timeouts_before=lease_timeout_counter(service, document)
+        if service in GPU_SERVICES
+        else None,
     )
 
 
@@ -1694,6 +2073,9 @@ class ProbeDiagnostics:
         *args: Any,
     ) -> Any:
         before = self._observe()
+        counters_before = {
+            name: read_lease_counter(self.runtime, self.settings, name) for name in GPU_SERVICES
+        }
         record = ProbeCheck(
             probe_id=identifier,
             service=service,
@@ -1704,6 +2086,7 @@ class ProbeDiagnostics:
                     before=memory,
                     after=DeviceMemoryObservation(status="not_observed"),
                     events_before=events,
+                    lease_timeouts_before=counters_before[name],
                 )
                 for name, (memory, events) in before.items()
             },
@@ -1712,17 +2095,43 @@ class ProbeDiagnostics:
             if self._sealed or identifier in self._records:
                 raise LauncherError("setup_refused")
             self._records[identifier] = record
-        outcome: Literal["passed", "refused", "aborted"] = "passed"
+        outcome: Literal["passed", "refused", "aborted", "incomplete"] = "passed"
         reason: ProbeReason | None = None
         try:
             return function(*args)
         except BaseException as error:
             outcome = "refused"
             reason = probe_failure_reason(error)
+            if reason == "lease_wait_timed_out":
+                # Even a typed wrapper cannot stand in for independently observed counters.
+                reason = "unexpected_failure"
             if isinstance(error, concurrent.futures.CancelledError):
                 outcome, reason = "aborted", "cancelled"
             raise
         finally:
+            counters_after = {
+                name: read_lease_counter(self.runtime, self.settings, name, during_cleanup=True)
+                for name in GPU_SERVICES
+            }
+            # A correction probe can reach every GPU service. A dedicated probe names
+            # only its own waiter; other simultaneous rises are not attributed to it.
+            waiters = GPU_SERVICES if service == "correction" else (service,)
+            timed_out = tuple(
+                cast(GpuService, name)
+                for name in waiters
+                if counter_rose(counters_before[name], counters_after[name])
+            )
+            sharing = tuple(
+                cast(GpuService, name)
+                for name in GPU_SERVICES
+                if any(
+                    name != waiter
+                    and set(self.overlays[name].gpu_ids).intersection(self.overlays[waiter].gpu_ids)
+                    for waiter in timed_out
+                )
+            )
+            if timed_out:
+                outcome, reason = "incomplete", "lease_wait_timed_out"
             try:
                 after = self._observe()
             except OSError:
@@ -1735,12 +2144,16 @@ class ProbeDiagnostics:
                 service=service,
                 outcome=outcome,
                 reason=reason,
+                lease_timeout_services=timed_out,
+                sharing_services=sharing,
                 services={
                     name: ProbeServiceObservation(
                         before=record.services[name].before,
                         after=memory,
                         events_before=record.services[name].events_before,
                         events_after=events,
+                        lease_timeouts_before=counters_before[name],
+                        lease_timeouts_after=counters_after[name],
                     )
                     for name, (memory, events) in after.items()
                 },
@@ -2116,12 +2529,22 @@ def gpu_return(runtime: Runtime, baseline: dict[int, int], settings: LauncherSet
         time.sleep(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))
 
 
-def write_report(path: Path, report: ClusterReport, owned: OwnedScratch) -> None:
-    no_links(path, owned.root)
-    if any(path.is_relative_to(tree) for tree in owned.trees):
+def write_report(
+    path: Path,
+    report: ClusterReport,
+    owned: OwnedScratch | None = None,
+    *,
+    project_root: Path | None = None,
+) -> None:
+    root = owned.root if owned is not None else project_root
+    if root is None:
+        raise LauncherError("setup_refused")
+    no_links(path, root)
+    if owned is not None and any(path.is_relative_to(tree) for tree in owned.trees):
         raise LauncherError("setup_refused")
     document = report.model_dump(mode="json", warnings=False)
-    encoded = _checked_json(document, tuple(owned.tokens.values()) + tuple(owned.private_material))
+    private = () if owned is None else tuple(owned.tokens.values()) + tuple(owned.private_material)
+    encoded = _checked_json(document, private)
     if b"PRIVATE KEY" in encoded:
         raise LauncherError("secret_scan_refused")
     ClusterReport.model_validate_json(encoded)
@@ -2146,6 +2569,33 @@ def run_cluster(
     no_links(report_path, project_root.resolve())
     if report_path.exists():
         raise LauncherError("setup_refused")
+    try:
+        profiles = load_launcher_profiles(settings, project_root.resolve())
+        pairs = validate_shared_gpu_budgets(
+            server_lease_budgets(settings, profiles), settings.lease_budget_policy
+        )
+    except (LauncherError, ValueError, OSError) as error:
+        refusal = error if isinstance(error, LauncherError) else LauncherError("setup_refused")
+        report = ClusterReport(
+            evidence_type="cpu_dry_run",
+            outcome="failed",
+            reason=refusal.code,
+            lease_budget_policy=settings.lease_budget_policy,
+            lease_budget="not_evaluated",
+            lease_budget_services=refusal.services,
+            lease_budget_uncovered_pairs=refusal.uncovered_pairs,
+            services={name: ServiceCheck() for name in SERVICES},
+            children=(),
+            jobs=(),
+            concurrent_submission=False,
+            gpu_returned="not_run",
+            ports_free=True,
+            scratch_removed=True,
+            cleanup_completed=True,
+            reclaimed_bytes=0,
+        )
+        write_report(report_path, report, project_root=project_root.resolve())
+        return report
     owned = OwnedScratch.create(project_root)
     runtime: Runtime | None = None
     checks: dict[str, ServiceCheck] = {name: ServiceCheck() for name in SERVICES}
@@ -2158,6 +2608,7 @@ def run_cluster(
     lease_budget_services: tuple[str, ...] = ()
     gpu_status: Literal["passed", "failed", "not_run"] = "not_run"
     scratch_removed = False
+    cleanup_completed = True
     reclaimed = 0
     ports_free = False
     abort = threading.Event()
@@ -2185,7 +2636,14 @@ def run_cluster(
             )
             baseline = runtime.gpu_snapshot(all_ids, settings.gpu_probe_seconds)
             # Explicit, separately selected qualification owns and tears down its listener.
-            runtime.qualify(overlays, owned, settings)
+            diagnostics.run(
+                "editor",
+                f"{owned.run.name}-qualification",
+                runtime.qualify,
+                overlays,
+                owned,
+                settings,
+            )
             for service in SERVICES:
                 started = time.monotonic()
                 child = runtime.spawn(overlays[service], owned, settings)
@@ -2212,16 +2670,31 @@ def run_cluster(
     except KeyboardInterrupt:
         reason = "interrupted"
     except LauncherError as error:
-        reason = error.code
+        reason = "probe_refused" if error.code == "lease_wait_timed_out" else error.code
         lease_budget_services = error.services
     except BaseException:
         reason = "unexpected_exception"
     finally:
         abort.set()
+        # Read while listeners and their owned lease managers still exist. Unknown
+        # counters stay unknown; pre-teardown observation is mandatory in best_effort.
+        if runtime is not None and not dry_run:
+            for name in GPU_SERVICES:
+                checks[name] = checks[name].model_copy(
+                    update={
+                        "lease_timeouts_after": read_lease_counter(
+                            runtime,
+                            settings,
+                            name,
+                            during_cleanup=True,
+                        )
+                    }
+                )
         for child in reversed([*children, *owned.failed_children]):
             try:
                 reaped.append(stop_child(child, owned, settings))
             except BaseException:
+                cleanup_completed = False
                 reaped.append(
                     child.cleanup_check
                     or ChildCheck(
@@ -2235,8 +2708,10 @@ def run_cluster(
         try:
             ports_free = not ports if runtime is None else wait_ports(runtime, ports, settings)
             if not ports_free:
+                cleanup_completed = False
                 reason = reason or "cleanup_failed"
         except BaseException:
+            cleanup_completed = False
             reason = reason or "cleanup_failed"
         if baseline is not None:
             assert runtime is not None
@@ -2245,9 +2720,11 @@ def run_cluster(
             except BaseException:
                 gpu_status = "failed"
             if gpu_status == "failed":
+                cleanup_completed = False
                 reason = reason or "gpu_not_returned"
         # Never delete scratch while a child tree is still using it.
         if owned.unverified_launch:
+            cleanup_completed = False
             reason = reason or "cleanup_failed"
         if not owned.unverified_launch and all(
             child.reaped and child.tree_reaped for child in reaped
@@ -2256,13 +2733,40 @@ def run_cluster(
                 reclaimed = owned.remove()
                 scratch_removed = True
             except BaseException:
+                cleanup_completed = False
                 reason = reason or "cleanup_failed"
     outcome: Literal["dry_run_validated", "boundary_observed", "incomplete", "failed"]
+    sealed_probes = () if diagnostics is None else diagnostics.snapshot()
+    timeout_services = tuple(
+        cast(GpuService, name)
+        for name in GPU_SERVICES
+        if counter_rose(checks[name].lease_timeouts_before, checks[name].lease_timeouts_after)
+    )
+    # Preserve a hard failure's reason. A transport/HTTP refusal can be typed only
+    # with the independent counter evidence, never from response/error text.
+    if timeout_services and reason in {
+        None,
+        "probe_refused",
+        "jobs_refused",
+        "jobs_timeout",
+        "request_timeout",
+        "response_invalid",
+        "boundary_refused",
+    }:
+        reason = "lease_wait_timed_out"
+    if reason is None and any(probe.outcome != "passed" for probe in sealed_probes):
+        reason = "probe_refused"
     if reason:
         outcome = "failed"
     elif dry_run:
         outcome = "dry_run_validated"
-    elif any(checks[service].device_observation != "observed" for service in GPU_SERVICES):
+    elif any(checks[service].device_observation != "observed" for service in GPU_SERVICES) or (
+        settings.lease_budget_policy == "best_effort"
+        and (
+            not counters_complete(checks)
+            or any(checks[name].lease_timeouts_after != 0 for name in GPU_SERVICES)
+        )
+    ):
         outcome = "incomplete"
     else:
         outcome = "boundary_observed"
@@ -2273,16 +2777,30 @@ def run_cluster(
         outcome=outcome,
         reason=reason,
         lease_budget_services=lease_budget_services,
+        lease_budget_policy=settings.lease_budget_policy,
+        lease_budget_evaluated=True,
+        lease_budget="guaranteed"
+        if settings.lease_budget_policy == "guaranteed"
+        else "not_guaranteed",
+        lease_budget_uncovered_pairs=pairs,
+        lease_timeout_services=timeout_services,
         services=checks,
         children=tuple(reaped),
         jobs=tuple(jobs),
-        probes=() if diagnostics is None else diagnostics.snapshot(),
+        probes=sealed_probes,
         concurrent_submission=bool(jobs),
         gpu_returned=gpu_status,
         ports_free=ports_free,
         scratch_removed=scratch_removed,
+        cleanup_completed=cleanup_completed,
         reclaimed_bytes=reclaimed,
     )
+    if (
+        reason == "lease_wait_timed_out"
+        and settings.lease_budget_policy == "best_effort"
+        and (cleanup_proven(report))
+    ):
+        report = ClusterReport.model_validate(report.model_dump() | {"outcome": "incomplete"})
     write_report(report_path, report, owned)
     return report
 
@@ -2354,6 +2872,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Separately authorize fresh keyed Images Edit qualification",
     )
     args = parser.parse_args(arguments)
+    settings: LauncherSettings | None = None
     try:
         path = ProjectPaths(args.project_root).resolve(
             args.settings, approved_directories={"configs", "scripts", ".tmp"}, require_exists=True
@@ -2369,13 +2888,51 @@ def main(argv: list[str] | None = None) -> int:
             qualify_editor=args.qualify_editor,
         )
     except ValidationError:
-        print(json.dumps({"outcome": "failed", "reason": "setup_refused"}))
+        print(
+            json.dumps(
+                {
+                    "outcome": "failed",
+                    "reason": "setup_refused",
+                    "lease_budget_policy": None,
+                    "lease_budget": "not_evaluated",
+                    "uncovered_pair_count": 0,
+                }
+            )
+        )
         return 2
     except LauncherError as error:
-        print(json.dumps({"outcome": "failed", "reason": error.code, "services": error.services}))
+        print(
+            json.dumps(
+                {
+                    "outcome": "failed",
+                    "reason": error.code,
+                    "services": error.services,
+                    "lease_budget_policy": None
+                    if settings is None
+                    else settings.lease_budget_policy,
+                    "lease_budget": "not_evaluated",
+                    "uncovered_pair_count": len(error.uncovered_pairs),
+                    "lease_budget_uncovered_pairs": [
+                        p.model_dump(mode="json") for p in error.uncovered_pairs
+                    ],
+                }
+            )
+        )
         return 2
     except BaseException:
-        print(json.dumps({"outcome": "failed", "reason": "setup_refused"}))
+        print(
+            json.dumps(
+                {
+                    "outcome": "failed",
+                    "reason": "setup_refused",
+                    "lease_budget_policy": None
+                    if settings is None
+                    else settings.lease_budget_policy,
+                    "lease_budget": "not_evaluated",
+                    "uncovered_pair_count": 0,
+                }
+            )
+        )
         return 2
     print(
         json.dumps(
@@ -2384,6 +2941,9 @@ def main(argv: list[str] | None = None) -> int:
                 "reason": report.reason,
                 "services": report.lease_budget_services,
                 "scratch_removed": report.scratch_removed,
+                "lease_budget_policy": report.lease_budget_policy,
+                "lease_budget": report.lease_budget,
+                "uncovered_pair_count": len(report.lease_budget_uncovered_pairs),
             }
         )
     )

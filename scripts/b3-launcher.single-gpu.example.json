@@ -1,0 +1,62 @@
+{
+  "bind_host": "127.0.0.1",
+  "ports": {
+    "vlm": 18443,
+    "sam3": 18090,
+    "editor": 18100,
+    "embedding": 18093,
+    "knowledge": 18092,
+    "correction": 18070
+  },
+  "vlm_private_port_base": 18080,
+  "profile_paths": {
+    "vlm": "configs/services/vlm-b3-single-gpu.example.yaml",
+    "sam3": "configs/services/sam3-b3-single-gpu.example.yaml",
+    "editor": "configs/services/editor-sdxl-b3-single-gpu.example.yaml",
+    "embedding": "configs/services/embedding-b3-single-gpu.example.yaml",
+    "knowledge": "configs/services/knowledge.example.yaml",
+    "correction": "configs/services/correction.example.yaml"
+  },
+  "startup_seconds": 30.0,
+  "readiness_seconds": 180.0,
+  "request_seconds": 10.0,
+  "health_poll_seconds": 0.1,
+  "graceful_seconds": 30.0,
+  "kill_seconds": 10.0,
+  "port_release_seconds": 30.0,
+  "jobs_seconds": 2400.0,
+  "gpu_return_seconds": 30.0,
+  "gpu_probe_seconds": 5.0,
+  "gpu_memory_tolerance_mib": 32,
+  "lease_timeout_seconds": 480.0,
+  "service_lease_timeout_seconds": {
+    "vlm": 30.0,
+    "sam3": 240.0,
+    "editor": 240.0,
+    "embedding": 30.0
+  },
+  "observation_window_seconds": 300.0,
+  "observation_interval_seconds": 0.05,
+  "concurrency": 2,
+  "job_count": 2,
+  "jobs": [],
+  "sam_probe": {
+    "request_count": 1,
+    "width": 512,
+    "height": 512,
+    "deadline_seconds": 420.0,
+    "prompt": "object"
+  },
+  "editor_probe": {
+    "request_count": 1,
+    "width": 512,
+    "height": 512,
+    "deadline_seconds": 300.0,
+    "prompt": "A red cube on a plain white background",
+    "seed": 7,
+    "strength": 0.8
+  },
+  "qualification": null,
+  "report_path": ".tmp/b3l/reports/single-gpu-dry-run.json",
+  "lease_budget_policy": "best_effort"
+}
