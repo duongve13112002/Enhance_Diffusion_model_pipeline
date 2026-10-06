@@ -696,3 +696,32 @@ Unchanged PM residuals: gateway zero margin at minimum 2 / dataclass accepts 1; 
 - **What must not be repeated:** broad/full suites or valid mutant replays without new changed bytes; source edits during hash-bound tests; protected records/B3 edits; secrets/real evidence inspection or rebinding; installs/network/provider/GPU work; commits/pushes; deletion of shared or pre-existing scratch.
 
 Cleanup completed: **479905079 bytes (457.67 MiB)** reclaimed, 25326 owned entries removed, no links/junctions traversed. Only 22 cited small reports remain under `.tmp/r3depth/attempt2/reports/`; `cleanup.json` records the exact owned root and removals. Basetemps, copied sources/mutants, generated test credentials, redirected temp/cache trees and scratch scripts were removed. No other root was deleted. Final branch remains `r3-depth-20261006`, HEAD `6e1d6d27098019e859a73ad3b82054dd1462742e`; 13 intended changed/new tracked-path files are unstaged, with no commit or push.
+
+## PM decision after review round 2 (2026-10-06)
+
+Attempt 2 (`055cd72`, plus the PM fixture fix `6832a9b`) was re-reviewed by a fresh Sol 6.1 and by Opus 5.5. Their reviews are `.tmp/rereview-sol.md` and `.tmp/rereview-opus.md` in this worktree.
+
+All triaged items are verified fixed except the F1 class. Both reviewers independently reproduced the F1 class remaining open, with different spellings. This is the second review round, so under decision 130 the PM returns a **narrow attempt 3 with a stated invariant**. Under the ladder, Sol 6.1 has used its two tier-2 attempts, so attempt 3 goes to Sonnet 5.5.
+
+**Invariant (fail closed, allowlist):** the inventory gate passes only when every reference to a parser origin has been proven bounded.
+- A parser origin is a JSON or YAML parser module, callable, decoder class, model JSON method, HTTP `.json`, or framework body type.
+- A reference is any expression that names or reaches a parser origin.
+- Every such reference that the resolver cannot prove is a recorded bounded call site emits `UNKNOWN-PARSER-CAPABILITY` and fails the test.
+- Resolving more forms is optional. Refusing every unproven form is mandatory.
+
+**Fix list:**
+1. **D1 / F1-R (P2).** At least the following forms must emit `UNKNOWN` or resolve correctly:
+   - `def f(parse=json.loads)`, as a default argument;
+   - a for-loop target bound to a parser;
+   - a walrus at module level;
+   - `json.loads.__call__`;
+   - `json.__dict__["loads"]`, and any dunder or mapping access on a parser namespace;
+   - `__import__("json")` and `importlib.import_module("json")`;
+   - decoder subclasses, such as `class D(json.JSONDecoder)` followed by `D().decode`;
+   - aliased framework body and container types, such as `Payload = dict` used as a body annotation;
+   - `simplejson`, either listed as a known parser module or recorded as an explicit refusal.
+
+   Implement this as a sweep over all load references, not as one more rule per form. After the rows are built, any parser-origin reference that is not consumed by a recorded bounded row is UNKNOWN. Add each form above as a tracked additive-module regression, together with a bounded-origin positive control. Re-run the closed inventory on `src`: the approved manifest must still pass, or every new row must be classified with its evidence.
+2. **D2 (P3).** Knowledge service startup must convert `KnowledgeStoredJsonError` from the active-snapshot load into `KnowledgeRuntimeConfigurationError`, or an equivalent error. Then `cli._knowledge_serve` reports `{"status": "failed", "reason": "knowledge_service_setup"}` with exit 2. Request-time reads keep 422. Add a test that calls the CLI startup entry point.
+
+**Out of scope:** nothing else changes. Do not reopen the verified items (R1-R8, F2).
