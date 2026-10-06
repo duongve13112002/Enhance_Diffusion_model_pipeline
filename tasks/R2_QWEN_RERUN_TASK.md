@@ -200,3 +200,81 @@ None new.
 
 - **Constraint for the Qwen gate:** the Qwen decisions must accept the same candidates for C01, C03, C06, C07, C10 and C12, because SDXL execute creates the shared comparison records.
 - **Next:** the operator runs `execute --family sdxl` with telemetry, after the cool-down and the RAM gate.
+
+## Attempt 1 (round 3: SDXL execute; exit 0; at the candidate-review gate)
+
+Host and model as before. HEAD `e0f20b7` (only `tasks/` changed since round 2); `git diff --quiet HEAD -- src scripts configs` clean before and after. 7 PM v3 decisions present. Run `wp8-final-q`.
+
+### Result
+
+| Step | Result |
+|---|---|
+| Preflight | VRAM 0 MiB, free RAM 18.5 GiB (gate 16.3), no listener on 8070/8090/8100-8102, last GPU use 13:17:38 and start 13:27:41 (10 min). Foreign python PIDs listed at the start (other agents' pytest, Codex stdin-exec, e.g. 37428, 34996, 5320, 38356, 3328, 26616, 19264, 32932, 40688, 26628, 18132, 25468, 3616, 13916): not touched |
+| `execute --family sdxl --confirm-live` (13:27:41-14:15:55, about 48 min, wrapped in `sample_resources.ps1`) | **exit 0**, `invalid` empty, `recovered` empty, no phase stop |
+| Teardown | VRAM 0 MiB, no listener, no operator python or sampler process (the python PIDs still listed afterwards were other agents' pytest processes) |
+
+### Family baseline state (read from `baselines/`)
+
+`sdxl-images-edit--a82d919696a6e98d.json`: status `frozen`, source `calibration`, total_steps 19, first step 8.42 s, max step 1.05 s, tail 4.27 s, created 06:30:01Z by job `wp8-wp8-final-q-7e89f6cf64b9bcfd4b7e` (the C01 row, whose result needs review). The harness fix works as intended: the first row calibrated although its candidate needs review, and every later row ran with a frozen baseline.
+
+### Per-row table (verification = machine final-report status, not an approved result)
+
+Paths below are under `runs/r2-editor-comparison/wp8-final-q/candidates/<row_slug>/` (raw `raw_candidate-*.png`, final `composite_candidate-*.png`); full paths, hashes and report paths are in `.tmp/wp8-operator/exec-q.json`. Candidate copies beside their source, hash-verified: `.tmp/wp8-operator/candidates-q/<row_slug>/{source,raw_candidate,composite_candidate,support_mask}.png`.
+
+| Row (SDXL) | State | Verification (reason codes) | preservation_strategy | Composite | Steps | Gen s | Candidate s | Row total s | Baseline at row |
+|---|---|---|---|---|---|---|---|---|---|
+| main C01 | candidate_pending_review | needs_review (uncertain_new_issue) | deterministic_composite | yes (support 50398 px) | 19/19 | 40.4 | 65.3 | 137.2 | calibrating |
+| main C03 | candidate_pending_review | not_completed (mandatory_visual_failure, mandatory_requirement_failed, mandatory_preservation_failed) | deterministic_composite | yes | 19/19 | 32.9 | 54.5 | 112.3 | frozen |
+| main C06 | candidate_pending_review | not_completed (same three) | deterministic_composite | **no** (global edit; raw only) | 19/19 | 33.5 | 51.4 | 107.1 | frozen |
+| main C07 | candidate_pending_review | not_completed (same three) | deterministic_composite | yes | 19/19 | 35.1 | 60.6 | 117.8 | frozen |
+| main C10 | candidate_pending_review | not_completed (visual, requirement) | deterministic_composite | yes | 19/19 | 33.7 | 57.8 | 115.2 | frozen |
+| main C12 | candidate_pending_review | needs_review (uncertain_new_issue) | deterministic_composite | yes | 19/19 | 35.6 | 58.6 | 113.5 | frozen |
+| main C04 | decision_absent (no generation, no receipt) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+| cancel_probe C03 | cancelled (`cancellation_acknowledged`, ack 1.4 s) | n/a | n/a | n/a | 1/19 | 15.9 | 25.3 | 82.1 | frozen |
+
+Every row: `resources_returned` true, GPU delta 0 MiB, jobs in `awaiting_candidate_review` with ETags equal to their requests.
+
+**Heads-up for the PM (from round 5 of phase E):** C06 has `deterministic_composite` with no composite, so an `accept` on it is refused by the coordinator with HTTP 409 and stops the whole phase (the PM already rewrote the analogous `wp8-final-e` decision to reject). Check the stored `composite` evidence before filing.
+
+### Peaks (CSV `.tmp/wp8-operator/sdxl-resources-q.csv`, 504 samples at 5 s)
+
+Board VRAM peak 6416 MiB (constant across the generating rows; 0 MiB between rows and after the phase). Sum of all python processes' RSS: peak 12207 MB (C01 window), per-row 4554-12207 MB, idle floor 141 MB. The RSS sums every python process, including other agents' pytest and Codex processes, so it is an upper bound and cannot be attributed to the editor service alone.
+
+### Pending candidate-review requests (6 rows)
+
+Requests: `runs/r2-editor-comparison/wp8-final-q/review-requests/<row_slug>.candidate.json` (`r2-wp8-review-request-v1`, stage `candidate`; ETags match the store). Decision file to write: `runs/r2-editor-comparison/wp8-final-q/review/<row_slug>.candidate.json`, format `r2-wp8-candidate-review-v1` (as in phase E round 4: `run_id`, `row_slug`, `job_id`, `expected_etag`, `decision` accept|reject, `reviewer_id`, `reviewed_at` with timezone, `rationale`). Deadlines (job `deadline_at`, UTC, 2026-10-07): C01 06:13:06, C03 06:13:11, C06 06:13:21, C07 06:13:26, C10 06:13:31, C12 06:13:37. No request exists for C04 or the cancel probe.
+
+Consuming command (not run): `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-q --phase candidate-review --confirm-live`
+
+### Configuration audit
+
+No configuration value changed this round. No source, test or contract change. Scratch helpers only (`run-exec-sdxl-q.ps1`, `summarize_exec_q.py`, `q_extra.py`).
+
+### not_run
+
+Candidate-review, ground, seal-families, admit-qwen, Qwen phases (fork, support-preview, execute with telemetry, candidate-review), seal, validate, emitted-image list, scoring, report, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING at the candidate-review gate. Nothing is running.
+- **What was already done:** SDXL execute (6 generated rows, cancel probe, C04 decision_absent); baseline frozen; 6 candidates extracted and hash-verified; teardown clean.
+- **What the next agent must do:** after the PM files up to 6 candidate decisions, run `candidate-review`, then (only if the plan asks) `ground`, then `seal-families`, `admit-qwen`; stop for the Qwen fork gate.
+- **What must not be repeated:** do not rerun SDXL execute; do not run `candidate-review` with an accept on C06 (no composite).
+
+### Lessons
+
+None new.
+## PM candidate-review gate, SDXL (2026-10-06, decision 141)
+
+The PM viewed each source image beside its final candidate: the composite, or the raw image for C06, which has no composite. The SHA-256 of each viewed image was checked against the request artifact. Each decision was then parsed with `parse_candidate_review`. All six are rejected, with the same outcome as `wp8-final-e`.
+
+| Row | Decision | Rationale | SHA-256 prefix |
+|---|---|---|---|
+| C01 | reject | About twenty thin white-gold rays with a glow; not a gold circular eight-ray sun emblem | `60233cd2528b1997` |
+| C03 | reject | The lake reflects the house and trees only; the mountains are not reflected | `73c1c23f55989454` |
+| C06 | reject | A different scene; preservation fails; a global edit has no composite, so it is not certifiable | `e1677dd434434b14` |
+| C07 | reject | The umbrella stays on the ground; the woman's identity, clothing and view changed | `2fad74b49d775fc1` |
+| C10 | reject | Both end shirts stay light gray | `7f159024104fd440` |
+| C12 | reject | Two emblems instead of one centered emblem | `80610ca6474be5b1` |
+
+**Next:** the operator runs `candidate-review`, then `ground` only if the plan asks for it, then `seal-families` and `admit-qwen`, and stops at the Qwen fork gate.
