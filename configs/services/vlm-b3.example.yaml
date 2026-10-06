@@ -1,0 +1,147 @@
+# B3 shared-lease example: explicit longer service deadline; standalone profile unchanged.
+# Standalone Qwen3.5 VLM gateway service (GPU 2).
+# R2 WP12-A1 example: start it with the matching serve command. It validates only
+# its own section plus paths and model setup. Key, certificate and private-key files
+# are created locally by the operator under .secrets/ and are never committed.
+# Generated from the tracked profiles; see configs/README.md ("Standalone service
+# profiles").
+schema_version: '0.5'
+profile: vlm_service_example
+service_profile: vlm
+loopback_test_security: null
+paths:
+  project_root: .
+  model_root: ./models
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  wheelhouse_root: ./wheelhouse
+  build_root: ./build
+  output_root: ./runs
+  secret_root: ./.secrets
+model_setup:
+  download_missing: false
+  allow_network: false
+  inference_local_only: true
+  hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
+vision:
+  provider: openai_compatible
+  protocol: openai_chat_completions
+  runtime: llama_cpp
+  deployment_mode: managed_local
+  base_url: http://127.0.0.1:8080/v1
+  tls_ca_bundle_file: null
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  model_alias: qwen35-2b
+  verification_protocol: observation_first_v1
+  required_weight_format: gguf
+  required_quantization_bits: 2
+  quantization_variant: UD-Q2_K_XL
+  # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
+  # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
+  weight_quantization: null
+  artifact_repository: unsloth/Qwen3.5-2B-GGUF
+  artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
+  gguf_filename: Qwen3.5-2B-UD-Q2_K_XL.gguf
+  gguf_sha256: dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb
+  mmproj_filename: mmproj-F16.gguf
+  mmproj_sha256: 7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7
+  artifact_manifest_path: ./models/qwen35-2b/.artifact-manifest.json
+  gguf_model_path: ./models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf
+  mmproj_path: ./models/qwen35-2b/mmproj-F16.gguf
+  runtime_os: windows
+  runtime_architecture: x86_64
+  runtime_accelerator: cuda
+  runtime_distribution: release_archive
+  runtime_release: b10883
+  runtime_revision: 91f6a6cf361385700bbe15981f0f39909df77498
+  runtime_artifact_manifest_path: ./configs/artifacts/llama-b10883-windows-x86_64-cuda13.json
+  runtime_executable_path: ./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe
+  placement: cuda
+  server_reasoning: false
+  server_reasoning_budget_tokens: 0
+  thinking: false
+  thinking_budget_tokens: null
+  structured_output: json_schema
+  context_size: 16384
+  max_output_tokens: 4096
+  sampling_temperature: 0.0
+  sampling_top_p: 0.95
+  sampling_top_k: 40
+  sampling_min_p: 0.05
+  sampling_presence_penalty: 0.0
+  sampling_frequency_penalty: 0.0
+  sampling_repetition_penalty: 1.0
+  sampling_seed: null
+  sampling_stop: []
+  stage_overrides:
+    planner: null
+    audit: null
+    verification: null
+  reasoning_evidence:
+    persist_reasoning_text: false
+    output_directory: ./runs/vlm-evidence
+    on_write_failure: fail
+    retention_seconds: 604800
+    max_records: 10000
+  max_response_bytes: 1048576
+  max_image_bytes: 16777216
+  max_total_image_bytes: 67108864
+  image_min_tokens: 1024
+  image_max_tokens: 1024
+  request_timeout_seconds: 120.0
+  startup_timeout_seconds: 600.0
+  shutdown_timeout_seconds: 10.0
+  readiness_poll_interval_seconds: 0.1
+  readiness_probe_timeout_seconds: 2.0
+  transport_retries: 0
+  server_parallel_slots: 2
+  server_gpu_layers: 25
+  server_device: CUDA2
+  server_strategy: replicated
+  server_gpu_devices:
+  - CUDA2
+  server_split_mode: null
+  server_tensor_split: null
+  server_main_gpu: null
+  server_failure_cooldown_seconds: 1.0
+  mmproj_offload: true
+  gpu_sharing:
+    mode: dedicated
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: null
+    host_service_set: ./configs/hosts/gpu-host.example.yaml
+  service:
+    service_id: qwen-vlm
+    bind_host: 0.0.0.0
+    port: 8443
+    allow_remote_bind: true
+    inbound_api_key_file: ./.secrets/vlm-inbound.api-key
+    tls:
+      mode: service
+      certificate_file: ./.secrets/vlm-tls.crt
+      private_key_file: ./.secrets/vlm-tls.key
+      trusted_proxy_addresses: []
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 30
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    server_header_enabled: false
+    max_concurrent_requests: 2
+    max_open_connections: 16
+    max_request_bytes: 100663296
+    max_response_bytes: 1048576
+    request_timeout_seconds: 720.0
+    # The visual verifier sends at most 66 images in one request.
+    max_images_per_request: 66
+    max_image_pixels: 67108864
+    # Admits the largest schema the contract allows (about 9.7 MB: 512 requirements
+    # of 4,096 four-byte characters); real schemas are near 0.3 MB and depth 7.
+    max_json_schema_bytes: 12582912
+    max_json_schema_depth: 16
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

@@ -378,7 +378,7 @@ class QwenServerSupervisor:
             except BaseException:
                 emit_failure("configuration", descendant=True)
                 raise
-            startup_reason: StartupReason = "model_load_failed"
+            startup_reason: StartupReason = "gpu_lease_failed"
             try:
                 self._acquire_gpu_lease(deadline)
                 startup_reason = "child_spawn_failed"

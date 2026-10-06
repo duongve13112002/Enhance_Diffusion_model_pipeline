@@ -202,7 +202,7 @@ def single_route(
         # and its candidate stage covers the 1080 s Images Edit bound plus support and
         # cleanup (the config validator requires it).
         editor["openai_images_routes"][route_id]["max_reference_images"] = 0
-        correction["service"]["candidate_timeout_seconds"] = 1600.0
+        correction["service"]["candidate_timeout_seconds"] = 1800.0
     if references:
         binding = editor["openai_images_routes"][route_id]
         binding.update(
@@ -1230,7 +1230,7 @@ def test_owned_editor_origin_must_match_the_profile_listener(wp8_root: Path) -> 
     "changes,reason",
     [
         ({"candidate_timeout_seconds": 1500.0}, "Qwen candidate deadline"),
-        ({"job_timeout_seconds": 1840.0}, "Qwen job deadline"),
+        ({"job_timeout_seconds": 2060.0}, "Qwen job deadline"),
     ],
 )
 def test_qwen_profile_refuses_deadline_without_generation_dispatch_cleanup_slack(
@@ -1257,8 +1257,8 @@ def test_qwen_deadline_floor_uses_configured_overrides_and_inclusive_boundary(
             support_timeout_seconds=350.0,
             reference_timeout_seconds=30.0,
             cleanup_timeout_seconds=25.0,
-            candidate_timeout_seconds=1485.0,
-            job_timeout_seconds=1715.0,
+            candidate_timeout_seconds=1605.0,
+            job_timeout_seconds=1835.0,
         )
 
     write_qwen_profile(wp8_root, override)
@@ -1279,6 +1279,7 @@ def test_qwen_deadline_floor_consumes_transport_and_local_dispatch_overrides(
 
     def short(raw: dict[str, Any]) -> None:
         raw["editor"]["openai_images_routes"][QWEN_ROUTE]["request_timeout_seconds"] = 1200.0
+        raw["correction"]["service"]["candidate_timeout_seconds"] = 1640.0
 
     write_qwen_profile(wp8_root, short)
     resolved = load_runtime_settings(QWEN_PROFILE, wp8_root)
@@ -1288,15 +1289,15 @@ def test_qwen_deadline_floor_consumes_transport_and_local_dispatch_overrides(
     def complete(raw: dict[str, Any]) -> None:
         short(raw)
         raw["correction"]["service"].update(
-            candidate_timeout_seconds=1640.0,
-            job_timeout_seconds=1907.5,
+            candidate_timeout_seconds=1760.0,
+            job_timeout_seconds=2027.5,
         )
 
     write_qwen_profile(wp8_root, complete)
     resolved = load_runtime_settings(QWEN_PROFILE, wp8_root)
     validate_route_profile(resolved, settings_.route(QWEN_ROUTE), settings_, reference=False)
     complete_raw = resolved.settings.model_dump(mode="python")
-    complete_raw["correction"]["service"]["job_timeout_seconds"] = 1905.0
+    complete_raw["correction"]["service"]["job_timeout_seconds"] = 2025.0
     from image_correction.config import RuntimeSettings, resolve_runtime_settings
 
     short_job = resolve_runtime_settings(RuntimeSettings.model_validate(complete_raw), wp8_root)
@@ -2305,3 +2306,37 @@ def test_run_store_is_create_only_contained_and_canonical(wp8_root: Path) -> Non
         else:
             link.unlink()
     assert not (target / "x.json").exists()
+
+
+@pytest.mark.parametrize("verification_seconds", [120.0, 240.0])
+def test_qwen_candidate_floor_reserves_post_generation_verification(
+    wp8_root: Path,
+    verification_seconds: float,
+) -> None:
+    write_settings(wp8_root, include_qwen)
+    floor = 1485.0 + verification_seconds
+
+    def selected(raw: dict[str, Any]) -> None:
+        raw["vision"]["request_timeout_seconds"] = verification_seconds
+        raw["correction"]["service"].update(
+            planning_timeout_seconds=200.0,
+            support_timeout_seconds=350.0,
+            reference_timeout_seconds=30.0,
+            cleanup_timeout_seconds=25.0,
+            candidate_timeout_seconds=floor,
+            job_timeout_seconds=floor + 230.0,
+        )
+
+    write_qwen_profile(wp8_root, selected)
+    settings_ = parse_wp8_settings((wp8_root / SETTINGS_PATH).read_bytes())
+    resolved = load_runtime_settings(QWEN_PROFILE, wp8_root)
+    validate_route_profile(resolved, settings_.route(QWEN_ROUTE), settings_, reference=False)
+
+    def too_short(raw: dict[str, Any]) -> None:
+        selected(raw)
+        raw["correction"]["service"]["candidate_timeout_seconds"] = floor - 1.0
+
+    write_qwen_profile(wp8_root, too_short)
+    resolved = load_runtime_settings(QWEN_PROFILE, wp8_root)
+    with pytest.raises(WP8EvaluationError, match="Qwen candidate deadline"):
+        validate_route_profile(resolved, settings_.route(QWEN_ROUTE), settings_, reference=False)

@@ -50,7 +50,18 @@ def overlay_inputs(tmp_path: Path, project_root: Path, monkeypatch: pytest.Monke
     # ACL behavior is unchanged and outside this configuration-only regression.
     monkeypatch.setattr(driver, "restrict_file_permissions", lambda _path: None)
     (tmp_path / "configs/services").mkdir(parents=True)
-    for name in ("vlm", "sam3", "editor-sdxl", "embedding", "knowledge", "correction"):
+    for name in (
+        "vlm",
+        "sam3",
+        "editor-sdxl",
+        "embedding",
+        "knowledge",
+        "correction",
+        "vlm-b3",
+        "sam3-b3",
+        "editor-sdxl-b3",
+        "embedding-b3",
+    ):
         relative = f"configs/services/{name}.example.yaml"
         shutil.copyfile(project_root / relative, tmp_path / relative)
     for _version, prompt_relative, _blocks in VlmPromptRenderer._APPROVED_FILES.values():
@@ -112,7 +123,18 @@ def test_generated_declared_subsets(
     project = Path(__file__).resolve().parents[2]
     root = tmp_path_factory.mktemp("declared-subset")
     (root / "configs/services").mkdir(parents=True)
-    for name in ("vlm", "sam3", "editor-sdxl", "embedding", "knowledge", "correction"):
+    for name in (
+        "vlm",
+        "sam3",
+        "editor-sdxl",
+        "embedding",
+        "knowledge",
+        "correction",
+        "vlm-b3",
+        "sam3-b3",
+        "editor-sdxl-b3",
+        "embedding-b3",
+    ):
         relative = f"configs/services/{name}.example.yaml"
         shutil.copyfile(project / relative, root / relative)
     _set_fields(root, fields)

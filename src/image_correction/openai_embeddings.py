@@ -445,6 +445,8 @@ class AsyncOpenAIEmbeddingClient:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                if isinstance(error, OpenAIEmbeddingError):
+                    raise
                 if _is_timeout_error(error):
                     raise OpenAIEmbeddingError(
                         "embedding_timeout",
@@ -591,6 +593,8 @@ class OpenAIEmbeddingClient:
                     timeout_seconds=self._config.request_timeout_seconds,
                 )
             except Exception as error:
+                if isinstance(error, OpenAIEmbeddingError):
+                    raise
                 if _is_timeout_error(error):
                     raise OpenAIEmbeddingError(
                         "embedding_timeout",

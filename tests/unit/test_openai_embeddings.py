@@ -1033,3 +1033,41 @@ def test_official_embedding_transports_reject_ambient_sdk_configuration(
     ):
         with pytest.raises(RuntimeError, match="Ambient OpenAI SDK configuration"):
             transport(config(), lambda: SECRET)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "embedding_timeout",
+        "embedding_http_refused",
+        "embedding_response_invalid",
+        "embedding_request_failed",
+    ],
+)
+async def test_async_transport_preserves_typed_embedding_failure(code: str) -> None:
+    failure = OpenAIEmbeddingError(code, "labelled fixed transport failure")
+    transport = FakeTransport(failure=failure)
+    async with client(transport) as instance:
+        with pytest.raises(OpenAIEmbeddingError) as caught:
+            await instance.embed(("text",))
+        assert caught.value is failure and caught.value.code == code
+    assert transport.closed == 1 and transport.active == 0
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "embedding_timeout",
+        "embedding_http_refused",
+        "embedding_response_invalid",
+        "embedding_request_failed",
+    ],
+)
+def test_sync_transport_preserves_typed_embedding_failure(code: str) -> None:
+    failure = OpenAIEmbeddingError(code, "labelled fixed transport failure")
+    transport = FakeSyncTransport(failure=failure)
+    with OpenAIEmbeddingClient(config(), lambda: SECRET, transport=transport) as instance:
+        with pytest.raises(OpenAIEmbeddingError) as caught:
+            instance.embed(("text",))
+        assert caught.value is failure and caught.value.code == code
+    assert transport.closed == 1 and transport.active == 0

@@ -73,7 +73,6 @@ from image_correction.wp8_contracts import (
     RowRecord,
     ServeCommand,
     Stratum,
-    WatchdogEvidence,
     WatchdogTrigger,
     WP8ContractError,
     canonical_json,
@@ -202,6 +201,7 @@ from image_correction.wp8_live_runtime import (
     baseline_identity,
     begin_job,
     claim_baseline,
+    completed_calibration,
     end_job,
     load_baseline,
     owned_services,
@@ -1337,22 +1337,21 @@ def _dispatch_and_watch(
     state.watchdog = watchdog
     # Registration may take time. Recheck immutable inputs immediately before debit.
     load_comparison(run, slot.key.slug)
-    if route.family is EditorFamily.QWEN_IMAGE_2_1:
-        # Manual review/startup may have spent the durable deadline even when the
-        # configured job budget is sound. Never debit a generation into that remainder.
-        reader = ctx.open_store(profile)
-        job = None if reader is None else reader.get_job(child)
-        if job is None or job.etag != receipt.etag:
-            raise InfrastructureStopError(JOB_CHANGED_AFTER_REVIEW, "job deadline is unverified")
-        remaining = (job.deadline_at - clock.now()).total_seconds()
-        required = (
-            facts.candidate_timeout_seconds
-            + facts.cleanup_timeout_seconds
-            + resources.local_http_timeout_seconds
-        )
-        if remaining < required:
-            state.not_run_reason = JOB_DEADLINE_INSUFFICIENT
-            return
+    # Manual review/startup may have spent the durable deadline even when the
+    # configured job budget is sound. Never debit a generation into that remainder.
+    reader = ctx.open_store(profile)
+    job = None if reader is None else reader.get_job(child)
+    if job is None or job.etag != receipt.etag:
+        raise InfrastructureStopError(JOB_CHANGED_AFTER_REVIEW, "job deadline is unverified")
+    remaining = (job.deadline_at - clock.now()).total_seconds()
+    required = (
+        facts.candidate_timeout_seconds
+        + facts.cleanup_timeout_seconds
+        + resources.local_http_timeout_seconds
+    )
+    if remaining < required:
+        state.not_run_reason = JOB_DEADLINE_INSUFFICIENT
+        return
     persist_debit(
         run,
         slot=slot,
@@ -1577,37 +1576,6 @@ def _write_execute_receipt(
     return record
 
 
-def completed_calibration(evidence: WatchdogEvidence | None) -> Mapping[str, object] | None:
-    """Allow only complete, positive, deadline-bounded calibration timing.
-
-    Candidate quality and system RAM return are separate outcomes. A completed
-    generation may calibrate even when its later result gate asks for review.
-    """
-    if (
-        evidence is None
-        or evidence.baseline_status != "calibrating"
-        or evidence.triggered
-        or evidence.telemetry_generation is None
-        or evidence.total_steps is None
-        or evidence.steps_completed != evidence.total_steps
-        or evidence.generation_seconds is None
-        or not 0 < evidence.generation_seconds <= evidence.generation_deadline_seconds
-    ):
-        return None
-    values: dict[str, object] = {
-        "first_step_seconds": evidence.first_step_seconds,
-        "max_step_seconds": evidence.max_step_seconds,
-        "tail_seconds": evidence.tail_seconds,
-        "total_steps": evidence.total_steps,
-    }
-    if any(
-        value is None or value <= 0
-        for value in (evidence.first_step_seconds, evidence.max_step_seconds, evidence.tail_seconds)
-    ):
-        return None
-    return values
-
-
 def _recover_calibration(
     run: FrozenRun, route: RouteSettings, facts: RouteFacts, *, now: datetime
 ) -> None:
@@ -1793,8 +1761,23 @@ def _execute_row(
         raise WP8EvaluationError(f"row {slug} has no remaining frozen generation reservation")
     baseline, calibration, runnable = _baseline_plan(run, slot, route, facts, now=clock.now())
     if not runnable:
-        # Missing timing can be supplied/recovered later. Do not irreversibly close
-        # every sibling row on a first-row stop, and never dispatch unfrozen work.
+        baseline_id, identity = baseline_identity(route.route_id, facts.baseline_components)
+        status = load_baseline(run, baseline_id, identity)
+        claim = baseline_claim(run, baseline_id)
+        # A claimed call without an execute receipt may still yield recoverable timing.
+        pending = (
+            status.state == "claimed"
+            and claim is not None
+            and not any(
+                row.stage == "execute"
+                for _, _, row in load_receipts(run.store, str(claim["row_slug"]))
+            )
+        )
+        if not pending:
+            _close_not_run(run, slot, STEP_BASELINE_MISSING)
+        elif plan_row.reason_code != STEP_BASELINE_MISSING:
+            # Keep a recoverable plan open but preserve the harness block in a seal.
+            append_receipt(run, plan_row.model_copy(update={"reason_code": STEP_BASELINE_MISSING}))
         return STEP_BASELINE_MISSING
     specs = service_specs(
         route.owned_services,

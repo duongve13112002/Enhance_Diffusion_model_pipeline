@@ -36,6 +36,7 @@ from image_correction.wp8_contracts import (
     STEP_BASELINE_SCHEMA,
     ResourceSettings,
     ServeCommand,
+    WatchdogEvidence,
     WatchdogTrigger,
     canonical_sha256,
 )
@@ -418,6 +419,37 @@ def _positive(value: object) -> float:
     return number
 
 
+def completed_calibration(evidence: WatchdogEvidence | None) -> Mapping[str, object] | None:
+    """Allow only complete, positive, deadline-bounded calibration timing.
+
+    Candidate quality and system RAM return are separate outcomes. A completed
+    generation may calibrate even when its later result gate asks for review.
+    """
+    if (
+        evidence is None
+        or evidence.baseline_status != "calibrating"
+        or evidence.triggered
+        or evidence.telemetry_generation is None
+        or evidence.total_steps is None
+        or evidence.steps_completed != evidence.total_steps
+        or evidence.generation_seconds is None
+        or not 0 < evidence.generation_seconds <= evidence.generation_deadline_seconds
+    ):
+        return None
+    values: dict[str, object] = {
+        "first_step_seconds": evidence.first_step_seconds,
+        "max_step_seconds": evidence.max_step_seconds,
+        "tail_seconds": evidence.tail_seconds,
+        "total_steps": evidence.total_steps,
+    }
+    if any(
+        value is None or value <= 0
+        for value in (evidence.first_step_seconds, evidence.max_step_seconds, evidence.tail_seconds)
+    ):
+        return None
+    return values
+
+
 def load_baseline(run: FrozenRun, baseline_id: str, identity_sha256: str) -> BaselineStatus:
     result_path, claim_path = _baseline_paths(baseline_id)
     recovered_path = result_path.removesuffix(".json") + "--recovered.json"
@@ -468,23 +500,8 @@ def load_baseline(run: FrozenRun, baseline_id: str, identity_sha256: str) -> Bas
                 or row.generation_calls != 1
                 or row.profile_sha256 != profile.bytes_sha256
                 or row.config_sha256 != profile.config_sha256
-                or evidence is None
-                or evidence.triggered
-                or evidence.baseline_status != "calibrating"
-                or evidence.telemetry_generation is None
-                or evidence.total_steps is None
-                or evidence.steps_completed != evidence.total_steps
-                or evidence.generation_seconds is None
-                or not 0 < evidence.generation_seconds <= evidence.generation_deadline_seconds
-                or any(
-                    value.get(key) != getattr(evidence, key)
-                    for key in (
-                        "first_step_seconds",
-                        "max_step_seconds",
-                        "tail_seconds",
-                        "total_steps",
-                    )
-                )
+                or (timings := completed_calibration(evidence)) is None
+                or any(value.get(key) != timing for key, timing in timings.items())
             ):
                 raise WP8EvaluationError("recovered baseline timing differs from its source")
         if value.get("status") == "unusable":

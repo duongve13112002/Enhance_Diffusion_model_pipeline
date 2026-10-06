@@ -1273,7 +1273,8 @@ def test_cancel_probe_needs_a_frozen_baseline_then_cancels_on_purpose(
         C03_PROBE: STEP_BASELINE_MISSING
     }
     pending = receipts(env.run, C03_PROBE)[-1]
-    assert pending.outcome is Outcome.PLAN_READY and debit_for_row(env.run, C03_PROBE) is None
+    assert pending.outcome is Outcome.NOT_RUN and debit_for_row(env.run, C03_PROBE) is None
+    assert_sealed_baseline_missing(env, C03_PROBE)
 
     env = live(wp8_root, "t2")
     fork_row(env, C03_PROBE)
@@ -1336,6 +1337,13 @@ def test_watchdog_trigger_cancels_records_and_stops_the_phase(wp8_root: Path) ->
     assert env.sim.jobs[fork.child_job_id].state == "cancelled"
     status = load_baseline(env.run, *sdxl_identity(env))
     assert status.state == "unusable" and status.reason_code == CALIBRATION_INTERRUPTED
+
+    next_row = slug("C06", SDXL)
+    fork_row(env, next_row)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        next_row: STEP_BASELINE_MISSING,
+    }
+    assert_sealed_baseline_missing(env, next_row)
     assert phase_names(env.run).count("job-begin") == phase_names(env.run).count("job-end")
 
 
@@ -1527,7 +1535,8 @@ def test_imported_only_policy_without_a_baseline_never_dispatches(
         C03: STEP_BASELINE_MISSING
     }
     assert env.log == [] and env.operator.calls[-1][0] == "support-preview"
-    assert receipts(env.run, C03)[-1].stage == "plan"
+    assert receipts(env.run, C03)[-1].stage == "execute"
+    assert_sealed_baseline_missing(env, C03)
     assert debit_for_row(env.run, C03) is None
 
 
@@ -1750,7 +1759,7 @@ def test_resume_calibration_refuses_sibling_binding_tampering(
 
 
 @pytest.mark.parametrize("change", ["triggered", "incomplete", "missing_tail", "late"])
-def test_resume_missing_valid_calibration_leaves_row_open_without_dispatch(
+def test_resume_terminal_missing_calibration_closes_row_without_dispatch(
     wp8_root: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     change: str,
@@ -1788,13 +1797,16 @@ def test_resume_missing_valid_calibration_leaves_row_open_without_dispatch(
     assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
         next_row: STEP_BASELINE_MISSING,
     }
-    assert receipts(env.run, next_row)[-1].stage == "plan"
+    assert receipts(env.run, next_row)[-1].stage == "execute"
+    assert_sealed_baseline_missing(env, next_row)
     assert debit_for_row(env.run, next_row) is None
 
 
-def test_qwen_spent_job_deadline_refuses_before_debit_or_calibration(
+@pytest.mark.parametrize("family", list(EditorFamily))
+def test_all_family_spent_job_deadline_refuses_before_debit_or_calibration(
     wp8_root: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    family: EditorFamily,
 ) -> None:
     import image_correction.wp8_live as module
     from image_correction.wp8_live_io import JOB_DEADLINE_INSUFFICIENT
@@ -1805,7 +1817,7 @@ def test_qwen_spent_job_deadline_refuses_before_debit_or_calibration(
     profile = env.run.profile(SDXL_PROFILE)
     facts = env.ctx.facts(profile)
     # Labelled route/deadline double at the real pre-dispatch boundary; no Qwen load.
-    route = env.run.settings.route(SDXL).model_copy(update={"family": EditorFamily.QWEN_IMAGE_2_1})
+    route = env.run.settings.route(SDXL).model_copy(update={"family": family})
     decision = module._decision_for(env.run, slot, fork, env.inputs, facts, profile)
     assert decision is not None
     module.bind_comparison(env.run, slot, fork, decision, case=env.inputs.case_for(slot))
@@ -2352,3 +2364,144 @@ def test_baseline_import_binds_the_route_identity_and_refuses_incomplete_values(
     assert status.baseline.first_step_seconds == 2.0
     with pytest.raises(WP8EvaluationError, match="already claimed or frozen"):
         import_step_baseline(env.run, env.ctx, json.dumps(body).encode(), now=NOW)
+
+
+def assert_sealed_baseline_missing(env: Live, row_slug: str) -> None:
+    from image_correction.wp8_evaluation import seal_run
+
+    sealed = seal_run(env.run, now=NOW)
+    manifest, _ = env.run.store.read_json(sealed.relative_path)
+    row = next(row for row in manifest["rows"] if row["slug"] == row_slug)
+    assert row["final_outcome"] == "not_run"
+    assert row["final_reason_code"] == STEP_BASELINE_MISSING
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("tail_seconds", None),
+        ("steps_completed", 2),
+        ("generation_seconds", 901.0),
+        ("triggered", True),
+    ],
+)
+def test_recovered_baseline_revalidates_source_after_recovery(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: object,
+) -> None:
+    import image_correction.wp8_live as module
+
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.telemetry = calibrating_telemetry()
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_calibration_result", lambda *args, **kwargs: None)
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    route = env.run.settings.route(SDXL)
+    facts = env.ctx.facts(env.run.profile(SDXL_PROFILE))
+    module._recover_calibration(env.run, route, facts, now=NOW)
+    baseline_id, identity = sdxl_identity(env)
+    assert load_baseline(env.run, baseline_id, identity).state == "frozen"
+    path, _, _ = module.load_receipts(env.run.store, C03)[-1]
+    row, _ = env.run.store.read_json(path)
+    row["watchdog"][field] = value
+    if field == "triggered":
+        row["watchdog"]["trigger_reason"] = "generation_deadline"
+    env.run.store.path(path).write_bytes(module.canonical_json(row))
+    # Also rehash the binding: the semantic validity check must independently hold.
+    recovered_path = f"baselines/{baseline_id}--recovered.json"
+    recovered, _ = env.run.store.read_json(recovered_path)
+    recovered["source_report_sha256"] = env.run.store.read_json(path)[1]
+    env.run.store.path(recovered_path).write_bytes(module.canonical_json(recovered))
+    with pytest.raises(WP8EvaluationError, match="timing differs"):
+        load_baseline(env.run, baseline_id, identity)
+
+
+def test_owned_cleanup_unverified_marks_completed_calibration_interrupted(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    import image_correction.wp8_live as module
+
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    baseline_id, identity = sdxl_identity(env)
+    claim_baseline(
+        env.run,
+        baseline_id,
+        identity,
+        route_id=SDXL,
+        row_slug=C03,
+        job_id=fork.child_job_id,
+        now=NOW,
+    )
+    worker = calibrating_telemetry()[-1].workers[0]
+    assert worker.completed
+    state = module._Dispatch(
+        claimed=True,
+        watchdog=SimpleNamespace(last=worker),
+        stop=InfrastructureStopError(OWNED_CLEANUP_UNVERIFIED, "labelled cleanup failure"),
+    )
+    module._calibration_result(
+        env.run,
+        (baseline_id, identity),
+        route=env.run.settings.route(SDXL),
+        slot=env.run.slot(C03),
+        job_id=fork.child_job_id,
+        state=state,
+        outcome=Outcome.CANDIDATE_PENDING_REVIEW,
+        now=NOW,
+    )
+    status = load_baseline(env.run, baseline_id, identity)
+    assert status.state == "unusable" and status.reason_code == CALIBRATION_INTERRUPTED
+
+
+def test_pending_calibration_stays_open_with_truthful_seal(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    from image_correction.wp8_evaluation import row_is_open
+
+    env = live(wp8_root)
+    first = fork_row(env, C03)
+    persist_debit(
+        env.run,
+        slot=env.run.slot(C03),
+        job_id=first.child_job_id,
+        authorization_id=f"{first.child_job_id}-authorization",
+        profile_id=SDXL_PROFILE,
+        now=NOW,
+    )
+    baseline_id, identity = sdxl_identity(env)
+    claim_baseline(
+        env.run,
+        baseline_id,
+        identity,
+        route_id=SDXL,
+        row_slug=C03,
+        job_id=first.child_job_id,
+        now=NOW,
+    )
+    next_row = slug("C06", SDXL)
+    fork_row(env, next_row)
+    # Direct boundary: the claimed row has not yet received terminal telemetry.
+    import image_correction.wp8_live as module
+
+    fork = load_fork_record(env.run, next_row)
+    assert fork is not None
+    plan_row = receipts(env.run, next_row)[-1]
+    with pytest.raises(WP8EvaluationError, match="cannot move to stage plan"):
+        module.append_receipt(
+            env.run,
+            plan_row.model_copy(
+                update={"reason_code": STEP_BASELINE_MISSING, "profile_sha256": "0" * 64}
+            ),
+        )
+    assert (
+        module._execute_row(env.run, env.ctx, env.inputs, env.run.slot(next_row), plan_row, fork)
+        == STEP_BASELINE_MISSING
+    )
+    assert row_is_open(env.run.slot(next_row), receipts(env.run, next_row)[-1])
+    assert debit_for_row(env.run, next_row) is None
+    module._recover_debited(env.run, env.ctx, env.run.slot(C03), receipts(env.run, C03)[-1], first)
+    assert_sealed_baseline_missing(env, next_row)
