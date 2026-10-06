@@ -49,6 +49,7 @@ from image_correction.wp8_contracts import (
     QWEN_REQUALIFICATION_FAILED,
     STALE_QWEN_REASON,
     Outcome,
+    ReferenceVariant,
     Stratum,
     ThinkingArm,
 )
@@ -77,12 +78,77 @@ from image_correction.wp8_evaluation import (
 )
 from image_correction.wp8_live import (
     CANDIDATE_REJECTED_BY_REVIEW,
+    EDITOR_INPUT_REFUSAL_CODES,
+    EDITOR_INPUT_REFUSED,
     load_live_inputs,
     run_ground_phase,
 )
 
 ACCEPTED = wp8_report.EVALUATION_ACCEPTED_REASON
 LABELS = ("SDXL", "FLUX.2 Klein", "Qwen-Image-2.1 (1536x1024)")
+
+
+@pytest.mark.parametrize("code", sorted(EDITOR_INPUT_REFUSAL_CODES))
+def test_editor_input_refusal_renders_exact_code_and_counts_as_processed(
+    wp8_root: Path,  # noqa: F811
+    code: str,
+) -> None:
+    run = prepare(wp8_root)
+    slot = run.slot(slug("C03", SDXL))
+    row_slug = slot.key.slug
+    record = plan_unit(run, unit_id_for(slot))
+    append_receipt(run, plan_receipt(run, slot, record, case=None))
+    job = row_job_id(run.run_id, row_slug)
+    persist_debit(
+        run,
+        slot=slot,
+        job_id=job,
+        authorization_id=f"{job}-a",
+        profile_id=row_profile_id(slot, run.settings),
+        now=NOW,
+    )
+    freeze_test_comparison(run, slot)
+    reason = f"{EDITOR_INPUT_REFUSED}:{code}"
+    failed = make_row(
+        run,
+        slot,
+        stage="execute",
+        outcome="failed",
+        reason_code=reason,
+        generation_calls=1,
+        job_id=job,
+        parent_job_id=record.job_id,
+        authorization_id=f"{job}-a",
+        actual_lane="reviewed_plan",
+        operator_assisted=True,
+        seed=slot.seed,
+    )
+    append_receipt(run, failed)
+    seal_run(run, now=NOW)
+    reloaded = load_frozen_run(wp8_root, run.run_root_relative)
+    model = wp8_report._build_model(reloaded, validate_run(wp8_root, run.run_root_relative), NOW)
+    assert model.rows[row_slug].outcome is Outcome.FAILED
+    assert wp8_report._row_processed(run.slot(row_slug), failed, ground=None, admission=None)
+    stats = wp8_report._family_stats(model, SDXL, ReferenceVariant.WITHOUT)
+    assert stats["editor_input_refused"] == 1
+    assert stats["pipeline_accept"] == stats["visual_accept"] == 0
+    text = gallery(wp8_root, wp8_report.render_report(reloaded, now=NOW))
+    assert reason in text and "editor input refused" in text
+
+
+def test_unknown_refusal_reason_never_closes_report_accounting(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    run = prepare(wp8_root)
+    row_slug = candidate(run, "C03", SDXL)
+    last = load_receipts(run.store, row_slug)[-1][2]
+    failed = last.model_copy(
+        update={
+            "outcome": Outcome.FAILED,
+            "reason_code": "editor_input_refused:openai_images_server_code_unknown",
+        }
+    )
+    assert not wp8_report._row_processed(run.slot(row_slug), failed, ground=None, admission=None)
 
 
 def png(name: str, size: tuple[int, int] = (8, 6)) -> bytes:

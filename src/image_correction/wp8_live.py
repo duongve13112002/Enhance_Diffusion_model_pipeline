@@ -221,6 +221,25 @@ PHASE_STOP = "phase-stop"
 GROUNDING_FILE_PREFIX = "grounding--"
 # Protocol-bound reason codes this module writes.
 WATCHDOG_TRIGGERED = "watchdog_triggered"
+EDITOR_INPUT_REFUSED = "editor_input_refused"
+# Protocol-bound: openai_images_editor retains these listener 422 input refusals.
+# Sources: local_editor/flux_prompt_tokens/qwen_prompt_tokens (prompt budget),
+# private_flux_evaluation/reference_downscale (reference bounds and geometry).
+EDITOR_INPUT_REFUSAL_CODES = frozenset(
+    {
+        "openai_images_server_code_prompt_too_long",
+        "openai_images_server_code_reference_too_large",
+        "openai_images_server_code_reference_size_not_multiple",
+        "openai_images_server_code_reference_geometry_mismatch",
+    }
+)
+EDITOR_INPUT_REFUSAL_REASONS = frozenset(
+    f"{EDITOR_INPUT_REFUSED}:{code}" for code in EDITOR_INPUT_REFUSAL_CODES
+)
+# Protocol-bound: correction_jobs_api.candidate_review emits the same generic 409
+# for CorrectionRuntimeError and CorrectionJobConflictError. No current wire code
+# proves a non-retryable integrity refusal; even candidate_review_conflict must stop.
+REVIEW_REFUSAL_CODES: frozenset[str] = frozenset()
 # Protocol-bound parity with candidate_coordinator: the reason a reviewer rejection is
 # recorded with, and the reason the exhausted single-route cursor settles with.
 CANDIDATE_REJECTED_BY_REVIEW = "candidate_rejected_by_review"
@@ -1253,6 +1272,7 @@ class _Dispatch:
     claimed: bool = False
     not_run_reason: str | None = None
     dispatch_reason: str | None = None
+    editor_input_refused: bool = False
     trigger: WatchdogTrigger | None = None
     cancel_requested: bool = False
     acknowledged: bool | None = None
@@ -1380,23 +1400,44 @@ def _dispatch_and_watch(
         )
     except JobsApiError:
         state.dispatch_reason = PLAN_REVIEW_DISPATCH_REFUSED
+        state.stop = InfrastructureStopError(
+            PLAN_REVIEW_DISPATCH_REFUSED, "the dispatch has no proven row-local refusal"
+        )
         return
     except (LoopbackTransportError, WP8LiveError):
-        current = _try_status(jobs, child)
-        if current is None or current.state in _PRE_DISPATCH_STATES:
-            # The dispatch may still land late: cancel it before it can generate.
-            state.dispatch_reason = PLAN_REVIEW_DISPATCH_AMBIGUOUS
-            state.cancel_requested = True
-            state.acknowledged, state.acknowledged_seconds = _cancel_until_terminal(
-                run, ctx, jobs, child
-            )
-            state.escalated = not state.acknowledged
-            return
+        # The dispatch may still land late: cancel before leaving an unknown request.
+        state.dispatch_reason = PLAN_REVIEW_DISPATCH_AMBIGUOUS
+        state.stop = InfrastructureStopError(
+            PLAN_REVIEW_DISPATCH_AMBIGUOUS, "the dispatch transport outcome is unknown"
+        )
+        state.cancel_requested = True
+        state.acknowledged, state.acknowledged_seconds = _cancel_until_terminal(
+            run, ctx, jobs, child
+        )
+        state.escalated = not state.acknowledged
+        return
     poll = resources.progress_poll_interval_seconds
     while True:
         elapsed = clock.monotonic() - started
         current = _try_status(jobs, child)
         if current is not None and current.state in CANDIDATE_STABLE_STATES:
+            try:
+                reader = ctx.open_store(profile)
+                stored = None if reader is None else reader.get_job(child)
+            except Exception as error:  # unreadable durable evidence never permits continuation
+                raise InfrastructureStopError(
+                    JOB_STATUS_UNAVAILABLE, "the settled child job could not be read"
+                ) from error
+            if stored is None or stored.job_id != child:
+                raise InfrastructureStopError(
+                    JOB_STATUS_UNAVAILABLE, "the settled child job could not be read"
+                )
+            if _editor_input_refusal(stored) is not None:
+                # A listener may advance its counter before refusing without a step.
+                # Durable request-local refusal evidence outranks final telemetry.
+                state.editor_input_refused = True
+                state.settled_seconds = elapsed
+                return
             final = _telemetry(ctx, run, editor)
             decision_w = watchdog.finalize(
                 final,
@@ -1427,6 +1468,14 @@ def _dispatch_and_watch(
         clock.sleep(poll)
 
 
+def _editor_input_refusal(job: DurableCorrectionJob) -> str | None:
+    """Only a stored terminal job with an exact listener input code proves refusal."""
+
+    if job.state.value in TERMINAL_STATES and job.reason_code in EDITOR_INPUT_REFUSAL_CODES:
+        return f"{EDITOR_INPUT_REFUSED}:{job.reason_code}"
+    return None
+
+
 def _candidate_outcome(
     state: _Dispatch, job: DurableCorrectionJob | None
 ) -> tuple[Outcome, str | None]:
@@ -1436,6 +1485,10 @@ def _candidate_outcome(
         return Outcome.FAILED, state.dispatch_reason
     if job is None:
         return Outcome.FAILED, JOB_STATUS_UNAVAILABLE
+    refusal = _editor_input_refusal(job)
+    if refusal is not None:
+        state.editor_input_refused = True
+        return Outcome.FAILED, refusal
     job_state = job.state.value
     if state.escalated and job_state not in TERMINAL_STATES:
         return Outcome.FAILED, WATCHDOG_ESCALATED
@@ -1448,6 +1501,12 @@ def _candidate_outcome(
     if state.trigger is not None and job_state not in TERMINAL_STATES:
         # A triggered generation never leaves a reviewable candidate behind.
         return Outcome.FAILED, WATCHDOG_ESCALATED
+    if job.reason_code is not None and (
+        job.reason_code.startswith("openai_images_server_code_")
+        or job.reason_code in EDITOR_INPUT_REFUSAL_REASONS
+    ):
+        # Unknown listener codes and harness-prefixed stored codes prove no refusal.
+        raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the editor refusal code is unproven")
     try:
         outcome = outcome_for_state(job_state, job.reason_code)
     except WP8ContractError:
@@ -1615,6 +1674,8 @@ def _recover_calibration(
             or row.config_sha256 != profile.config_sha256
         ):
             raise WP8EvaluationError("calibration receipt differs from its claimed debit/profile")
+        if row.reason_code in EDITOR_INPUT_REFUSAL_REASONS:
+            return
         timings = completed_calibration(row.watchdog)
         if timings is None:
             return
@@ -1704,7 +1765,8 @@ def _calibration_result(
         return
     worker = None if state.watchdog is None else state.watchdog.last
     interrupted = (
-        state.trigger is not None
+        state.editor_input_refused
+        or state.trigger is not None
         or state.dispatch_reason is not None
         or (state.stop is not None and state.stop.reason_code == OWNED_CLEANUP_UNVERIFIED)
         or (
@@ -1867,8 +1929,15 @@ def _execute_row(
         if not release.returned:
             raise InfrastructureStopError(RESOURCE_RELEASE_UNVERIFIED, "memory did not return")
         return state.not_run_reason or "not_dispatched"
-    reader = ctx.open_store(profile)
-    job = None if reader is None else reader.get_job(fork.child_job_id)
+    try:
+        reader = ctx.open_store(profile)
+        job = None if reader is None else reader.get_job(fork.child_job_id)
+    except Exception as error:  # final refusal classification also requires readable store evidence
+        raise InfrastructureStopError(
+            JOB_STATUS_UNAVAILABLE, "the dispatched child job could not be read"
+        ) from error
+    if job is not None and job.job_id != fork.child_job_id:
+        raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the child job identity differs")
     if cleanup_unverified:
         # An owned tree may still run: record the debited failure, copy nothing.
         _write_execute_receipt(
@@ -1957,6 +2026,8 @@ def _execute_row(
         raise state.stop
     if artifact_error is not None:
         raise artifact_error
+    if job is None:
+        raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the dispatched child job vanished")
     if not release.returned:
         raise InfrastructureStopError(RESOURCE_RELEASE_UNVERIFIED, "memory did not return")
     if state.exited:
