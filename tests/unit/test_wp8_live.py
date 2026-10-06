@@ -1139,6 +1139,25 @@ def test_failed_job_preserves_legacy_stored_reason(code: str | None) -> None:
     assert _candidate_outcome(_Dispatch(), job) == (Outcome.FAILED, code)
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("candidate_rejected_by_gate", Outcome.REJECTED),
+        ("evaluation_candidate_not_production_eligible", Outcome.REJECTED),
+        ("candidate_rejected_by_review", Outcome.REJECTED),
+        ("job_deadline_exceeded", Outcome.TIMED_OUT),
+        ("candidate_deadline_exceeded", Outcome.TIMED_OUT),
+        # A debited generation is never a zero-call outcome; the reason is kept.
+        ("candidate_route_unsupported", Outcome.FAILED),
+    ],
+)
+def test_failed_job_keeps_contract_reason_mapping(code: str, expected: Outcome) -> None:
+    # Review R1 (attempt 2): a blanket failed-state branch must not bypass the contract map.
+    job = Sim()._durable(SimJob("own-job", "failed", code))
+    assert _candidate_outcome(_Dispatch(debited=True), job) == (expected, code)
+    assert _review_outcome("accept", job) == (expected, code)
+
+
 @given(
     code=st.one_of(st.sampled_from(_NEAR_MISS_CODES), st.text()).filter(
         lambda code: code not in EDITOR_INPUT_REFUSAL_CODES

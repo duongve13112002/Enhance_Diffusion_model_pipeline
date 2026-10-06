@@ -1502,14 +1502,8 @@ def _candidate_outcome(
     if state.trigger is not None and job_state not in TERMINAL_STATES:
         # A triggered generation never leaves a reviewable candidate behind.
         return Outcome.FAILED, WATCHDOG_ESCALATED
-    if job_state == "failed":
-        # Preserve the legacy row failure for codes outside the exact refusal allowlist.
-        # A stored harness-prefixed code is not service proof of an input refusal.
-        reason = None if job.reason_code is None else _reason(job.reason_code)
-        return (
-            Outcome.FAILED,
-            UNMAPPED_JOB_STATE if reason in EDITOR_INPUT_REFUSAL_REASONS else reason,
-        )
+    # A stored harness-prefixed code is not service proof of an input refusal. Every
+    # other stored code keeps the legacy contract mapping (rejected, timed out, failed).
     if job.reason_code in EDITOR_INPUT_REFUSAL_REASONS:
         return Outcome.FAILED, UNMAPPED_JOB_STATE
     try:
