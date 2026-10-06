@@ -410,14 +410,15 @@ def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
         def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
             recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
 
-    route = _QwenRouteBudget(RecordingCounter(), 16384, 512, 32, 0)  # type: ignore[arg-type]
+    double = RecordingCounter()
+    route = _QwenRouteBudget(double, 16384, 512, 32, 0, "qwen_angle")  # type: ignore[arg-type]
     assert _qwen_route_budget_fits(plan, SimpleNamespace(width=2048, height=1000), route)
     assert recorded == [((512, 224),)]
     # Without a resolution cap the unscaled 1000-pixel side is not a multiple of 32.
     assert not _qwen_route_budget_fits(
         plan,
         SimpleNamespace(width=2048, height=1000),
-        _QwenRouteBudget(counter, 16384, None, 32, 1),
+        _QwenRouteBudget(counter, 16384, None, 32, 1, "qwen_angle"),
     )
 
 
@@ -471,7 +472,8 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
         return _qwen_route_budget_fits(*args)  # type: ignore[arg-type]
 
     source = SimpleNamespace(width=2048, height=1000)
-    route = _QwenRouteBudget(RecordingCounter(), 16384, 512, 32, 2)  # type: ignore[arg-type]
+    double = RecordingCounter()
+    route = _QwenRouteBudget(double, 16384, 512, 32, 2, "qwen_angle")  # type: ignore[arg-type]
     # Pre-review has no bytes yet: each reference counts as a square condition.
     assert fits(plan, source, route, bound)
     assert recorded.pop() == ((512, 224), (1024, 1024), (1024, 1024))
@@ -484,7 +486,7 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     assert fits(validate(payload), source, route)
     assert recorded.pop() == ((512, 224),)
     # More ordered references than the route carries are refused before counting.
-    narrow = _QwenRouteBudget(RecordingCounter(), 16384, 512, 32, 1)  # type: ignore[arg-type]
+    narrow = _QwenRouteBudget(double, 16384, 512, 32, 1, "qwen_angle")  # type: ignore[arg-type]
     assert not fits(plan, source, narrow, bound, support)
     assert recorded == []
     # Bytes that differ from the destination digest, or absent evidence, never fit.
@@ -556,7 +558,7 @@ def test_selected_registration_and_import_refuse_before_registry(
         registry=Registry(),
         resolved=SimpleNamespace(settings=settings),
         route_capability_ids={"qwen": "capability-1"},
-        qwen_budget_routes={"qwen": _QwenRouteBudget(counter, 1, None, 32, 0)},
+        qwen_budget_routes={"qwen": _QwenRouteBudget(counter, 1, None, 32, 0, "qwen_angle")},
     )
     now = datetime(2028, 1, 1, tzinfo=UTC)
     with pytest.raises(CorrectionProductionError, match="Qwen prompt budget"):
@@ -657,7 +659,7 @@ def test_registration_and_import_count_the_exact_reference_sizes(
             return SimpleNamespace(authorization_id="authorization-1"), True
 
     counter = SquareOnlyCounter()
-    route = _QwenRouteBudget(counter, 16384, 512, 32, 2)  # type: ignore[arg-type]
+    route = _QwenRouteBudget(counter, 16384, 512, 32, 2, "qwen_angle")  # type: ignore[arg-type]
     composition = CorrectionProductionComposition(
         app=object(),  # type: ignore[arg-type]
         runtime=Runtime(),  # type: ignore[arg-type]
@@ -725,7 +727,8 @@ def test_production_composition_wires_qwen_review_guard(
     resolved = SimpleNamespace(settings=SimpleNamespace(correction=correction, editor=editor))
     route_config = SimpleNamespace(
         model_variant="qwen-image-2.1",
-        prompt_projection="edit_instruction_v06",
+        prompt_projection="qwen_image_indexed_v1",
+        reference_tag_style="qwen_angle",
         max_prompt_characters=1,
         source_size_multiple=32,
         max_reference_images=0,
@@ -809,6 +812,7 @@ async def test_final_client_preflight_refuses_before_provider(
         evidence,
         image_payload,
         request_without_mask_or_references,
+        route_instruction,
     )
 
     from image_correction.editor_contracts import (
@@ -833,8 +837,11 @@ async def test_final_client_preflight_refuses_before_provider(
     local = load_runtime_settings("configs/dev.yaml", ROOT).settings.editor.local_services[
         "qwen-image"
     ]
+    # R3-A1: Qwen evidence is v7 and binds the indexed projection and its tag style.
     selected = evidence(
-        evidence_revision="openai_images_edit_probe_v6",
+        evidence_revision="openai_images_edit_probe_v7",
+        prompt_projection="qwen_image_indexed_v1",
+        reference_tag_style="qwen_angle",
         model_variant="qwen-image-2.1",
         model=QWEN_PROMPT_MODEL_ID,
         runtime_revision=QWEN_PROMPT_RUNTIME_REVISION,
@@ -854,6 +861,8 @@ async def test_final_client_preflight_refuses_before_provider(
         model=QWEN_PROMPT_MODEL_ID,
         runtime_revision=QWEN_PROMPT_RUNTIME_REVISION,
         qwen_prompt_contract=contract,
+        prompt_projection="qwen_image_indexed_v1",
+        reference_tag_style="qwen_angle",
         source_size_multiple=32,
         max_reference_images=0,
         max_input_pixels=1024,
@@ -868,7 +877,9 @@ async def test_final_client_preflight_refuses_before_provider(
     payload["source"] = source
     payload["regions"][0]["source_sha256"] = source.descriptor.sha256
     request = EditRequest.model_validate(payload)
-    instruction = compile_edit_instruction(request)
+    # R3-A1: the route admits only its own compiled projection (no tags, 0 references).
+    instruction = route_instruction(request, binding)
+    assert "<image" not in instruction.text and "the image" in instruction.text
     transport = FakeTransport()
     adapter = AsyncOpenAIImagesEditorAdapter(
         binding,

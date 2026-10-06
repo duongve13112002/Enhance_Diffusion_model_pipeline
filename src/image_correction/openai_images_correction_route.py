@@ -31,11 +31,7 @@ from image_correction.correction_composition import (
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
-from image_correction.edit_compiler import (
-    CompiledEditorInstruction,
-    compile_edit_instruction,
-    compile_flux_correction_edit_instruction,
-)
+from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
     EditorCapabilities,
     EditorResult,
@@ -44,10 +40,10 @@ from image_correction.editor_contracts import (
     MaskTransport,
 )
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
-from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditConfig,
+    compile_images_edit_instruction,
     openai_images_capabilities_from_config,
 )
 from image_correction.qwen_client import CredentialProvider
@@ -325,6 +321,15 @@ class OpenAIImagesCorrectionRouteExecutor:
             self._capabilities.capability_id
         )
 
+    def _compile_instruction(self, request: EditRequest) -> CompiledEditorInstruction:
+        """Compile the route's exact sent prompt from the final ordered request (R3-A1)."""
+
+        return compile_images_edit_instruction(
+            request,
+            projection=self._config.prompt_projection,
+            reference_tag_style=self._config.reference_tag_style,
+        )
+
     def _revalidate(
         self,
         authorization: ReviewedExecutionAuthorization,
@@ -439,14 +444,11 @@ class OpenAIImagesCorrectionRouteExecutor:
                         raise TimeoutError("Images Edit deadline expired before transport")
                     if self._config.prompt_projection in {
                         "flux_correction_compact_v1",
-                        "flux_reference_compact_v1",
+                        "flux_reference_compact_v2",
                     }:
+                        # R3-A1: the compiled instruction is the exact text sent.
                         try:
-                            prompt = (
-                                instruction.text
-                                if self._config.prompt_projection == "flux_correction_compact_v1"
-                                else compile_flux_reference_instruction(request)
-                            )
+                            prompt = instruction.text
                             fits = (
                                 len(prompt) <= self._config.max_prompt_characters
                                 and isinstance(self._prompt_token_counter, FluxPromptTokenCounter)
@@ -515,11 +517,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                         verify_with_diagnostic_support=True,
                         source_geometry=self._source_geometry,
                         reference_cap=self._reference_cap,
-                        compiler=(
-                            compile_flux_correction_edit_instruction
-                            if self._config.prompt_projection == "flux_correction_compact_v1"
-                            else compile_edit_instruction
-                        ),
+                        compiler=self._compile_instruction,
                     )
                     if capabilities == self._capabilities
                     else None

@@ -147,6 +147,8 @@ class _QwenRouteBudget:
     max_resolution: int | None
     size_multiple: int
     max_reference_images: int
+    # R3-A1: the route's configured image tag convention for the indexed Qwen prompt.
+    reference_tag_style: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,7 +297,7 @@ def correction_production_from_settings(
             token_counter = _openai_images_token_counter(resolved, service_id)
             if route_config.prompt_projection in {
                 "flux_correction_compact_v1",
-                "flux_reference_compact_v1",
+                "flux_reference_compact_v2",
             }:
                 if not isinstance(token_counter, FluxPromptTokenCounter):
                     raise CorrectionProductionError("FLUX pre-review token counter is missing")
@@ -311,12 +313,15 @@ def correction_production_from_settings(
                 if not isinstance(token_counter, QwenPromptCounter):
                     raise CorrectionProductionError("Qwen pre-review prompt counter is missing")
                 preservation = correction.preservation[service_id]
+                if route_config.reference_tag_style is None:
+                    raise CorrectionProductionError("Qwen route lacks its reference tag style")
                 qwen_budget_routes[service_id] = _QwenRouteBudget(
                     token_counter,
                     route_config.max_prompt_characters,
                     preservation.max_resolution,
                     route_config.source_size_multiple,
                     route_config.max_reference_images,
+                    route_config.reference_tag_style,
                 )
             executor = OpenAIImagesCorrectionRouteExecutor(
                 resolved=resolved,
@@ -618,7 +623,7 @@ def _qwen_route_budget_fits(
     references: BoundReferenceContext | None = None,
     support_request: SupportAssemblyRequest | None = None,
 ) -> bool:
-    """Check the final V06 text and the sent condition geometry before authority.
+    """Check the final indexed Qwen text and the sent condition geometry before authority.
 
     The pinned Qwen RoPE counts the sent source plus every ordered reference. With
     ``support_request`` (registration and import) each reference is counted at its
@@ -645,9 +650,10 @@ def _qwen_route_budget_fits(
             reference_sizes = _qwen_reference_sizes(ordered, references, support_request)
         prompt = compile_flux_plan_prompt(
             plan,
-            projection="edit_instruction_v06",
+            projection="qwen_image_indexed_v1",
             mask_transport=MaskTransport.NONE,
             references=references,
+            reference_tag_style=route.reference_tag_style,
         )
         route.counter.check(
             prompt,

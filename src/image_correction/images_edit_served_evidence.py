@@ -261,6 +261,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "qwen_service.py",
     "reference_bundles.py",
     "reference_pipeline.py",
+    "reference_prompt_compiler.py",
     "reference_retrieval.py",
     "requirement_ledger.py",
     "requirement_planner.py",

@@ -1178,6 +1178,7 @@ def _registry_factory_from_settings(
                 enable_vae_tiling=settings.enable_vae_tiling,
                 enable_vae_slicing=settings.enable_vae_slicing,
                 max_prompt_characters=settings.max_prompt_characters,
+                negative_prompt=settings.negative_prompt,
             )
         process_config = EditorProcessConfig(
             project_root=paths.root,

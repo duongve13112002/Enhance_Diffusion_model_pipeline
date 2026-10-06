@@ -2144,9 +2144,13 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
     from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 
     assert request.transport_prompt == compile_flux_reference_instruction(request)
-    assert "Use images 2, 3, 4." in request.transport_prompt
-    for ordinal in (2, 3, 4):
-        assert f"Image {ordinal} (" in request.transport_prompt
+    # R3-A1: each reference is named by its test-owned subject and its position.
+    assert (
+        "Use the mirror source derivation from image 2, the flip source derivation"
+        " from image 3 and the rotate source derivation from image 4."
+    ) in request.transport_prompt
+    for ordinal, label in ((2, "mirror"), (3, "flip"), (4, "rotate")):
+        assert f"Image {ordinal} shows the {label} source derivation." in (request.transport_prompt)
     assert "reference-0" not in request.transport_prompt
     assert [item.reference_id for item in request.references] == [
         "reference-0",
@@ -2168,8 +2172,11 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
     assert [item.image.descriptor.sha256 for item in two.references] == [
         item.image.descriptor.sha256 for item in request.references[:2]
     ]
-    assert "Use images 2, 3." in two.transport_prompt
-    assert "Image 4 (" not in two.transport_prompt
+    assert (
+        "Use the mirror source derivation from image 2 and the flip source derivation"
+        " from image 3." in two.transport_prompt
+    )
+    assert "image 4" not in two.transport_prompt.casefold()
     with pytest.raises(FluxHttpError, match="not distinct"):
         module._reference_request(
             png(64, 64, color=(15, 25, 35)),
@@ -2301,7 +2308,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
         item.image.descriptor.sha256 for item in request.references
     )
     assert request.transport_prompt is not None
-    assert case.prompt_projection == "flux_reference_compact_v1"
+    assert case.prompt_projection == "flux_reference_compact_v2"
     assert case.prompt_sha256 == hashlib.sha256(request.transport_prompt.encode()).hexdigest()
     assert case.prompt_characters == len(request.transport_prompt)
     assert case.max_pixels_per_reference == 1_048_576
@@ -2535,7 +2542,7 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         "submitted_monotonic": 4.0,
         "completed_monotonic": 5.0,
         "raw_candidate_retained": True,
-        "prompt_projection": "flux_reference_compact_v1",
+        "prompt_projection": "flux_reference_compact_v2",
         "prompt_sha256": "8" * 64,
         "prompt_characters": 900,
         "max_pixels_per_reference": 1_048_576,

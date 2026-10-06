@@ -144,7 +144,7 @@ def evidence_document(
     document.setdefault(
         "prompt_projection",
         (
-            "flux_reference_compact_v1"
+            "flux_reference_compact_v2"
             if document["max_reference_images"]
             else "flux_correction_compact_v1"
         ),

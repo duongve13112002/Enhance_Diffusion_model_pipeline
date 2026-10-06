@@ -84,7 +84,7 @@ def evidence_payload(**overrides: Any) -> dict[str, Any]:
     payload.setdefault(
         "prompt_projection",
         (
-            "flux_reference_compact_v1"
+            "flux_reference_compact_v2"
             if flux and payload["max_reference_images"]
             else "flux_correction_compact_v1"
             if flux
@@ -183,7 +183,7 @@ def test_raw_reference_ceiling_is_required_with_the_cap_and_bounded() -> None:
 
     capped = image_settings(
         max_reference_images=1,
-        prompt_projection="flux_reference_compact_v1",
+        prompt_projection="flux_reference_compact_v2",
         reference_max_pixels=1_000,
         max_raw_reference_pixels=16_777_216,
     )
@@ -196,7 +196,7 @@ def test_raw_reference_ceiling_is_required_with_the_cap_and_bounded() -> None:
         with pytest.raises(ValidationError, match=message):
             image_settings(
                 max_reference_images=1,
-                prompt_projection="flux_reference_compact_v1",
+                prompt_projection="flux_reference_compact_v2",
                 reference_max_pixels=1_000,
                 **{"max_raw_reference_pixels": 16_777_216, **updates},
             )
@@ -212,7 +212,7 @@ def test_reference_cap_keys_are_required_without_a_source_default(key: str) -> N
         {},
         {
             "max_reference_images": 1,
-            "prompt_projection": "flux_reference_compact_v1",
+            "prompt_projection": "flux_reference_compact_v2",
             "reference_max_pixels": 1_000,
             "max_raw_reference_pixels": 16_777_216,
         },

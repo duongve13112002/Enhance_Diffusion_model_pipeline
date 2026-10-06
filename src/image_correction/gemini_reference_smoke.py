@@ -51,7 +51,6 @@ from pydantic import (
 
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
-from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     CanvasMode,
     CanvasRequest,
@@ -98,6 +97,7 @@ from image_correction.gemini_smoke import (
     _write_new_json,
 )
 from image_correction.paths import resolve_project_path
+from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
@@ -278,6 +278,7 @@ IMPLEMENTATION_FILES = (
     "reference_bundles.py",
     "reference_downscale.py",
     "reference_pipeline.py",
+    "reference_prompt_compiler.py",
     "reference_retrieval.py",
     "references.py",
     "requirement_ledger.py",
@@ -987,6 +988,9 @@ def build_reference_matrix(
                     role_description=(
                         f"Use this swatch's color only in the {positions[index]} quadrant."
                     ),
+                    # Test-owned subject noun: the compiler names each reference by
+                    # its subject and assigns every image index itself.
+                    subject=f"{positions[index]} swatch",
                     requirement_ids=(f"requirement-{index + 1}",),
                     edit_ids=(f"edit-{index + 1}",),
                     region_ids=(f"region-{index + 1}",),
@@ -1006,7 +1010,8 @@ def build_reference_matrix(
                     RequirementBinding(
                         requirement_id=f"requirement-{i + 1}",
                         text=(
-                            f"The {positions[i]} quadrant follows reference {i + 1}'s swatch color."
+                            f"The {positions[i]} quadrant follows the {positions[i]} swatch's "
+                            "color."
                         ),
                         disposition=RequirementDisposition.REPAIR,
                         mandatory=True,
@@ -1049,7 +1054,7 @@ def build_reference_matrix(
                         preservation_ids=("preserve-grid",),
                         change_instruction=(
                             f"Fill only the {positions[i]} quadrant with the color "
-                            f"of reference {i + 1}."
+                            f"of the {positions[i]} swatch."
                         ),
                     )
                     for i in range(count)
@@ -1607,7 +1612,7 @@ async def _run_reference_qualification(
                     "request_id": _request_id(case_id, nonce),
                 }
             )
-        planned.append((case_id, matrix_case, reason, request, compile_edit_instruction(request)))
+        planned.append((case_id, matrix_case, reason, request, compile_gemini_instruction(request)))
     # Zero-cost local preconditions come first, before any durable state exists (the ledger
     # is not even opened yet), so a wrong key path, a refused request, unavailable
     # provenance or an unusable client can never consume the non-renewable allowance or
@@ -2038,7 +2043,7 @@ def load_gemini_reference_evidence(
             )
         if (
             call.request_sha256 != _request_sha256(request)
-            or call.instruction_sha256 != compile_edit_instruction(request).sha256
+            or call.instruction_sha256 != compile_gemini_instruction(request).sha256
             or call.source_sha256 != request.source.descriptor.sha256
             or call.ordered_reference_sha256
             != tuple(ref.image.descriptor.sha256 for ref in request.references)

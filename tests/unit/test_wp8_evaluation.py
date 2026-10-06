@@ -207,11 +207,18 @@ def single_route(
         binding = editor["openai_images_routes"][route_id]
         binding.update(
             max_reference_images=1,
-            prompt_projection="flux_reference_compact_v1",
+            prompt_projection="flux_reference_compact_v2",
             reference_max_pixels=65_536,
             max_raw_reference_pixels=1_048_576,
         )
+        # R3-A1: a route's projection must be one its managed listener accepts; dev's
+        # listener keeps the v1 list its evidence binds, so the reference profile
+        # widens it to the position-indexed v2 projection the route now selects.
         editor["local_services"]["flux2-klein"].update(
+            flux_prompt_projections=[
+                "flux_correction_compact_v1",
+                "flux_reference_compact_v2",
+            ],
             reference_evaluation_enabled=True,
             reference_hard_limit=1,
             reference_soft_limit=1,

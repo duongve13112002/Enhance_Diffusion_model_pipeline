@@ -260,6 +260,7 @@ IMPLEMENTATION_FILES = (
     "qwen_service.py",
     "reference_bundles.py",
     "reference_pipeline.py",
+    "reference_prompt_compiler.py",
     "reference_retrieval.py",
     "requirement_ledger.py",
     "requirement_planner.py",
@@ -415,8 +416,9 @@ class HttpReferenceCase(_Evidence):
     submitted_monotonic: float
     completed_monotonic: float
     raw_candidate_retained: Literal[True]
-    # R2 WP12-B2b decision 54: the projection sent as the request's transport prompt.
-    prompt_projection: Literal["flux_reference_compact_v1"]
+    # R2 WP12-B2b decision 54: the projection sent as the request's transport prompt
+    # (position-indexed v2 since R3-A1; a v1 report no longer validates).
+    prompt_projection: Literal["flux_reference_compact_v2"]
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     prompt_characters: StrictInt = Field(ge=1)
     # R2 WP12-B2c decision 59: the listener's cap and each reference under it.
@@ -1651,6 +1653,8 @@ def _reference_request(
                 region_ids=(region_id,),
                 allowed_transfers=("color", "lighting", "material"),
                 do_not_transfer=("identity", "new objects", "source layout"),
+                # Test-owned subject noun of the derived references (R3-A1).
+                subject=f"{label} source derivation",
             )
         )
     if len({item.image.descriptor.sha256 for item in references}) != len(references):

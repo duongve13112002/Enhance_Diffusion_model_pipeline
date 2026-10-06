@@ -25,6 +25,7 @@ from image_correction import openai_images_editor as images_module
 from image_correction.config import FLUX_IMAGES_MODEL_VARIANTS
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import (
+    CompiledEditorInstruction,
     compile_edit_instruction,
     compile_flux_correction_edit_instruction,
 )
@@ -208,7 +209,11 @@ def expected_reference_projection(model_variant: str, max_reference_images: int)
     if max_reference_images == 0:
         return None
     if model_variant in FLUX_IMAGES_MODEL_VARIANTS:
-        return "flux_reference_compact_v1"
+        return "flux_reference_compact_v2"
+    # R3-A1: a Qwen route names its inputs by position; no other variant may carry
+    # references, so its evidence is refused (the V06 value keeps that refusal).
+    if model_variant == "qwen-image-2.1":
+        return "qwen_image_indexed_v1"
     return "edit_instruction_v06"
 
 
@@ -324,6 +329,7 @@ def edit_request(**overrides: Any) -> EditorRequest:
         region_ids=("region-1",),
         allowed_transfers=("emblem geometry",),
         do_not_transfer=("face", "background", "camera angle"),
+        subject="reviewed emblem",
     )
     native_mask = NativeMaskBinding(
         image=mask_payload(),
@@ -497,6 +503,19 @@ def adapter(
     )
 
 
+def route_instruction(
+    request: EditorRequest, settings: OpenAIImagesEditConfig | None = None
+) -> CompiledEditorInstruction:
+    """R3-A1: the instruction a route admits is its own compiled projection."""
+
+    selected = settings or config()
+    return images_module.compile_images_edit_instruction(
+        request,
+        projection=selected.prompt_projection,
+        reference_tag_style=selected.reference_tag_style,
+    )
+
+
 def test_configuration_and_evidence_are_explicit_strict_and_identity_bound() -> None:
     with pytest.raises(ValidationError):
         OpenAIImagesEditConfig.model_validate({})
@@ -599,7 +618,7 @@ async def test_valid_native_mask_reference_request_uses_ordered_memory_tuples() 
     transport = FakeTransport()
     instance = adapter(transport)
 
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, route_instruction(request))
 
     assert result.status is EditorResultStatus.COMPLETED
     assert result.candidate is not None
@@ -654,7 +673,7 @@ async def test_evidence_bound_instruction_only_fixed_canvas_profile() -> None:
     transport = FakeTransport(provider_response(candidate=encoded_image("JPEG", color="red")))
     result = await adapter(transport, settings=settings).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request, settings),
     )
 
     assert result.status is EditorResultStatus.COMPLETED
@@ -698,7 +717,7 @@ async def test_evidence_bound_explicit_canvas_profile() -> None:
     )
     result = await adapter(FakeTransport(), settings=settings).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request, settings),
     )
     assert result.status is EditorResultStatus.COMPLETED
 
@@ -730,7 +749,7 @@ async def test_missing_multiple_url_only_and_malformed_base64_fail(
     request = edit_request()
     result = await adapter(FakeTransport(provider_response(items=items))).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert result.status is EditorResultStatus.FAILED
     assert result.reason_codes == (reason,)
@@ -756,21 +775,21 @@ async def test_non_mapping_typed_response_and_unmeasurable_response_paths() -> N
 
     completed = await adapter(FakeTransport(TypedResponse())).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert completed.status is EditorResultStatus.COMPLETED
 
     malformed = SimpleNamespace(data=[SimpleNamespace(b64_json={object()}, url=None)])
     rejected = await adapter(FakeTransport(malformed)).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert rejected.reason_codes == ("openai_images_response_invalid",)
 
     unbounded = SimpleNamespace(data=(item for item in ()))
     rejected = await adapter(FakeTransport(unbounded)).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert rejected.reason_codes == ("openai_images_response_invalid",)
 
@@ -781,7 +800,7 @@ async def test_oversized_response_and_candidate_fail_with_distinct_reasons() -> 
     oversized_response = provider_response(padding="x" * 5_000)
     result = await adapter(FakeTransport(oversized_response)).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert result.reason_codes == ("openai_images_response_too_large",)
 
@@ -793,7 +812,7 @@ async def test_oversized_response_and_candidate_fail_with_distinct_reasons() -> 
     )
     result = await instance.edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert result.reason_codes == ("openai_images_candidate_too_large",)
 
@@ -817,7 +836,7 @@ async def test_wrong_media_geometry_and_corrupt_candidate_fail(
     request = edit_request()
     result = await adapter(FakeTransport(provider_response(candidate=candidate))).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert result.reason_codes == (reason,)
 
@@ -860,7 +879,7 @@ async def test_provider_model_and_capability_identity_mismatch_stop_before_trans
         ),
     )
     for invalid, reason in cases:
-        result = await instance.edit(invalid, compile_edit_instruction(request))
+        result = await instance.edit(invalid, route_instruction(request))
         assert result.status is EditorResultStatus.UNSUPPORTED
         assert result.reason_codes == (reason,)
     assert not transport.calls
@@ -905,7 +924,7 @@ async def test_unsupported_profiles_stop_before_transport() -> None:
         ),
     )
     for invalid, reason in cases:
-        result = await instance.edit(invalid, compile_edit_instruction(request))
+        result = await instance.edit(invalid, route_instruction(request))
         assert result.status is EditorResultStatus.UNSUPPORTED
         assert result.reason_codes == (reason,)
     assert not transport.calls
@@ -963,14 +982,14 @@ async def test_reference_above_the_client_cap_is_refused_before_transport() -> N
     transport = FakeTransport()
     refused = await adapter(
         transport, settings=config(reference_max_pixels=11, max_raw_reference_pixels=100)
-    ).edit(request, compile_edit_instruction(request))
+    ).edit(request, route_instruction(request))
     assert refused.status is EditorResultStatus.FAILED
     assert refused.reason_codes == ("openai_images_reference_too_large",)
     assert not transport.calls
 
     await adapter(
         transport, settings=config(reference_max_pixels=12, max_raw_reference_pixels=12)
-    ).edit(request, compile_edit_instruction(request))
+    ).edit(request, route_instruction(request))
     assert len(transport.calls) == 1
 
 
@@ -1003,13 +1022,15 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
     from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 
     request = edit_request()
-    prompt = compile_edit_instruction(request)
+    prompt = route_instruction(request)
     settings = config()
     assert settings.requires_prompt_token_guard
-    # The counted text is the projection actually sent, not the reviewed instruction.
-    assert settings.prompt_projection == "flux_reference_compact_v1"
-    words = len(compile_flux_reference_instruction(request).split())
-    assert words != len(prompt.text.split())
+    # R3-A1: the bound instruction is the projection actually sent and counted, not
+    # the reviewed V06 instruction.
+    assert settings.prompt_projection == "flux_reference_compact_v2"
+    assert prompt.text == compile_flux_reference_instruction(request)
+    words = len(prompt.text.split())
+    assert words != len(compile_edit_instruction(request).text.split())
     transport = FakeTransport()
     # Exactly at the limit (words plus the fake chat wrapper) passes.
     at_limit = AsyncOpenAIImagesEditorAdapter(
@@ -1147,7 +1168,7 @@ def test_flux_listener_capability_identity_mismatch_is_rejected() -> None:
         config(
             capability_evidence=historical,
             flux_prompt_contract=fake_contract(),
-            prompt_projection="flux_reference_compact_v1",
+            prompt_projection="flux_reference_compact_v2",
         )
 
 
@@ -1156,13 +1177,13 @@ async def test_visual_guide_and_input_bounds_fail_before_transport() -> None:
     request = edit_request()
     transport = FakeTransport()
     guide_request = request.model_copy(update={"region_guide": object()})
-    result = await adapter(transport).edit(guide_request, compile_edit_instruction(request))
+    result = await adapter(transport).edit(guide_request, route_instruction(request))
     assert result.reason_codes == ("openai_images_visual_guide_unsupported",)
 
     per_image_settings = config(max_input_image_bytes=len(request.source.data) - 1)
     result = await adapter(transport, settings=per_image_settings).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert result.reason_codes == ("openai_images_input_too_large",)
 
@@ -1175,7 +1196,7 @@ async def test_visual_guide_and_input_bounds_fail_before_transport() -> None:
     )
     result = await adapter(transport, settings=total_settings).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert result.reason_codes == ("openai_images_input_too_large",)
     assert not transport.calls
@@ -1194,7 +1215,7 @@ async def test_mask_format_geometry_and_output_pixel_bounds_fail_before_transpor
     wrong_format = request.model_copy(
         update={"native_mask": request.native_mask.model_copy(update={"image": jpeg_mask})}
     )
-    result = await adapter(transport).edit(wrong_format, compile_edit_instruction(wrong_format))
+    result = await adapter(transport).edit(wrong_format, route_instruction(wrong_format))
     assert result.reason_codes == ("openai_images_mask_format_unsupported",)
 
     wide_mask = image_payload(
@@ -1208,14 +1229,14 @@ async def test_mask_format_geometry_and_output_pixel_bounds_fail_before_transpor
     )
     result = await adapter(transport).edit(
         wrong_geometry,
-        compile_edit_instruction(wrong_geometry),
+        route_instruction(wrong_geometry),
     )
     assert result.reason_codes == ("openai_images_mask_geometry_invalid",)
 
     pixel_settings = config(max_output_pixels=11)
     result = await adapter(transport, settings=pixel_settings).edit(
         request,
-        compile_edit_instruction(request),
+        route_instruction(request),
     )
     assert result.reason_codes == ("openai_images_canvas_unsupported",)
     assert not transport.calls
@@ -1226,9 +1247,13 @@ async def test_invalid_instruction_and_input_bytes_fail_before_transport() -> No
     request = edit_request()
     transport = FakeTransport()
     instance = adapter(transport)
-    instruction = compile_edit_instruction(request)
+    instruction = route_instruction(request)
     wrong_instruction = replace(instruction, text=f"{instruction.text}\ninvented change")
     result = await instance.edit(request, wrong_instruction)
+    assert result.reason_codes == ("openai_images_instruction_invalid",)
+    # R3-A1: the reviewed V06 instruction is not this route's projection, so it is
+    # refused rather than projected again by the adapter.
+    result = await instance.edit(request, compile_edit_instruction(request))
     assert result.reason_codes == ("openai_images_instruction_invalid",)
 
     corrupt_source = request.source.model_copy(update={"data": b"not-an-image"})
@@ -1243,14 +1268,14 @@ async def test_provider_exception_and_timeout_are_redacted_and_not_retried() -> 
     request = edit_request()
     failed_transport = FakeTransport(failure=RuntimeError(SECRET))
     failed = adapter(failed_transport)
-    result = await failed.edit(request, compile_edit_instruction(request))
+    result = await failed.edit(request, route_instruction(request))
     assert result.reason_codes == ("openai_images_request_failed",)
     assert SECRET not in repr(result) and SECRET not in repr(failed)
     assert len(failed_transport.calls) == 1
 
     timeout_transport = FakeTransport(failure=TimeoutError(SECRET))
     timed = adapter(timeout_transport)
-    result = await timed.edit(request, compile_edit_instruction(request))
+    result = await timed.edit(request, route_instruction(request))
     assert result.status is EditorResultStatus.TIMED_OUT
     assert result.reason_codes == ("openai_images_timeout_ambiguous",)
     assert SECRET not in repr(result)
@@ -1264,7 +1289,7 @@ async def test_two_requests_overlap_and_concurrency_bound_is_enforced() -> None:
     instance = adapter(transport)
 
     results = await asyncio.gather(
-        *(instance.edit(request, compile_edit_instruction(request)) for _ in range(4))
+        *(instance.edit(request, route_instruction(request)) for _ in range(4))
     )
 
     assert sum(result.status is EditorResultStatus.COMPLETED for result in results) == 2
@@ -1278,7 +1303,7 @@ async def test_cancellation_releases_capacity_and_close_is_idempotent() -> None:
     request = edit_request()
     transport = FakeTransport(delay=0.2)
     instance = adapter(transport)
-    task = asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
+    task = asyncio.create_task(instance.edit(request, route_instruction(request)))
     await asyncio.sleep(0.02)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1286,12 +1311,12 @@ async def test_cancellation_releases_capacity_and_close_is_idempotent() -> None:
 
     transport.delay = 0.0
     assert (
-        await instance.edit(request, compile_edit_instruction(request))
+        await instance.edit(request, route_instruction(request))
     ).status is EditorResultStatus.COMPLETED
     await instance.close()
     await instance.close()
     assert transport.closed == 1
-    closed_result = await instance.edit(request, compile_edit_instruction(request))
+    closed_result = await instance.edit(request, route_instruction(request))
     assert closed_result.reason_codes == ("openai_images_client_closed",)
 
 
@@ -1350,11 +1375,10 @@ async def test_close_waits_for_active_requests_and_rejects_queued_request() -> N
     transport = FakeTransport(delay=0.05)
     instance = adapter(transport)
     active = [
-        asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
-        for _ in range(2)
+        asyncio.create_task(instance.edit(request, route_instruction(request))) for _ in range(2)
     ]
     await asyncio.sleep(0.01)
-    overloaded = await instance.edit(request, compile_edit_instruction(request))
+    overloaded = await instance.edit(request, route_instruction(request))
     closing = asyncio.create_task(instance.close())
 
     active_results = await asyncio.gather(*active)
@@ -1370,11 +1394,11 @@ async def test_async_context_manager_closes_transport_and_rejects_wrong_types() 
     transport = FakeTransport()
     async with adapter(transport) as instance:
         assert (
-            await instance.edit(request, compile_edit_instruction(request))
+            await instance.edit(request, route_instruction(request))
         ).status is EditorResultStatus.COMPLETED
         with pytest.raises(TypeError):
             await instance.edit(  # type: ignore[arg-type]
-                object(), compile_edit_instruction(request)
+                object(), route_instruction(request)
             )
         rejected = await instance.edit(request, object())  # type: ignore[arg-type]
         assert rejected.reason_codes == ("openai_images_instruction_invalid",)
@@ -1515,7 +1539,7 @@ def test_official_async_images_transport_redacts_eager_credential_load_failure(
 @pytest.mark.asyncio
 async def test_async_deadline_and_overload_cover_transport_and_preflight_order() -> None:
     request = edit_request()
-    instruction = compile_edit_instruction(request)
+    instruction = route_instruction(request)
     slow_transport = FakeTransport(delay=0.2)
     slow = adapter(
         slow_transport,
@@ -1551,7 +1575,7 @@ async def test_async_deadline_returns_while_cancel_suppressing_edit_remains_owne
             return provider_response()
 
     request = edit_request()
-    instruction = compile_edit_instruction(request)
+    instruction = route_instruction(request)
     transport = StubbornTransport()
     instance = adapter(transport, settings=config(request_timeout_seconds=0.02))
     started = time.monotonic()
@@ -1576,7 +1600,7 @@ async def test_cancelled_async_image_preflight_remains_owned_until_worker_exits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     request = edit_request()
-    instruction = compile_edit_instruction(request)
+    instruction = route_instruction(request)
     started = threading.Event()
     release = threading.Event()
     transport = FakeTransport()
@@ -1612,7 +1636,7 @@ async def test_cancelled_async_image_preflight_remains_owned_until_worker_exits(
 
 def test_synchronous_editor_threads_overlap_and_enforce_bound() -> None:
     request = edit_request()
-    instruction = compile_edit_instruction(request)
+    instruction = route_instruction(request)
     transport = FakeSyncTransport(delay=0.05)
     instance = OpenAIImagesEditorAdapter(
         config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
@@ -1632,7 +1656,7 @@ def test_synchronous_editor_threads_overlap_and_enforce_bound() -> None:
 
 def test_synchronous_overload_precedes_rejected_image_preflight() -> None:
     request = edit_request()
-    instruction = compile_edit_instruction(request)
+    instruction = route_instruction(request)
     transport = FakeSyncTransport(delay=0.1)
     instance = OpenAIImagesEditorAdapter(
         config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
@@ -1658,7 +1682,7 @@ def test_synchronous_editor_redacts_provider_failures_without_retry() -> None:
     instance = OpenAIImagesEditorAdapter(
         config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
     )
-    result = instance.edit(request, compile_edit_instruction(request))
+    result = instance.edit(request, route_instruction(request))
     assert result.reason_codes == ("openai_images_request_failed",)
     assert SECRET not in repr(result) and SECRET not in repr(instance)
     assert len(transport.calls) == 1
@@ -1666,7 +1690,7 @@ def test_synchronous_editor_redacts_provider_failures_without_retry() -> None:
 
 def test_sync_close_waits_until_candidate_validation_finishes() -> None:
     request = edit_request()
-    instruction = compile_edit_instruction(request)
+    instruction = route_instruction(request)
     parse_started = threading.Event()
     release_parse = threading.Event()
     payload = provider_response()
@@ -1737,11 +1761,11 @@ def test_sync_credential_callback_fails_closed(credential: object) -> None:
 async def test_prompt_bound_fails_before_transport() -> None:
     request = edit_request()
     transport = FakeTransport()
-    instruction = replace(
-        compile_edit_instruction(request),
-        text="x" * 17,
-    )
-    result = await adapter(transport, settings=config(max_prompt_characters=16)).edit(
+    # R3-A1: the adapter recompiles the bound instruction, so the bound is exercised
+    # with the real compiled text, one character over the configured maximum.
+    instruction = route_instruction(request)
+    settings = config(max_prompt_characters=len(instruction.text) - 1)
+    result = await adapter(transport, settings=settings).edit(
         request,
         instruction,
     )

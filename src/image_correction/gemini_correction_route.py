@@ -40,6 +40,7 @@ from image_correction.gemini_editor import (
     GeminiEditorAdapter,
     gemini_adapter_settings_from_runtime,
 )
+from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.requirement_runtime import gemini_call_ledger_from_runtime
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
@@ -369,6 +370,8 @@ class GeminiCorrectionRouteExecutor:
                         visual_verifier=visual,
                         cancel_and_cleanup=owned.cancel,
                         source_geometry=self._source_geometry,
+                        # R3-A1: Gemini's interleaved captions and final text.
+                        compiler=compile_gemini_instruction,
                     )
                     if capabilities == self._capabilities
                     else None

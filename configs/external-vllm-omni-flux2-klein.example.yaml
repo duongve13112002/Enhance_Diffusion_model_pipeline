@@ -208,8 +208,9 @@ editor:
     extension_fields: [seed]
     # R2 WP12-A2: how the reviewed request becomes the prompt field. R2 WP12-B2b
     # decision 54: a FLUX.2 Klein route with references uses the compact ordered-reference
-    # text, which fits the 512-token text encoder with three references.
-    prompt_projection: flux_reference_compact_v1
+    # text, which fits the 512-token text encoder with three references. R3-A1: v2
+    # names each input as "image N" in positive wording.
+    prompt_projection: flux_reference_compact_v2
     flux_prompt_contract:
       max_tokens: 512
       repository: black-forest-labs/FLUX.2-klein-4B
