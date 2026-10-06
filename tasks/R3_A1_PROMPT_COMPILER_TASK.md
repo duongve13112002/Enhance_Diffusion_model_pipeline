@@ -507,3 +507,17 @@ Return one edited version of image 1 showing the full scene.
   - the N058 research and the research table;
   - batches A and B: batch A ran on the final source bytes; batch B ran before the compiler line-scan fix, which batch A and the compiler file cover; afterwards only the two late tests changed, and the late-additions row ran them;
   - the baseline confirmation of the 17 environment failures.
+
+## PM triage of the attempt 1 review (2026-10-07)
+
+The review is in `tasks/R3_A1_REVIEW.md`. Its verdict was ACCEPT WITH RESIDUALS, with no P0-P2 findings. Attempt 1 is accepted for the R3 batch; the docs are updated once at integration.
+
+| ID | Sev | Disposition |
+|---|---|---|
+| F1 | P3 | Residual. The plan-text index guard is a denylist: 20 of 23 forms that name image 2 pass. The failure lowers prompt quality and does not grant authorization, because plan text is reviewed. Raise it if plan text can arrive unreviewed in automatic mode. Revisit together with A3. |
+| F1b | P3 | Residual. ENTITY subject text can carry a role sentence. Same class as F1. |
+| F2 | P3 | Fixed at integration. Add a coordinator test that kills the mutant removing `summary["editor_prompt"]`. One fresh reviewer checks it. |
+| F3 | P3 | Fixed by the PM at integration (wording): `configs/README.md` lines 261-265 (v2 projection, default prompt id), the coordinator comment, and the claim about indexed-only recording (`sdxl_clip_v1` is recorded too). |
+| F4 | P3 | Fixed at integration. Report compiler refusals with their own reason code instead of "prompt budget unsupported" (confirms residual R3). Checked by the same reviewer as F2. |
+| F5 | P3 | Operator action, recorded in STATUS. Twelve ignored local Qwen profiles under `configs/evaluation/*.local.yaml` still use `edit_instruction_v06` and will refuse to load after the merge. The user or the PM updates them at the R3 merge. P10 is extended to cover them. |
+| F6 | P3 | Fixed by the PM at integration. Add literal class rows (protocol-bound) for `_ARTICLES`, `SDXL_CLIP_TEMPLATE_V1`, `REFERENCE_TAG_STYLES` and the prompt-id sets. |
