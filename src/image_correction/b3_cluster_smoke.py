@@ -49,7 +49,12 @@ from pydantic import (
     model_validator,
 )
 
-from .config import ResolvedRuntimeSettings, ServiceProfileKind, load_service_settings
+from .config import (
+    STANDALONE_COMMON_SECTIONS,
+    ResolvedRuntimeSettings,
+    ServiceProfileKind,
+    load_service_settings,
+)
 from .correction_jobs import CorrectionJobState
 from .correction_jobs_api import CorrectionJobReceipt, CorrectionJobSubmissionEnvelope
 from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
@@ -138,6 +143,7 @@ Reason = Literal[
     "jobs_timeout",
     "probe_refused",
     "lease_timeout_below_probe_hold",
+    "shared_gpu_lease_budget_unsatisfiable",
     "interrupted",
     "unexpected_exception",
     "cleanup_failed",
@@ -149,8 +155,12 @@ Reason = Literal[
 class LauncherError(RuntimeError):
     """Fixed, non-sensitive failure code only."""
 
-    def __init__(self, code: Reason):
+    def __init__(self, code: Reason, services: tuple[str, ...] = ()):
         self.code = code
+        # Fixed service identities only; never arbitrary settings or exception text.
+        if any(service not in GPU_SERVICES for service in services):
+            raise ValueError("unknown GPU service")
+        self.services = services
         super().__init__(code)
 
 
@@ -172,6 +182,7 @@ LAUNCHER_PROBE_REASONS: dict[str, ProbeReason] = {
     "setup_refused": "settings_refused",
     "editor_evidence_required": "settings_refused",
     "lease_timeout_below_probe_hold": "request_budget_refused",
+    "shared_gpu_lease_budget_unsatisfiable": "request_budget_refused",
     "jobs_timeout": "deadline_exceeded",
     "request_timeout": "deadline_exceeded",
     "jobs_refused": "service_http_refused",
@@ -220,10 +231,6 @@ class ProbeRefusedError(LauncherError):
     def __init__(self, subreason: ProbeReason):
         self.subreason = subreason
         super().__init__("probe_refused")
-
-
-class LeaseProbeBudgetError(ValueError):
-    """Typed setup refusal; the CLI projects its code without exposing input."""
 
 
 class StrictModel(BaseModel):
@@ -316,12 +323,6 @@ class LauncherSettings(StrictModel):
             )
         ):
             raise ValueError("service leases require exactly four finite positive bounded waits")
-        if self.lease_timeout_seconds < max(
-            self.sam_probe.deadline_seconds, self.editor_probe.deadline_seconds
-        ):
-            raise LeaseProbeBudgetError(
-                "B3 lease timeout must cover the longest probe GPU hold deadline"
-            )
         return self
 
 
@@ -442,6 +443,7 @@ class ClusterReport(StrictModel):
     evidence_type: Literal["cpu_dry_run", "cpu_process_double", "gpu_live"]
     outcome: Literal["dry_run_validated", "boundary_observed", "incomplete", "failed"]
     reason: Reason | None
+    lease_budget_services: tuple[str, ...] = ()
     services: dict[str, ServiceCheck]
     children: tuple[ChildCheck, ...]
     jobs: tuple[JobCheck, ...]
@@ -455,6 +457,8 @@ class ClusterReport(StrictModel):
 
     @model_validator(mode="after")
     def honest_outcome(self) -> ClusterReport:
+        if any(service not in GPU_SERVICES for service in self.lease_budget_services):
+            raise ValueError("unknown GPU budget service")
         if set(self.services) != set(SERVICES):
             raise ValueError("report needs exactly six services")
         if self.outcome in {"dry_run_validated", "boundary_observed"} and (
@@ -686,57 +690,130 @@ def _endpoint(host: str, port: int) -> str:
     return f"https://{'[::1]' if host == '::1' else host}:{port}/v1"
 
 
-def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str, Overlay]:
-    """Preserve standalone deployment identities; only ephemeral wiring is overridden."""
-    owned.assert_run()
-    documents: dict[str, dict[str, Any]] = {}
+@dataclass(frozen=True)
+class ServiceLeaseBudget:
+    gpu_ids: tuple[int, ...]
+    hold_seconds: float
+    deadline_seconds: float
+    wait_seconds: float
+
+
+def validate_shared_gpu_budgets(budgets: Mapping[str, ServiceLeaseBudget]) -> None:
+    """Both inequalities are safety invariants; only common GPU IDs impose holds."""
+    for waiter, budget in budgets.items():
+        for holder, other in budgets.items():
+            if waiter == holder or not set(budget.gpu_ids).intersection(other.gpu_ids):
+                continue
+            if other.hold_seconds >= budget.deadline_seconds:
+                raise LauncherError("shared_gpu_lease_budget_unsatisfiable", (waiter, holder))
+    for waiter, budget in budgets.items():
+        if budget.wait_seconds >= budget.deadline_seconds:
+            raise LauncherError("shared_gpu_lease_budget_unsatisfiable", (waiter,))
+    for waiter, budget in budgets.items():
+        for holder, other in budgets.items():
+            if (
+                waiter != holder
+                and set(budget.gpu_ids).intersection(other.gpu_ids)
+                and budget.wait_seconds < other.hold_seconds
+            ):
+                raise LauncherError("lease_timeout_below_probe_hold", (waiter, holder))
+
+
+def load_launcher_profiles(
+    settings: LauncherSettings, root: Path
+) -> dict[str, ResolvedRuntimeSettings]:
+    """Validate settings and server lease budgets before creating runtime scratch."""
+    profiles: dict[str, ResolvedRuntimeSettings] = {}
     for service in SERVICES:
-        path = ProjectPaths(owned.root).resolve(
+        path = ProjectPaths(root).resolve(
             settings.profile_paths[service], approved_directories={"configs"}, require_exists=True
         )
-        no_links(path, owned.root)
+        no_links(path, root)
+        # Only the standalone protocol selector is inspected before schema loading.
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(document, dict) or document.get("service_profile") != service:
+            raise LauncherError("setup_refused") from None
+        resolved = load_service_settings(path, root, KINDS[service])
+        if resolved.settings.service_profile != service:
             raise LauncherError("setup_refused")
-        load_service_settings(path, owned.root, KINDS[service])
-        documents[service] = copy.deepcopy(document)
-    # Caller deadlines bound GPU holds, not the waiter's own (longer) deadline.
-    # Correction requests are not auto-approved; its selected clients still cover
-    # all GPU stages should an explicitly approved job reach them.
-    correction = documents["correction"]
+        profiles[service] = resolved
+    validate_shared_gpu_budgets(server_lease_budgets(settings, profiles))
+    return profiles
+
+
+def server_lease_budgets(
+    settings: LauncherSettings, profiles: Mapping[str, ResolvedRuntimeSettings]
+) -> dict[str, ServiceLeaseBudget]:
+    """Bound server-owned holds from effective configuration, including schema defaults."""
+    vision = profiles["vlm"].settings.require_vision()
+    sam = profiles["sam3"].settings.require_segmentation()
+    editor = profiles["editor"].settings.editor.local
+    knowledge = profiles["embedding"].settings.knowledge
+    assert knowledge is not None
+    embedding = knowledge.embedding
+    embedding_api = knowledge.embedding_service
+    correction_sam = profiles["correction"].settings.require_segmentation()
+    assert vision.service is not None and vision.shutdown_timeout_seconds is not None
+    assert vision.startup_timeout_seconds is not None and editor is not None
+    assert sam.worker_shutdown_seconds is not None and sam.worker_kill_seconds is not None
+    assert editor.worker_shutdown_seconds is not None and editor.worker_kill_seconds is not None
+    assert embedding_api.request_timeout_seconds is not None
+    assert embedding_api.cleanup_timeout_seconds is not None
+    assert embedding.request_timeout_seconds is not None
+    assert embedding.backend_close_timeout_seconds is not None
+    assert embedding.idle_timeout_seconds is not None
+    # VLM/embedding caller disconnects do not shorten server-owned request deadlines.
     holds = {
-        "vlm": max(
-            settings.request_seconds,
-            min(settings.jobs_seconds, correction["vision"]["request_timeout_seconds"]),
-        ),
-        "sam3": max(
-            settings.sam_probe.deadline_seconds,
-            min(
-                settings.jobs_seconds,
-                correction["segmentation"]["request_deadline_seconds"]
-                + (correction["segmentation"]["worker_startup_timeout_seconds"] or 0),
-            ),
-        ),
-        "editor": max(
-            settings.editor_probe.deadline_seconds,
-            *(
-                min(settings.jobs_seconds, route["request_timeout_seconds"])
-                for route in correction["editor"]["openai_images_routes"].values()
-            ),
-        ),
-        "embedding": min(
-            settings.jobs_seconds,
-            documents["knowledge"]["knowledge"]["embedding"]["request_timeout_seconds"],
-        ),
+        "vlm": vision.service.request_timeout_seconds + 2 * vision.shutdown_timeout_seconds,
+        # SAM honours its request timeout; clamp both callers to the server limit.
+        "sam3": min(
+            sam.end_to_end_deadline_seconds,
+            max(settings.sam_probe.deadline_seconds, correction_sam.end_to_end_deadline_seconds),
+        )
+        + sam.worker_shutdown_seconds
+        + sam.worker_kill_seconds,
+        "editor": editor.end_to_end_deadline_seconds
+        + editor.worker_shutdown_seconds
+        + editor.worker_kill_seconds,
+        "embedding": max(embedding.request_timeout_seconds, embedding_api.request_timeout_seconds)
+        + embedding_api.cleanup_timeout_seconds
+        + embedding.idle_timeout_seconds
+        + embedding.backend_close_timeout_seconds,
+    }
+    deadlines = {
+        "vlm": vision.startup_timeout_seconds,
+        "sam3": sam.end_to_end_deadline_seconds,
+        "editor": editor.end_to_end_deadline_seconds,
+        "embedding": embedding.request_timeout_seconds,
     }
     waits = settings.service_lease_timeout_seconds or dict.fromkeys(
         GPU_SERVICES, settings.lease_timeout_seconds
     )
-    if any(
-        waits[service] < max(hold for other, hold in holds.items() if other != service)
+    return {
+        service: ServiceLeaseBudget(
+            gpu_ids_from_profile(service, profiles[service].settings.model_dump(mode="json")),
+            holds[service],
+            deadlines[service],
+            waits[service],
+        )
         for service in GPU_SERVICES
-    ):
-        raise LauncherError("lease_timeout_below_probe_hold")
+    }
+
+
+def build_overlays(settings: LauncherSettings, owned: OwnedScratch) -> dict[str, Overlay]:
+    """Preserve standalone deployment identities; only ephemeral wiring is overridden."""
+    owned.assert_run()
+    profiles = load_launcher_profiles(settings, owned.root)
+    # Every mapping read below is from a validated model dump, never source YAML.
+    documents = {
+        service: resolved.settings.model_dump(
+            mode="json", include=resolved.settings.model_fields_set | STANDALONE_COMMON_SECTIONS
+        )
+        for service, resolved in profiles.items()
+    }
+    waits = settings.service_lease_timeout_seconds or dict.fromkeys(
+        GPU_SERVICES, settings.lease_timeout_seconds
+    )
     identifier = owned.run.name
     for directory in ("configs", ".cache", "data", "runs", "build", "wheelhouse"):
         owned.add_tree(owned.root / directory / identifier)
@@ -2072,6 +2149,7 @@ def run_cluster(
     ports: set[tuple[str, int]] = set()
     baseline: dict[int, int] | None = None
     reason: Reason | None = None
+    lease_budget_services: tuple[str, ...] = ()
     gpu_status: Literal["passed", "failed", "not_run"] = "not_run"
     scratch_removed = False
     reclaimed = 0
@@ -2129,6 +2207,7 @@ def run_cluster(
         reason = "interrupted"
     except LauncherError as error:
         reason = error.code
+        lease_budget_services = error.services
     except BaseException:
         reason = "unexpected_exception"
     finally:
@@ -2187,6 +2266,7 @@ def run_cluster(
         else ("gpu_live" if runtime is None else runtime.evidence_type),
         outcome=outcome,
         reason=reason,
+        lease_budget_services=lease_budget_services,
         services=checks,
         children=tuple(reaped),
         jobs=tuple(jobs),
@@ -2274,6 +2354,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         no_links(path, args.project_root.resolve())
         settings = LauncherSettings.model_validate_json(path.read_bytes())
+        load_launcher_profiles(settings, args.project_root.resolve())
         report = run_cluster(
             settings,
             args.project_root,
@@ -2281,22 +2362,11 @@ def main(argv: list[str] | None = None) -> int:
             confirm_live=args.confirm_live,
             qualify_editor=args.qualify_editor,
         )
-    except ValidationError as error:
-        # Classification uses our exception type, never user-controlled text/input.
-        lease_refused = any(
-            isinstance(detail.get("ctx", {}).get("error"), LeaseProbeBudgetError)
-            for detail in error.errors(include_input=False)
-        )
-        print(
-            json.dumps(
-                {
-                    "outcome": "failed",
-                    "reason": (
-                        "lease_timeout_below_probe_hold" if lease_refused else "setup_refused"
-                    ),
-                }
-            )
-        )
+    except ValidationError:
+        print(json.dumps({"outcome": "failed", "reason": "setup_refused"}))
+        return 2
+    except LauncherError as error:
+        print(json.dumps({"outcome": "failed", "reason": error.code, "services": error.services}))
         return 2
     except BaseException:
         print(json.dumps({"outcome": "failed", "reason": "setup_refused"}))
@@ -2306,6 +2376,7 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "outcome": report.outcome,
                 "reason": report.reason,
+                "services": report.lease_budget_services,
                 "scratch_removed": report.scratch_removed,
             }
         )

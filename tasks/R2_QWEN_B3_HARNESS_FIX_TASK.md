@@ -1,5 +1,130 @@
 # R2 harness fix: WP8 Qwen family stops and B3 probe diagnosis (decision 149)
 
+## Attempt 3 task brief (final narrow delta, template)
+
+- **Task name:** B3 effective-settings and server-held GPU lease budget repair.
+- **Responsible role:** Implementer, Codex GPT-6.1 Sol, high effort, attempt 3.
+- **Task difficulty and assigned model:** Tier 2, high-risk budget validation; no delegation.
+- **Reasoning effort and reason:** High; derive server lifecycle bounds and pairwise feasibility.
+- **Preloaded skills:** None; local code and CPU tests suffice.
+- **Objective:** Fix only the two remaining P2 findings; preserve verified attempt-2 A-F behavior.
+- **Current status:** DISCOVERY / PLANNING; base `275be25ea962b3022ed82b87113c6b77431a9fba`, branch `r2-harness-fix-20261006`.
+- **What was already done:** PM confirms A-F fixed; remaining defects are optional raw-YAML reads and caller-derived/global holds.
+- **Scope and affected files:** B3 overlay/settings validation, B3 regression tests, shipped B3 example comments/settings if needed, scripts README, this handoff.
+- **Expected output:** Effective-settings-only hold calculation, server hold bounds, per-GPU pairwise validation, allowlisted refusal, omission/property/regression tests and targeted mutants.
+- **Acceptance criteria:** Each shared-GPU waiter covers every other holder including cleanup and stays strictly below its own validated deadline; shipped distinct-GPU dry run passes; single-GPU feasibility or refusal is proved and tested.
+- **Constraints and security cautions:** Canonical read-only Python only; no installs/network/GPU/live services/full suite/commit; no credential inspection; no PM state-file edits; scratch only `.tmp/attempt3/`.
+- **What must not be repeated:** A-F redesign, old mutant replay, evidence rebinding, live-run setting edits or publication.
+
+### Configuration impact (before runtime edits)
+
+Existing `LauncherSettings.lease_timeout_seconds` and `service_lease_timeout_seconds` in `b3_cluster_smoke.py` remain the explicit wait sources. Hold/deadline inputs come exclusively from validated `RuntimeSettings` returned by `load_service_settings`: VLM `vision.service.request_timeout_seconds`, `vision.startup_timeout_seconds`, `vision.shutdown_timeout_seconds`; SAM `segmentation.end_to_end_deadline_seconds`, worker stop/kill allowances plus effective correction SAM deadline and configured SAM probe; editor `editor.local.end_to_end_deadline_seconds`, worker stop/kill; embedding `knowledge.embedding.request_timeout_seconds`, `backend_close_timeout_seconds`, embedding HTTP deadline/cleanup. GPU identity comes from each validated service topology. Sources/profiles: `config.py`, `scripts/b3-launcher.example.json`, four `configs/services/*-b3.example.yaml` and correction/knowledge caller profiles. No new deployment setting, model, resource, concurrency, geometry, inference, path or lifecycle policy is added. Pairwise safety validation and diagnostic codes change; profile numeric changes are made only if the corrected distinct-GPU invariant requires them. Detailed plan lives in this task by explicit user instruction; the three PM state files remain untouched.
+
+### Narrow implementation plan
+
+1. Normalize overlay source mappings from validated model dumps; sweep all raw reads in overlay/lease paths.
+2. Derive typed server holds, wait deadlines and GPU identities; check feasibility and configured pairwise waits before overlay writes and in CLI settings preflight.
+3. Add omission, server/caller independence, cleanup, shared/disjoint/multi-GPU and single-GPU refusal regressions plus a Hypothesis pairwise property.
+4. Run the three B3-example consumer modules, required static tools and 3-6 focused copied-source mutants with origin assertions; retain small reports and remove owned scratch.
+
+### Attempt 3 completion report
+
+- **Finding 1 (Sol P2): fixed.** Holds and waiter deadlines read the `ResolvedRuntimeSettings` returned by `load_service_settings`, including correction SAM defaults 120.0/None. Both individual omissions pass through overlay construction. Overlay mappings are validated model dumps: explicit top-level sections plus schema common sections, with effective nested defaults. The six optional `paths` omission cases also pass. An unrelated unset `execution` default is not serialized into a standalone service; existing section restrictions remain intact.
+- **Finding 2 (Opus P2): fixed.** VLM hold uses its gateway deadline plus both supervisor stop windows; editor uses its own end-to-end deadline plus worker stop/kill; embedding uses the maximum server inference/API deadline plus HTTP cleanup, idle and backend-close allowances. SAM alone uses its honoured caller timeout, clamped to its own end-to-end limit, plus worker stop/kill. Client/job timeouts cannot shorten VLM/editor/embedding holds. GPU intersections determine the pairs. Every pair requires `wait >= other.hold` and every waiter requires `wait < own.deadline`; neither inequality is relaxed. An empty feasible interval returns `shared_gpu_lease_budget_unsatisfiable`; an insufficient configured wait in a feasible interval returns `lease_timeout_below_probe_hold`. CLI settings preflight refuses before scratch/runtime creation; dry-run records the same refusal. Only fixed GPU service names appear in `services` (CLI) / `lease_budget_services` (report).
+- **Sweep:** inspected every `raw[...]`, `document[...]`, hold/deadline and lease read in `b3_cluster_smoke.py`, and all settings/timeout/device/deadline reads in `gpu_lease.py`. The only source-YAML value read before schema validation is the protocol selector `service_profile`; no operational source-YAML read remains. Device extraction, listener/client wiring, route capability transfer, probe limits and qualification rewrites consume normalized mappings. Lease code already consumes validated sharing settings and typed policy; no lease-module edit is needed. `gpu_lease.py` excludes per GPU ID and releases only after backend close. VLM gateway/supervisor, SAM/editor service and embedding server/managed backend paths were inspected for deadline and cleanup provenance. The grep of `b3-launcher.example` / `b3.example` under `tests/` finds exactly the three requested B3 modules; all are selected.
+- **Shipped example:** its existing numeric JSON/YAML values already satisfy the corrected invariant because SAM/editor/VLM/embedding use GPU IDs 0/1/2/3 respectively. The JSON and numeric YAML settings remain unchanged; all four YAML headers and the scripts README now say that. The existing dry-run regression remains `dry_run_validated`, with no children/jobs. Server budget table below replaces attempt-2 caller-hold claims for this delta.
+- **Self-review:** checked effective defaults, shared/disjoint/multiple IDs, inclusive hold and strict own-deadline boundaries, feasibility before configured-wait refusal, server/client independence, cleanup inputs, fixed diagnostic projection, setup exceptions, standalone section restrictions, literal classes and the final diff. Initial harness checks exposed (and repaired) unset standalone-section serialization, a dataclass fixture using a Pydantic method, strict integer shutdown fixtures, refusal ordering, the 600 s SAM wire ceiling and setup-exception compatibility. Failed/intermediate runs are not counted as passing evidence; cleanup retains only cited final/control/mutant reports. Verified A-F runtime paths were not redesigned.
+
+### Single-GPU proof and concrete values for the PM
+
+Let `D_v` be VLM's validated startup lease deadline and `D_e` embedding's validated inference lease deadline. The gateway schema requires `gateway >= D_v + inference`, so `H_v = gateway + 2 * stop >= D_v`. Embedding requires `API >= D_e`, so `H_e = max(API, D_e) + HTTP cleanup + idle + backend close >= D_e`. Sharing GPU 0 would require `H_e <= W_v < D_v` and `H_v <= W_e < D_e`. Together these give `D_e <= H_e < D_v <= H_v < D_e`, a contradiction. Thus **no assignment of positive, schema-valid deadlines and waits satisfies both rules for all four services on GPU 0**, regardless of whether the deadlines are reasonable. A shorter VLM gateway cannot remove this cycle while retaining the startup/inference schema contract. This is a budget feasibility result, not GPU inference evidence.
+
+| Service | Shipped GPU ID | Server hold (s) | Own lease deadline (s) | Configured wait (s) |
+|---|---|---|---|---|
+| VLM | 2 | 720 + 2 * 10 = 740 | startup 600 | 480 |
+| SAM | 0 | min(600, max(420, 300)) + 2 + 2 = 424 | 420 + 180 = 600 | 480 |
+| Editor | 1 | 300 + 180 + 5 + 5 = 490 | 300 + 180 = 480 | 420 |
+| Embedding | 3 | max(600, 605) + 5 + 0 + 10 = 620 | inference 600 | 480 |
+
+The all-zero-ID regression refuses these concrete values and also refuses VLM startup/inference/gateway 30/10/40 s (hold 60 s), retaining stop 10 s. For a **partial-sharing CPU example only**, VLM and SAM can share 0: VLM startup/inference/gateway 500/20/520 s, stop 10 s, hold 540 s, wait 424 s; SAM retains deadline 600 s, hold 424 s, wait 540 s. Editor stays on 1 with wait 420 s, embedding stays on 3 with wait 480 s; global map cap 800 s. Exact hold equality passes, and lowering either shared wait by one second refuses. This is not an all-on-0 solution and is not live or hardware qualification. PM's 8 GB all-on-0 live configuration must not be rerun under these bounds; resolving that incompatibility requires separately reviewed topology/lifecycle work, outside attempt 3.
+
+### Attempt 3 checks and targeted mutants
+
+All commands use canonical `D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe` (`PY`), `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, parent `PYTHONPATH=src`; TEMP/TMP, Hypothesis, Ruff and mypy storage are under this worktree's `.tmp/attempt3/`. Canonical Python 3.12.10/pip 25.0.1 and worktree import origin were asserted. Every copied-source subprocess runs the tracked import-origin assertion with `B3_EXPECTED_SRC=<copy>/src` and `-o pythonpath=<copy>/src`. Every pytest invocation uses `-n 2 -p no:cacheprovider` and an explicit basetemp under `.tmp/attempt3/`. `U` means `tests/unit/`.
+
+| Check | Actual selection / command | Result / report |
+|---|---|---|
+| Final B3 consumers | `PY -m pytest U/test_b3_correction_setup.py U/test_b3_acl.py U/test_b3_cluster_smoke.py -n 2 -p no:cacheprovider --basetemp=.tmp/attempt3/pytest-verified` | 297 passed, 2 platform skips, 1 existing Starlette warning; [final log](../.tmp/attempt3/reports/b3-verified.txt) |
+| Focused budget/property checks | Same pytest flags, `--basetemp=.tmp/attempt3/pytest-focused-corrected`, B3 `-k 'b3_feasible or b3_omitted or full_profile or b3_shared_gpu or b3_pairwise or b3_holds or b3_server_cleanup or b3_single_gpu or b3_cli_refuses or b3_disjoint or shipped_distinct or unchanged_shipped'`, plus import-origin node (filtered out by this selection) | 24 passed; [focused](../.tmp/attempt3/reports/focused-corrected.txt) |
+| Default sweep / field overrides | Same flags, `--basetemp=.tmp/attempt3/pytest-sweep`, optional-paths and effective-server-budget-field nodes plus origin | 15 passed; [sweep](../.tmp/attempt3/reports/sweep.txt) |
+| Final setup-exception compatibility | Same flags, `--basetemp=.tmp/attempt3/pytest-classification`, unsupported-declared-fields, full-profile refusal, six optional-paths and origin nodes | 9 passed; [classification](../.tmp/attempt3/reports/classification.txt) |
+| Final audit additions | Same flags, `--basetemp=.tmp/attempt3/pytest-final-audit`, nine effective-field overrides, diagnostic allowlist and origin | 11 passed; [final audit](../.tmp/attempt3/reports/final-audit.txt); two added cases are outside the earlier 299-item final consumer collection |
+| Hypothesis | `test_b3_pairwise_lease_invariant_property`, deterministic `ci` profile: generated finite holds/waits/deadlines and sets of GPU IDs | Included in focused and final B3 runs; no example database |
+| Mutation control | Copied source, four boundary/hold/cleanup/omission nodes plus origin; same flags and copied pythonpath | 13 passed; [control](../.tmp/attempt3/reports/mutation-control.txt) |
+| Mutants | Each uses copied source and only its focused nodes plus origin, at most two workers | 6/6 killed; [exact targets, commands and failures](../.tmp/attempt3/reports/mutation-summary.json) |
+| Ruff / format | `PY -m ruff check src tests`; `PY -m ruff format --check src tests` | Pass; 432 formatted files; [lint](../.tmp/attempt3/reports/ruff.txt), [format](../.tmp/attempt3/reports/ruff-format.txt) |
+| Flake8 / mypy | `PY -m flake8 src tests`; `PY -m mypy --cache-dir .tmp/attempt3/cache/mypy` | Pass; 172 typed source files; [flake8](../.tmp/attempt3/reports/flake8.txt), [mypy](../.tmp/attempt3/reports/mypy.txt) |
+
+| Mutant | Changed-line defect | Intended kill |
+|---|---|---|
+| M1 | Feasibility `other.hold >= deadline` changed to `>` | Equal hold/deadline with sub-deadline wait gets wrong refusal code |
+| M2 | Ignore GPU disjointness during feasibility | Disjoint large embedding hold wrongly refuses valid pair |
+| M3 | Own `wait >= deadline` changed to `>` | Own deadline equality is wrongly accepted |
+| M4 | Required `wait < other.hold` changed to `<=` | Exact hold equality is wrongly refused |
+| M5 | VLM gateway bound replaced by correction client timeout | Exact server-hold assertion fails |
+| M6 | Embedding backend close allowance removed | Exact hold and non-default cleanup override assertions fail |
+
+Unchanged attempt-1/2 mutants are `not_run`: their targets were not changed. Later common-default and protocol-selector compatibility edits do not change the six mutated targets; no broad mutation replay is justified. All six origin nodes pass in their mutant runs; collection/setup errors are not kills.
+
+Intended failure logs: [M1](../.tmp/attempt3/reports/M1.txt), [M2](../.tmp/attempt3/reports/M2.txt), [M3](../.tmp/attempt3/reports/M3.txt), [M4](../.tmp/attempt3/reports/M4.txt), [M5](../.tmp/attempt3/reports/M5.txt), [M6](../.tmp/attempt3/reports/M6.txt). [Check/environment summary](../.tmp/attempt3/reports/checks.json) records the selected interpreter, origin, versions and scope. `git diff --check` passes. The final consumer run and the two subsequently added audit cases cover 299 passing test cases and two platform skips; overlapping focused/control runs are not an additive test total.
+
+**Cleanup:** complete. Removed 24 owned scratch trees/files only beneath `.tmp/attempt3/`, including basetemps, copied source, mutant scratch, caches and TEMP/TMP/Hypothesis redirects. Reclaimed at least 249,164,980 noncredential logical bytes (237.6 MiB); six generated credential directories were excluded from inspection/counting and removed with their test-owned parents. No links/junctions were followed. Only cited small reports remain. See [cleanup receipt](../.tmp/attempt3/reports/cleanup.json). No test-owned services/workers remain; the passing native lifecycle checks verify owned teardown. Protected/unrelated trees and the three PM state files are untouched. No staging, commit or push was attempted; branch/HEAD remain `r2-harness-fix-20261006` / `275be25ea962b3022ed82b87113c6b77431a9fba`.
+
+### Attempt 3 Configuration audit
+
+No numeric shipped-profile setting or schema default changed. The changed behavior is consumption/validation of the existing effective settings below; each runtime input and diagnostic is classified. Existing `config.py` validates finite positive budgets, coupled server/client deadlines and topology; B3 adds the pairwise interval gate.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Explicit global wait 480 s; map cap | `LauncherSettings.lease_timeout_seconds` | Finite positive <= 3600; exact map entries <= cap; selected wait < own deadline | B3 JSON unchanged | 800 s partial-sharing cap; uniform 30 s disjoint override; unsafe settings and own equality tests | configurable |
+| Per-service waits 480/480/420/480 s | `service_lease_timeout_seconds.{vlm,sam3,editor,embedding}` | Exact four fixed keys, positive finite values; hold coverage only on common GPU IDs | B3 JSON unchanged | Existing every-map 20 s override/refusals; feasible shared 424/540 s and minus-one refusals; property | configurable |
+| VLM server request 720 s | `vision.service.request_timeout_seconds` | Gateway covers startup + inference; used in hold irrespective of caller | VLM B3 | Gateway 740 -> hold 760; partial sharing gateway 520 -> hold 540; client independence | configurable |
+| VLM own wait deadline 600 s | `vision.startup_timeout_seconds` | Existing strict lease-before-startup limit; pairwise feasible interval | VLM B3 | Startup 500 in valid partial-sharing set; startup 30/gateway 40 single-GPU refusal; existing own-deadline refusal | configurable |
+| VLM inference coupling 120 s | `vision.request_timeout_seconds` | Gateway must cover startup + inference; no client substitute | VLM B3 | 20 s partial-sharing and 10 s short-gateway refusal; existing coupled budget test | configurable |
+| VLM stop window 10 s | `vision.shutdown_timeout_seconds` | Hold includes terminate and kill; configured gateway shutdown covers both | VLM B3 | Stop 20 -> hold 760 with graceful shutdown 40; M5 | configurable |
+| VLM two-phase stop count | No deployment setting; supervisor terminate/kill contract | Both configured stop windows precede lease release | Qwen supervisor lifecycle | Exact 740/760 s holds; M5 | safety-bound |
+| SAM caller request default 120 s / explicit 300 s | Correction `segmentation.request_deadline_seconds` | Effective schema default, server clamp, cleanup added | Correction example | Request omission -> 120 s; resulting hold asserted; client/probe boundary tests | configurable |
+| SAM caller startup default None | Correction `segmentation.worker_startup_timeout_seconds` | `end_to_end_deadline_seconds` consumes effective None as no startup | Correction example | Individual startup omission -> None; omission hold and overlay asserted | configurable |
+| SAM probe timeout 420 s | `LauncherSettings.sam_probe.deadline_seconds` | Effective caller maximum, bounded by server end-to-end limit | B3 JSON | 300 s disjoint probe override; tiny-fixture omission hold; partial sharing inclusive 424 s | configurable |
+| SAM server inference 420 s | `segmentation.request_deadline_seconds` | Validated end-to-end server limit <= 600 s wire ceiling | SAM B3 | 380 -> own deadline 560 and server-clamped hold 424; existing coupled override test | configurable |
+| SAM server startup 180 s | `segmentation.worker_startup_timeout_seconds` | Added to inference for own deadline and clamp | SAM B3 | 160 -> own deadline 580; existing 180/380 coupled test | configurable |
+| SAM shutdown 2 s | `segmentation.worker_shutdown_seconds` | Added after server-clamped hold; service graceful limit covers teardown | SAM B3 | 18 -> hold 440 | configurable |
+| SAM kill 2 s | `segmentation.worker_kill_seconds` | Added after server-clamped hold; service graceful limit covers teardown | SAM B3 | 10 -> hold 432 | configurable |
+| Editor own request 300 s | `editor.local.request_deadline_seconds` | Own end-to-end 480 s bounds hold and strict wait limit; never derive from correction route | Editor B3 | Exact hold 490; caller-route removal leaves hold unchanged; existing 240 s own-deadline equality refusal | configurable |
+| Editor own startup 180 s | `editor.local.worker_startup_timeout_seconds` | Added to own inference limit before cleanup | Editor B3 | 160 -> own deadline 460 and hold 470 | configurable |
+| Editor stop 5 s | `editor.local.worker_shutdown_seconds` | Added to server end-to-end hold | Editor B3 | 15 -> hold 500 | configurable |
+| Editor kill 5 s | `editor.local.worker_kill_seconds` | Added to server end-to-end hold | Editor B3 | 10 -> hold 495; named local service updated consistently | configurable |
+| Embedding own inference deadline 600 s | `knowledge.embedding.request_timeout_seconds` | Own strict lease limit; server hold independent of knowledge client timeout | Embedding B3 | Existing 620/625 coupled override, own-deadline refusal; exact 620 s hold and client independence | configurable |
+| Embedding HTTP deadline 605 s | `knowledge.embedding_service.request_timeout_seconds` | >= inference; maximum server deadline contributes to hold | Embedding B3 | 620 -> hold 635; existing HTTP undercut refusal | configurable |
+| Embedding HTTP cleanup 5 s | `knowledge.embedding_service.cleanup_timeout_seconds` | Added to hold; service graceful shutdown must cover cleanup | Embedding B3 | 15 -> hold 630, graceful shutdown 20 | configurable |
+| Embedding idle allowance 0 s | `knowledge.embedding.idle_timeout_seconds` | Added to hold; finite nonnegative schema bound | Embedding B3 | 10 -> hold 630 | configurable |
+| Embedding backend close 10 s | `knowledge.embedding.backend_close_timeout_seconds` | Added before lease release | Embedding B3 | 20 -> hold 630; M6 kills its omission | configurable |
+| Device identity / pair selection | VLM `server_gpu_devices/server_device`; SAM/editor `gpu_ids`; embedding `device_ids` | Validated identity, intersection per GPU ID; no global cross-service floor | Four distinct-ID B3 profiles | Shipped IDs asserted; all-zero refusal; valid VLM/SAM sharing; overlapping `(0,2)/(1,2)` boundary; property | configurable |
+| Common path defaults | `RuntimeSettings.paths` | Resolved inside project; effective defaults are serialized before wiring | All six B3 source profiles | Six optional paths omissions | configurable |
+| Standalone default serialization | `STANDALONE_COMMON_SECTIONS`, explicit root sections | Common defaults included without unrelated service sections | Existing standalone schema | Full-profile and unsupported-field exception compatibility; six omitted paths | protocol-bound |
+| Refusal and named service projection | `Reason`, `LAUNCHER_PROBE_REASONS`, `LauncherError.services`, report `lease_budget_services` | Fixed code and GPU service allowlist only; no exception text | Existing report schema, additive optional field | CLI pre-runtime refusal and dry-run same named pair; unknown identities rejected by validation | protocol-bound |
+| Inclusive hold, strict own deadline and feasibility | No deployment setting | `wait >= other hold`; `wait < own deadline`; only common IDs | B3 contract / scripts README | Pairwise property, exact boundaries, six mutants and single-GPU proof | safety-bound |
+
+Runtime strings naming services/sections/refusal codes and schema fields are `protocol-bound`; the two stop phases and pairwise inequalities are `safety-bound`. Operational numbers come from configuration; numeric expectations/IDs/mutant substitutions in tests are `test-only`. No new artifact-bound literal, hidden material default, ignored setting or retained `defect` is introduced. Model/provider/artifact identity, precision, RAM/VRAM, workers/concurrency/batching, geometry/steps/guidance/strength/seed, retries and output/lifecycle policy are unchanged; existing attempt-2 audit remains applicable to those unchanged paths.
+
+### Attempt 3 handoff (four labels)
+
+- **Current status:** READY for independent CPU/source review; 297-pass final consumer run plus 11-pass final audit additions; cleanup complete. Scope is independent CPU/source review only; all-on-0 live is unsatisfiable.
+- **What was already done:** both P2 fixes; effective-setting/raw-key sweep; omission/override/property/boundary/feasibility tests; shipped distinct-GPU dry-run; single-GPU proof and refusal; six killed mutants; passing static tools and per-value audit. Eight changed files: B3 implementation/test, four B3 YAML headers, scripts README and this task. JSON/numeric profile settings remain unchanged.
+- **What the next agent must do:** fresh review of this exact delta, then PM-owned commit/integration and state updates. Treat the all-on-0 proof as a live-run blocker; review any topology/lifecycle solution separately. Preserve cited small reports, and refresh relevant qualification bindings before separately authorized live work.
+- **What must not be repeated:** A-F redesign, old mutation replay, historical evidence rebinding, all-on-0 live retry with these bounds, secret inspection, installs/network/GPU/full suite, PM state-file edits or commit/push by this implementer. Linux native ownership and POSIX symlink cases are `not_run`/skipped on Windows; live/model/provider/quality/performance/integration/release acceptance are `not_run` by scope.
+
+
 ## Task brief
 
 - **Task name:** R2 harness fix before the Qwen-Image WP8 rerun and the B3 live rerun.
