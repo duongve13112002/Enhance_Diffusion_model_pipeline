@@ -439,12 +439,12 @@ Linux runtime/CI (unavailable native target), full suite, CI dispatch, network/i
 
 ## Handoff: attempt 2
 
-- **Current status:** REVIEWING; consolidated fixes and bounded local gates complete on `r2-ci-fix-20261006`, base `b6b216e12e9e1c13caf7674ae8db5008abd35e6c`; attempt-2 delta is uncommitted for PM delivery.
+- **Current status:** DONE. Attempt 2 was committed by the PM as `44b6489` (the Codex sandbox cannot write the git index); delta re-reviews by a fresh Sol 6.1 and Opus 5.5 returned READY; merged to `main` as `d20499e` (PM integration record in `tasks/STATUS.md`).
 - **What was already done:** P2/P3-1 fixed, cwd/forged-module defence adopted, 129-call sweep recorded, 557 delta tests and 50 hostile tests pass with platform skips, static gates and seven mutants pass, policy preserved and audit complete. Cleanup/report inventory is recorded below.
 - **What the next agent must do:** PM reviews the delta/residuals, commits the exact 11 changed files with the configured user identity, integrates after acceptance and owns the authorized Windows/Ubuntu CI dispatch. Refresh affected evidence only through legitimate new qualification; composition is still not qualified here. Update general lessons/docs once at acceptance.
 - **What must not be repeated:** no implementer Git writes, full suite/CI/push, real credential inspection, permission/loader relaxation, global writes/installs, unchanged broad mutants or historical evidence rebinding. Preserve cited reports and reuse unchanged attempt-1 evidence.
 
-Changed files (11): `src/image_correction/{reviewed_authorizations,windows_acl_adapter,secrets,b3_cluster_smoke}.py`; `tests/unit/{test_ci_failure_invariants,test_b3_acl,test_secrets}.py`; `tasks/{R2_CI_FIX_TASK,IMPLEMENTATION_PLAN,STATUS,PROJECT_CONTEXT}.md`. AGENTS/CLAUDE and all profiles are unchanged. Git HEAD remains the PM's b6b216e; no staging, commit or push was attempted.
+Changed files in `44b6489` (8): `src/image_correction/{reviewed_authorizations,windows_acl_adapter,secrets,b3_cluster_smoke}.py`; `tests/unit/{test_ci_failure_invariants,test_b3_acl,test_secrets}.py`; `tasks/R2_CI_FIX_TASK.md`. The implementer's edits to `tasks/IMPLEMENTATION_PLAN.md`, `STATUS.md` and `PROJECT_CONTEXT.md` were intentionally dropped; the PM owns those records.
 
 
 ### Attempt 2 cleanup and final Git verification
