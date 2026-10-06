@@ -3889,3 +3889,7 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - `check_evidence_composition`: 7 stale (FLUX and Qwen HTTP, 5 served routes), as expected. The requalification (`tasks/R2_CIFIX2_REQUAL_TASK.md`, Sonnet GPU operator) is running.
   - Lessons recorded in `tasks/LESSONS_LEARNED.md`.
   - Residual: that the GitHub runner account is RID 500 is reasoned; the next CI log shows it.
+- 2026-10-06 **User decision 152:**
+  - (a) P8 audit runs now with Fable 5.1 instead of Astra (Codex usage limit until 2026-10-10). An Astra audit may still run later.
+  - (b) B3 live is recorded as not qualified on one 8 GB GPU. The B3 residuals go to R3: the dry-run evidence-currency check, the opaque `boundary_refused`, the editor-0 refusal cause, and lease wait/hold durations.
+  - (c) All PM decisions pending user review up to this point are approved: seal `wp8-final-q` as is; accept R3-D after review round 3 with residual R3-D-G1; the R3-T scope expansion to `support_assembly.py`; Claude-only mode while Codex is unavailable; fix the real CI defects and requalify rather than skip tests; no further B3 live run in R2.
