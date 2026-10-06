@@ -4160,3 +4160,20 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **(B)** keep 60 minutes and retry (about 100 billed minutes each, with no guarantee).
   - **(C)** trim the slowest Hypothesis and copied-source tests. Even then, the estimated wall-clock gain is only 2-4 minutes, which is not enough on its own.
 - **Waiting on a green run:** P8, the R2 final report and the R2 artifact.
+
+## RESUME POINT (2026-10-07, PM stopped: Claude usage limit)
+
+- **R3-A3.** Attempt 1 is committed on `r3-a3-20261007` (see `git log`): 8 new modules, `mode: off` everywhere, 1235 delta tests passed, lint and mypy clean, 8 of 12 mutants killed and 4 explained as unkillable.
+- **Next for A3.** Two fresh reviewers at least as strong as Opus 5.5 (high-risk). Then PM triage of decisions D1-D20 (pending user review).
+- **Pre-existing finding from A3, needs an owner (likely the A1 profile follow-up).** At `ebce2bb`, `configs/external-sglang-qwen-image-2-1.example.yaml` fails to load with "Qwen Images Edit route requires its explicit prompt contract".
+- **Waiting on the user:**
+  - CI timeout options A, B or C (decision 115);
+  - R3-P N057 option 1, 2 or 3;
+  - the NumPy runtime manifest;
+  - all logged PM decisions.
+- **Local main commits not pushed.** Pushing triggers an Ubuntu run that times out.
+- **Integration fixes still to do:**
+  - A1: F2, F4, the F3 wording and the F6 literal rows.
+  - A2: the RR1-1 test and the RR2-F1 Hangul fillers.
+- **After a green CI:** P8 (Fable), the R2 final report, the artifact, and the R3 batch merge plus requalification.
+- **Running agents:** none.
