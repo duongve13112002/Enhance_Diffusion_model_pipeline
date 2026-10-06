@@ -384,7 +384,10 @@ def test_global_edit_keeps_the_raw_candidate_on_a_composite_route() -> None:
     assert editor.calls == 1
     assert result.composite is None
     assert result.preservation_strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
-    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    # R3-P (PM triage 8, intended change): a semantic-mode global edit has no measured
+    # preservation evidence, so it reaches review at most instead of passing.
+    assert result.status is PipelineStatus.NEEDS_REVIEW, result.reason_codes
+    assert result.reason_codes == ("preservation_semantic_only",)
     assert result.editor_result is not None and result.editor_result.candidate is not None
     assert visual.judged == [result.editor_result.candidate.descriptor.sha256]
 

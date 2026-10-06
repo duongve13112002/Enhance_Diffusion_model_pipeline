@@ -355,6 +355,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "bounded_drift.py",
+    "bounded_drift_metrics.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

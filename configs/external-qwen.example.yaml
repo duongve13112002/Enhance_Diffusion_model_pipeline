@@ -143,6 +143,7 @@ requirement_planner:
 # max_placements_per_audit accepts only 1; two or more objects go to review.
 policy:
   placement_approval: review_required
+  preservation_mode: pixel_exact
 placement_planning:
   enabled: true
   max_placements_per_audit: 1

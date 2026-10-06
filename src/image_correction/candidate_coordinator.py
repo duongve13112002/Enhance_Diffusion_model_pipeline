@@ -1414,9 +1414,20 @@ def _result_summary(
             composite_summary["reviewed_support_mask_artifact_id"] = (
                 reviewed_support_mask_artifact_id
             )
+    decision = result.final_decision
+    technical = result.technical_report
     summary: dict[str, object] = {
         "job_id": result.job_id,
         "preservation_strategy": result.preservation_strategy.value,
+        # R3-P (decisions 153 and 156): this attempt's own preservation axis beside its
+        # strategy, so a fallback across strategies is visible per attempt.
+        "preservation_evidence_class": (
+            decision.preservation_evidence_class.value
+            if decision is not None
+            else None
+            if technical is None
+            else technical.preservation_evidence_class.value
+        ),
         "support_envelopes": [item.model_dump(mode="json") for item in result.support_envelopes],
         "status": result.status.value,
         "terminal_stage": result.terminal_stage.value,

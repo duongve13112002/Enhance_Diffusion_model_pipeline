@@ -25,6 +25,8 @@ from pydantic import (
     model_validator,
 )
 
+from .bounded_drift import BoundedDriftSettings
+from .contracts import PreservationModeName
 from .deterministic_composite import (
     MAX_INNER_FEATHER_PX,
     MAX_MASK_DILATION_PX,
@@ -4034,7 +4036,10 @@ class PolicySettings(FrozenConfigModel):
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
-    preservation_mode: Literal["pixel_exact", "semantic"] = "pixel_exact"
+    # Source default kept for ignored local profiles; every tracked profile writes it
+    # explicitly (R3-P, ATK-CFG-02). ``bounded_drift`` requires every verified route
+    # to declare a complete threshold set (see RuntimeSettings).
+    preservation_mode: PreservationModeName = "pixel_exact"
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
     generated_region_reinsert: Literal[False] = False
@@ -4228,6 +4233,16 @@ MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
 
 
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+    """One route's deterministic candidate limits.
+
+    ``bounded_drift`` is the route's complete bounded-drift threshold set (R3-P, user
+    decision 153; calibration in ``docs/note/N057-bounded-drift-calibration.md``). It
+    is required on every verified route when ``policy.preservation_mode`` is
+    ``bounded_drift``; a request that asks for that mode on a route without it is
+    refused before the editor call. An absent set is left out of the dump, so a
+    profile that does not declare it keeps its configuration digest.
+    """
+
     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
     max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
@@ -4235,6 +4250,9 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
     fixed_canvas_width: StrictInt | None = Field(default=None, ge=1, le=16_384)
     fixed_canvas_height: StrictInt | None = Field(default=None, ge=1, le=16_384)
+    bounded_drift: BoundedDriftSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
@@ -4396,14 +4414,11 @@ class CorrectionSettings(FrozenConfigModel):
                     "composite (inner_feather_px + 2 * mask_dilation_px) times "
                     "max_image_pixels exceeds max_feather_pixel_passes"
                 )
-        ordered = self.candidate_policy.ordered_service_ids
-        strategies = {
-            self.preservation[item].strategy for item in ordered if item in self.preservation
-        }
-        # User decision 114: one strategy per ordered policy, so advancing to
-        # the next route can never silently change how a job's final image is produced.
-        if len(strategies) > 1:
-            raise ValueError("ordered correction routes must share one preservation strategy")
+        # User decision 156 (2026-10-06) replaces decision 114's one-strategy rule: an
+        # ordered chain may mix strategies. Each route's strategy stays fixed by its own
+        # entry above and never changes per request; every attempt records its own
+        # strategy and preservation evidence class, so a fallback across strategies is
+        # visible per attempt, never silent.
         return self
 
 
@@ -4916,6 +4931,14 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("candidate policy references a disabled editor service")
         if set(ordered).difference(correction.technical_verification):
             raise ValueError("candidate policy lacks technical verification settings")
+        if self.policy.preservation_mode == "bounded_drift" and any(
+            profile.bounded_drift is None for profile in correction.technical_verification.values()
+        ):
+            # A missing threshold set never means pass (R3-P, ATK-CFG-04).
+            raise ValueError(
+                "bounded_drift preservation requires a bounded_drift threshold set on "
+                "every verified route"
+            )
         if any(
             (images := self.editor.openai_images_for_route(service_id)) is not None
             and images.max_concurrent_requests == 1

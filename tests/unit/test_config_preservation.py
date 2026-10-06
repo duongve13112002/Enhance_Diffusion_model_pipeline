@@ -140,7 +140,6 @@ def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
 
 def test_a_route_can_be_switched_back_to_native_only_by_configuration() -> None:
     payload = _payload()
-    # Ordered routes share one strategy, so the switch covers every ordered route.
     for route in ("sdxl-images-edit", "flux2-klein-images-edit", "qwen-image-images-edit"):
         _preservation(payload)[route] = dict(NATIVE_ENTRY)
     settings = RuntimeSettings.model_validate(payload)
@@ -148,14 +147,31 @@ def test_a_route_can_be_switched_back_to_native_only_by_configuration() -> None:
     assert strategy.name is PreservationStrategyName.NATIVE_ONLY
 
 
-def test_ordered_routes_must_share_one_strategy() -> None:
+def test_a_mixed_strategy_ordered_chain_loads() -> None:
+    # User decision 156 (2026-10-06): one ordered chain may mix strategies; each route keeps
+    # the strategy its own configuration fixes.
     payload = _payload()
-    _preservation(payload)["sdxl-images-edit"] = dict(NATIVE_ENTRY)
-    with pytest.raises(ValueError, match="share one preservation strategy"):
-        RuntimeSettings.model_validate(payload)
-    # A route outside the ordered policy may still differ (qwen-image is not ordered).
+    correction = payload["correction"]
+    assert isinstance(correction, dict)
+    ordered = correction["candidate_policy"]["ordered_service_ids"]
+    assert {"sdxl-images-edit", "flux2-klein-images-edit"} <= set(ordered)
+    _preservation(payload)["flux2-klein-images-edit"] = dict(NATIVE_ENTRY)
+    settings = RuntimeSettings.model_validate(payload)
+    profiles = technical_profiles_from_runtime(_resolved(settings))
+    assert profiles["flux2-klein-images-edit"].preservation.name is (
+        PreservationStrategyName.NATIVE_ONLY
+    )
+    assert profiles["sdxl-images-edit"].preservation.name is (
+        PreservationStrategyName.DETERMINISTIC_COMPOSITE
+    )
+
+
+def test_a_single_strategy_ordered_chain_still_loads() -> None:
+    # Decision 156 keeps the old all-composite and all-native chains valid.
+    RuntimeSettings.model_validate(_payload())
     payload = _payload()
-    _preservation(payload)["qwen-image-images-edit"] = dict(NATIVE_ENTRY)
+    for route in _preservation(payload):
+        _preservation(payload)[route] = dict(NATIVE_ENTRY)
     RuntimeSettings.model_validate(payload)
 
 

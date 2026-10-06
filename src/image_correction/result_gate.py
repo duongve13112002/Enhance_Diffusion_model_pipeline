@@ -1,15 +1,26 @@
-"""Application-owned final status gate for technical and visual evidence."""
+"""Application-owned final status gate for technical and visual evidence.
+
+Target and preservation are two separate gates (R3-P, user decision 153). Automated
+acceptance requires the visual verifier's target verdict and a measured preservation
+evidence class from the allowlist ``AUTOMATED_PRESERVATION_CLASSES``; a candidate
+judged by the visual verifier alone is ``semantic_only`` and reaches review at most.
+"""
 
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from pydantic import Field, StrictBool, model_validator
 
 from image_correction.audit_plan import RequirementStatus
-from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
+from image_correction.contracts import PreservationModeName, RegistryId, Sha256Digest
+from image_correction.technical_verifier import (
+    AUTOMATED_PRESERVATION_CLASSES,
+    PreservationEvidenceClass,
+    TechnicalOutcome,
+    TechnicalVerificationReport,
+)
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
@@ -46,8 +57,15 @@ class ResultGateInput(VerificationModel):
     preservation_goals: Annotated[
         tuple[FrozenPreservationGoal, ...], Field(max_length=MAX_GATE_REASONS)
     ] = ()
-    preservation_mode: Literal["semantic", "pixel_exact"]
+    preservation_mode: PreservationModeName
     exact_pixel_evidence: StrictBool = False
+    # R3-P: the digest of the verification profile of the route that produced the
+    # candidate; bounded-drift evidence measured under any other profile is refused.
+    expected_route_profile_sha256: Sha256Digest | None = None
+    # R3-P: the reviewed plan marks an applicable identity requirement. No identity
+    # verifier is configured, so bounded drift (which admits small changes) cannot
+    # prove identity was kept and the candidate goes to review.
+    identity_requirement_present: StrictBool = False
     technical_report: TechnicalVerificationReport | None = None
     visual_report: VerificationReport | None = None
 
@@ -68,8 +86,17 @@ class ResultGateInput(VerificationModel):
             self.technical_report is not None or self.visual_report is not None
         ):
             raise ValueError("non-ready execution cannot attach candidate verification evidence")
-        if self.preservation_mode == "semantic" and self.exact_pixel_evidence:
+        if self.preservation_mode != "pixel_exact" and self.exact_pixel_evidence:
             raise ValueError("exact pixel evidence is meaningful only in pixel_exact mode")
+        bounded = self.preservation_mode == "bounded_drift"
+        if not bounded and self.expected_route_profile_sha256 is not None:
+            raise ValueError("a route profile digest is bound only in bounded_drift mode")
+        if (
+            bounded
+            and self.execution_status is CandidateExecutionStatus.READY
+            and self.expected_route_profile_sha256 is None
+        ):
+            raise ValueError("bounded_drift mode requires the route profile digest")
         return self
 
 
@@ -82,6 +109,8 @@ class FinalResultDecision(VerificationModel):
     ]
     candidate_retained_sha256: Sha256Digest | None
     independent_visual_evidence: StrictBool
+    # The preservation axis of the decision, reported beside the target axis.
+    preservation_evidence_class: PreservationEvidenceClass = PreservationEvidenceClass.UNVERIFIED
 
     @model_validator(mode="after")
     def require_unique_reasons(self) -> Self:
@@ -91,6 +120,11 @@ class FinalResultDecision(VerificationModel):
             self.candidate_retained_sha256 is None or not self.independent_visual_evidence
         ):
             raise ValueError("accepted automation requires a candidate and independent evidence")
+        if (
+            self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+            and self.preservation_evidence_class not in AUTOMATED_PRESERVATION_CLASSES
+        ):
+            raise ValueError("accepted automation requires measured preservation evidence")
         return self
 
 
@@ -112,6 +146,13 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
 
     technical = gate_input.technical_report
     assert technical is not None
+    evidence = technical.bounded_drift
+    if (
+        evidence is not None
+        and evidence.route_profile_sha256 != gate_input.expected_route_profile_sha256
+    ):
+        # Measured under another route profile or threshold set: never reused.
+        return _decision(FinalResultStatus.FAILED, ("preservation_binding_mismatch",), technical)
     if technical.outcome is TechnicalOutcome.FAILED:
         return _decision(
             FinalResultStatus.FAILED,
@@ -131,6 +172,24 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             technical,
         )
 
+    measured_class = technical.preservation_evidence_class
+    if (
+        gate_input.preservation_mode == "pixel_exact"
+        and measured_class is not PreservationEvidenceClass.PIXEL_EXACT_CERTIFIED
+    ):
+        # The capability flag above is necessary but never sufficient (PM triage 8).
+        return _decision(
+            FinalResultStatus.UNSUPPORTED,
+            ("pixel_exact_evidence_unavailable",),
+            technical,
+        )
+    if gate_input.preservation_mode == "bounded_drift" and evidence is None:
+        return _decision(
+            FinalResultStatus.NEEDS_REVIEW,
+            ("bounded_drift_evidence_missing",),
+            technical,
+        )
+
     visual = gate_input.visual_report
     if visual is None:
         return _decision(
@@ -138,6 +197,12 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             ("visual_verification_missing",),
             technical,
         )
+    # Only the visual verifier judged preservation unless a class was measured.
+    decided_class = (
+        measured_class
+        if measured_class in AUTOMATED_PRESERVATION_CLASSES
+        else PreservationEvidenceClass.SEMANTIC_ONLY
+    )
     schema_problem = _coverage_problem(gate_input, visual)
     if schema_problem is not None:
         return _decision(FinalResultStatus.FAILED, (schema_problem,), technical)
@@ -177,7 +242,9 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             reasons.append("mandatory_preservation_failed")
         if has_blocking_issue:
             reasons.append("blocking_new_issue")
-        return _decision(FinalResultStatus.NOT_COMPLETED, tuple(reasons), technical)
+        return _decision(
+            FinalResultStatus.NOT_COMPLETED, tuple(reasons), technical, evidence_class=decided_class
+        )
 
     mandatory_unknown = any(
         requirement_by_id[check.requirement_id].mandatory
@@ -217,12 +284,20 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         review_reasons.append("uncertain_new_issue")
     if not is_independent:
         review_reasons.append("visual_evidence_not_independent")
+    if decided_class is PreservationEvidenceClass.SEMANTIC_ONLY:
+        review_reasons.append("preservation_semantic_only")
+    if (
+        decided_class is PreservationEvidenceClass.BOUNDED_DRIFT_VERIFIED
+        and gate_input.identity_requirement_present
+    ):
+        review_reasons.append("identity_drift_unverified")
     if review_reasons:
         return _decision(
             FinalResultStatus.NEEDS_REVIEW,
             tuple(review_reasons),
             technical,
             independent=is_independent,
+            evidence_class=decided_class,
         )
 
     return _decision(
@@ -230,6 +305,7 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         ("all_automated_checks_passed",),
         technical,
         independent=True,
+        evidence_class=decided_class,
     )
 
 
@@ -260,10 +336,19 @@ def _decision(
     technical: TechnicalVerificationReport | None = None,
     *,
     independent: bool = False,
+    evidence_class: PreservationEvidenceClass | None = None,
 ) -> FinalResultDecision:
+    # Before the visual stage the decision reports the technically measured class.
+    if evidence_class is None:
+        evidence_class = (
+            PreservationEvidenceClass.UNVERIFIED
+            if technical is None
+            else technical.preservation_evidence_class
+        )
     return FinalResultDecision(
         status=status,
         reason_codes=reasons,
         candidate_retained_sha256=None if technical is None else technical.candidate_sha256,
         independent_visual_evidence=independent,
+        preservation_evidence_class=evidence_class,
     )

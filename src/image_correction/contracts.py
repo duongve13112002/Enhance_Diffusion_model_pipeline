@@ -72,6 +72,13 @@ class ImageSize(ContractModel):
     height: StrictInt = Field(gt=0)
 
 
+# How a correction proves that content outside the approved edit was preserved (user
+# decision 153): ``pixel_exact`` requires zero measured changes, ``bounded_drift`` a
+# deterministic bounded-drift check, and ``semantic`` the visual verifier only, which
+# reaches at most review unless exact pixels are measured anyway.
+PreservationModeName = Literal["semantic", "pixel_exact", "bounded_drift"]
+
+
 class CorrectionPolicy(ContractModel):
     """Trusted user/application permissions for one correction request."""
 
@@ -80,7 +87,7 @@ class CorrectionPolicy(ContractModel):
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
-    preservation_mode: Literal["semantic", "pixel_exact"] = "pixel_exact"
+    preservation_mode: PreservationModeName = "pixel_exact"
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
     generated_region_reinsert: Literal[False] = False

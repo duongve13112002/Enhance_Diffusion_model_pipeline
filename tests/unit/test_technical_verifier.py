@@ -113,7 +113,9 @@ def test_digest_mismatch_and_source_reuse_are_distinct_failures() -> None:
     assert verify_raw_candidate(invalid_digest).outcome is TechnicalOutcome.FAILED
 
     source = png((0, 0, 0))
-    reused = verify_raw_candidate(request(source, support=mask((0, 0, 4, 3))))
+    # R3-P (PM triage 7): the support leaves outside pixels; a full-canvas support is
+    # now refused on its own (test_full_canvas_support_is_refused_in_every_mode).
+    reused = verify_raw_candidate(request(source, support=mask((0, 0, 3, 3))))
     assert reused.outcome is TechnicalOutcome.NOT_COMPLETED
     assert checks(reused)[TechnicalCheckId.SOURCE_REUSE] is TechnicalCheckStatus.FAILED
 

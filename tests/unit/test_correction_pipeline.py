@@ -57,6 +57,8 @@ from image_correction.evaluation_replay import (
     import_reviewed_plan_replay,
 )
 from image_correction.technical_verifier import (
+    PixelChangeMetrics,
+    PreservationEvidenceClass,
     TechnicalCheck,
     TechnicalCheckId,
     TechnicalCheckStatus,
@@ -367,6 +369,7 @@ def technical_report(outcome: TechnicalOutcome = TechnicalOutcome.PASSED):
         if outcome is TechnicalOutcome.PASSED
         else TechnicalCheckStatus.FAILED
     )
+    passed = outcome is TechnicalOutcome.PASSED
     return TechnicalVerificationReport(
         outcome=outcome,
         source_sha256=SOURCE_SHA256,
@@ -378,6 +381,27 @@ def technical_report(outcome: TechnicalOutcome = TechnicalOutcome.PASSED):
         checks=tuple(
             TechnicalCheck(check_id=check_id, status=status, reason="Injected test evidence.")
             for check_id in TechnicalCheckId
+        ),
+        # R3-P (PM triage 8): the gate accepts only measured preservation evidence, so
+        # the injected passing report carries a measured zero-outside-change record.
+        pixel_metrics=(
+            PixelChangeMetrics(
+                canvas_pixels=12,
+                changed_pixels=1,
+                changed_ratio=1 / 12,
+                support_pixels=1,
+                outside_support_changed_pixels=0,
+                outside_support_change_ratio=0.0,
+                changed_pixels_outside_support_ratio=0.0,
+                pixel_change_threshold=0,
+            )
+            if passed
+            else None
+        ),
+        preservation_evidence_class=(
+            PreservationEvidenceClass.PIXEL_EXACT_CERTIFIED
+            if passed
+            else PreservationEvidenceClass.UNVERIFIED
         ),
     )
 

@@ -1117,11 +1117,12 @@ def _edit_request(
         selected_mask_transport=request.capabilities.mask_transport,
         region_guide=region_guide,
         native_mask=native_mask,
-        # A composite route never asks the editor to certify outside preservation.
+        # A composite route never asks the editor to certify outside preservation, and
+        # bounded drift (R3-P) asks for semantic preservation and measures drift after.
         preservation_mode=(
-            PreservationMode.SEMANTIC
-            if strategy.is_composite
-            else PreservationMode(request.policy.preservation_mode)
+            PreservationMode.PIXEL_EXACT
+            if request.policy.preservation_mode == "pixel_exact" and not strategy.is_composite
+            else PreservationMode.SEMANTIC
         ),
         canvas=_canvas_request(request.capabilities, source.descriptor.size),
         capabilities=request.capabilities,

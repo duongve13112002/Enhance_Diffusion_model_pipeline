@@ -1,0 +1,82 @@
+{
+  "schema_version": "bounded-drift-calibration-inputs-v1",
+  "geometry": {
+    "per_pixel_tolerance": 16,
+    "downsample_long_side": 384,
+    "shift_tolerance_px": 2,
+    "tile_size_px": 128,
+    "min_tile_outside_pixels": 4096,
+    "boundary_band_px": 8,
+    "local_window_px": 15,
+    "edge_threshold": 8.0,
+    "component_opening_px": 2,
+    "max_working_bytes": 536870912
+  },
+  "seam_band_px": 3,
+  "held_out_labels": {
+    "wp8-final-q/main--C01--N--qwen-image-images-edit--off--initial--0px/native_raw": {
+      "label": "good",
+      "source": "User, 2026-10-06 (tasks/STATUS.md, R3 proposal): Qwen-Image-2.1 raw edits look good. A general statement, not a per-image review."
+    },
+    "wp8-final-q/main--C03--N--qwen-image-images-edit--off--initial--0px/native_raw": {
+      "label": "good",
+      "source": "User, 2026-10-06 (tasks/STATUS.md, R3 proposal): Qwen-Image-2.1 raw edits look good. A general statement, not a per-image review."
+    },
+    "wp8-final-q/main--C07--N--qwen-image-images-edit--off--initial--0px/native_raw": {
+      "label": "good",
+      "source": "User, 2026-10-06 (tasks/STATUS.md, R3 proposal): Qwen-Image-2.1 raw edits look good. A general statement, not a per-image review."
+    },
+    "wp8-final-q/main--C10--N--qwen-image-images-edit--off--initial--0px/native_raw": {
+      "label": "good",
+      "source": "User, 2026-10-06 (tasks/STATUS.md, R3 proposal): Qwen-Image-2.1 raw edits look good. A general statement, not a per-image review."
+    },
+    "wp8-final-q/main--C12--N--qwen-image-images-edit--off--initial--0px/native_raw": {
+      "label": "good",
+      "source": "User, 2026-10-06 (tasks/STATUS.md, R3 proposal): Qwen-Image-2.1 raw edits look good. A general statement, not a per-image review."
+    },
+    "wp8-final-q/main--C06--N--qwen-image-images-edit--off--initial--0px/global_raw": {
+      "label": "good",
+      "source": "PM candidate review, 2026-10-06: a plausible twilight relight; also covered by the user statement on Qwen raw edits."
+    },
+    "wp8-final-q/main--C03--N--qwen-image-images-edit--off--initial--0px/composite_final": {
+      "label": "bad",
+      "source": "PM candidate review, 2026-10-06: a seam is visible at the left shoreline."
+    },
+    "wp8-final-q/main--C07--N--qwen-image-images-edit--off--initial--0px/composite_final": {
+      "label": "bad",
+      "source": "PM candidate review, 2026-10-06: a thin ghost outline of the removed umbrella remains on the pavement."
+    },
+    "wp8-final-q/main--C12--N--qwen-image-images-edit--off--initial--0px/composite_final": {
+      "label": "bad",
+      "source": "PM candidate review, 2026-10-06: a rectangular texture patch is visible on the band."
+    },
+    "wp8-final-q/main--C06--N--sdxl-images-edit--off--initial--0px/global_raw": {
+      "label": "bad",
+      "source": "PM candidate review, 2026-10-05 and 2026-10-06: the output is a different scene (no lake or mountains); preservation fails."
+    },
+    "wp8-final-e/main--C06--N--flux2-klein-images-edit--off--initial--0px/global_raw": {
+      "label": "good",
+      "source": "PM candidate review, 2026-10-05: a visually acceptable global twilight with house, mountains and lake preserved."
+    },
+    "wp8-final-e/diagnostic--tags-mug--N--flux2-klein-images-edit--off--initial--0px/composite_final": {
+      "label": "good",
+      "source": "PM candidate review, 2026-10-05 (accept): the handle is red; mug, table and light are preserved."
+    },
+    "wp8-final-e/diagnostic--vi-mug--N--flux2-klein-images-edit--off--initial--0px/composite_final": {
+      "label": "good",
+      "source": "PM candidate review, 2026-10-05 (accept): the cup is blue; shape, handle and table are preserved."
+    },
+    "wp8-final-e/diagnostic--xml-umbrella--N--flux2-klein-images-edit--off--initial--0px/composite_final": {
+      "label": "good",
+      "source": "PM candidate review, 2026-10-05 (accept): the umbrella is red; the woman and street are preserved."
+    },
+    "wp8-final-e/diagnostic--zh-mug--N--flux2-klein-images-edit--off--initial--0px/composite_final": {
+      "label": "good",
+      "source": "PM candidate review, 2026-10-05 (accept): the mug is blue; shape, handle and table are preserved."
+    },
+    "wp8-final-e/main--C10--N--flux2-klein-images-edit--off--initial--0px/composite_final": {
+      "label": "good",
+      "source": "PM candidate review, 2026-10-05 (accept): both shirts recoloured and the six middle people unchanged; a thin light mask-edge fringe at hems and sleeves was noted as a quality issue."
+    }
+  }
+}

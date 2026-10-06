@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import TypedDict, cast, get_args
 
+from image_correction.bounded_drift import BoundedDriftSettings, route_profile_sha256
+from image_correction.contracts import PreservationModeName
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
@@ -23,8 +27,10 @@ from image_correction.correction_pipeline import (
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
     CandidateColorMetadata,
+    CompositeRefusalError,
     PreservationStrategy,
     PreservationStrategyName,
+    canonical_rgba8,
 )
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -51,6 +57,17 @@ from image_correction.technical_verifier import (
 from image_correction.verification_contracts import VerificationReport
 
 
+class _BoundedDriftRequestFields(TypedDict, total=False):
+    """The ``TechnicalVerificationRequest`` fields set only in ``bounded_drift`` mode."""
+
+    preservation_mode: PreservationModeName
+    bounded_drift: BoundedDriftSettings | None
+    route_profile_sha256: str | None
+    protected_region_masks_png: tuple[bytes, ...]
+    delivered_by_composite: bool
+    seam_raw_candidate_bytes: bytes | None
+
+
 @dataclass(frozen=True, slots=True)
 class TechnicalVerificationProfile:
     """Application-owned limits and thresholds for raw-candidate verification."""
@@ -65,6 +82,10 @@ class TechnicalVerificationProfile:
     fixed_canvas_width: int | None = None
     fixed_canvas_height: int | None = None
     protected_mask_png: bytes | None = None
+    # R3-P: the route's bounded-drift thresholds and the digest of its whole
+    # verification profile (see ``technical_profiles_from_runtime``), set together.
+    bounded_drift: BoundedDriftSettings | None = None
+    route_profile_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if type(self.max_candidate_bytes) is not int or not 0 < self.max_candidate_bytes <= (
@@ -108,6 +129,17 @@ class TechnicalVerificationProfile:
             or self.preservation.max_image_pixels != self.max_image_pixels
         ):
             raise ValueError("composite bounds must equal the route's technical bounds")
+        if (self.bounded_drift is None) != (self.route_profile_sha256 is None):
+            raise ValueError("bounded-drift thresholds and their route digest go together")
+        if self.bounded_drift is not None and not isinstance(
+            self.bounded_drift, BoundedDriftSettings
+        ):
+            raise TypeError("bounded-drift thresholds are invalid")
+        if self.route_profile_sha256 is not None and (
+            not isinstance(self.route_profile_sha256, str)
+            or re.fullmatch(r"[0-9a-f]{64}", self.route_profile_sha256) is None
+        ):
+            raise ValueError("bounded-drift route digest is invalid")
 
 
 class PipelineTechnicalVerifier:
@@ -118,11 +150,38 @@ class PipelineTechnicalVerifier:
         profile: TechnicalVerificationProfile,
         *,
         diagnostic_support_mask_png: bytes | None = None,
+        preservation_mode: PreservationModeName = "pixel_exact",
+        protected_region_masks: tuple[bytes, ...] = (),
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
+        """``preservation_mode`` is the job's requested mode. In ``bounded_drift`` mode
+        the profile must carry thresholds; ``protected_region_masks`` (one reviewed mask
+        per protected region) and ``should_stop`` (cancellation or the deadline) then
+        bound the measurement.
+        """
+
         if not isinstance(profile, TechnicalVerificationProfile):
             raise TypeError("profile must be a TechnicalVerificationProfile")
+        if preservation_mode not in get_args(PreservationModeName):
+            raise ValueError("preservation mode is invalid")
+        if not isinstance(protected_region_masks, tuple) or any(
+            type(item) is not bytes for item in protected_region_masks
+        ):
+            raise TypeError("protected region masks must be a tuple of bytes")
+        if preservation_mode == "bounded_drift":
+            if profile.bounded_drift is None:
+                raise ValueError("bounded_drift preservation requires route thresholds")
+            if profile.protected_mask_png is not None:
+                raise ValueError("bounded_drift preservation takes one mask per protected region")
+        elif protected_region_masks:
+            raise ValueError("per-region protected masks require bounded_drift preservation")
+        if should_stop is not None and not callable(should_stop):
+            raise TypeError("should_stop must be callable")
         self._profile = profile
         self._diagnostic_support_mask_png = diagnostic_support_mask_png
+        self._mode: PreservationModeName = preservation_mode
+        self._protected_region_masks = protected_region_masks
+        self._should_stop = should_stop
 
     def __call__(
         self,
@@ -142,7 +201,7 @@ class PipelineTechnicalVerifier:
             if raw_support_mask_png is not None:
                 raise ValueError("a composite final is checked on the reviewed canvas only")
             return self._verify_composite_final(
-                request, final_candidate, composite_support_mask_png
+                request, final_candidate, composite_support_mask_png, raw
             )
         if raw_support_mask_png is not None and not self._profile.preservation.is_composite:
             raise ValueError("a sent-canvas support mask requires the composite strategy")
@@ -161,6 +220,12 @@ class PipelineTechnicalVerifier:
         global_edit = any(
             region.support_kind is RegionSupportKind.GLOBAL for region in request.regions
         )
+        bounded = self._mode == "bounded_drift"
+        # A composite route delivers its composite final (a global edit keeps the raw),
+        # so that final, not this raw candidate, carries the preservation evidence.
+        delivered_by_composite = (
+            bounded and self._profile.preservation.is_composite and not global_edit
+        )
         return verify_raw_candidate(
             TechnicalVerificationRequest(
                 source_bytes=request.source.data,
@@ -173,24 +238,50 @@ class PipelineTechnicalVerifier:
                 max_candidate_bytes=self._profile.max_candidate_bytes,
                 max_image_pixels=self._profile.max_image_pixels,
                 support_mask_png=support_mask,
-                protected_mask_png=self._profile.protected_mask_png,
+                protected_mask_png=None if bounded else self._profile.protected_mask_png,
                 global_edit=global_edit,
                 pixel_change_threshold=self._profile.pixel_change_threshold,
                 max_outside_support_change_ratio=(self._profile.max_outside_support_change_ratio),
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
-            )
+                **self._bounded_drift_fields(
+                    protected=not delivered_by_composite,
+                    delivered_by_composite=delivered_by_composite,
+                ),
+            ),
+            should_stop=self._should_stop,
         )
+
+    def _bounded_drift_fields(
+        self,
+        *,
+        protected: bool,
+        delivered_by_composite: bool = False,
+        seam_raw_candidate_bytes: bytes | None = None,
+    ) -> _BoundedDriftRequestFields:
+        if self._mode != "bounded_drift":
+            return {}
+        return {
+            "preservation_mode": self._mode,
+            "bounded_drift": self._profile.bounded_drift,
+            "route_profile_sha256": self._profile.route_profile_sha256,
+            "protected_region_masks_png": self._protected_region_masks if protected else (),
+            "delivered_by_composite": delivered_by_composite,
+            "seam_raw_candidate_bytes": seam_raw_candidate_bytes,
+        }
 
     def _verify_composite_final(
         self,
         request: EditRequest,
         final: ImagePayload,
         support_mask_png: bytes | None,
+        raw: ImagePayload,
     ) -> TechnicalVerificationReport:
         """Check a composite final on the source canvas with zero outside tolerance.
 
         The zero pixel threshold and zero outside ratio are safety-bound: the composite
-        is accepted only when no decoded pixel outside the support mask differs.
+        is accepted only when no decoded pixel outside the support mask differs. In
+        ``bounded_drift`` mode the final also gets the drift, protected and seam
+        checks; the seam compares it with the raw candidate across the mask boundary.
         """
 
         if not self._profile.preservation.is_composite:
@@ -210,12 +301,16 @@ class PipelineTechnicalVerifier:
                 max_candidate_bytes=self._profile.max_candidate_bytes,
                 max_image_pixels=self._profile.max_image_pixels,
                 support_mask_png=support_mask_png,
-                protected_mask_png=self._profile.protected_mask_png,
+                protected_mask_png=(
+                    None if self._mode == "bounded_drift" else self._profile.protected_mask_png
+                ),
                 global_edit=False,
                 pixel_change_threshold=0,
                 max_outside_support_change_ratio=0.0,
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
-            )
+                **self._bounded_drift_fields(protected=True, seam_raw_candidate_bytes=raw.data),
+            ),
+            should_stop=self._should_stop,
         )
 
 
@@ -274,9 +369,48 @@ def technical_profiles_from_runtime(
             pixel_change_threshold=profile.pixel_change_threshold,
             fixed_canvas_width=profile.fixed_canvas_width,
             fixed_canvas_height=profile.fixed_canvas_height,
+            bounded_drift=profile.bounded_drift,
+            route_profile_sha256=_route_profile_digest(
+                service_id, profile, correction.preservation[service_id]
+            ),
         )
         for service_id, profile in correction.technical_verification.items()
     }
+
+
+def _route_profile_digest(service_id: str, technical: object, preservation: object) -> str | None:
+    """Bind one route's identity, strategy, technical limits and thresholds (R3-P).
+
+    Any change to these values changes the digest, so bounded-drift evidence measured
+    under an earlier profile no longer passes the result gate.
+    """
+
+    from image_correction.config import (
+        CorrectionPreservationSettings,
+        CorrectionTechnicalVerificationSettings,
+    )
+
+    if not isinstance(technical, CorrectionTechnicalVerificationSettings) or not isinstance(
+        preservation, CorrectionPreservationSettings
+    ):
+        raise TypeError("route verification settings are invalid")
+    if technical.bounded_drift is None:
+        return None
+    flat: dict[str, int | float | str | None] = {}
+    for prefix, values in (
+        ("technical", technical.model_dump(mode="json", exclude={"bounded_drift"})),
+        ("preservation", preservation.model_dump(mode="json")),
+    ):
+        for name, value in values.items():
+            if value is not None and not isinstance(value, (int, float, str)):
+                raise TypeError("route verification settings must be scalar")
+            flat[f"{prefix}.{name}"] = value
+    return route_profile_sha256(
+        route_id=service_id,
+        strategy=preservation.strategy,
+        technical=flat,
+        thresholds_sha256=technical.bounded_drift.thresholds_sha256(),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,6 +566,22 @@ class ReviewedCorrectionComposer:
             placement_authority=placement_authority,
         )
         edit_request = work.edit_request
+        bounded = work.requested_preservation_mode == "bounded_drift"
+        refusal = (
+            None
+            if edit_request is None or route is None or not bounded
+            else _bounded_drift_precall_refusal(route, edit_request)
+        )
+        if refusal is not None:
+            # Refused before any editor call; see _bounded_drift_precall_refusal.
+            work = work.model_copy(
+                update={
+                    "support_status": SupportStatus.UNSUPPORTED,
+                    "support_reason_code": refusal,
+                    "edit_request": None,
+                }
+            )
+            edit_request = None
         if edit_request is None:
             pipeline = CorrectionPipeline(
                 editor=cast(EditorExecutor, _unreachable_editor),
@@ -487,6 +637,17 @@ class ReviewedCorrectionComposer:
                 )
             return route.editor(request, instruction)
 
+        deadline = work.deadline_monotonic
+
+        def measurement_should_stop() -> bool:
+            # Cancellation or the job deadline; an unusable control stops the work.
+            try:
+                if cancel_requested() is not False:
+                    return True
+                return deadline is not None and time.monotonic() >= deadline
+            except Exception:
+                return True
+
         pipeline = CorrectionPipeline(
             editor=editor_with_exact_placement_support,
             compiler=route.compiler,
@@ -496,8 +657,17 @@ class ReviewedCorrectionComposer:
                     work.diagnostic_support_mask_png
                     if route.capabilities.provider_id == "gemini"
                     or route.verify_with_diagnostic_support
+                    # Bounded drift needs the outside area of every local edit.
+                    or bounded
                     else None
                 ),
+                preservation_mode=work.requested_preservation_mode,
+                protected_region_masks=(
+                    request.evidence.protected_masks
+                    if bounded and request.evidence is not None
+                    else ()
+                ),
+                should_stop=measurement_should_stop if bounded else None,
             ),
             visual_verifier=route.visual_verifier,
             preservation=strategy,
@@ -505,6 +675,9 @@ class ReviewedCorrectionComposer:
             cancel_requested=cancel_requested,
             size_multiple=route_size_multiple(route.source_geometry),
             reference_cap=route.reference_cap,
+            bounded_drift_route_profile_sha256=(
+                route.technical_profile.route_profile_sha256 if bounded else None
+            ),
         )
         return ReviewedCorrectionBinding(
             execution_id,
@@ -512,6 +685,37 @@ class ReviewedCorrectionComposer:
             pipeline.run,
             cancel_and_cleanup,
         )
+
+
+BOUNDED_DRIFT_THRESHOLDS_UNAVAILABLE = "bounded_drift_thresholds_unavailable"
+
+
+def _bounded_drift_precall_refusal(
+    route: CorrectionEditorRoute, request: EditRequest
+) -> str | None:
+    """Refuse a bounded-drift request before the editor call when it cannot pass.
+
+    A route without thresholds is refused (a missing threshold never means pass). A
+    raw delivered image (a native route, or a global edit on a composite route) also
+    needs a source whose pixels have one unambiguous reading, the same gate the
+    composite path applies before its call (PM triage 6). Both refusals stop at the
+    support stage, so the ordered candidate policy does not advance past them.
+    """
+
+    profile = route.technical_profile
+    if profile.bounded_drift is None or profile.route_profile_sha256 is None:
+        return BOUNDED_DRIFT_THRESHOLDS_UNAVAILABLE
+    global_edit = any(region.support_kind is RegionSupportKind.GLOBAL for region in request.regions)
+    if profile.preservation.is_composite and not global_edit:
+        # The composite pre-call checks the source and refuses with its own codes.
+        return None
+    try:
+        canonical_rgba8(
+            request.source.data, max_image_pixels=profile.max_image_pixels, role="source"
+        )
+    except CompositeRefusalError as refusal:
+        return refusal.code.value
+    return None
 
 
 def _expected_canvas(

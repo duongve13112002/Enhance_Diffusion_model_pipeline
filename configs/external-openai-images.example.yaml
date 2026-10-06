@@ -100,6 +100,7 @@ editor:
 # Any enabled third-party Images Edit route requires cloud policy approval at load time.
 policy:
   allow_cloud: true
+  preservation_mode: pixel_exact
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 # C2: added-object placement is not configured here; null routes every object a

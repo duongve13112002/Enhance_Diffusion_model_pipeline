@@ -669,6 +669,7 @@ vlm_diagnostic: null
 # configured limits, not measured H200 qualification or placement quality evidence.
 policy:
   placement_approval: review_required
+  preservation_mode: pixel_exact
 placement_planning:
   enabled: true
   max_placements_per_audit: 1

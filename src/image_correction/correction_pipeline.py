@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Literal, Protocol, Self
+from typing import Annotated, Protocol, Self
 
 from pydantic import (
     BaseModel,
@@ -22,9 +22,15 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.audit_plan import Recommendation, RequirementStatus
+from image_correction.audit_plan import Recommendation, RequirementKind, RequirementStatus
+from image_correction.bounded_drift import BoundedDriftInterruptedError
 from image_correction.composite_transport import SentEdit, plan_sent_edit
-from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.contracts import (
+    ImageSize,
+    PreservationModeName,
+    RegistryId,
+    Sha256Digest,
+)
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     CompositeCode,
@@ -145,7 +151,7 @@ class CorrectionPipelineInput(PipelineModel):
     preservation_goals: Annotated[tuple[FrozenPreservationGoal, ...], Field(max_length=512)] = ()
     # The job policy's preservation mode and the route strategy that support assembly
     # applied; the pipeline refuses to run when either differs from its own binding.
-    requested_preservation_mode: Literal["semantic", "pixel_exact"]
+    requested_preservation_mode: PreservationModeName
     preservation_strategy: PreservationStrategyName
     deadline_monotonic: StrictFloat | None = None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
@@ -535,9 +541,18 @@ class CorrectionPipeline:
         cancel_requested: Callable[[], bool] = lambda: False,
         size_multiple: int = 1,
         reference_cap: ReferenceCap | None = None,
+        bounded_drift_route_profile_sha256: str | None = None,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
+        if bounded_drift_route_profile_sha256 is not None and (
+            not isinstance(bounded_drift_route_profile_sha256, str)
+            or re.fullmatch(r"[0-9a-f]{64}", bounded_drift_route_profile_sha256) is None
+        ):
+            raise ValueError("bounded-drift route profile digest is invalid")
+        # R3-P: the digest of this route's verification profile; bounded-drift evidence
+        # must have been measured under exactly this profile to pass the result gate.
+        self._route_profile_sha256 = bounded_drift_route_profile_sha256
         if type(size_multiple) is not int or size_multiple < 1:
             raise ValueError("route size multiple must be a positive integer")
         if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
@@ -887,6 +902,28 @@ class CorrectionPipeline:
                 )
             else:
                 technical = self._technical_verifier(request, editor_result)
+        except BoundedDriftInterruptedError:
+            # Cancellation or the deadline stopped the CPU measurement (PM triage 11).
+            stop = self._stop_result(
+                work,
+                key,
+                PipelineStage.TECHNICAL_VERIFY,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+            )
+            if stop is not None:
+                return stop
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.TECHNICAL_VERIFY,
+                (_VERIFICATION_INTERRUPTED,),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+            )
         except Exception:
             return _result(
                 work,
@@ -951,6 +988,18 @@ class CorrectionPipeline:
                 verified = self._verify_composite_final(
                     request, editor_result, composed, composite_mask
                 )
+                if verified == (_VERIFICATION_INTERRUPTED,):
+                    stop = self._stop_result(
+                        work,
+                        key,
+                        PipelineStage.TECHNICAL_VERIFY,
+                        disposition,
+                        compiled=compiled,
+                        editor_result=editor_result,
+                        technical=technical,
+                    )
+                    if stop is not None:
+                        return stop
                 if isinstance(verified, TechnicalVerificationReport):
                     technical, composite = verified, composed
                 else:
@@ -1039,6 +1088,7 @@ class CorrectionPipeline:
             if self._preservation.is_composite
             else request.capabilities.supports_pixel_exact
         )
+        bounded = work.requested_preservation_mode == "bounded_drift"
         try:
             decision = self._result_gate(
                 ResultGateInput(
@@ -1047,6 +1097,8 @@ class CorrectionPipeline:
                     preservation_goals=work.preservation_goals,
                     preservation_mode=work.requested_preservation_mode,
                     exact_pixel_evidence=exact_evidence,
+                    expected_route_profile_sha256=(self._route_profile_sha256 if bounded else None),
+                    identity_requirement_present=_identity_requirement_present(work),
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -1103,12 +1155,20 @@ class CorrectionPipeline:
 
         if work.preservation_strategy is not self._preservation.name:
             return "preservation_strategy_mismatch"
+        if (
+            work.requested_preservation_mode == "bounded_drift"
+            and self._route_profile_sha256 is None
+        ):
+            # A missing threshold binding never means pass (ATK-CFG-04).
+            return "bounded_drift_route_profile_missing"
         # Under a composite the editor is asked for semantic preservation only; the job's
-        # requested mode is enforced on the composite final by the result gate.
+        # requested mode is enforced on the composite final by the result gate. Bounded
+        # drift also asks for semantic preservation and measures the drift afterwards.
         expected = (
-            PreservationMode.SEMANTIC
-            if self._preservation.is_composite
-            else PreservationMode(work.requested_preservation_mode)
+            PreservationMode.PIXEL_EXACT
+            if work.requested_preservation_mode == "pixel_exact"
+            and not self._preservation.is_composite
+            else PreservationMode.SEMANTIC
         )
         if request.preservation_mode is not expected:
             return "edit_request_preservation_mode_mismatch"
@@ -1319,6 +1379,8 @@ class CorrectionPipeline:
                 final_candidate=composite.final,
                 composite_support_mask_png=mask,
             )
+        except BoundedDriftInterruptedError:
+            return (_VERIFICATION_INTERRUPTED,)
         except Exception:
             return ("composite_final_verifier_failed",)
         if not isinstance(report, TechnicalVerificationReport):
@@ -1399,6 +1461,16 @@ class CorrectionPipeline:
                 composite=composite,
             )
         return None
+
+
+def _identity_requirement_present(work: CorrectionPipelineInput) -> bool:
+    """True when the reviewed plan holds an applicable identity requirement."""
+
+    applicable = {item.requirement_id for item in work.requirements if item.applicable}
+    return any(
+        item.kind is RequirementKind.IDENTITY and item.id in applicable
+        for item in work.reviewed_plan.plan.requirements
+    )
 
 
 def _is_global_edit(request: EditRequest) -> bool:
@@ -1644,6 +1716,9 @@ def _result(
 _COMPOSITE_IMAGE_SUFFIX = ".composite"
 # Failure reason when the composite stopped but no stop condition is observed afterwards.
 _COMPOSITE_INTERRUPTED = "composite_interrupted"
+# Cancellation or the deadline stopped a bounded-drift measurement while no stop
+# condition is observable any more; reported as a failure, never as a pass.
+_VERIFICATION_INTERRUPTED = "technical_verification_interrupted"
 
 
 def _composite_image_id(raw_image_id: str) -> str:
