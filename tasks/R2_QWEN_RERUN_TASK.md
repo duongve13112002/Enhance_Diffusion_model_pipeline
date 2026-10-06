@@ -119,3 +119,84 @@ None new. Note for operators: the free-RAM figure from `FreePhysicalMemory` is i
 | C12 | `d0fcdd6df7cc598f` |
 
 - **Next:** the operator runs `fork`, then `support-preview`, and stops at the preview approval gate.
+
+## Attempt 1 (round 2: fork and support preview; stopped at the SDXL support-preview approval gate)
+
+Host and model as in round 1. HEAD `c484573`; `git diff --quiet HEAD -- src scripts configs` clean. Run `wp8-final-q`. 8 PM fork packets present in `review/`.
+
+### Result
+
+| Phase | Result |
+|---|---|
+| Preflight | VRAM 0 MiB, free RAM 18.8 GiB (gate 16.3 GiB), no listener on 8070/8090/8100-8102; last GPU use 13:05 (plan), fork started 13:12:59 |
+| `fork --confirm-live` | exit 0 (13:13): forked 8, refused 0, invalid 0 |
+| `support-preview --confirm-live` | exit 0 (13:13:43-13:17:38): previewed 8, refused 0, `failure_reasons` empty. SAM owned by the harness; no editor started, no generation debit |
+| Teardown | VRAM 0 MiB, no listener, no operator python process. Foreign python processes were not touched |
+
+Preview reason codes are hints for the reviewer, not refusals.
+
+### Per-row approval material
+
+- Table (decision request, decision path, job ID, deadline, preview bundle and digest, `expected_bundle_sha256`, `expected_job_etag`, `approved_plan_sha256`, region and candidate IDs, scores, areas, boxes, mask and overlay paths): `.tmp/wp8-operator/previews-q.json` (script `summarize_previews_q.py`).
+- Decision requests: `runs/r2-editor-comparison/wp8-final-q/review-requests/<row_slug>.decision.json`. Decision file to write (v3 `correction-operator-review-v3`): `runs/r2-editor-comparison/wp8-final-q/review/<row_slug>.decision.json`.
+- Full-size masks and overlays: `.tmp/wp8-operator/support-masks-q/<row_slug>/` (25 files). Harness 256 px overlays: `runs/r2-editor-comparison/wp8-final-q/support-previews/<row_slug>/`.
+- Deadlines (job `deadline_at`, UTC, 2026-10-07): C01 06:13:06, C03 06:13:11, C04 06:13:16, C06 06:13:21, C07 06:13:26, C10 06:13:31, C12 06:13:37, cancel_probe C03 06:13:42.
+
+| Case (SDXL row) | Region: candidates (id, score, area px, box x0-x1 / y0-y1) | Reason code |
+|---|---|---|
+| C01 | cap: `region_cap-0000-5251fdc6d4e3` 0.9102, 277881, 126-912 / 111-572 | none |
+| C12 | cap: same candidate as C01 | none |
+| C03 and cancel_probe C03 | lake: `0000-009104207207` 0.8203, 362138, 3-1536 / 692-1020; `0001-1072d9330801` 0.5469, 18045, 3-1536 / 684-772 | `sam_review_required` |
+| C04 | children: `0000-0fb891a14556` 0.9805, 137023, 648-900 / 132-988; `0001-5a77ed6e021a` 0.9805, 140357, 896-1160 / 114-992; `0002-3144b309b471` 0.9766, 159162, 380-664 / 48-1000 | `envelope_area_fraction_exceeded` (envelope not built) |
+| C06 | none (global edit) | none |
+| C07 | woman: `0000-0ca3adc533a9` 0.9805, 165424, 388-692 / 20-908; `0001-7deccaac7730` 0.5391, 2119, 776-800 / 206-334. umbrella: `0000-80c52a597b6c` 0.9766, 94106, 696-1216 / 468-908 | `sam_review_required` (woman) |
+| C10 | left shirt: `0000-dcf86e1c0595` 0.9844, 62003, 110-404 / 180-520; `0001-c3b739454a4a` 0.9844, 57760, 1168-1456 / 229-540. right shirt: `0000-e2cb7680a65b` 0.9883, 62125, 110-404 / 180-516; `0001-229f937881f6` 0.9883, 57764, 1168-1456 / 228-540 | `sam_review_required` (both) |
+
+### Comparison with the `wp8-final-e` SDXL previews of the same cases
+
+Compared programmatically (`compare_previews_q2.py`): for all 8 rows (C01, C03, C04, C06, C07, C10, C12, cancel_probe C03) the region IDs, candidate IDs (which embed the mask hash prefix), scores, areas, boxes, mask sizes and reason codes are **identical** to the `wp8-final-e` SDXL previews. The SAM output is reproducible, so the PM's `wp8-final-e` candidate choices map one to one (C10 left shirt `dcf86e...`, right shirt `229f93...`; C04 keeps the envelope-fraction hint and, as in e, no decision means `decision_absent`).
+
+Consuming command (do not run before the PM files decisions): `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-q --phase execute --family sdxl --confirm-live`, wrapped in `sample_resources.ps1 -Out .tmp/wp8-operator/sdxl-resources-q.csv`, after the 300 s cool-down (last GPU use 13:17) and the RAM gate.
+
+### Configuration audit
+
+No configuration value changed this round; profiles and freeze unchanged. No source, test or contract change.
+
+### not_run
+
+Decisions, execute (SDXL, Qwen), candidate-review, ground, seal-families, admit-qwen, Qwen phases, seal, validate, emitted-image list, scoring, report, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING, blocked on the PM's SDXL v3 decisions (7 rows need one; C04 will probably stay `decision_absent`). Nothing is running.
+- **What was already done:** fork 8 of 8, support preview 8 of 8, masks extracted, comparison with `wp8-final-e`, teardown clean.
+- **What the next agent must do:** after the decisions are filed, run `execute --family sdxl` with telemetry, cool-down and RAM gate; then `candidate-review`, `seal-families`, `admit-qwen`, Qwen fork gate.
+- **What must not be repeated:** do not rerun fork or support-preview; do not hand-edit `forks/`, `support-previews/` or `store/`.
+
+### Lessons
+
+None new.
+## PM support-preview gate review, SDXL (2026-10-06, decision 141)
+
+- **Drafter:** a fresh Opus 5.5 agent rebound the PM's `wp8-final-e` v3 decisions for the same rows. Its sheet is `.tmp/wp8-operator/decision-drafts-q/DECISION_SHEET.md`.
+  - The q and e support previews differ only in `job_id` and `config_sha256`. SAM candidates, scores, areas, boxes, masks and reason codes are byte-identical, so the e candidate choices carry over.
+  - Each draft passed the harness checks and the real plan registration that `execute` runs before any editor call, on a fresh scratch copy of the store. The real run tree was unchanged.
+  - Two negative controls on C10 were refused by both the harness and the store: the unmodified e decision, and a q draft with the stale e ETag.
+- **PM check:** a script compared every draft with the filed e decision, field by field.
+  - Exactly 10 values differ per row, and each matches the q request: job ID, ETag, bundle digest, authorization ID, idempotency key, `config_sha256`, preview artifact ID and SHA-256, and evidence ID `support-<q job id>`. The tenth is `reviewed_at`, the drafting time `2026-10-06T06:24:30+00:00`.
+  - The plan digest, capability, service, actor and seed equal the q request.
+- **C04** stays `decision_absent`, as in `wp8-final-e` (approved under decision 149).
+- **Filed byte for byte into `review/`** (SHA-256 prefix):
+
+| Row | Accepted candidates | SHA-256 prefix |
+|---|---|---|
+| C01 | `region_cap-0000-5251fdc6d4e3` | `ae9e049f81af789a` |
+| C03 main | `region_lake-0000-009104207207` | `662b07363f56cb12` |
+| C03 cancel_probe | `region_lake-0000-009104207207` | `0c1cd237b1f2eda5` |
+| C06 | global plan, no SAM candidate | `330c8b1cb9e15521` |
+| C07 | `region_woman-0000-0ca3adc533a9`, `region_umbrella-0000-80c52a597b6c` | `bfe7e65fabe589b5` |
+| C10 | `region_left_shirt-0000-dcf86e1c0595`, `region_right_shirt-0001-229f937881f6` | `c1ef8dd2a0d9a9db` |
+| C12 | `region_cap-0000-5251fdc6d4e3` | `71350464fb215065` |
+
+- **Constraint for the Qwen gate:** the Qwen decisions must accept the same candidates for C01, C03, C06, C07, C10 and C12, because SDXL execute creates the shared comparison records.
+- **Next:** the operator runs `execute --family sdxl` with telemetry, after the cool-down and the RAM gate.
