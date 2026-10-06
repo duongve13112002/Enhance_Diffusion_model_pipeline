@@ -1712,5 +1712,10 @@ def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> N
             load_runtime_settings(name, project_root)
         checked.append(name)
     assert "configs/dev.yaml" in checked and "configs/linux-h200.yaml" in checked
-    assert len([name for name in checked if name.startswith("configs/services/")]) == 6
+    # Every tracked service profile must load; a fixed count went stale whenever a
+    # B3 example profile was added.
+    services = [name for name in profiles if name.startswith("configs/services/")]
+    assert services and [name for name in checked if name.startswith("configs/services/")] == (
+        services
+    )
     print(f"Runtime profile sweep: {len(checked)} checked, including registered refusal")

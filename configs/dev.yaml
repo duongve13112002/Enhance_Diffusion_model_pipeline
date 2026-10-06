@@ -224,8 +224,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261005-140016/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "d4bc4e1876efdb89411c9337396d47d97593dbdbef793c940d4877595a6f7dc5"
+      capability_evidence_path: ./runs/r2-final/20261006-031449/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "cde9451c70ae065854c3f9592122b3dc17b05b78d6ab643b58bc7506bb524bdd"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -279,8 +279,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261005-140016/flux-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "2f8e8df040b1da3b4d17c704707b2e6d77a786a3c81c8bd5cdd8c904d6e42136"
+      capability_evidence_path: ./runs/r2-final/20261006-031449/flux-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "16f570ea3d2bddef254855a08b5e4af713d70f1cf2493ce67a933371a358fbb0"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -333,8 +333,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261005-140016/qwen-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "6e1b718c6de0d3bafeee31be3639b7ee299f58fde94f3d1286dfbf7e58efeab7"
+      capability_evidence_path: ./runs/r2-final/20261006-031449/qwen-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "417122f02dd616fd037fa2d62e854a77eff1dc2f54490bb130f788c53442a1a3"
     # R2 user decision 142: the zero-reference base route on the same 1536x1024 listener
     # (qwen-image, port 8102, capacity 2). WP8 admits Qwen only through a base profile
     # that sends no references (max_reference_images 0), and the evidence binds the
@@ -390,8 +390,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261005-140016/qwen-base-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "0b282a30430e34386bd2ad953a6e693c83b569d021522183139803ab631058b3"
+      capability_evidence_path: ./runs/r2-final/20261006-031449/qwen-base-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "2fa2e4ec1d28a2c782d240c8e716cde56206b76d7c5c39a2a37dd938f25bd7cc"
     # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
     # not in the correction candidate order (config refuses a capacity-one route there);
     # its evidence comes from images_edit_capacity_one_qualification.
@@ -444,8 +444,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261005-140016/qwen-2048-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "cc96bddbe3aa9eb37ccc52db9717c12f2df6d7664a6d7e94cc25df8aa4868fea"
+      capability_evidence_path: ./runs/r2-final/20261006-031449/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "ca5bff0ef651cf682b476cc2ccdf63ef1b36dd862fae74e98f0ffa042f108152"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -1033,10 +1033,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-final/20261005-140016/flux-http/flux2-http-qualification.json
-      http_evidence_sha256: c94b73a89a4fbe54e01c33163d46024662da8e6dc9e0ecc0e86b241a694f6aa4
+      http_evidence_path: ./runs/r2-final/20261006-031449/flux-http/flux2-http-qualification.json
+      http_evidence_sha256: fda5921265c9a20ff088c588f8375bb94850f07c1b5fa00bdf138521b70bd916
       http_qualification:
-        output_directory: ./runs/r2-final/20261005-140016/flux-http
+        output_directory: ./runs/r2-final/20261006-031449/flux-http
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -1065,10 +1065,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: true
-      http_evidence_path: ./runs/r2-final/20261005-140016/qwen-http/qwen21-http-qualification.json
-      http_evidence_sha256: bdd0d81b6a07190a0984c5949e039d09d80995b92a2ac53327710b8072db08fe
+      http_evidence_path: ./runs/r2-final/20261006-031449/qwen-http/qwen21-http-qualification.json
+      http_evidence_sha256: cab87956faf489260a0e25e800173cae54aa2ec7d48063e78863ef8cdf10a1b8
       http_qualification:
-        output_directory: ./runs/r2-final/20261005-140016/qwen-http
+        output_directory: ./runs/r2-final/20261006-031449/qwen-http
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
