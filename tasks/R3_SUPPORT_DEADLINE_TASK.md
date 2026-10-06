@@ -270,7 +270,7 @@ The runtime sibling wrapper additionally emits `candidate_coordination_failed` (
 |---|---|---|---|---|---|
 | Support budget on both routes | `correction.service.support_timeout_seconds` | `CorrectionServiceSettings` strict positive finite float, <=3600; runtime configuration covers SAM end-to-end budget. Existing SAM request timeout maximum remains 600 | `configs/dev.yaml:1431`; `configs/r1-c06-three-route-evaluation.example.yaml:746`; external FLUX example `:540` | Route cases bind support at 104 vs candidate 110; equal case at 110; real assembly receives 4 seconds and refuses SAM at 104 | configurable |
 | Whole candidate pipeline work budget on both routes | `correction.service.candidate_timeout_seconds` | Strict positive finite float <=7200; `config.py:5065-5068` checks support+slowest editor+cleanup floor; coordinator bounds remaining job and subtracts shutdown reserve | `configs/dev.yaml:1432`; C06 example `:747`; external FLUX example `:541` | Both routes assert work=110 exactly, pass at 105 after support=104, time out at 111; M1-M4 detect support reuse, absent cap or extension | configurable |
-| Job upper bound / cleanup reserve | Existing `correction.service.job_timeout_seconds` and `shutdown_timeout_seconds`; no changed arithmetic or default | Positive finite bounded configuration; candidate coordinator selects min(candidate, remaining job)-shutdown | Same correction-service profiles, unchanged | Exact context equality in every route test; existing coordinator timeout/cleanup tests in 402-test delta | configurable |
+| Job upper bound / cleanup reserve | Existing `correction.service.job_timeout_seconds` and `correction.service.cleanup_timeout_seconds` (mapped to the coordinator attribute `shutdown_timeout_seconds` at `candidate_coordinator.py:1139`; corrected in attempt 2, T4b); no changed arithmetic or default | Positive finite bounded configuration; candidate coordinator selects min(candidate, remaining job)-shutdown | Same correction-service profiles, unchanged | Exact context equality in every route test; existing coordinator timeout/cleanup tests in 402-test delta | configurable |
 | HTTP reviewed-execution cap | Existing `ReviewedCorrectionExecutionEnvelope.timeout_seconds` and registered work deadline; unchanged runtime | Envelope positivity / API ceiling; min(existing cap, request) and refusal if expired | Existing API protocol, no added profile setting | Four fake-clock cap cases, including expired work; preserves request and caller/job cap | protocol-bound |
 | REVIEW terminal reason accounting | No deployment setting: fixed coordinator reason and `Outcome.REVIEW` map | Producer trace plus strict WP8 outcome/stage allowlist; no free-text inference | WP8 protocol / evaluation settings unchanged | Named stop completes isolated accounting; unknown stop and generated unknown reasons across all outcomes remain unprocessed; M5/M6 killed | protocol-bound |
 | Runtime dictionary key `deadline_monotonic` | Existing `CorrectionPipelineInput` field | Existing finite-value model validator; trusted coordinator constructs context; no other coupled deadline field | Existing schema; no new default | Route equality assertions and all deadline mutants | protocol-bound |
@@ -347,3 +347,142 @@ Development corrections: the initial synthetic Images executor needed its approv
 Removed 208 owned per-test roots, the copied-source/type-baseline trees, pytest basetemps, redirected temp root, tool caches and Hypothesis scratch. Ownership of test roots was matched to the 402 collected test IDs, not inferred from creation time. Verified every resolved deletion target stayed inside this worktree `.tmp`, and refused reparse points before recursion. Reclaimed 226,162,962 bytes (215.69 MiB). Kept only small cited reports and the eight-Python-file SHA-256 manifest under `.tmp/r3-t-reports/`; cleanup details are in `cleanup.json`. The additional 58 UUID registry roots were traced to `tests/registry_authority_fixtures.py:148` (the test-only `review_registry` helper exercised by this task) and removed after the same containment/reparse checks. Unknown test roots left: 0. No model, environment, real credential, run ledger or sealed evidence was deleted. No owned test server, worker or mutation subprocess remained running at handoff.
 
 Final Git state: three runtime files, four existing test files and this task file modified; `tests/unit/test_support_deadline_routes.py` is new and untracked. No staged changes, commit, push or Git mutation. The final static API-only recheck passed after the callback typing correction; earlier clean results for unchanged files were reused. `git diff --check` is rerun after this final task-text update.
+
+## PM triage after review round 1 (2026-10-06)
+
+Reviews: fresh Sol 6.1 (`.tmp/r3-deadline-io/review-sol.md`, NOT READY) and Opus 5.5 (`.tmp/r3-deadline-io/review-opus.md`, READY with P3s). This is review round 1 of at most 2 (decision 130). The merged, deduplicated list below is the complete scope of attempt 2.
+
+### T1 (P2, reproduced by Sol F1; Opus N2 reasoned the same gap as acceptable; PM sides with the reproduction)
+
+- **Bug class:** a deadline boundary is lost when a work object moves between stages with distinct budgets. Support assembly has no completion-time deadline guard, so READY support that finished after `support_deadline_monotonic` now reaches the editor under the candidate deadline.
+- **Sibling forms (all in scope):** visible-region support after SAM, host-subregion support, approved placement (no SAM), global support (no SAM), and frozen-preview / plural assembly (`support_assembly.py:603-637, :643-865, :398-451`).
+- **Required invariant (fail closed, allowlist):** no `CorrectionPipelineInput` with `support_status == READY` and a non-null `edit_request` leaves the assembler when the clock is at or past `request.deadline_monotonic`. Such work becomes `NEEDS_REVIEW` / `support_deadline_expired` with no edit request. Enforce it at one choke point that every READY return passes through (for example `_pipeline_input` or a single completion guard used by every READY return), not per branch.
+- **PM scope decision:** the brief's scope is expanded to `src/image_correction/support_assembly.py` for this guard only (PM-approved; it is already in the same evidence scopes as the route modules, so the planned requalification covers it). Do not widen any timeout and do not restore the support cap on the whole pipeline. Timely support keeps the candidate deadline for later stages.
+- **Tests:** one regression per sibling form using the real assembler and a logical clock that crosses the support deadline in the assembly tail (Sol's `assembly-tail-probe.txt` in `.tmp/review-sol-reports/` shows the method), asserting `NEEDS_REVIEW` / `support_deadline_expired`, no edit request and zero editor calls through the real pipeline; plus a timely-support control case that still reaches the editor. Add a Hypothesis property over clock offsets around the boundary (before, equal, after) for the guard.
+
+### T2 (P3, Opus P3-1)
+
+Pin that the stored pair (CANCELLED, `candidate_outcome_not_retry_safe`) stays unprocessed in WP8 accounting, so a future allowlist edit cannot admit it silently. Sol R1 confirmed the coordinator emits it for CANCELLED.
+
+### T3 (P3, Opus P3-2)
+
+Route tests (both routes) for the paths without an edit request: support refused, and the clock between the support and candidate deadlines. They must pin the outcome shift recorded in T4.
+
+### T4 (documentation, no attempt cost)
+
+- Opus N1: a support refusal run after the support deadline now reports `needs_review` / `support_deadline_expired` instead of pipeline `timed_out` / `deadline_exceeded`. Record it in the completion report; the PM adds it to `configs/README.md` at integration.
+- Sol N1: the audit row at line ~273 names `shutdown_timeout_seconds` as a setting. The configured path is `correction.service.cleanup_timeout_seconds` (mapped at `candidate_coordinator.py:1139`). Correct the audit row.
+
+### PM resolutions (no implementer work)
+
+- Sol N2 (67 legacy test mypy diagnostics, identical on the base): acceptance criterion 5 means no new diagnostics in the CI mypy scope plus clean new files. The legacy diagnostics are a recorded residual.
+- Opus N4 ("Safety-bound" comment vs `protocol-bound` audit class): PM aligns the comment wording at integration.
+- Opus N5 (HTTP reviewed execution would inherit a support cap if ever wired to the gate) and Sol R1's table of other missing stop reasons: R3 residuals, not in this task.
+- Leftover `.tmp/tests/visual-registry-*` folders: the worktree is removed by the PM after merge; no agent deletes shared folders by timestamp.
+
+## Attempt 2 completion report (2026-10-06, Claude Sonnet 5.5, tier 2, Claude-only mode)
+
+Scope: PM triage T1-T4 only, review round 1 of 2. Codex hit its usage limit before making any edit, so this is the first real attempt-2 run. Branch `r3-deadline-20261006` from `7206f4a`; nothing committed.
+
+- **Work completed:**
+  - **T1 (P2).** `support_assembly.py`: `assemble_correction_pipeline_input` is now a thin public wrapper over the unchanged body, renamed `_assemble_support`. After the body returns, one completion guard refuses READY work that carries an edit request when `monotonic() >= request.deadline_monotonic`. It rebuilds the work through the validated constructor (`_expired_support_input`) as `NEEDS_REVIEW` / `support_deadline_expired` with `edit_request=None`, `diagnostic_support_mask_png=None` and no support envelopes; job, plan, config, requirements, preservation, strategy, deadline and preview identity are kept. Every READY return (visible, host subregion, approved placement, global, frozen preview and plural) passes through the wrapper, so there is no per-branch check. The clock is the assembler's own injected `monotonic` parameter (default `time.monotonic`), the same source as its SAM deadline checks. No timeout was widened and the support cap is not on the pipeline: timely support still reaches the editor under the candidate deadline.
+  - **T2 (P3).** `test_wp8_report.py`: pins (CANCELLED, `candidate_outcome_not_retry_safe`) as unprocessed, with its accounting verdict. A pinned independent copy of the terminal-stop table is compared with `_TERMINAL_STOPS`, plus the cross product of every allowlisted reason with every outcome (only the owning outcome closes the row).
+  - **T3 (P3).** `test_support_deadline_routes.py`: the route setup became a shared helper (the existing test is unchanged in meaning). New cases for both routes cover a support refusal and an unsupported editor route with no edit request, run between the support and candidate deadlines. They pin the outcome shift below and kill the "restore the candidate deadline only when an edit request exists" mutation on each route.
+  - **T4 (documentation).** Outcome shift and audit-row correction below.
+  - **Attempt-1 regression found and fixed (test only).** `tests/unit/test_openai_images_production_and_geometry.py::_probe_edit` used a stand-in composer with `work=None`, which crashed on the attempt-1 `binding.work.model_copy(...)` handoff (`AttributeError`, 5 tests). Neither review delta included this file (review miss, not an implementer fault). The stand-in now returns a real synthetic `pipeline_input()`; runtime untouched.
+- **New tests** in `tests/unit/test_support_deadline_completion.py` (18): real assembler, real `CorrectionPipeline`, labelled SAM and editor doubles, and a logical clock that jumps after assembly's real mask work (Sol's method). Per sibling form: an expired tail gives `NEEDS_REVIEW` / `support_deadline_expired`, no edit request, no mask or envelopes, the expected SAM call count, zero editor calls through the real pipeline on the candidate deadline, and pipeline result `NEEDS_REVIEW` / `SUPPORT`. Timely control per form: READY, support deadline kept in the work, and the editor runs once at a clock past the support deadline. Also: boundary (-0.001, 0, +0.001), no-deadline inactive, edit-free no-op unaffected, identity preserved on refusal, and a Hypothesis property over (form, offset around the boundary, including exactly zero): READY with an edit request implies clock < deadline, and refusal implies a zero-call editor.
+- **T4a, outcome shift (for `configs/README.md` at integration).** A support refusal that is returned after `support_deadline_monotonic` (assembly overran) used to finish as pipeline `timed_out` / `deadline_exceeded` (stage PLAN) because the pipeline carried the support cap. It now finishes as `needs_review` / `support_deadline_expired` (stage SUPPORT), or `unsupported` with its own reason. The job still ends `needs_review` with `candidate_outcome_not_retry_safe`; only the persisted candidate report is more accurate. Pinned by `test_support_refusal_without_an_edit_request_reports_its_own_reason` (4 cases). Proposed doc wording, to go with the attempt-1 line for `configs/README.md:286`: "A support result that completes after the support deadline is refused as `support_deadline_expired` (needs review) and never reaches the editor; a refusal produced after that deadline keeps its own support reason instead of reporting a pipeline timeout."
+- **T4b, audit row correction.** The attempt-1 audit row "Job upper bound / cleanup reserve" named `shutdown_timeout_seconds` as a setting. The configured path is `correction.service.cleanup_timeout_seconds`, mapped to the coordinator attribute at `candidate_coordinator.py:1139`. The row above is corrected in place.
+
+### T1 sibling sweep (bug class: a deadline boundary is lost when a work object moves between stages with distinct budgets)
+
+| Form or reader | Verdict |
+|---|---|
+| Visible region after SAM; host subregion; approved placement (no SAM); global (no SAM); frozen preview / plural | Sol reproduced the first four; all five are now one test table and the guard fires for each |
+| Edit-free READY (unchanged plan) | Not guarded on purpose: no editor can run, so there is no support budget to protect. Pinned by a test; mutant Q3 kills a widening |
+| Non-READY returns (`NEEDS_REVIEW`, `CONFLICT`, `UNSUPPORTED`) | Already refusals; pass through unchanged |
+| SAM-time checks in `_resolve_regions` (before and after the SAM call) | Unchanged; `test_sam_finishing_at_support_deadline_is_refused` still passes |
+| Other callers of the public assembler: `correction_composition.py:426` (composer), `reviewed_authorizations.py:769`, `correction_review_operator.py:788` | All use the public wrapper, so the guard applies. The operator request has `deadline_monotonic=None` (inactive); the others carry the authorization's support deadline (now honoured). Their suites pass |
+| `create_support_preview` / `support_preview.py` deadline checks | Own checks, publish no work object; unchanged |
+| Route handoffs (both routes) | Candidate deadline restored only after assembly; timely work keeps it; refusals are no-edit work (T3 tests) |
+| Pipeline stage readers, `correction_api.py:403-409` | As recorded in attempt 1; no support-clock reader exists |
+
+### Checks (CPU, Windows, unit / mock_contract)
+
+Interpreter `.venv\Scripts\python.exe -s` (read-only reuse), `PYTHONDONTWRITEBYTECODE=1`, `PYTHONNOUSERSITE=1`, TMP/TEMP/basetemp and ruff/mypy caches under `.tmp\a2`, `PYTHONPATH=<worktree>\src`. A local pytest plugin (`-p a2_origin`) asserted that `image_correction.__file__` is under the worktree `src` (the copied `src` for mutants). Never more than `-n 2`.
+
+| Check | Command (from the worktree root) | Result |
+|---|---|---|
+| New file | `pytest -p a2_origin tests/unit/test_support_deadline_completion.py -n 2` | 18 passed |
+| Delta of 24 files | `pytest -p a2_origin` on: test_support_deadline_completion, test_support_deadline_routes, test_wp8_report, test_support_assembly, test_support_preview, test_support_preview_attempt2, test_support_preview_attempt2_operator, test_missing_object_placement, test_reviewed_placement_authority, test_reviewed_placement, test_reviewed_fork, test_reviewed_authorizations, test_reviewed_authorization_bindings, test_composite_pipeline, test_composite_transforms, test_correction_gate, test_visual_composition, test_evidence_hash_scopes, test_openai_images_correction_route, test_gemini_correction_route, test_openai_images_production_and_geometry, test_r1_local_routes, test_correction_review_operator, test_correction_production (all `tests/unit/<name>.py`), `-n 2` | 4413 passed, **5 failed** (all in the geometry file, the attempt-1 stand-in composer described above), 206.6 s; log `.tmp\a2-reports\delta.log` |
+| Fixed files re-run | `pytest -p a2_origin tests/unit/test_support_deadline_completion.py tests/unit/test_support_deadline_routes.py tests/unit/test_openai_images_production_and_geometry.py -n 2` | 56 passed (the five failures are gone) |
+| Ruff, format, flake8 | `ruff check`, `ruff format --check`, `flake8` on `support_assembly.py` and the four changed test files plus the new file | clean |
+| mypy runtime | `mypy src/image_correction/support_assembly.py` | no issues |
+| mypy new test | `mypy --follow-imports=silent --explicit-package-bases tests/unit/test_support_deadline_completion.py` (`MYPYPATH=<wt>\src;<wt>`) | no issues |
+| mypy edited tests | routes and `test_wp8_report.py` with `MYPYPATH=<wt>\src;<wt>\tests\unit` | no issues. The geometry file shows 3 errors at line 188, unrelated to this change. The legacy-file residual from attempt 1 (67 diagnostics) was not re-measured |
+| `git diff --check` | | clean (only the CRLF note for the task file; this file is now written with LF) |
+
+### Mutants
+
+Copied `src` under `.tmp\a2\mut`, `-o pythonpath=<copy>`, origin asserted, focused tests only, `-n 2`. Logs: `.tmp\a2-reports\Q*.log`.
+
+| Mutant | Change | Result |
+|---|---|---|
+| Q1 | guard never fires (base-equivalent for the assembler) | killed, 8 failed |
+| Q2 | `>` instead of `>=` | killed, 2 failed |
+| Q3 | guard also touches edit-free READY | killed, 1 failed |
+| Q4 | refusal keeps the edit request | killed, 8 failed |
+| Q5 | refusal keeps the diagnostic support mask | killed, 5 failed |
+| Q6 | guard reads `time.monotonic` instead of the injected clock | killed, 7 failed |
+| Q7 | guard without the `deadline is not None` check | killed, 2 failed |
+| Q8 | Gemini route restores the candidate deadline only when an edit request exists (Opus M2) | killed, 2 failed |
+| Q10 | Images route, same mutation | killed, 2 failed |
+| Q9 | CANCELLED pair admitted to the allowlist (Opus M1) | killed, 2 failed |
+
+Q1 and Q6 were replayed after the typing edit of the new test; the others ran once on the final bytes of their test file (the later edits changed only type annotations and where the original `combine_masks` is imported).
+
+### Configuration impact and audit (rows changed or added by attempt 2)
+
+Impact: no new setting, default or profile value. `correction.service.support_timeout_seconds` keeps the meaning "bounds support assembly", now also at its completion; `candidate_timeout_seconds` keeps bounding the pipeline.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Support completion deadline | `correction.service.support_timeout_seconds` to `SupportAssemblyRequest.deadline_monotonic` (routes pass `context.support_deadline_monotonic`) | Strict positive finite float, <= 3600 (existing); request `__post_init__` finiteness check | `configs/dev.yaml:1431`, C06 example `:746`, external FLUX example `:540`, unchanged | `test_support_deadline_completion.py` with support 104 vs candidate 110 (non-default pair): expired, timely, boundary and property cases; `test_pipeline_owns_candidate_deadline` | configurable |
+| Inclusive boundary `clock >= deadline` | none (mirrors the existing SAM checks) | n/a | n/a | `test_the_completion_boundary_is_inclusive`; mutant Q2 killed | safety-bound |
+| Reason code `support_deadline_expired` | none; existing wire reason already emitted by the SAM checks | existing registry-id validation | n/a | every refusal test asserts it; no new literal | protocol-bound |
+| Injected clock (`monotonic` parameter, default `time.monotonic`) | none; existing parameter | n/a | n/a | tests inject a logical clock; mutant Q6 killed | protocol-bound |
+| Cleanup reserve (T4b correction) | `correction.service.cleanup_timeout_seconds` (coordinator attribute `shutdown_timeout_seconds`, `candidate_coordinator.py:1139`) | `StrictFloat`, `gt=0`, `le=600`, smaller than the request cap (`config.py:3777`) | unchanged | existing coordinator cleanup tests | configurable |
+| Expected terminal-stop table, clock values, deadlines 104/110, masks, statuses | test fixtures only | n/a | n/a | exercised by the new tests | test-only |
+
+Literal scan of the runtime diff: the only added runtime literal is the existing reason string above; no number, path or deployment default.
+
+### Evidence scopes
+
+`support_assembly.py` joins the changed set. It is a member of the same shared implementation tuples as the route modules: `images_edit_served_evidence.py:276`, `qwen21_qualification.py:355` (HTTP files), `flux2_private_http.py:275` and `gemini_reference_smoke.py:311`. So no new top scope becomes stale beyond the five listed in attempt 1 (Images Edit served micro-batch and capacity-one, FLUX HTTP, Qwen HTTP, Gemini reference influence) plus the WP8 implementation closure. Source hash of `support_assembly.py`: base `c1ee56e4617d...`, now `7b0c4944878b...`. `test_evidence_hash_scopes.py` passes in the delta. `MANIFEST.json` lists an older hash for this file (`83e04fbb...`), already stale before this change; the PM decides whether that inventory is refreshed. Nothing was rebound or requalified.
+
+### Single-pass self-review
+
+| Dimension | Conclusion |
+|---|---|
+| Correctness and class sweep | One guard on the single exit; five forms in one table; edit-free and refusal paths pinned; both routes' no-edit handoff pinned |
+| Failure paths | Refusal drops mask, envelopes and edit request; identity preserved; boundary inclusive; no-deadline inactive |
+| Security and secrets | No credential, network, GPU, install or `.secrets` access; no authorization change; the refusal only narrows what reaches an editor |
+| Evidence binding | Scope lists unchanged in shape; hashes stale as stated; no evidence edited |
+| Configuration and literals | Table above; no new setting or default |
+| Lifecycle and cleanup | No process or resource started; cancellation and cleanup code unchanged |
+| Tests and static checks | Counts above; ten mutants killed; one attempt-1 test regression repaired |
+| Docs | Wording for the PM above; no repository doc edited (lean delivery) |
+
+**not_run:** full suite; Linux; GPU, model, provider and cloud inference; performance and image quality; fresh served, HTTP, Gemini and WP8 qualification; external network; installs; real credentials; independent re-review of this delta; commit and push. The Hypothesis `explore` profile was not run (default derandomized `ci` profile only). Attempt-1 mutants M1-M6 were not replayed (their lines are unchanged).
+
+### Cleanup
+
+Removed 331 per-test roots under `.tmp\tests` (49,838,770 bytes) that this attempt created. They were matched by the digest of a collected node ID (project temp roots) or the `visual-registry-` helper pattern, and created after `.tmp\a2` existed, with reparse points refused. 90 older roots from earlier attempts and reviewers were left. Then `.tmp\a2` (copied sources, caches, basetemps, plugin, scripts) was deleted; only `delta.log` and the mutant logs remain under `.tmp\a2-reports`. No process, server or GPU allocation was started or left.
+
+## Attempt 2 handoff
+
+- **Current status:** IMPLEMENTED for T1-T4, ready for the round-2 delta review (decision 130: at most two rounds). Not release-qualified.
+- **What was already done:** The completion guard is in `support_assembly.py` (public wrapper plus `_expired_support_input`); a five-form regression table, a boundary property, the T2 and T3 tests, the attempt-1 stand-in fix, ten killed mutants, audit rows, the evidence-scope update and cleanup. Everything is uncommitted on `r3-deadline-20261006`. Changed files: `src/image_correction/support_assembly.py`; tests `test_support_deadline_completion.py` (new), `test_support_deadline_routes.py`, `test_wp8_report.py`, `test_openai_images_production_and_geometry.py`; this task file.
+- **What the next agent must do:** Review only the delta since `7206f4a` (the guard, the five forms, the two new route cases, the table test, the geometry stand-in). PM: add the T4 wording to `configs/README.md` at integration, align the "Safety-bound" comment (Opus N4), decide on `MANIFEST.json`, record the residuals (Opus N5, other missing stop reasons, 67 legacy-test mypy diagnostics), then freeze and requalify the affected scopes at the R3 merge.
+- **What must not be repeated:** Do not move the support cap back onto the pipeline or widen any timeout; do not add per-branch deadline checks in the assembler (the single wrapper is the invariant); do not rebuild the refusal with `model_copy` (it skips validation); do not replay M1-M6 or re-run the 4400-test delta on identical bytes; do not delete `.tmp\tests` roots by timestamp alone.
+- **Lessons learned (for the PM to append):** (1) A change to a shared handoff needs every test double standing in for the changed collaborator found by grep (`work=None` doubles), not only the files near the change. (2) A deadline guard belongs at the one exit of the function that produces the work object; per-branch checks miss the tail and the no-SAM paths.

@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from test_candidate_coordinator import job_store, passed_result, queue_candidate
 from test_candidate_coordinator import route as coordinator_route
 from test_candidate_coordinator import settings as coordinator_settings
+from test_correction_pipeline import pipeline_input
 from test_openai_images_correction_route import (
     DUMMY_KEY,
     MODEL,
@@ -408,7 +409,11 @@ def _probe_edit(
 
         def compose(self, *_args: Any, **_kwargs: Any) -> Any:
             route = self.route_resolver(capabilities)
-            return SimpleNamespace(work=None, runner=lambda _work: probe(executor, route))
+            # The route restores the candidate deadline on a copy of the assembled work, so
+            # the stand-in carries a real (labelled synthetic) pipeline input.
+            return SimpleNamespace(
+                work=pipeline_input(), runner=lambda _work: probe(executor, route)
+            )
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ProbeComposer)
     monkeypatch.setattr(
