@@ -3940,3 +3940,32 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - P8 (Fable 5.1);
   - the R2 report and artifact;
   - A2/A3 after the pre-mortem, when an Opus slot frees up.
+
+## User decision 158 and the R2 requalification close (2026-10-06, PM)
+
+- **User decision 158** was answered before the user left.
+  - R2 closes and pushes on the current WeeLLM pin `de0fa799`.
+  - R3 bumps WeeLLM to upstream main HEAD `f9330d1` (2026-10-01). It is 17 commits ahead and 0 behind (`gh api compare`). The bump runs on its own worktree branch.
+  - Installing `triton-windows` into the project `.venv` is approved, because WeeLLM now declares `triton-windows` on win32 and `triton` on linux. Pin its version and run `pip check`.
+  - After the bump, the FLUX Klein and Qwen-Image-2.1 GPU requalification runs in the R3 batch requalification.
+  - Upstream changes that touch our routes:
+    - the Qwen2.5-VL edit encoder no longer offloads its visual tower (a VRAM risk on 8 GB);
+    - buffer eviction to meta is removed;
+    - the VAE-decode defrag resets the streamer's resident flag;
+    - pre-Ampere GPUs disable flash SDP;
+    - LoRA support with an automatic `hf_hub_download`;
+    - new GGUF keymaps, including `qwen_image`.
+- **CI fix 2 requalification: PASS.**
+  - The chain completed at 14:27Z. All 7 stale reports were regenerated under `runs/r2-final/20261006-122105/` (steps 03, 06, 07, 10, 11, 11b, 13), every one with exit 0.
+  - The PM reran both checkers: `check_evidence_composition.py` and `verify_evidence_bindings.py` exit 0 on `configs/dev.yaml`.
+  - The PM reran 10 dev-profile evidence test files:
+    - 579 passed and 1 skipped.
+    - `test_images_edit_qualification.py` had 13 setup errors and 1 failure, because the requal agent's teardown deleted the shared `.tmp/cifix2-requal` basetemp during the PM run. Rerun with its own basetemp, it gave 112 passed.
+  - flake8, ruff check, ruff format and mypy are clean.
+  - Commit `6e1ccc7` was pushed (`de33caf..6e1ccc7`).
+  - CI dispatch 37479964155 (Windows plus Ubuntu) is running. Push run 37479964298 was cancelled by the CI concurrency group.
+- **R3 launches.** A2 (knowledge auto-retrieval, Opus xhigh) started on `r3-retrieval-a2-20261006` at `94a221a`, which holds the pre-mortem and the brief.
+  - The brief drops `min_fused_score`: N059 shows a fused-score threshold cannot separate matches.
+  - It binds `record_text_form` into `threshold_set_digest`.
+  - N059 is written and is uncommitted in the A1 worktree; it will be committed when A1 hands off.
+- **PM decision pending user review.** A knowledge-service outage in automatic mode gives a text-only correction with `references_unavailable` recorded. It never blocks and never fakes a match. This is consistent with decision 156.
