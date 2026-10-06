@@ -3843,3 +3843,20 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
     - The code fix is R3-T on `r3-deadline-20261006`. The pipeline runs on the candidate deadline, and support assembly keeps the support deadline. Both routes are covered.
     - The same task adds `candidate_outcome_not_retry_safe` to the `wp8_report.py` REVIEW terminal stops. Without it the report leaves Qwen C01 and C10 unprocessed, so `run_accounting` stays false for `wp8-final-q`. That is a stated residual of this run.
     - The fix touches the Images Edit served-evidence hash scope, so requalification happens at the R3 merge.
+- 2026-10-06 PM: **`wp8-final-q` scored, reported and delivered.**
+  - **Primary scores:** Sol 6.1 (`wp8-primary-sol`) scored 22 of 22 images; import file `runs/wp8-inputs/wp8-final-q-primary-scores.json` `25717db1…`. Visually acceptable: SDXL 0/11, Qwen 3/11 (C06 raw, C07 raw, C10 final).
+  - **PM sample (`wp8-pm-opus`):** `pm-sample.json` `42cf7ee9…`, best case C07, worst case C12, plus 3 random images: 11 images, all viewed and scored by the PM.
+    - Visual acceptance agrees on all 11.
+    - Three C07 verdict-level disagreements were adjudicated, all not visually acceptable. For the two SDXL C07 images the PM adopted the primary's umbrella and person verdicts. For Qwen C07 final the PM keeps the street goal violated because of the ghost umbrella outline.
+    - File: `runs/wp8-inputs/wp8-final-q-pm-scores-and-adjudications.json` `ff0cf023…`.
+  - **Report v001:**
+    - Completeness flags: `scoring: true`, `lifecycle: true`, `run_accounting: false`, `comparison_complete: false`. The blocker is the 2 unprocessed rows, Qwen C01 and C10 (`candidate_outcome_not_retry_safe`, the R3-T allowlist residual).
+    - The release check stayed clean, unlike `wp8-final-e`.
+  - **Delivery:** private artifact https://claude.ai/artifact/5UBgrjGXr42GmwN8F3aVLG, published in two batches.
+    - Verified: 32 of 32 asset sizes match the packet, and 3 assets were re-downloaded with matching SHA-256.
+    - Receipt `reports/v001/delivery-receipt.json` `5b1909d2…`.
+  - **Qwen findings, reasoned:**
+    - The raw edits are often semantically strong: C06 twilight, C07 hold, C10 recolour.
+    - The `deterministic_composite` inside the approved support mask clips Qwen's whole-frame regeneration. It cut the C07 canopy and the C01 and C12 emblems at a rectangle. Only C10 final survives composite.
+    - SDXL failed every case.
+  - **`src` is free again.** Next: merge B3 best-effort, integration checks, then the B3 single-GPU live rerun.
