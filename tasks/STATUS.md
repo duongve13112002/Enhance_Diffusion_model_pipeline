@@ -3980,3 +3980,19 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - explicit 60 s and 120 s candidate timeouts in the `test_reviewed_placement.py` composition.
 - **Checks.** 168 passed across the 3 files and 3 importers of the edited helper (`-n 2`). No assertion changed, so mutants are `not_run` (literal-only change to test bounds).
 - **Next.** Redispatch CI once. Decision 115 keeps the 60 minute job limit, so an Ubuntu timeout on a slow runner is recorded rather than worked around by raising the limit.
+
+## R3 WeeLLM bump phase 1 accepted (2026-10-06, PM)
+
+- **Branch.** `r3-weellm-bump-20261006` is at `3bded69`.
+  - Opus implementer `e2e93c8`: 23 files, every pin and label site moved to `f9330d1edf9c93424ba156b278245f153abd6cf7`, plus `triton-windows==3.8.0.post29` on win32 and `triton==3.8.0` on linux.
+  - Fresh Opus review: READY WITH FIXES, no P0-P2.
+  - PM fixes for F1-F3 are in `3bded69`.
+  - The phase-2 helper scripts are archived in `.tmp/pm-archive/r3-weellm-bump/handoff/`.
+- **Correction to the decision-158 entry above.** The Qwen2.5-VL visual-offload change does not reach our routes: the Qwen-Image-2.1 model index names `Qwen3VLForConditionalGeneration`. There is no VRAM risk from it.
+- **The R3 GPU batch after phase 2 must also requalify:**
+  - SDXL service concurrency (its scope includes `qwen_prompt_contract.py`);
+  - every served Images Edit route, including SDXL.
+
+  FLUX and Qwen-Image-2.1 are requalified as planned.
+- **Before the GPU batch:** add `triton` and `triton-windows` to `SERVED_RUNTIME_DISTRIBUTIONS`.
+- **Merge constraint.** Phase 1 must merge together with the phase-2 install. In between, FLUX and Qwen workers on `main` refuse the installed `de0fa799` build.

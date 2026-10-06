@@ -1288,3 +1288,20 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - A bound whose only job is to stop a hang is a named test-only constant of at least 30 s, with a comment saying it is not the deadline under test.
   - Tests that do not test timeouts pass generous coordinator timeouts explicitly instead of inheriting short shared defaults.
   - Latency assertions that are the behaviour under test stay tight and are listed as known load-sensitive tests.
+
+## 2026-10-06: a stale-evidence inventory looked only at tracked profiles
+
+- **Symptom.** The WeeLLM bump phase-1 stale list missed:
+  - a B3 SDXL HTTP report;
+  - the sealed WP8 freezes;
+  - three served reports bound only by ignored WP8 profiles.
+
+  The independent review found them by hash.
+- **Root cause.** The dry analysis ran the checkers over the 12 tracked profiles. Evidence bound by ignored profiles, or by no profile, was never inspected.
+- **Prevention.** Before claiming a stale set, hash every file the change touches at the base commit, and search all of `runs/**/*.json` for those hashes. Classify each hit: requalify, historical, or out of scope.
+
+## 2026-10-06: an empty CUDA_VISIBLE_DEVICES did not hide CUDA on Windows
+
+- **Symptom.** A probe meant to run CPU-only saw CUDA.
+- **Root cause.** On Windows, `os.environ["CUDA_VISIBLE_DEVICES"] = ""` removes the variable instead of setting it to empty, so all devices stay visible.
+- **Prevention.** Set `CUDA_VISIBLE_DEVICES=-1`, and assert that `torch.cuda.is_available()` is false before any other Torch call.
