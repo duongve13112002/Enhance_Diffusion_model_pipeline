@@ -1288,6 +1288,7 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - A bound whose only job is to stop a hang is a named test-only constant of at least 30 s, with a comment saying it is not the deadline under test.
   - Tests that do not test timeouts pass generous coordinator timeouts explicitly instead of inheriting short shared defaults.
   - Latency assertions that are the behaviour under test stay tight and are listed as known load-sensitive tests.
+  - A shared fixture counts as a short shared default (CI runs 37446467035 and 37489438993, B3 cluster smoke). Its millisecond bounds (readiness 0.06 s, job barrier 0.05 s, jobs 0.25 s, probe 0.2 s) ran against doubles on real threads, so a healthy run reported `unexpected_exception` (`BrokenBarrierError`), `jobs_timeout`, `probe_refused` or `incomplete` under load. The fixture now holds every bound at a guard value of at least 30 s, a test that checks an expiry lowers exactly that bound, and a test asserts the reason as well as `failed`, because a bound expiring under load also reports `failed`. Reproduce such a flake with a CPU-burning helper (more busy processes than cores) and an assertion message that carries the reason code.
 
 ## 2026-10-06: a stale-evidence inventory looked only at tracked profiles
 
@@ -1305,3 +1306,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom.** A probe meant to run CPU-only saw CUDA.
 - **Root cause.** On Windows, `os.environ["CUDA_VISIBLE_DEVICES"] = ""` removes the variable instead of setting it to empty, so all devices stay visible.
 - **Prevention.** Set `CUDA_VISIBLE_DEVICES=-1`, and assert that `torch.cuda.is_available()` is false before any other Torch call.
+
+## 2026-10-07: `-o pythonpath=<Windows path>` was silently ignored in a worktree
+
+- **Symptom.** A worktree pytest run passed, but `test_source_origin` failed: `image_correction` came from the canonical checkout's editable install, so the run did not test the worktree source (child-process tests failed the same way once the path worked).
+- **Root cause.** pytest parses the `pythonpath` ini value with `shlex`, which treats the backslashes of a Windows path as escapes, so the entry is mangled without a warning (for example `D:\a\src` becomes `D:asrc`) and no longer names the worktree. Child processes inherit only the environment, not pytest's `sys.path`.
+- **Prevention.** Pass the path with forward slashes in `-o pythonpath=`, set `PYTHONPATH` to the worktree `src` for child processes, and run the import-origin test (`test_b3_best_effort.py::test_source_origin`) before trusting any worktree or mutant result.
