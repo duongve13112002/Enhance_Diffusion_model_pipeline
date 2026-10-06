@@ -236,10 +236,10 @@ EDITOR_INPUT_REFUSAL_CODES = frozenset(
 EDITOR_INPUT_REFUSAL_REASONS = frozenset(
     f"{EDITOR_INPUT_REFUSED}:{code}" for code in EDITOR_INPUT_REFUSAL_CODES
 )
-# Protocol-bound: correction_jobs_api.candidate_review emits the same generic 409
-# for CorrectionRuntimeError and CorrectionJobConflictError. No current wire code
-# proves a non-retryable integrity refusal; even candidate_review_conflict must stop.
-REVIEW_REFUSAL_CODES: frozenset[str] = frozenset()
+# Protocol-bound: correction_jobs_api maps CandidateCoordinatorError and its catch-all
+# to this pair. It proves no specific cause; admission also needs an unchanged job.
+REVIEW_REFUSAL_RESPONSES = frozenset({(422, "candidate_review_invalid")})
+REVIEW_REFUSED_REASON = "review_refused:candidate_review_invalid"
 # Protocol-bound parity with candidate_coordinator: the reason a reviewer rejection is
 # recorded with, and the reason the exhausted single-route cursor settles with.
 CANDIDATE_REJECTED_BY_REVIEW = "candidate_rejected_by_review"
@@ -1488,7 +1488,8 @@ def _candidate_outcome(
     refusal = _editor_input_refusal(job)
     if refusal is not None:
         state.editor_input_refused = True
-        return Outcome.FAILED, refusal
+        if state.trigger is None or state.trigger == "cancel_probe":
+            return Outcome.FAILED, refusal
     job_state = job.state.value
     if state.escalated and job_state not in TERMINAL_STATES:
         return Outcome.FAILED, WATCHDOG_ESCALATED
@@ -1501,12 +1502,16 @@ def _candidate_outcome(
     if state.trigger is not None and job_state not in TERMINAL_STATES:
         # A triggered generation never leaves a reviewable candidate behind.
         return Outcome.FAILED, WATCHDOG_ESCALATED
-    if job.reason_code is not None and (
-        job.reason_code.startswith("openai_images_server_code_")
-        or job.reason_code in EDITOR_INPUT_REFUSAL_REASONS
-    ):
-        # Unknown listener codes and harness-prefixed stored codes prove no refusal.
-        raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the editor refusal code is unproven")
+    if job_state == "failed":
+        # Preserve the legacy row failure for codes outside the exact refusal allowlist.
+        # A stored harness-prefixed code is not service proof of an input refusal.
+        reason = None if job.reason_code is None else _reason(job.reason_code)
+        return (
+            Outcome.FAILED,
+            UNMAPPED_JOB_STATE if reason in EDITOR_INPUT_REFUSAL_REASONS else reason,
+        )
+    if job.reason_code in EDITOR_INPUT_REFUSAL_REASONS:
+        return Outcome.FAILED, UNMAPPED_JOB_STATE
     try:
         outcome = outcome_for_state(job_state, job.reason_code)
     except WP8ContractError:
@@ -1553,6 +1558,30 @@ def _candidate_copies(
             ).model_dump(mode="json")
         )
     return refs
+
+
+def _job_observation(
+    run: FrozenRun, slot: MatrixSlot, job: DurableCorrectionJob, *, code: str
+) -> dict[str, object]:
+    """Bind secondary stored-job/API evidence without changing the row schema."""
+
+    stored = run.store.create_json(
+        f"{CANDIDATES_DIRECTORY}/{slot.key.slug}/observation-{code}.json",
+        {
+            "job_id": job.job_id,
+            "state": job.state.value,
+            "etag": job.etag,
+            "stored_reason_code": job.reason_code,
+            "service_code": job.reason_code if code == EDITOR_INPUT_REFUSED else code,
+        },
+    )
+    return store_artifact_ref(
+        "operator_output",
+        stored.relative_path,
+        stored.sha256,
+        stored.byte_count,
+        "application/json",
+    ).model_dump(mode="json")
 
 
 def _release_evidence(
@@ -1915,6 +1944,7 @@ def _execute_row(
     cleanup_unverified = (
         state.stop is not None and state.stop.reason_code == OWNED_CLEANUP_UNVERIFIED
     )
+    release: ReleaseCheck | None
     if not state.debited:
         if state.not_run_reason is not None:
             _close_not_run(run, slot, state.not_run_reason)
@@ -1932,12 +1962,18 @@ def _execute_row(
     try:
         reader = ctx.open_store(profile)
         job = None if reader is None else reader.get_job(fork.child_job_id)
-    except Exception as error:  # final refusal classification also requires readable store evidence
-        raise InfrastructureStopError(
-            JOB_STATUS_UNAVAILABLE, "the dispatched child job could not be read"
-        ) from error
+    except Exception:  # Record the debit even when final durable evidence is unreadable.
+        reader, job = None, None
+        if not cleanup_unverified:
+            state.stop = InfrastructureStopError(
+                JOB_STATUS_UNAVAILABLE, "the dispatched child job could not be read"
+            )
     if job is not None and job.job_id != fork.child_job_id:
-        raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the child job identity differs")
+        reader, job = None, None
+        if not cleanup_unverified:
+            state.stop = InfrastructureStopError(
+                JOB_STATUS_UNAVAILABLE, "the child job identity differs"
+            )
     if cleanup_unverified:
         # An owned tree may still run: record the debited failure, copy nothing.
         _write_execute_receipt(
@@ -1969,7 +2005,12 @@ def _execute_row(
         )
         assert state.stop is not None
         raise state.stop
-    release = verify_release(ctx.resources, before, resources, clock)
+    release = None
+    try:
+        release = verify_release(ctx.resources, before, resources, clock)
+    except InfrastructureStopError as error:
+        if state.stop is None:
+            state.stop = error
     reason: str | None
     outcome, reason = _candidate_outcome(state, job)
     artifacts: list[dict[str, object]] = []
@@ -1980,6 +2021,10 @@ def _execute_row(
         except InfrastructureStopError as error:
             artifact_error = error
             outcome, reason, artifacts = Outcome.FAILED, CANDIDATE_ARTIFACT_INVALID, []
+    if job is not None and state.editor_input_refused and reason == WATCHDOG_TRIGGERED:
+        artifacts.append(_job_observation(run, slot, job, code=EDITOR_INPUT_REFUSED))
+    if state.stop is not None:
+        outcome, reason = Outcome.FAILED, state.stop.reason_code
     elapsed = (
         None if state.dispatched_at is None else max(0.0, clock.monotonic() - state.dispatched_at)
     )
@@ -2028,7 +2073,7 @@ def _execute_row(
         raise artifact_error
     if job is None:
         raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the dispatched child job vanished")
-    if not release.returned:
+    if release is None or not release.returned:
         raise InfrastructureStopError(RESOURCE_RELEASE_UNVERIFIED, "memory did not return")
     if state.exited:
         raise InfrastructureStopError(OWNED_SERVICE_EXITED, "an owned service exited")
@@ -2050,8 +2095,13 @@ def _recover_debited(
         raise WP8EvaluationError(f"row {slot.key.slug} debit has no unit plan")
     debit = debit_for_row(run, slot.key.slug)
     assert debit is not None
-    reader = ctx.open_store(profile)
-    job = None if reader is None else reader.get_job(fork.child_job_id)
+    try:
+        reader = ctx.open_store(profile)
+        job = None if reader is None else reader.get_job(fork.child_job_id)
+    except Exception:
+        reader, job = None, None
+    if job is not None and job.job_id != fork.child_job_id:
+        reader, job = None, None
     state = _Dispatch(debited=True)
     reason: str | None
     if job is None or job.state.value in _PRE_DISPATCH_STATES:
@@ -2171,7 +2221,7 @@ def _settle_candidate_review(
     decision: Literal["accept", "reject"],
     expected_etag: str,
     started: float,
-) -> None:
+) -> DurableCorrectionJob | None:
     """POST one review to an owned correction-serve and wait until the job settles."""
 
     resources = run.settings.resources
@@ -2192,7 +2242,26 @@ def _settle_candidate_review(
         jobs = _jobs(ctx, run, route, facts)
         try:
             receipt = jobs.candidate_review(job_id, decision=decision, expected_etag=expected_etag)
-        except (LoopbackTransportError, JobsApiError, WP8LiveError) as error:
+        except JobsApiError as error:
+            if (error.status, error.code) in REVIEW_REFUSAL_RESPONSES:
+                try:
+                    reader = ctx.open_store(profile)
+                    stored = None if reader is None else reader.get_job(job_id)
+                except Exception as read_error:
+                    raise InfrastructureStopError(
+                        JOB_STATUS_UNAVAILABLE, "the refused candidate job could not be read"
+                    ) from read_error
+                if (
+                    stored is not None
+                    and stored.job_id == job_id
+                    and stored.state.value == "awaiting_candidate_review"
+                    and stored.etag == expected_etag
+                ):
+                    return stored
+            raise InfrastructureStopError(
+                JOB_STATUS_UNAVAILABLE, "the candidate review refusal is unproven"
+            ) from error
+        except (LoopbackTransportError, WP8LiveError) as error:
             raise InfrastructureStopError(
                 JOB_STATUS_UNAVAILABLE, "the candidate review was not acknowledged"
             ) from error
@@ -2220,6 +2289,7 @@ def _settle_candidate_review(
             if current is None:
                 raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the job vanished")
             receipt = current
+    return None
 
 
 def run_candidate_review_phase(
@@ -2285,6 +2355,7 @@ def run_candidate_review_phase(
         if job is None:
             raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the candidate job is absent")
         begin: str | None = None
+        refused: DurableCorrectionJob | None = None
         started = ctx.clock.monotonic()
         if job.state.value == "awaiting_candidate_review" and job.etag == expected_etag:
             settle = facts.jobs_limits.request_timeout_seconds + facts.cleanup_timeout_seconds
@@ -2297,7 +2368,7 @@ def run_candidate_review_phase(
             begin = begin_job(
                 run, label=f"review:{slug}", heavy=False, bound_seconds=bound, now=ctx.clock.now()
             )
-            _settle_candidate_review(
+            refused = _settle_candidate_review(
                 run,
                 ctx,
                 route=route,
@@ -2308,20 +2379,38 @@ def run_candidate_review_phase(
                 expected_etag=expected_etag,
                 started=started,
             )
-            reader = ctx.open_store(profile)
         elif job.state.value not in TERMINAL_STATES:
             raise InfrastructureStopError(
                 JOB_STATUS_UNAVAILABLE, "the candidate job is not awaiting this review"
             )
-        stored = None if reader is None else reader.get_job(last.job_id)
-        if stored is None or reader is None or stored.state.value not in TERMINAL_STATES:
+        try:
+            reader = ctx.open_store(profile)
+            stored = None if reader is None else reader.get_job(last.job_id)
+        except Exception as error:
+            raise InfrastructureStopError(
+                JOB_STATUS_UNAVAILABLE, "the reviewed job is unreadable"
+            ) from error
+        if stored is None or reader is None or stored.job_id != last.job_id:
             raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the reviewed job is unsettled")
-        outcome, reason = _review_outcome(review.decision, stored)
         artifacts = [item.model_dump(mode="json") for item in last.artifacts]
-        known = {str(item["relative_path"]) for item in artifacts}
-        for ref in _candidate_copies(run, reader, slot, last.job_id):
-            if ref["relative_path"] not in known:
-                artifacts.append(ref)
+        reason: str | None
+        if refused is not None:
+            if stored != refused:
+                raise InfrastructureStopError(
+                    JOB_STATUS_UNAVAILABLE, "the refused candidate job changed"
+                )
+            outcome, reason = Outcome.FAILED, REVIEW_REFUSED_REASON
+            artifacts.append(_job_observation(run, slot, stored, code="candidate_review_invalid"))
+        else:
+            if stored.state.value not in TERMINAL_STATES:
+                raise InfrastructureStopError(
+                    JOB_STATUS_UNAVAILABLE, "the reviewed job is unsettled"
+                )
+            outcome, reason = _review_outcome(review.decision, stored)
+            known = {str(item["relative_path"]) for item in artifacts}
+            for ref in _candidate_copies(run, reader, slot, last.job_id):
+                if ref["relative_path"] not in known:
+                    artifacts.append(ref)
         append_receipt(
             run,
             make_row(

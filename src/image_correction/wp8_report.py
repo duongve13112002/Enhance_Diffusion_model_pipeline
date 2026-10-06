@@ -108,6 +108,7 @@ from image_correction.wp8_evaluation import (
 from image_correction.wp8_live import (
     CANDIDATES_DIRECTORY,
     EDITOR_INPUT_REFUSAL_REASONS,
+    REVIEW_REFUSED_REASON,
     LiveInputs,
     load_ground_record,
     load_live_inputs,
@@ -681,6 +682,7 @@ _TERMINAL_STOPS = {
             "plan_review_dispatch_refused",
             "candidate_support_probe_failed",
             *EDITOR_INPUT_REFUSAL_REASONS,
+            REVIEW_REFUSED_REASON,
         }
     ),
     Outcome.TIMED_OUT: frozenset({"job_deadline_exceeded", "candidate_deadline_exceeded"}),
@@ -1402,6 +1404,11 @@ def _family_stats(model: _Model, route: str, variant: ReferenceVariant) -> dict[
             for row in rows
             if row.outcome is Outcome.FAILED and row.reason in EDITOR_INPUT_REFUSAL_REASONS
         ),
+        "review_refused": sum(
+            1
+            for row in rows
+            if row.outcome is Outcome.FAILED and row.reason == REVIEW_REFUSED_REASON
+        ),
         "generation_calls": sum(row.calls for row in rows),
         "pipeline_accept": sum(1 for row in rows if row.pipeline_accept),
         "visual_accept": sum(1 for row in rows if row.visual == "accepted"),
@@ -1448,6 +1455,7 @@ _STAT_LABELS: tuple[tuple[str, str], ...] = (
     ("rows", "rows (denominator)"),
     ("not_run", "not_run"),
     ("editor_input_refused", "editor input refused"),
+    ("review_refused", "candidate review refused"),
     ("generation_calls", "generation calls"),
     ("pipeline_accept", "pipeline accept"),
     ("visual_accept", "visual accept"),

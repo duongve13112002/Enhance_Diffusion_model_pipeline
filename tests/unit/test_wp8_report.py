@@ -80,6 +80,7 @@ from image_correction.wp8_live import (
     CANDIDATE_REJECTED_BY_REVIEW,
     EDITOR_INPUT_REFUSAL_CODES,
     EDITOR_INPUT_REFUSED,
+    REVIEW_REFUSED_REASON,
     load_live_inputs,
     run_ground_phase,
 )
@@ -149,6 +150,29 @@ def test_unknown_refusal_reason_never_closes_report_accounting(
         }
     )
     assert not wp8_report._row_processed(run.slot(row_slug), failed, ground=None, admission=None)
+
+
+def test_review_refusal_renders_counts_and_reloads(wp8_root: Path) -> None:  # noqa: F811
+    run = prepare(wp8_root)
+    row_slug = candidate(run, "C03", SDXL)
+    last = load_receipts(run.store, row_slug)[-1][2]
+    failed = last.model_copy(
+        update={
+            "stage": "review",
+            "outcome": Outcome.FAILED,
+            "reason_code": REVIEW_REFUSED_REASON,
+        }
+    )
+    append_receipt(run, failed)
+    seal_run(run, now=NOW)
+    reloaded = load_frozen_run(wp8_root, run.run_root_relative)
+    model = wp8_report._build_model(reloaded, validate_run(wp8_root, run.run_root_relative), NOW)
+    assert wp8_report._row_processed(run.slot(row_slug), failed, ground=None, admission=None)
+    stats = wp8_report._family_stats(model, SDXL, ReferenceVariant.WITHOUT)
+    assert stats["review_refused"] == 1 and stats["editor_input_refused"] == 0
+    assert stats["pipeline_accept"] == stats["visual_accept"] == 0
+    text = gallery(wp8_root, wp8_report.render_report(reloaded, now=NOW))
+    assert REVIEW_REFUSED_REASON in text and "candidate review refused" in text
 
 
 def png(name: str, size: tuple[int, int] = (8, 6)) -> bytes:

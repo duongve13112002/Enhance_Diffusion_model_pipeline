@@ -42,6 +42,8 @@ Append "Attempt 1" here with: the result, the invariant, the sibling sweep table
 
 ## Attempt 1
 
+**Historical record, corrected by attempt 2:** The original claim that coordinator refusals share the stale-ETag 409 mapping was wrong. The actual API maps `CandidateCoordinatorError` to 422 `candidate_review_invalid`; conflicts map to 409. That 422 is a catch-all and proves no specific cause. The PM triage below supersedes the original acceptance interpretation and stop-site classification.
+
 ### Task brief (AGENT_TASK_TEMPLATE.md)
 
 - **Task name:** R3-W.
@@ -51,7 +53,7 @@ Append "Attempt 1" here with: the result, the invariant, the sibling sweep table
 - **Preloaded skills:** Repository `config-audit` and `handoff-report`, read manually in this host.
 - **Objective:** Classify only durably proven editor input refusals as row failures.
 - **Current status:** REVIEWING (completed checks below).
-- **What was already done:** Read rules, lessons, brief, relevant dispatch/store/watchdog/report and API paths. The candidate-review API collapses stale-ETag and integrity refusals into the same 409 body.
+- **What was already done:** Read rules, lessons, brief, relevant dispatch/store/watchdog/report and API paths. Attempt 1 misread the candidate-review exception hierarchy; the corrected 422/409 distinction is documented above and implemented in attempt 2.
 - **Scope and affected files:** `wp8_live.py`, `wp8_report.py`, focused tests, this brief.
 - **Expected output:** Implementation, tracked test table, property test, 3-6 changed-line mutants and scoped evidence.
 - **Acceptance criteria:** Stored terminal allowlisted refusals bypass inconsistent final telemetry, preserve debit/baseline rules, settle and resume once, render and count correctly. Unknown codes and ambiguous review conflicts fail closed.
@@ -60,7 +62,7 @@ Append "Attempt 1" here with: the result, the invariant, the sibling sweep table
 
 ### Configuration impact
 
-None. This changes harness classification of existing service protocol codes, not model/provider/path/device/resource/concurrency/inference/timeout/lifecycle settings. Existing `WP8Settings` generation/resource settings and profiles remain unchanged. The two closed allowlists and receipt reasons are protocol-bound. The review allowlist must remain empty because `correction_jobs_api.py` maps both `CorrectionRuntimeError` and `CorrectionJobConflictError` to identical HTTP 409 `candidate_review_conflict` bodies; the brief requires failing closed and reporting this limitation. No API/authorization change is authorized or needed to document that limitation.
+None. This changes harness classification of existing service protocol codes, not model/provider/path/device/resource/concurrency/inference/timeout/lifecycle settings. Existing `WP8Settings` generation/resource settings and profiles remain unchanged. Protocol codes and receipt reasons are protocol-bound. Attempt 1's empty review allowlist reflected the incorrect hierarchy interpretation; attempt 2 replaces it with the verified 422/code admission pair and unchanged-job proof. The API and authorization policy remain unchanged.
 
 ### Plan
 
@@ -71,7 +73,7 @@ None. This changes harness classification of existing service protocol codes, no
 
 ### Completion report
 
-**Result:** Implemented durable execute-refusal classification, phase continuation, single-settlement resume and report accounting. Candidate review deliberately remains fail closed under the brief's indistinguishable-body clause: `CandidateCoordinatorError` (including `composite_evidence_unbound`) and stale/concurrent `CorrectionJobConflictError` reach the same `correction_jobs_api.py` 409 `candidate_review_conflict` response. There is no typed non-retryable code available to admit; `REVIEW_REFUSAL_CODES` is empty. No `review_refused` receipt or successful candidate-review continuation is claimed. PM must commission an API distinction separately if that continuation is still required.
+**Historical result:** Implemented durable execute-refusal classification, phase continuation, single-settlement resume and report accounting. Candidate-review continuation was omitted on a wrong wire-contract assumption. The review confirmed F1/F2; attempt 2 implements the existing API's distinguishable 422/code pair with unchanged-job proof, and restores unknown terminal-failed settlement. No API change is required. The recorded live C06 409 remains unexplained by a coordinator integrity refusal and is not relabelled as one here.
 
 **Invariant:** Only the row's own durable terminal job and an exact member of `EDITOR_INPUT_REFUSAL_CODES` produce `failed / editor_input_refused:<stored-code>`. Status alone, another job, open jobs, unknown listener codes, transport errors, 5xx and ambiguous 409s cannot prove this classification. Final telemetry does not override a stored refusal. A real running-job watchdog still cancels and stops. Teardown, artifact integrity and resource-release failures still stop independently. A refusal cannot freeze or recover a calibration, including when its durable code is first confirmed after teardown. Existing generation debits are retained; no refused row dispatches or reviews twice.
 
@@ -225,7 +227,7 @@ The 440-pass importer and six mutants used runtime `wp8_live.py` SHA-256 `20c5e6
 ### not_run and limits
 
 - Full suite, GPU/cloud/CPU live inference, live services, network/provider calls, quality review and performance: not_run by the brief. These tests are unit/mock_contract evidence; reconstructions are synthetic, not replayed live artifacts.
-- Successful row-level candidate-review refusal/continuation: not_run/unsupported by the current ambiguous API body, as explicitly required by the brief's fail-closed clause. No API distinction or integrity policy change made.
+- Successful row-level candidate-review refusal/continuation: not_run in attempt 1 because of the incorrect API interpretation; implemented and checked in attempt 2. No API or integrity-policy change made.
 - Main-run receipt reads, images, evidence rebinding, installation, credentials, commits and pushes: not_run; no need for them in this reconstruction.
 - Linux execution, PM integration and fresh Sonnet review: not_run; pending PM.
 - Unchanged mutant targets after the final latch: not_run replays under decision 110.
@@ -239,9 +241,9 @@ Branch remains `r3-wp8-resid-20261006`; no commit or push. Intended diff is two 
 
 ### Handoff
 
-- **Current status:** REVIEWING; all allowed final checks passed, scratch cleanup complete. CPU/source implementation ready for fresh review; ambiguous candidate-review continuation remains explicitly unavailable.
+- **Current status:** Historical attempt 1 was NOT READY after the Sonnet review, despite passing its tests. Scratch cleanup was complete; attempt 2 below supersedes its readiness and candidate-review residual.
 - **What was already done:** Durable execute classification, exact reasons, continuation/resume, baseline guards, report rendering/accounting, tracked table/property, sibling sweep, six mutation kills, importer and static checks described above.
-- **What the next agent must do:** Verify final hashes and reports, perform the assigned fresh review, then let PM decide the generic review-409 residual/API follow-up, integration and Git delivery. Update shared docs/state only at acceptance.
+- **What the next agent must do:** Review attempt 2 against the authoritative PM triage; PM owns integration, state documents and Git delivery. The unexplained live C06 409 must not be promoted to proof of an integrity refusal.
 - **What must not be repeated:** Never classify generic `candidate_review_conflict` as non-retryable, recalibrate/refund/re-dispatch refused rows, rebind historical evidence, broaden tests to non-importers, inspect credentials, touch main's active run or replay unchanged mutants.
 
 ## PM triage of the Sonnet 5.5 review of attempt 1 (2026-10-06)
@@ -263,3 +265,180 @@ The review is `.tmp/r3-wp8-io/review-sonnet.md` (main repo). Both P2s are confir
 4. **N2 (P3):** add a test for the transport-ambiguous branch where the dispatch did land. Keep the conservative cancel-and-stop behaviour only if the test shows that the receipt is written and the stop is truthful.
 5. **N5 (P3):** strengthen the property's strategy with near-miss strings: case variants, the prefix only, a suffix, Unicode confusables and whitespace. Exercise the dispatch-loop path, not only the classifier.
 - **Not changed:** the allowlist contents and the baseline rules. Do not resume or touch any `runs/` tree.
+
+## Attempt 2
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name:** R3-W, attempt 2.
+- **Responsible role:** Implementer; PM owns independent review and Git delivery.
+- **Task difficulty and assigned model:** Tier 2, Codex GPT-6.1 Sol per assignment; no additional agents.
+- **Reasoning effort and reason:** High per assignment; durable settlement and exact protocol classification.
+- **Preloaded skills:** Repository `config-audit` and `handoff-report`, read manually.
+- **Objective:** Fix the entire authoritative PM triage: F1/F2 and N1-N5, with sibling sweeps.
+- **Current status:** REVIEWING; scoped checks, mutations and cleanup completed below.
+- **What was already done:** Read section 13, the complete task and review, startup documents, lessons, and relevant runtime/API/store/test paths. Verified branch and HEAD; initial working tree clean.
+- **Scope and affected files:** `wp8_live.py`, `wp8_report.py`, their tracked tests, this brief.
+- **Expected output:** Reviewable uncommitted changes, bounded importer checks, 3-6 changed-line mutants, configuration audit delta and cleanup evidence.
+- **Acceptance criteria:** Exact 422/code plus own unchanged awaiting-review job settles once; 409/changed/unreadable/transport/5xx stop. Unknown terminal failed codes retain raw mapping. Every post-debit infrastructure stop has a receipt and resume skips it. Genuine watchdog labels survive, with secondary refusal evidence. Near misses exercise dispatch.
+- **Constraints and security cautions:** Canonical interpreter read-only; two CPU workers; no GPU, network, installs, commits/pushes, credentials, `runs/` access or PM state-document edits.
+- **What must not be repeated:** Do not infer a 422 cause from the catch-all, admit 409s, re-dispatch/refund a debit, or rebind old runs.
+
+### Configuration impact
+
+None. Existing `WP8Settings` schemas/profiles, model/provider/path/device/resource/concurrency/inference/retry/deadline/lifecycle settings stay unchanged. This delta changes harness settlement and presentation of existing wire states. The review admission pair (422, `candidate_review_invalid`), receipt reason, hashed `operator_output` observation fields and report count are protocol-bound. Same-job/state/ETag checks and receipt-before-stop ordering are safety-bound. Existing row/artifact schemas suffice; no hidden default is introduced.
+
+### Plan
+
+1. Admit only the real API's 422/code pair and unchanged durable job; bind its proof to a review receipt, preserve teardown, and continue/skip on resume.
+2. Restore raw terminal-failed mapping outside the unchanged editor allowlist; move final store/identity failures behind durable settlement, including recovery. Preserve genuine watchdog priority and attach secondary stored evidence.
+3. Replace the synthetic contract assertion with real ASGI API tests; cover changed proof siblings, dispatch-landed transport ambiguity, two-run unknown-code settlement and generated near misses through the loop.
+4. Run exact importer files and static gates, 3-6 focused copied-source mutants, self-review all classes/audit rows, then clean only owned scratch and append the completion evidence here.
+
+### Completion report
+
+**Work completed:** `wp8_live.py` implements F1/F2 and N1-N5; `wp8_report.py` admits and counts only the exact review-refusal reason. The two tracked test files cover the real API distinction, unchanged-job proof, phase continuation, one-time settlement, secondary watchdog evidence, landed transport ambiguity and generated near misses through dispatch. No service/API/coordinator implementation, schema, profile, dependency, evidence-scope definition or PM state document changes.
+
+**Invariant:** An execute input-refusal label requires the row's own terminal stored job and exact membership in the unchanged four-code allowlist. Unknown terminal-failed codes retain their existing raw bounded reason mapping. A genuine watchdog trigger retains its watchdog reason. Review continuation requires exactly HTTP 422 `candidate_review_invalid`, a store re-read proving the same job ID, awaiting-candidate-review state and request ETag, and an unchanged second read after teardown. The receipt binds the code and proof through a hashed `operator_output` JSON artifact; it infers no coordinator cause. Conflicts, unknown wire codes, changed/unreadable jobs, 5xx and transport failures remain infrastructure stops.
+
+**Durability:** Post-debit dispatch stops are latched until the execute receipt. Final store/identity and release-probe failures now follow that ordering too. Recovery tolerates unreadable/missing/foreign job evidence by writing a failed interrupted receipt; it never re-dispatches. Cleanup failure keeps its priority and copy prohibition. Artifact errors, vanished jobs, resource return failures, exits, escalation and genuine watchdog triggers retain their stop behavior after receipt. A persistence failure itself cannot promise a written receipt; no storage bypass is added.
+
+### Tracked delta test table and sibling sweeps
+
+| Class / triage | Sibling sweep and result | Tracked tests (`tests/unit/`) |
+|---|---|---|
+| Wire-contract assumption (F1/N4) | Inspected real `candidate-review` exception hierarchy and dispatcher/coordinator; compared `plan-review`, `cancel` and `reviewed-authorizations` route exceptions. Only candidate review's 422/code pair has authorized row admission. 409 remains infrastructure. Removed empty placeholder; no specific 422 cause claimed. | `test_real_candidate_review_api_distinguishes_refusal_from_conflict`: real FastAPI ASGI route, dispatcher and coordinator method; coordinator 422 settles, stale ETag 409 stops, coordinator 422 after job change stops |
+| Durable proof identity/state/version (F1) | Own job, missing, sibling identity, changed state, changed ETag, unreadable store and change after teardown; all unproven forms stop. Success preserves job and skips a second POST. | `test_review_422_requires_unchanged_durable_proof`; real API test; `test_review_refusal_continues_to_next_row` |
+| Non-settling post-debit failure (F2/N1) | Swept dispatch raises, final store read/identity, teardown, resource probes, artifact copy, late watchdog/exit/escalation and recovery. Unknown terminal failure is row-level; all remaining explicit stop sites remain infrastructure, with post-debit receipts preceding propagation. | `test_unknown_terminal_code_keeps_inconsistent_telemetry_stop`; `test_api_refusal_requires_own_durable_terminal_evidence`; `test_debit_recovery_settles_store_failure_and_unknown_code_once`; `test_post_debit_probe_stop_writes_receipt_before_raise`; existing teardown/artifact/watchdog tests |
+| Watchdog/refusal precedence (N3) | Distinguishes false terminal-finalization inconsistency from a trigger already observed while running, cancel probe and unacknowledged escalation. Genuine trigger wins; stored refusal is secondary hashed evidence; refusal latch still forbids calibration. | `test_real_watchdog_retains_label_and_secondary_refusal`; existing four-code/telemetry/baseline table and open-job/watchdog regressions |
+| Transport ambiguity (N2) | Both dispatch-not-started and dispatch-landed/reply-lost are bounded cancel-and-stop; durable reason is ambiguous dispatch, terminal cancellation is separately evidenced, resume skips. HTTP 409/503 remain dispatch refusal stops. | `test_transport_ambiguous_dispatch_that_landed_cancels_receipts_and_skips`; `test_a_debited_dispatch_that_did_not_start_is_a_failed_generation` |
+| Near-miss admission (N5) | Strategy mixes arbitrary text with every code's upper/capitalized variants, prefix only, added suffix, Cyrillic confusable and leading/trailing whitespace. All terminal classifiers and the real dispatch loop are exercised. A 28-case tracked table guarantees each form, independently of random sampling. | `test_outside_allowlist_never_classifies_as_editor_input_refusal`; `test_near_miss_codes_take_dispatch_finalization` |
+| Presentation/old schema | Exact refusal reason counts as processed, renders its service code, counts no pipeline/visual acceptance and reloads a sealed synthetic run. Unknown reason cannot close accounting. | `test_review_refusal_renders_counts_and_reloads`; existing editor-refusal and historical-report tests |
+
+### Configuration audit delta
+
+No user-controlled value changes; all existing `WP8Settings` configuration and profiles retain their validators and importer coverage. No model/provider/artifact/path/device/topology/dtype/RAM/VRAM/worker/concurrency/batch/geometry/steps/guidance/strength/seed/retry/deadline/cache/temp/output/lifecycle default is added. Literal classes below cover every added runtime value; no `defect` literal is retained.
+
+| Operational value or behavior | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| `REVIEW_REFUSAL_RESPONSES`: status 422 | none: existing API protocol | exact status/code pair | unchanged | real API distinction and unknown-response tests | protocol-bound |
+| `candidate_review_invalid` | none: existing API code | exact pair; never cause inference | unchanged | real API, changed/unreadable proof and unknown code tests | protocol-bound |
+| `review_refused:candidate_review_invalid` | none: receipt protocol | existing bounded reason schema; exact report membership | unchanged row/report schema | review receipt/skip and render/count/reload tests | protocol-bound |
+| Same job ID, awaiting-review state and request ETag; second post-teardown read | none: evidence invariant | all checks mandatory; failed reads stop | unchanged | six proof variants; real 422 changed-job test | safety-bound |
+| Unknown failed reason / forged harness-prefix collision | none: durable protocol | legacy bounded reason mapper; stored harness label is not service proof | unchanged | unsupported two-run regression; generated classifier/dispatch property | protocol-bound |
+| Receipt before propagation, missing/foreign/unreadable recovery, cleanup priority | none: debit invariant | no refund/re-dispatch; failed receipt preserves consumed call | unchanged | store/release/recovery/cleanup tests | safety-bound |
+| Watchdog-first row reason and refusal calibration latch | none: existing watchdog invariant | observed trigger retained; refusal cannot calibrate | unchanged | genuine watchdog plus secondary code; existing baseline table | safety-bound |
+| `observation-<code>.json`, `operator_output`, JSON media type | none: artifact protocol | existing contained immutable hashed ArtifactRef | unchanged artifact schema | review proof and watchdog observation tests | protocol-bound |
+| Observation fields `job_id`, `state`, `etag`, `stored_reason_code`, `service_code` | none: evidence protocol | copied from validated stored job and admitted response; digest-bound to row | unchanged | exact review proof equality; secondary refusal test | protocol-bound |
+| Report key `review_refused` / label `candidate review refused` | none: presentation protocol | failed outcome plus exact reason; no acceptance credit | unchanged | sealed report count/render/reload test | protocol-bound |
+| New fixture variants, fake context values and tiny arrays/numbers | none: labelled test data | tests only; no live/provider inference | none | tracked delta table | test-only |
+
+### Final explicit stop-site inventory
+
+Each line below is an explicit `InfrastructureStopError` raise or a latched stop re-raise in final `wp8_live.py`. The exact expressions are retained in `.tmp/r3wp8/a2-inventory.json`. The deleted unknown-code stop is row-level for terminal failed jobs with ordinary bounded stored codes. The review POST's exact 422 admission is row-level only with the proof above; every remaining exception remains infrastructure.
+
+| Function | Final line(s) | Classification / ordering |
+|---|---|---|
+| `_status` | 485 | infrastructure (keep); execute caller latches post-debit errors |
+| `_single` | 517 | infrastructure (keep); artifact multiplicity |
+| `_copy_artifact` | 533, 537, 542, 544 | infrastructure (keep); execute/recovery copy failures settle failed receipt |
+| `_settle_unit` | 610, 617, 623, 627 | infrastructure (keep); planning, no generation debit |
+| `_revalidate_bundle` | 648, 652 | infrastructure (keep); planning evidence |
+| `_record_unit_plan` | 666 | infrastructure (keep); planning evidence |
+| `run_plan_phase` | 783, 830 | infrastructure (keep); budget/release, no generation debit |
+| `run_fork_phase` | 981, 988 | infrastructure (keep); budget/operator, no generation debit |
+| `run_support_preview_phase` | 1084, 1096 | infrastructure (keep); pre-debit release/operator |
+| `_dispatch_and_watch` | 1342, 1365, 1428, 1432 | infrastructure (keep); first two pre-debit; latter two latched until execute receipt |
+| `_candidate_copies` | 1536 | infrastructure (keep); execute/recovery caller writes artifact-failure receipt |
+| `_execute_row` | 1892, 1916, 1953, 1958, 1960, 2007, 2071, 2073, 2075, 2077, 2079, 2081, 2083 | infrastructure (keep); through 1960 no debit; 2007 cleanup receipt first; all late stops follow execute receipt |
+| `_settle_candidate_review` | 2251, 2261, 2265, 2269, 2277, 2282, 2284, 2290 | infrastructure (keep); generation already has execute receipt, ambiguous review stays open |
+| `run_candidate_review_phase` | 2356, 2366, 2383, 2390, 2394, 2399, 2406 | infrastructure (keep); existing execute receipt retained; failed proof never invents a settled review |
+
+### Self-review and lessons for the PM
+
+Checked all triaged findings, same-job/state/ETag identity, receipt/debit/phase-resume behavior, exact allowlist and near misses, genuine watchdog precedence, calibration gates, cancel/teardown/resource release, source import origins, artifact hashing, report accounting and old schema loading, configuration rows and every stop site. Self-review preserved the historical `None` reason on a failed job and made secondary watchdog `service_code` name the actual stored code; both final lines have focused passing checks. No external library API was added to production; real ASGI tests exercise local HTTPX 0.28.1/FastAPI 0.141.1 factories with no listener or network.
+
+Development evidence is retained separately from acceptance: `.tmp/r3wp8/a2-delta.log` had 32 fixture failures / 19 passes; `.tmp/r3wp8/a2-delta-fixed.log` had 3 fixture failures / 48 passes. Missing fake profile identity and the real API runtime type check caused the first failures; the composed-runtime fixture's expected project-local parent caused the remaining three. Corrected before the 484-pass importer run. Initial formatting exposed fixture `F811` comment placement, fixed before final static checks. This repeats attempt 1's fixture-assumption class: inspect the helper's ownership and required constructor fields first, and use the fixture's actual project root; do not count setup failures as semantic evidence. Per intermediate-attempt policy, PM owns any later `LESSONS_LEARNED.md` update.
+
+Initial full mypy found two local optional-type inference errors (`release` and review `reason`), retained in `.tmp/r3wp8/a2-mypy.log`. Explicit local annotations fixed both without behavioral changes; final full mypy passed in `.tmp/r3wp8/a2-mypy-final.log`.
+
+### Checks and actual commands
+
+Every invocation used `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src` (copied `src` for mutants), TEMP/TMP and Ruff/mypy/Hypothesis/Hugging Face/Torch/XDG/pip cache environment roots under `<worktree>/.tmp/r3wp8/a2-scratch/`. OMP/MKL thread limits were 1. The probe verified canonical Python 3.12.10 and pip paths, disabled user site/bytecode and the worktree import origin. No install occurred.
+
+| Check | Result | Evidence / class |
+|---|---|---|
+| Canonical interpreter/pip, user-site and source origin | passed | environment probe; unit |
+| Seven exact importer files, two workers | 484 passed, no skips, 336.42 s | `.tmp/r3wp8/a2-importers.log`; unit / mock_contract |
+| Final legacy-null/secondary-code delta | 16 passed, no skips, 19.94 s | `.tmp/r3wp8/a2-final-delta.log`; unit / mock_contract |
+| Ruff check on `src tests scripts` | passed | `.tmp/r3wp8/a2-ruff-check.log`; static |
+| Ruff format check on `src tests scripts` | passed, 442 files | `.tmp/r3wp8/a2-ruff-format.log`; static |
+| flake8 on `src tests` | passed | `.tmp/r3wp8/a2-flake8.log`; static |
+| Full mypy | passed, 172 source files | `.tmp/r3wp8/a2-mypy-final.log`; static |
+| Unmutated copied-source control | 7 passed, 16.17 s | `.tmp/r3wp8/a2-control.log`; unit / mock_contract |
+| Six targeted changed-line mutants | 6/6 killed; origin passed in all runs | `.tmp/r3wp8/a2-mutants.json` and individual logs below; unit / mock_contract |
+| `git diff --check` | passed | scoped final inspection |
+
+The 484-pass run preceded only the final null-reason/secondary-service-code changes (covered by the 16-pass delta), a three-case null/raw legacy mapping test (in that delta), and runtime-neutral local type annotations (covered by final mypy). No broader re-run was needed under the bounded-check rule.
+
+```text
+<canonical-python> -m pytest tests/unit/test_support_preview_wp8.py tests/unit/test_wp8_dependencies.py tests/unit/test_wp8_live.py tests/unit/test_wp8_live_process.py tests/unit/test_wp8_grounding.py tests/unit/test_wp8_review_classes.py tests/unit/test_wp8_report.py -n 2 -p no:cacheprovider --no-cov --basetemp=.tmp/r3wp8/a2-scratch/pytest-importers --tb=short
+<canonical-python> -m pytest tests/unit/test_wp8_live.py tests/unit/test_wp8_report.py -k 'failed_job_preserves or unknown_terminal_code or outside_allowlist or real_watchdog_retains or real_candidate_review_api or review_refusal_renders or debit_recovery_settles' -n 2 -p no:cacheprovider --no-cov --basetemp=.tmp/r3wp8/a2-scratch/pytest-final --tb=short
+<canonical-python> -m ruff check src tests scripts
+<canonical-python> -m ruff format --check src tests scripts
+<canonical-python> -m flake8 src tests
+<canonical-python> -m mypy
+```
+
+### Hash-scoped changes
+
+The WP8 implementation closure covers all `src`. Only `wp8_live.py` and `wp8_report.py` runtime members changed; no hash-scope/closure declaration changed. Old frozen runs must not be resumed or rebound to this branch. Final source/test hashes and all explicit stop expressions are recorded in `.tmp/r3wp8/a2-inventory.json`.
+
+| File | Final SHA-256 |
+|---|---|
+| `src/image_correction/wp8_live.py` | `0403c92d477fb623ad020d0037dfc16e9ff34938c05bd3e46943f2e42ddca3ab` |
+| `src/image_correction/wp8_report.py` | `f8b4695e3fb0957140e1dfbbd6614dfb51d7bc45408294ad1be98c34e9673d65` |
+| `tests/unit/test_wp8_live.py` | `1d9bbac969cec79870c0f0b726636ace9703a1325a0cfd3d8d2e7396bbb732bc` |
+| `tests/unit/test_wp8_report.py` | `135ddb829e2e566f7225a3b4dfacf9a7cd7bd84d00943c4c53f87baee60530c5` |
+
+### Targeted mutants (final changed lines only)
+
+Unmutated copied-source control: **7 passed in 16.17 s**. All **6/6 mutants killed**, with a passing copied `image_correction`/`wp8_live`/`wp8_report` origin test in every run. Each used a fresh package copy, canonical interpreter, `-o pythonpath=<copy>/src`, exactly its focused test and the origin check, `-n 2 -p no:cacheprovider --no-cov`, and an owned basetemp. No tracked source was mutated. Commands, node IDs and mutations are in `.tmp/r3wp8/a2-mutants.json`; runner output is `.tmp/r3wp8/a2-mutation-run.log`. Only actual assertion/expected-stop failures receive kill credit; logs were inspected individually.
+
+| ID | Changed-line mutation | Killing test / observed failure | Report |
+|---|---|---|---|
+| M1 | Admit review HTTP 422/409 regardless of code | unknown-protocol `[422]` expected stop did not raise | `.tmp/r3wp8/a2-M1-wire-pair.log` |
+| M2 | Remove request-ETag check from durable proof | proof `[etag]` expected stop did not raise | `.tmp/r3wp8/a2-M2-review-etag.log` |
+| M3 | Restore pre-receipt stop for an unknown terminal failed code | unsupported completed-telemetry two-run test stopped instead of settling | `.tmp/r3wp8/a2-M3-unknown-failed.log` |
+| M4 | Stored refusal overrides a genuine watchdog trigger | row reason became editor refusal instead of watchdog | `.tmp/r3wp8/a2-M4-watchdog-priority.log` |
+| M5 | Raise immediately on the final post-debit store read failure | latest receipt remained `plan`, expected `execute` | `.tmp/r3wp8/a2-M5-store-receipt.log` |
+| M6 | Remove exact review-refusal reason from report terminal accounting | sealed row no longer processed | `.tmp/r3wp8/a2-M6-report-accounting.log` |
+
+The control evidence is `.tmp/r3wp8/a2-control.log`. Prior-attempt and reviewer mutants whose targets did not change were not replayed (decision 110).
+
+### not_run and remaining limits
+
+- Full suite, other non-importer test files, Linux execution, GPU/CPU/cloud live inference, live listeners/services, network/provider calls, quality review and performance: **not_run**, prohibited or outside this bounded Windows CPU assignment.
+- Existing `runs/` evidence, real credentials, installations, dependency changes, commits and pushes: **not_run**. No main-run evidence was read, rewritten or rebound.
+- Independent re-review, PM integration and delivery: **not_run**, pending PM. This is implementer self-review plus unit/mock_contract evidence.
+- The recorded live C06 409 remains unexplained by a coordinator 422 refusal. Establish its actual cause in a separate authorized live investigation; this attempt does not relabel historical evidence.
+- A 422 catch-all is not proof of a specific integrity refusal. The receipt states only its service code and unchanged-job proof.
+- Old frozen runs cannot be resumed under this changed all-`src` implementation closure. This work is for the R3 integration after R2 seals.
+- A failure of receipt persistence itself cannot be turned into durable success. No overwrite, rebinding or evidence repair is implemented.
+
+### Handoff (four labels)
+
+- **Current status:** REVIEWING; scoped implementation, self-review, checks and mutation gates passed. PM owns independent acceptance and delivery.
+- **What was already done:** Entire F1/F2/N1-N5 triage addressed, sibling sweeps and row-by-row configuration audit delta recorded; 484 importer passes, 16 final-delta passes, 7 control passes and six mutation kills, plus all static checks. Final hashes are in `a2-inventory.json`.
+- **What the next agent must do:** Review only this attempt's delta against the authoritative triage and cited final hashes/reports; PM then handles acceptance, shared docs/state and integration. Keep the historical C06 cause and live qualification separate.
+- **What must not be repeated:** Do not admit generic 409, infer a 422 cause, recalibrate/refund/re-dispatch a refused row, rebind or resume an old frozen run, inspect credentials, touch active main evidence, broaden tests or replay unchanged mutants.
+
+### Cleanup and final Git state
+
+Removed owned `a2-scratch` (pytest basetemps, all seven copied-source control/mutant trees, redirected TEMP/TMP and tool caches), helper scripts, uncited development-format/inventory logs and the surviving test-owned grounding fixture root. Absolute containment and every descendant's no-link/no-junction status were verified before deletion; the serialized inventory remains in `.tmp/r3wp8/a2-cleanup.json`. Reclaimed **220,435,880 bytes**, **1,399 files** and **46 directories**. `.tmp/r3wp8` now has no scratch subdirectory; only small report files remain. Prior-attempt reports were preserved.
+
+Retained **21 attempt-2 reports / 136,716 bytes**, including the raw cleanup transcript `.tmp/r3wp8/a2-cleanup.log`. The JSON's post-cleanup report list is authoritative; the raw transcript records the inventory before deletion.
+
+The fixture root `.tmp/tests/ea5e2a9fdbfc-e278a26d` remains because attempt-2 ownership is unproven. It was not opened or deleted; the shared `.tmp/tests` parent remains. No canonical environment, model, credential, `runs/` evidence, ledger or active task tree was deleted. All check sessions completed; no agent-owned subprocess remains running. No system-wide absence claim is made.
+
+Final source/test hashes match `a2-inventory.json`. Branch remains `r3-wp8-resid-20261006`, HEAD **043eea0**, with exactly five intended modified paths: the two runtime modules, two tracked tests and this brief. No commit or push. `git diff --check` passes; the scoped diff for `AGENTS.md`, `CLAUDE.md`, `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md` and `tasks/IMPLEMENTATION_PLAN.md` is empty.
