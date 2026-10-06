@@ -3996,3 +3996,22 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   FLUX and Qwen-Image-2.1 are requalified as planned.
 - **Before the GPU batch:** add `triton` and `triton-windows` to `SERVED_RUNTIME_DISTRIBUTIONS`.
 - **Merge constraint.** Phase 1 must merge together with the phase-2 install. In between, FLUX and Qwen workers on `main` refuse the installed `de0fa799` build.
+
+## CI run 37489438993 (`d8bfba4`, Windows plus Ubuntu): FAILED (2026-10-07, PM)
+
+- **Windows:** 3 failed, 12874 passed and 57 skipped in 45 min.
+  - The 6 earlier load flakes are fixed.
+  - The new failures are in `test_b3_best_effort.py::test_both_policies_preserve_lifecycle_and_observation`, 3 parametrizations, each reporting `failed` instead of `boundary_observed` or `incomplete`. Run 37446467035 hit the same class in `test_b3_cluster_smoke.py`.
+  - The shared B3 harness fixture uses millisecond wall-clock bounds while its runtime double runs real threads.
+- **Ubuntu:** cancelled again at the 60 minute job limit, at 97 %.
+  - Progress was about 1.75 times slower than run 37446467035 (36.5 min in total) uniformly across every segment.
+  - The runner image (`ubuntu24/20260927.320`) and the installed packages are identical to that run. The slowdown is the runner hardware, not a test.
+- **CI fix 3:** a Sonnet 5.5 agent is fixing the B3 harness flake class on branch `r2-ci-fix3-20261007` (base `63e3cf6`), test-only. The PM integrates it on main, then dispatches CI once.
+- **PM decision pending user review (decision 115 keeps 60 minutes).**
+  - The PM did not raise `timeout-minutes`.
+  - If the next run's Ubuntu leg again exceeds 60 minutes on a slow runner, CI cannot go green without a user decision. The options are:
+    - **(A)** raise only the Ubuntu job limit to 90 minutes;
+    - **(B)** keep 60 minutes and retry (about 100 billed minutes per attempt);
+    - **(C)** profile and shorten the slowest Ubuntu tests first.
+  - Until then, P8 and the R2 final report wait for a green run.
+- **Agents.** R3-P, A1 and A2 were cut off by the Claude session limit at about 19:20Z on 10-06. They were resumed on 10-07 from their transcripts.
