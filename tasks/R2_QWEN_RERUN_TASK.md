@@ -482,3 +482,82 @@ None new.
 | C12 | `1e666a6666eed2d6` |
 
 - **Next:** the operator runs `execute --family qwen_image_2_1` with telemetry, after the cool-down and the RAM gate.
+
+## Attempt 1 (round 6: Qwen execute; exit 0; at the Qwen candidate-review gate)
+
+Host and model as before. HEAD `a1ce3a0` (only `tasks/` changed); `git diff --quiet HEAD -- src scripts configs` clean before and after. 6 PM Qwen v3 decisions present. Run `wp8-final-q`.
+
+### Result
+
+| Step | Result |
+|---|---|
+| Preflight | VRAM 0 MiB, free RAM 19.5 GiB (gate 16.3, no wait needed), no listener on the owned ports; last GPU use 14:40:19 (SAM), start 14:45:57 (338 s). Foreign python PIDs at the start: 12816, 16780, 18524, 28772, 34804, 40876 (review agents' pytest; not touched) |
+| `execute --family qwen_image_2_1 --confirm-live` (14:45:57-15:53:27, about 67 min, with `sample_resources.ps1`) | **exit 0**, `invalid` empty, `recovered` empty, **no phase stop** |
+| Teardown | VRAM 0 MiB, no listener, no operator python, editor or sampler process |
+
+Family baseline (`baselines/qwen-image-images-edit--*.json`): `frozen`, source `calibration`, 20 steps, first step 22.5 s, max step 11.5 s, tail 34.6 s, created by the C01 row (the first-row calibration works although C01 ended in `review`). All later rows ran against the frozen baseline.
+
+### Per-row table (verification = machine final-report status, not an approved result)
+
+Paths under `runs/r2-editor-comparison/wp8-final-q/candidates/<row_slug>/`; full detail in `.tmp/wp8-operator/exec-qq.json`. Hash-verified copies with the source: `.tmp/wp8-operator/candidates-qq/<row_slug>/{source,raw_candidate,composite_candidate,support_mask}.png` (all 6 rows; C06 has no composite or mask).
+
+| Row (Qwen) | State | Verification (reason codes) | preservation_strategy | Composite | Steps | Gen s | Candidate s | Planning s | Row total s | Baseline at row |
+|---|---|---|---|---|---|---|---|---|---|---|
+| main C01 | **review** / `candidate_outcome_not_retry_safe` (job `needs_review`) | **timed_out (`deadline_exceeded`)**, terminal stage `result_gate` | deterministic_composite | yes (support 50398 px) | 20/20 | 280.3 | 308.3 | 19.1 | 383.2 | calibrating |
+| main C03 | candidate_pending_review | not_completed (mandatory_visual_failure, mandatory_requirement_failed) | deterministic_composite | yes | 20/20 | 265.3 | 287.4 | 8.6 | 361.6 | frozen |
+| main C06 | candidate_pending_review | not_completed (visual, requirement) | deterministic_composite | **no** (global edit; raw only) | 20/20 | 265.8 | 283.8 | 13.2 | 357.5 | frozen |
+| main C07 | candidate_pending_review | needs_review (uncertain_new_issue) | deterministic_composite | yes | 20/20 | 276.0 | 301.5 | 7.3 | 374.6 | frozen |
+| main C10 | **review** / `candidate_outcome_not_retry_safe` (job `needs_review`) | **timed_out (`deadline_exceeded`)**, terminal stage `result_gate` | deterministic_composite | yes | 20/20 | 285.2 | 312.6 | 9.6 | 388.8 | frozen |
+| main C12 | candidate_pending_review | not_completed (visual, requirement, preservation) | deterministic_composite | yes | 20/20 | 277.0 | 299.7 | 8.6 | 375.8 | frozen |
+| main C04 | decision_absent (no generation, no receipt) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
+
+Every executed row: `resources_returned` true, no watchdog trigger. Jobs were created 07:36Z on 2026-10-06 with a 24 h job deadline (07:36Z on 10-07), so about 22.7 h remained when the phase ended; per-row totals of 357-389 s are far below that and below the 1640 s `candidate_timeout_seconds`.
+
+### Two rows ended without a candidate request (C01, C10) - needs the PM's reading
+
+Both have a generated candidate, a composite, a support mask and a final report with status `timed_out` / `deadline_exceeded` at `result_gate`, although the candidate stage took only 308 s and 313 s (the four other rows took 284-302 s and did not time out). The visual verification payload exists for both (`recommendation` `review` for C01 and `reject` for C10). C01 reproduces the `wp8-final-e` Qwen C01 result exactly (same raw `523dab2e9899cec3...` and final `82704d126f67c3f6...` hashes, same `timed_out` status, same seed); C10 is a new instance. Which internal deadline fired is not recorded in the receipt (not investigated, not reproduced; I did not read service logs or change anything). Their candidate copies are in `candidates-qq/` for visual reference only: no candidate-review request exists for them, so they cannot be accepted or rejected; they stay `review`.
+
+### Peaks (CSV `.tmp/wp8-operator/qwen-resources-q.csv`, 735 samples at 5 s)
+
+Board VRAM peak 3998 MiB (C01 window; per row 3512-3998 MiB; 0 MiB between rows and after the phase). Sum of all python processes' RSS: peak 5420 MB (C06), per row 4861-5420 MB, idle floor 0-146 MB. The RSS sums every python process on the machine (including the review agents' pytest), so it is an upper bound, though the values stay in a narrow band, which suggests little foreign load.
+
+### Pending candidate-review requests (4 rows)
+
+Requests: `runs/r2-editor-comparison/wp8-final-q/review-requests/main--<case>--N--qwen-image-images-edit--off--initial--0px.candidate.json`. Decision file to write: `runs/r2-editor-comparison/wp8-final-q/review/<same slug>.candidate.json` (`r2-wp8-candidate-review-v1`, as in the SDXL round). Job deadlines (UTC, 2026-10-07): C03 07:36:33, C06 07:36:43, C07 07:36:48, C12 07:36:58. Job IDs and ETags (match the requests): C03 `wp8-wp8-final-q-e3d3de8ef087ca06d321` / `3f3f36a7...d4f354`, C06 `...-9066da08dc6cf20eaed5` / `1e8bf955...b64bf`, C07 `...-bd597611ef17d6a55525` / `d6c59462...cab2b`, C12 `...-62989445dc448202b362` / `15215881...87bd4`.
+
+**Heads-up:** C06 has `deterministic_composite` but no composite, so an `accept` on it is refused (HTTP 409 and a phase stop); check before filing.
+
+Consuming command (not run): `& $wp8Python scripts/wp8_editor_comparison.py run-phase --project-root $wp8Root --run-root runs/r2-editor-comparison/wp8-final-q --phase candidate-review --confirm-live`
+
+### Configuration audit
+
+No configuration value changed this round (Qwen `candidate_timeout_seconds` 1640 was in force). No source, test or contract change. Scratch helpers only (`run-exec-qwen-q.ps1`, `summarize_exec_qq.py`, `q_review_rows.py`, `q_timings.py`, `q_copy_review_rows.py`).
+
+### not_run
+
+Qwen candidate-review, `seal`, `validate`, emitted-image list, scoring, report, delivery.
+
+### Four labels
+
+- **Current status:** REVIEWING at the Qwen candidate-review gate. Nothing is running.
+- **What was already done:** Qwen execute complete (4 candidates pending review, C01 and C10 `timed_out` at the result gate, C04 `decision_absent`); candidates extracted; teardown clean.
+- **What the next agent must do:** after the PM files up to 4 candidate decisions, run `candidate-review`, then `seal`, `validate` and the emitted-image list (`wp8_report.emitted_images`).
+- **What must not be repeated:** do not rerun Qwen execute; do not run `candidate-review` with an accept on C06; do not resume any family.
+
+### Lessons
+
+None new. Observation for the PM: the `timed_out`/`deadline_exceeded` result-gate outcome recurs for Qwen rows (C01 in e and q, C10 in q) although the candidate stage is far below its configured timeout; a root cause needs the service logs or a code reading outside this operator task.
+## PM candidate-review gate, Qwen-Image-2.1 (2026-10-06, decision 141)
+
+The PM viewed each source image beside its final candidate (the raw candidate for C06, which has no composite). The SHA-256 of each viewed image matched the request artifact, and every decision parsed with `parse_candidate_review`. All four are rejected.
+
+| Row | Decision | Rationale | SHA-256 prefix |
+|---|---|---|---|
+| C03 | reject | The mountains are not reflected; a seam is visible at the left shoreline | `21427fccdd44899b` |
+| C06 | reject | A plausible twilight relight, but a global edit has no composite, so it is not certifiable | `29383b5689a9e462` |
+| C07 | reject | The umbrella is held overhead, but a ghost outline of the removed umbrella stays on the pavement and the handle is detached | `3af687a167c29f3f` |
+| C12 | reject | About twenty uneven rays, not an eight-ray emblem; a rectangular texture patch is visible on the band | `c05a5740e121b4df` |
+
+**C01 and C10** have no request. Both ended `timed_out` / `deadline_exceeded` at `result_gate`, with candidate times of 308-313 s, even though the candidate timeout is 1640 s. A read-only root-cause investigation (Opus 5.5) is running.
+
+**Next:** the operator runs `candidate-review` and then stops before `seal` until the PM has read the root cause.
