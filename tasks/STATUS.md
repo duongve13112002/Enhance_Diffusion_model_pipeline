@@ -4040,3 +4040,20 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **WP8 harness.** `wp8_evaluation.py:990-995` requires a composite, which blocks a Qwen `native_only` rerun. It is fixed in phase A.
   - **Deployment mode.** Whether the deployment mode should be a floor for the request mode is not reachable today. It is recorded as an R3 residual.
 - **Note numbers.** N057 (bounded drift), N058 and N059 (retrieval) do not collide across branches.
+
+## R3-A1 attempt 1 handed off (2026-10-07, PM)
+
+- **Commits.** Opus 5.5 attempt 1 is committed on the `r3-auto-retrieval` branch as `a159acb`. N059 has its own commit, `4a78bf5`.
+- **Change.** A deterministic reference-aware prompt compiler with Qwen indexed, FLUX compact v2, Gemini "IMAGE n OF T" and SDXL listener adapters. Qwen evidence moves to v7, and the FLUX reference projection to v2.
+- **Checks (CPU only):**
+  - static checks clean;
+  - 172 compiler tests;
+  - delta batches: 8,109 + 1,377 + 48 passed;
+  - 10 of 10 mutants killed.
+  - The 17 `ProjectPathError` failures come only from the worktree having no `.venv`; they fail identically at `b442c24`.
+- **Review.** It touches evidence binding, so it is reviewed to the high-risk standard by one fresh opus-qa-high reviewer (Claude-only mode, single reviewer). The review has started.
+- **PM check of the cleanup report.** The agent deleted 16 tokenizer and processor copies under `models/editors` inside its worktree. The worktree `models/` is a plain directory holding only `README.md`, not a junction. The canonical `models/editors` artifacts are intact.
+- **Open items:**
+  - P1-P10 are PM decisions pending user review (see the task file).
+  - At the R3 merge, all Qwen evidence must be requalified as v7 and all FLUX reference evidence as v2.
+  - The user's ignored local file `configs/evaluation/wp8-flux2-reference.local.yaml` needs the v2 projection (P10).
