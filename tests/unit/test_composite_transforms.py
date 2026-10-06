@@ -600,8 +600,12 @@ def test_stored_dilated_and_downscaled_composite_rechecks_from_artifacts(
         reviewed_support_mask_artifact_id="reviewed",
     )
     store.artifacts["report"] = json.dumps(summary).encode()
+    # The verifier rehashes the exact report bytes it scans (R3-D), so the record binds them.
     record = SimpleNamespace(
-        job_id="job-1", result_artifact_id="report", raw_candidate_artifact_id="raw"
+        job_id="job-1",
+        result_artifact_id="report",
+        result_sha256=hashlib.sha256(store.artifacts["report"]).hexdigest(),
+        raw_candidate_artifact_id="raw",
     )
     measured = verify_stored_composite(
         store,  # type: ignore[arg-type]
@@ -610,6 +614,11 @@ def test_stored_dilated_and_downscaled_composite_rechecks_from_artifacts(
     )
     assert measured.outside_mismatch_pixels == 0
 
+    # Report bytes that differ from the bound digest are refused before parsing.
+    store.artifacts["report"] = json.dumps(summary).encode() + b" "
+    with pytest.raises(StoredCompositeError, match="candidate report hash mismatch"):
+        verify_stored_composite(store, record, max_image_pixels=PIXELS)  # type: ignore[arg-type]
+
     unlinked = dict(summary)
     unlinked["composite"] = {
         key: value
@@ -617,6 +626,7 @@ def test_stored_dilated_and_downscaled_composite_rechecks_from_artifacts(
         if key != "reviewed_support_mask_artifact_id"
     }
     store.artifacts["report"] = json.dumps(unlinked).encode()
+    record.result_sha256 = hashlib.sha256(store.artifacts["report"]).hexdigest()
     with pytest.raises(StoredCompositeError, match="reviewed mask is not linked"):
         verify_stored_composite(store, record, max_image_pixels=PIXELS)  # type: ignore[arg-type]
 
@@ -624,6 +634,7 @@ def test_stored_dilated_and_downscaled_composite_rechecks_from_artifacts(
     swapped = json.loads(json.dumps(summary))
     swapped["composite"]["reviewed_support_mask_artifact_id"] = "mask"
     store.artifacts["report"] = json.dumps(swapped).encode()
+    record.result_sha256 = hashlib.sha256(store.artifacts["report"]).hexdigest()
     with pytest.raises(CompositeRefusalError, match="composite_hash_mismatch"):
         verify_stored_composite(store, record, max_image_pixels=PIXELS)  # type: ignore[arg-type]
 
