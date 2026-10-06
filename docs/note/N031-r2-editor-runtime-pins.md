@@ -1,8 +1,10 @@
-# N031 R2 editor runtime pins: WeeLLM de0fa799 and Diffusers e0118ade
+# N031 R2 editor runtime pins: WeeLLM f9330d1 and Diffusers e0118ade
 
 Status: installed and verified in the project Windows `.venv` on 2026-09-25 (R2 WP1). The evidence is installed-source inspection, import and signature checks, CPU tests and a throwaway CPU CI replica. No model was loaded, no GPU inference ran and Linux was not run. Owner: Claude (agent work under user delegation). Task: [R2 WP1](../../tasks/R2_WP1_DEPENDENCY_MIGRATION_TASK.md). Extends [N027](N027-configurable-editor-backends-flux-default.md).
 
 Revised 2026-09-26 (R2 decision 39): the WeeLLM pin moved from the WP1 commit `df785ea5ed87` to `de0fa799329d`. The current-state statements below name the new commit. The reasons, the checks and the evidence consequences are in the [decision 39 addendum](#addendum-2026-09-26-weellm-de0fa799-r2-decision-39). Task: [R2 WeeLLM pin bump](../../tasks/R2_WEELLM_PIN_BUMP_TASK.md).
+
+Revised 2026-10-06 (R3 user decision 158): the WeeLLM pin moved from `de0fa799329d` to `f9330d1edf9c`. The current-state statements below name the new commit. This revision is phase 1 only: the source, profiles, tests and documents moved, while the shared `.venv` keeps the `de0fa799` build until the PM's phase-2 install, and the WeeLLM provenance gate refuses that build until then. The findings, the triton pin, the stale evidence and the phase-2 steps are in the [decision 158 addendum](#addendum-2026-10-06-weellm-f9330d1-r3-user-decision-158). Task: [R3 WeeLLM pin bump](../../tasks/R3_WEELLM_PIN_BUMP_TASK.md).
 
 ## Question and purpose
 
@@ -12,7 +14,8 @@ R2 needs a Diffusers build that exports the Qwen-Image-2.1 classes and `Flux2Kle
 
 | Package | Exact identity | Date (UTC) | Reason |
 |---|---|---|---|
-| WeeLLM | `git+https://github.com/Jit-Roy/WeeLLM.git@de0fa799329d24448fbdad65fcea57eaa6d653ba` (0.1.0) | 2026-09-25T09:58:09Z | `main` HEAD on 2026-09-26, selected by user decision 39. It is five commits after the WP1 pin `df785ea5ed87` (2026-09-24T14:27:38Z, `main` HEAD when WP1 researched it), which replaced `0a60b4d1335d` (2026-09-10). |
+| WeeLLM | `git+https://github.com/Jit-Roy/WeeLLM.git@f9330d1edf9c93424ba156b278245f153abd6cf7` (0.1.0) | 2026-10-01T14:05:47Z | `main` HEAD on 2026-10-06, selected by R3 user decision 158. It is 17 commits after the R2 pin `de0fa799329d` (2026-09-25T09:58:09Z, user decision 39), which was five commits after the WP1 pin `df785ea5ed87` (2026-09-24T14:27:38Z), which replaced `0a60b4d1335d` (2026-09-10). |
+| triton-windows (win32) / triton (linux) | `triton-windows==3.8.0.post29` / `triton==3.8.0` | PyPI, 2026-09-28 (triton-windows) | WeeLLM `f9330d1` declares `triton-windows; sys_platform == 'win32'` and `triton; sys_platform == 'linux'`. Both pins are the 3.8.0 release that torch 2.14.0 requires on Linux (`triton~=3.8.0`). Installed only in phase 2. |
 | Diffusers | `git+https://github.com/huggingface/diffusers.git@e0118ade2f60234c41bacf40330a7e2f61108849` (`0.41.0.dev0`) | 2026-09-24T03:03:09Z | The latest PyPI release is still 0.40.0 (`pip index versions diffusers`, 2026-09-25), and it lacks the Qwen-Image-2.1 classes. `e0118ade` was `main` when the WeeLLM pin was committed. Its `src/` tree is identical to the later `main` `4295ee3ec58e`, which changed documentation only. |
 | huggingface_hub | 1.32.0 | PyPI | The minimum that satisfies both Diffusers (`>=1.32.0,<2.0`) and WeeLLM (`>=1.32.0`). 2.0.0 exists but is excluded by Diffusers. This also moves the foundation pin in `requirements.txt`. |
 | torchao | 0.18.0 (`py3-none-any`) | PyPI | WeeLLM requires `>=0.18.0`. It is the latest release. |
@@ -23,7 +26,7 @@ Torch 2.14.0+cu130, TorchVision 0.29.0+cu130, Transformers 5.17.0, Accelerate 1.
 
 Wheel SHA-256 values (under the ignored `wheelhouse/`):
 - the Diffusers wheel built from the commit is `f98a49c90170435902e3e62893816ef8744a5eb2930aaec1e30b0af2c72c4bd5` (`wheelhouse/r2-wp1/`);
-- the WeeLLM wheel built from `de0fa799` is `2d6b38e241d42a04b523feecadcb575d35ea12565bb1fa397eeced6d0632eaa3` (230,877 bytes, `wheelhouse/r2-weellm-de0fa799/`). It replaces the WP1 `df785ea5` wheel `3db1ef5a2756ee9abe588f119b8fbea996fb840729cb8835ff7b592c932bf656`;
+- the WeeLLM wheel built from `de0fa799` is `2d6b38e241d42a04b523feecadcb575d35ea12565bb1fa397eeced6d0632eaa3` (230,877 bytes, `wheelhouse/r2-weellm-de0fa799/`). It replaces the WP1 `df785ea5` wheel `3db1ef5a2756ee9abe588f119b8fbea996fb840729cb8835ff7b592c932bf656`. The `f9330d1` wheel is built in phase 2, and its SHA-256 is recorded in the decision 158 addendum then;
 - the binary wheels (hub `b0c7c805…c5c8`, torchao `5c2b4485…585e`, av `ea1480b7…87ff`) match the PyPI digests.
 
 ## Installation facts
@@ -46,11 +49,11 @@ The following call the gate:
 - the FLUX loader, after the WeeLLM version check and before WeeLLM provenance (fails with `unsupported_runtime`);
 - both smoke identity captures.
 
-`config.WEELLM_REVISION` is `de0fa799329d…` (it was `df785ea5ed87…` from WP1 until decision 39). The FLUX and Qwen-Image-2.1 profiles must name exactly that value. The Qwen-Image-2.1 loader reuses the same provenance gate.
+`config.WEELLM_REVISION` is `f9330d1edf9c…` (it was `de0fa799329d…` from decision 39 until decision 158, and `df785ea5ed87…` from WP1 until decision 39). The FLUX and Qwen-Image-2.1 profiles must name exactly that value. The Qwen-Image-2.1 loader reuses the same provenance gate.
 
 The runtime labels changed:
 - SDXL: `diffusers-0.41.0.dev0-e0118ade2f60`.
-- FLUX and Qwen-Image-2.1: `weellm-0.1.0-de0fa799329d-diffusers-0.41.0.dev0-e0118ade2f60`. WP1 introduced `weellm-0.1.0-df785ea5ed87-…` together with a `-private-evaluation` variant; the source no longer defines that variant.
+- FLUX and Qwen-Image-2.1: `weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60` (`weellm-0.1.0-de0fa799329d-…` from decision 39 until decision 158). WP1 introduced `weellm-0.1.0-df785ea5ed87-…` together with a `-private-evaluation` variant; the source no longer defines that variant.
 
 The report schemas bind these labels as `Literal` values, so every SDXL and FLUX report produced on the old stack no longer validates as current evidence.
 
@@ -106,7 +109,8 @@ Then restore the changed source, test, profile and requirement files from Git. C
 - WP4 must re-derive its WeeLLM and Qwen-Image-2.1 identity.
 - The Ubuntu CPU CI job has not been run. Linux wheel resolution for `av` and `torchao` has not been run.
 - No GPU, model-load or image-quality claim follows from this note.
-- After decision 39, FLUX.2 Klein and Qwen-Image-2.1 need live re-qualification on WeeLLM `de0fa799` (see the addendum).
+- After decision 39, FLUX.2 Klein and Qwen-Image-2.1 needed live re-qualification on WeeLLM `de0fa799`; R2 WP12-B2 and its follow-ups did it.
+- After decision 158, the phase-2 install and the live re-qualification of FLUX.2 Klein, Qwen-Image-2.1 and every served Images Edit route on WeeLLM `f9330d1` are required (see the decision 158 addendum).
 
 ## Addendum 2026-09-26: WeeLLM de0fa799 (R2 decision 39)
 
@@ -224,6 +228,91 @@ The served Images Edit capability evidence under `runs/capability-evidence/` doe
 - A clean-runner Linux install of this commit.
 - No GPU, quality or performance claim follows from this addendum.
 
+## Addendum 2026-10-06: WeeLLM f9330d1 (R3 user decision 158)
+
+Status: phase 1 only. The source, profiles, tests and documents moved to `f9330d1edf9c93424ba156b278245f153abd6cf7` in the R3 worktree. The shared `.venv` still holds `de0fa799`, so nothing was installed and no GPU or model run happened. The evidence is raw upstream source read at both full SHAs from a project-local clone, header-only and meta-device CPU probes, PyPI metadata and the project's evidence checkers run read-only. Owner: Claude (agent work under user delegation). Task: [R3 WeeLLM pin bump](../../tasks/R3_WEELLM_PIN_BUMP_TASK.md); its Attempt 1 research table cites every source line.
+
+### Upstream change
+
+`main` HEAD `f9330d1` was committed 2026-10-01T19:35:47+05:30 ("Implementing Auto Lora downloading logic From huggingface"). It is 17 commits and 23 files (+810 −151) after `de0fa799`, with none behind. On the project's routes:
+
+| Area | Finding | Effect on the pinned artifacts |
+|---|---|---|
+| Key maps (`keymaps/__init__.py`) | CRLF-to-LF rewrite plus 8 new key maps. `LongCatKeyMap` and `AuraFlowKeyMap` now sit between `Flux2KeyMap` and `FluxKeyMap`; the others are appended. `build_remap_fn` and the `flux2`, `qwen_image_21` and text-encoder key-map files are byte-identical. | A header probe with each commit's key maps selects `Flux2KeyMap` (FLUX, 149 tensors to 169 targets), `LlamaKeyMap` (Qwen3-4B text encoder) and `QwenImage21KeyMap` (Qwen-Image-2.1), with identical canonical remap digests at both commits. `LongCatKeyMap` and `FluxKeyMap` also detect the FLUX file, but `Flux2KeyMap` stays first. Both project coverage verifiers refuse any other key map before compute. |
+| GGUF seek and dequant | The raw branch records `orig_name` and `keymap_cls`; `process_gguf_tensors` now applies `keymap.postprocess_tensor` to raw (BF16 and K-quant) tensors too. | The only non-identity pair is FLUX `final_layer.adaLN_modulation.1.weight -> norm_out.linear.weight`, which is resident and went through the processed branch at both commits. Every streamed raw target is identity. No numerical change. |
+| `memory.evict_module` | Buffers are no longer moved to meta. | Under 1 KiB of buffers per model stays resident (meta-device probe); none inside a streamed block. |
+| Qwen2.5-VL streamer | `_offload_visual_after_forward()` removed. | Not loaded: Qwen-Image-2.1 uses `Qwen3VLForConditionalGeneration` and FLUX uses `Qwen3ForCausalLM`, both unchanged. |
+| VAE-decode defrag | Resets `_resident_loaded`. | No effect: the project's compute cores are single-use. |
+| Pre-Ampere attention | Compute capability below 8 disables flash SDP process-wide. | Not taken on the RTX 5070 Laptop (12.x) or the H200 (9.0). No new setting. |
+| LoRA | `from_pretrained` pops `lora_weights` and `lora_scale` and may call `hf_hub_download`. | Unreachable: both loaders pass fixed keyword sets without `lora_*`, run offline and keep the Hub cache project-local. `tests/unit/test_weellm_runtime_pin.py` pins both keyword sets. |
+| Prompt and template code | No line in `weellm/` that mentions prompts, templates, tokenizers or `encode_` changed. | The Qwen prompt mapping (N047) keeps its algorithm; the GPU requalification re-verifies it. |
+| Dependencies | `huggingface_hub>=1.32.0,<2.0.0`; new `triton-windows; sys_platform == 'win32'` and `triton; sys_platform == 'linux'`. Version is still 0.1.0, license metadata still MIT, and there is still no LICENSE file. | Hub 1.32.0 satisfies it. Triton: below. |
+
+### Triton
+
+`requirements-flux-private-eval.txt` pins `triton-windows==3.8.0.post29; sys_platform == "win32"` and `triton==3.8.0; sys_platform == "linux"`:
+- torch 2.14.0 requires `triton~=3.8.0` on Linux (PyPI METADATA), so the Linux line is already satisfied by Torch and only keeps `pip check` clean. The installed Windows `torch 2.14.0+cu130` declares no triton.
+- `triton-windows` 3.8.0.post29 (2026-09-28) has a cp312 `win_amd64` wheel of 52,810,080 bytes, SHA-256 `937ba2ee53b6e664709898537de3eb9eab427a498c04da58f2bd42e1af93e298`, `Requires-Python >=3.10,<3.15`. Its own Torch compatibility table (GitHub README) was not read.
+- WeeLLM never imports triton. Three third-party imports try to: two `find_spec` calls in Torch and a real `import triton` in torchao's `intmm_triton`, reached through the Diffusers torchao quantizer. After the install, every process that imports Diffusers, SDXL included, loads triton on Windows. No route compiles or launches a triton kernel. Torch's native triton op override needs `importlib.metadata.version("triton") >= 3.6`; the Windows distribution is named `triton-windows`, so the override should stay unregistered there (reasoned; checked in phase 2).
+- The managed editor worker already keeps `TRITON_CACHE_DIR` and `TORCHINDUCTOR_CACHE_DIR` under the project.
+- `images_edit_served_evidence.SERVED_RUNTIME_DISTRIBUTIONS` does not record triton. Adding it is a PM residual, because that module is inside the evidence hash scopes.
+
+### Changed identities and gates
+
+These moved to `f9330d1`:
+- `requirements-flux-private-eval.txt` (WeeLLM line plus the two triton lines);
+- `config.WEELLM_REVISION`;
+- `FLUX2_RUNTIME_REVISION`, the `Flux2RuntimeRevision` `Literal` and its `QWEN21_RUNTIME_REVISION` alias, now `weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60`;
+- the FLUX descriptor label in `editor_model_packages.py`;
+- `qwen_prompt_contract.QWEN_PROMPT_RUNTIME_REVISION`, now `weellm:f9330d1…`;
+- in the tracked profiles, every `weellm_revision` and every `runtime_revision: weellm:<commit>` (`configs/dev.yaml` 7 sites, `configs/r1-private-flux-evaluation.example.yaml` 2, and one each in the native-mask, Qwen-Image-2.1 and C06 examples).
+
+The provenance gate, the profile validators and `validate_weellm_runtime_label` now refuse `de0fa799` like every earlier commit, and the tests exercise each refusal. Ignored local profiles are not edited by this change; a backup-first patch script for the PM skips every local profile that a file under `runs/` names, because run evidence may bind its bytes.
+
+### Evidence consequences
+
+A read-only run of `scripts/check_evidence_composition.py` and `scripts/verify_evidence_bindings.py` over every tracked profile with bound digests, before and after the change, with CUDA hidden and the main checkout's `runs/` and `models/`, shows:
+- **Digests:** every binding is still byte-identical (no `MISMATCH` or `MISSING`). The two knowledge examples keep their known `OUTSIDE` example path.
+- **Newly stale in `configs/dev.yaml` (all composed before the change):** the FLUX listener (base, service and private HTTP reports), the Qwen-Image-2.1 1536 listener (base, service and private HTTP), the Qwen 2048 capacity-one base, and all five served Images Edit routes (SDXL, FLUX, Qwen 1536, Qwen base and Qwen 2048).
+- **Causes:**
+  - the FLUX and Qwen reports carry the old runtime label in `package_identity`, which the GGUF package-identity validator (`editor_package_identity._GGUF_IDENTITIES`, derived from `FLUX2_RUNTIME_REVISION`) now refuses: "GGUF package identity differs from the approved bundle";
+  - the Images Edit route labels `weellm:de0fa799…` no longer match the profile;
+  - every changed source file (`config.py`, `editor_model_packages.py`, `flux2_editor.py`, `qwen_prompt_contract.py`) is in the FLUX, Qwen and served hash scopes;
+  - after the phase-2 install, every served report also records `git_installs.weellm = de0fa799…`, SDXL included.
+- **SDXL service concurrency** (`runs/r2-final/20261003-191432/sdxl-service/`) is stale by hash: its scope includes `qwen_prompt_contract.py`, and the computed scope digest moves from `7eed786a…` (matches the report) to `696ef102…`.
+- **SDXL base capability** keeps its unchanged scope (`editor_smoke.py`, `local_editor.py`) and label and records no WeeLLM identity, so it stays current (reasoned). The CPU checker cannot compose the SDXL listener with CUDA hidden ("configured CUDA device is unavailable"), so that row is `not_run`.
+- **Pre-existing failures, not caused by this change:** the FLUX, Qwen and SDXL listeners of the example profiles were already stale before it.
+- **CPU rebinding:** none of the stale evidence can be rebound on CPU. Every item needs the R3 GPU requalification after the phase-2 install. That covers the FLUX and Qwen-Image-2.1 base, service, private HTTP and served reports, the Qwen 2048 base and served reports, and the SDXL service and served reports.
+
+Nothing under `runs/` was edited. Live evidence from `de0fa799` is not proof for `f9330d1`.
+
+### Phase 2 (PM)
+
+The exact commands are in the task's Attempt 1:
+- a hash-verified `triton-windows` wheel;
+- a `--no-deps --no-build-isolation --no-cache-dir` wheel build and a `--force-reinstall` install of the WeeLLM Git URL;
+- a `direct_url.json` read-back and `pip check`;
+- the triton override check;
+- the phase-2 tests;
+- `phase2_header_checks.py`, which reruns the key-map, FLUX cover, Qwen closure and verifier checks against the installed build.
+
+### Rollback
+
+1. With the project-local temporary and cache variables set, run `pip install --no-deps --force-reinstall --no-build-isolation --no-cache-dir "weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@de0fa799329d24448fbdad65fcea57eaa6d653ba"`, then `pip uninstall -y triton-windows` (it was not installed before phase 2).
+2. Restore the changed source, test, profile, requirement and documentation files from Git.
+3. Restore any patched local profile from its `.tmp/r3-weellm-local-profile-backup-<timestamp>/` copy.
+4. Read `direct_url.json` back and run `pip check`.
+
+### Still required
+
+- The phase-2 install, with the wheel SHA-256 recorded here.
+- The phase-2 tests and header checks.
+- The R3 GPU requalification listed above.
+- The triton residual in `SERVED_RUNTIME_DISTRIBUTIONS`.
+- A clean-runner Linux install of `f9330d1`.
+- A Docker image build (`not_run`).
+- No GPU, quality or performance claim follows from this addendum.
+
 ## Index update
 
-Row N031 added to [README.md](README.md) and revised for decision 39 on 2026-09-26.
+Row N031 added to [README.md](README.md), revised for decision 39 on 2026-09-26 and for decision 158 on 2026-10-06.

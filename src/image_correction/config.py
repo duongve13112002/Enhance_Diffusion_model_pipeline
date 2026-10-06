@@ -224,8 +224,9 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images,
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
-# Artifact-bound WeeLLM Git commit (main on 2026-09-25, R2 decision 39, N031 addendum).
-WEELLM_REVISION = "de0fa799329d24448fbdad65fcea57eaa6d653ba"
+# Artifact-bound WeeLLM Git commit: upstream main HEAD committed 2026-10-01, selected by
+# R3 user decision 158 (N031 decision-158 addendum); it replaces the R2 pin de0fa799329d.
+WEELLM_REVISION = "f9330d1edf9c93424ba156b278245f153abd6cf7"
 # Protocol-bound prefix of a route runtime label that names a WeeLLM build
 # (``weellm:<commit>``). Such a label may name only ``WEELLM_REVISION``.
 WEELLM_RUNTIME_LABEL_PREFIX = "weellm"

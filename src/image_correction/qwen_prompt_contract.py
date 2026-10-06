@@ -15,7 +15,10 @@ QWEN_PROCESSOR_MANIFEST_SHA256 = "c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed
 # Only the pinned managed WeeLLM model/runtime pair has the verified raw-template
 # algorithm. Another external runtime needs its own inspected mapping and evidence.
 QWEN_PROMPT_MODEL_ID = "qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32"
-QWEN_PROMPT_RUNTIME_REVISION = "weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba"
+# Artifact-bound: ``weellm:`` plus config.WEELLM_REVISION, written out because config
+# imports this module. WeeLLM f9330d1 changed no prompt, template or text-encoder code
+# on this route (N031 decision-158 addendum); the GPU requalification re-verifies it.
+QWEN_PROMPT_RUNTIME_REVISION = "weellm:f9330d1edf9c93424ba156b278245f153abd6cf7"
 _ROPE_POSITION_LIMIT = 8192
 QWEN_PROCESSOR_FILES = tuple(
     (name, size, digest)

@@ -197,7 +197,7 @@ editor:
     text_encoder_artifact_revision: null
     text_encoder_artifact_manifest_path: null
     text_encoder_gguf_path: null
-    weellm_revision: de0fa799329d24448fbdad65fcea57eaa6d653ba
+    weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
     qwen_image:
       text_encoder_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
       text_encoder_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6

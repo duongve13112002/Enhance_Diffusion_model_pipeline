@@ -192,13 +192,15 @@ def test_weellm_provenance_rejects_any_other_declared_license(
 @pytest.mark.parametrize(
     "superseded",
     [
-        # The pre-R2 pin and the R2 WP1 pin that R2 decision 39 replaced.
+        # The pre-R2 pin, the R2 WP1 pin that R2 decision 39 replaced, and the R2 pin
+        # that R3 decision 158 replaced.
         "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
         "df785ea5ed87b6bc3ef070e528ce1442157b9e35",
+        "de0fa799329d24448fbdad65fcea57eaa6d653ba",
     ],
 )
 def test_weellm_provenance_rejects_every_superseded_commit(superseded: str) -> None:
-    assert WEELLM_REVISION == "de0fa799329d24448fbdad65fcea57eaa6d653ba"
+    assert WEELLM_REVISION == "f9330d1edf9c93424ba156b278245f153abd6cf7"
     _verify_weellm_provenance(FakeDistribution())  # type: ignore[arg-type]
     with pytest.raises(LocalEditorError, match="not approved") as caught:
         _verify_weellm_provenance(  # type: ignore[arg-type]
@@ -210,6 +212,7 @@ def test_weellm_provenance_rejects_every_superseded_commit(superseded: str) -> N
 _SUPERSEDED_WEELLM_COMMITS = (
     "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
     "df785ea5ed87b6bc3ef070e528ce1442157b9e35",
+    "de0fa799329d24448fbdad65fcea57eaa6d653ba",
 )
 
 
@@ -241,7 +244,7 @@ def test_weellm_provenance_refuses_a_superseded_commit_id_on_its_own(
     assert caught.value.code == "unsupported_runtime"
 
 
-@pytest.mark.parametrize("requested", [*_SUPERSEDED_WEELLM_COMMITS, "main", "de0fa799329d"])
+@pytest.mark.parametrize("requested", [*_SUPERSEDED_WEELLM_COMMITS, "main", "f9330d1edf9c"])
 def test_weellm_provenance_refuses_another_requested_revision_on_its_own(requested: str) -> None:
     """The ``requested_revision`` check alone refuses a record that asked for another ref."""
 
@@ -312,6 +315,7 @@ def test_flux_loader_rejects_diffusers_that_is_not_the_pinned_commit(
         ("0.2.0", WEELLM_REVISION, False, "not pinned"),
         ("0.1.0", "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a", True, "not approved"),
         ("0.1.0", "df785ea5ed87b6bc3ef070e528ce1442157b9e35", True, "not approved"),
+        ("0.1.0", "de0fa799329d24448fbdad65fcea57eaa6d653ba", True, "not approved"),
     ],
 )
 def test_flux_loader_rejects_unpinned_weellm_before_model_construction(

@@ -7,14 +7,19 @@
 # API." The pinned commit still has no LICENSE file; the loaders refuse an
 # installed WeeLLM whose package metadata does not declare MIT.
 #
-# R2 decision 39 (N031 addendum, 2026-09-26): WeeLLM main at de0fa799329d
-# (committed 2026-09-25T09:58:09Z; it replaces the R2 WP1 pin) declares an
-# unpinned "diffusers @ git+...diffusers" dependency, which pip
-# cannot reconcile with the exact commit in requirements-editor.txt. Install the
-# editor profile first, then this file with --no-deps --no-build-isolation; the
-# two binary pins below are WeeLLM's remaining runtime requirements so that
-# `pip check` stays clean. A same-version VCS change needs --force-reinstall.
+# R3 user decision 158 (N031 decision-158 addendum, 2026-10-06): WeeLLM main at
+# f9330d1edf9c (committed 2026-10-01T19:35:47+05:30; it replaces the R2 pin
+# de0fa799329d) declares an unpinned "diffusers @ git+...diffusers" dependency,
+# which pip cannot reconcile with the exact commit in requirements-editor.txt.
+# Install the editor profile first, then this file with --no-deps
+# --no-build-isolation; the binary pins below are WeeLLM's remaining runtime
+# requirements so that `pip check` stays clean. A same-version VCS change needs
+# --force-reinstall. f9330d1 also declares triton-windows on win32 and triton on
+# linux; both lines pin the triton 3.8.0 release that torch==2.14.0 requires on
+# Linux (triton~=3.8.0). No FLUX or Qwen-Image route imports triton itself.
 -r requirements-editor.txt
 av==18.1.0
 torchao==0.18.0
-weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@de0fa799329d24448fbdad65fcea57eaa6d653ba
+triton-windows==3.8.0.post29; sys_platform == "win32"
+triton==3.8.0; sys_platform == "linux"
+weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@f9330d1edf9c93424ba156b278245f153abd6cf7
