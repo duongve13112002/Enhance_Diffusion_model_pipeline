@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from PIL import Image
 from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
     CAPABILITY,
@@ -83,6 +85,40 @@ from image_correction.wp8_live import (
 
 ACCEPTED = wp8_report.EVALUATION_ACCEPTED_REASON
 LABELS = ("SDXL", "FLUX.2 Klein", "Qwen-Image-2.1 (1536x1024)")
+
+
+@pytest.mark.parametrize("reason", ["candidate_outcome_not_retry_safe", "unknown_stop_reason"])
+def test_candidate_review_stop_accounting(
+    wp8_root: Path,  # noqa: F811
+    reason: str,
+) -> None:
+    run = prepare(wp8_root)
+    slot = run.slot(slug("C04", SDXL))
+    record = make_row(run, slot, stage="execute", outcome="review", reason_code=reason)
+    processed = reason == "candidate_outcome_not_retry_safe"
+    assert record.outcome is Outcome.REVIEW
+    assert wp8_report._row_processed(slot, record, ground=None, admission=None) is processed
+    accounting = wp8_report._accounting_verdict(
+        [(slot, record)], ground={}, selection={}, admission=None
+    )
+    assert accounting.complete is processed
+    assert accounting.pending == (() if processed else (slot.key.slug,))
+
+
+def test_unknown_stop_reasons_remain_unprocessed(wp8_root: Path) -> None:  # noqa: F811
+    run = prepare(wp8_root)
+    slot = run.slot(slug("C04", SDXL))
+    record = make_row(run, slot, stage="execute", outcome="review", reason_code="unknown")
+
+    @given(
+        reason=st.from_regex(r"r3_unknown_[a-z]{1,20}", fullmatch=True),
+        outcome=st.sampled_from(list(Outcome)),
+    )
+    def check(reason: str, outcome: Outcome) -> None:
+        unknown = record.model_copy(update={"reason_code": reason, "outcome": outcome})
+        assert not wp8_report._row_processed(slot, unknown, ground=None, admission=None)
+
+    check()
 
 
 def png(name: str, size: tuple[int, int] = (8, 6)) -> bytes:

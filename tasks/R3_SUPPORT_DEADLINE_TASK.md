@@ -111,7 +111,7 @@ Do NOT change `candidate_coordinator.py` deadline arithmetic, `wp8_evaluation.py
 
 ## Completion report
 
-(implementer appends)
+Completion appended under Attempt 1 completion report below.
 
 ### Configuration audit
 
@@ -120,7 +120,230 @@ Do NOT change `candidate_coordinator.py` deadline arithmetic, `wp8_evaluation.py
 
 ## Handoff
 
-- **Current status:**
-- **What was already done:**
-- **What the next agent must do:**
-- **What must not be repeated:**
+- **Current status:** See the completed four-label handoff below.
+- **What was already done:** PM brief, RCA and attack catalogue were available before implementation; completion is below.
+- **What the next agent must do:** See the completed four-label handoff below.
+- **What must not be repeated:** Timeout widening, wrong budget/profile fixes, sealed-evidence edits or hash rebinding.
+
+## Implementer pre-edit template and plan
+
+# Agent Task and Configuration Audit Template
+
+> [!IMPORTANT]
+> Runtime work cannot start until `Configuration impact` is complete and cannot be accepted until every changed operational value has a tested row in `Configuration audit`. Missing or ignored configuration is a failed task.
+
+Use this compact template for every delegated task. Remove irrelevant rows only when the `Configuration impact` section explains why they are not applicable.
+
+## Task brief
+
+- **Task name:** R3-T / tier 2 attempt 1
+- **Responsible role:** Implementer.
+- **Task difficulty and assigned model:** Codex host, assigned gpt-6.1-sol / tier 2 attempt 1; high-risk deadline and evidence path.
+- **Reasoning effort and reason:** Assigned high; trace all budget consumers and failure paths.
+- **Preloaded skills:** None, as assigned.
+- **Objective:** Restore both candidate deadlines and the traced REVIEW accounting entry.
+- **Current status:** PLANNING.
+- **What was already done:** PM brief, RCA and attack catalogue were available before implementation; completion is below.
+- **Scope and affected files:** Both candidate routes, WP8 report, scoped tests and this task file; API runtime only if the trace requires it.
+- **Expected output:** Uncommitted patch, tests, configuration audit and four-label handoff.
+- **Acceptance criteria:** The numbered task-brief gates above, with results and remaining limitations recorded below.
+- **Constraints and security cautions:** Worktree-only writes, canonical read-only Python environment, CPU and labelled doubles; no Git writes, secrets, external network, installs, full suite or live inference.
+- **What must not be repeated:** Timeout widening, wrong budget/profile fixes, sealed-evidence edits or hash rebinding.
+
+### Configuration impact
+
+Existing correction.service.support_timeout_seconds and correction.service.candidate_timeout_seconds, validated by CorrectionServiceSettings in src/image_correction/config.py and used by candidate_coordinator.py. Profiles: configs/dev.yaml, configs/r1-c06-three-route-evaluation.example.yaml and configs/external-vllm-omni-flux2-klein.example.yaml. Restore the candidate pipeline deadline after support assembly in both routes. No default, profile, resource, model, provider, path, concurrency or cleanup setting changes. Report accounting changes a protocol-bound reason allowlist only.
+
+## Completion report
+
+- **Work completed:** See the appended Attempt 1 completion report.
+- **Result and evidence:** See the appended checks, mutants and reports.
+- **Important changes and reasons:** See the appended implementation and deadline sweep.
+- **Problems, risks and remaining work:** See the appended residual and acceptance limitations.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+The completed row-by-row audit is in the appended Attempt 1 report below.
+
+An unclassified runtime literal, ignored configured field, hidden material default or missing override/failure test is a release blocker.
+
+## Handoff
+
+- **Current status:** PLANNING.
+- **What was already done:** PM brief, RCA and attack catalogue were available before implementation; completion is below.
+- **What the next agent must do:** See the completed four-label handoff below.
+- **What must not be repeated:** Timeout widening, wrong budget/profile fixes, sealed-evidence edits or hash rebinding.
+
+### Implementation plan
+
+Trace both handoffs and API binding producers; patch only both route handoffs and the traced REVIEW allowlist entry; exercise the real pipeline with a fake clock and labelled assembly/provider doubles; test support expiry and HTTP caps; sweep deadline consumers and stop producers; run focused CPU tests (at most two workers), static checks, and 3-10 copied-source mutants; perform one exhaustive self-review and remove owned scratch. Record the PM documentation update at acceptance here (lean delivery).
+
+Invariant: support receives context.support_deadline_monotonic; pipeline receives exactly context.deadline_monotonic, already bounded by the job and cleanup reserve. Unknown accounting reasons remain unprocessed. The CANCELLED producer contradicts the brief's REVIEW-only premise and is recorded as a residual, not added to the allowlist in this attempt.
+
+## Attempt 1 completion report (2026-10-06)
+
+- **Work completed:** Both candidate routes replace the assembled pipeline deadline with exactly `context.deadline_monotonic`. Gemini retains its existing logical edit-ID rewrite. Support requests and SAM timeout arithmetic remain unchanged. The report adds only the traced `candidate_outcome_not_retry_safe` REVIEW entry.
+- **Result and evidence:** Implemented and ready for independent review in Windows CPU/contract scope. The eight-file delta selection passed **402 tests**, including hash-scope tests; the subsequent typing-only test deltas passed **8 route tests** and **4 HTTP cap tests**. All **6 targeted mutants were killed**. Ruff, format and Flake8 pass for the eight changed Python files. Strict mypy passes the three changed runtime files and the new regression file. Strict mypy on the four existing changed test files remains **67 baseline errors**, reproduced from HEAD with **zero added or removed diagnostics**. Consequently acceptance criterion 5 is not fully clean if it requires strict mypy of legacy test files; no suppression or unrelated typing repair was added.
+- **Important changes and reasons:** The support assembly request still describes its own budget; the routes assign the separate candidate work budget only after composition. `CorrectionPipelineInput` validates finiteness and has no coupled deadline field. Composer callbacks capture diagnostics, edit input and cancellation, not a second pipeline deadline. Existing Gemini Work doubles now preserve the edit request when a deadline-only `model_copy` occurs.
+- **Problems, risks and remaining work:** Independent reviews, PM acceptance/docs, merge and fresh qualification remain pending. The brief's REVIEW-only producer premise is false: a provider CANCELLED result can also emit `candidate_outcome_not_retry_safe` with job state CANCELLED (`candidate_coordinator.py:623-640`). Only REVIEW was added as requested; other traced gaps are recorded below. No claim of complete WP8 accounting for all stop classes, live inference, image quality, performance or release acceptance is made.
+
+### Tracked attack and acceptance table
+
+| Class / attack | Tracked test or trace | Result |
+|---|---|---|
+| Images Edit finishes after support, before candidate | `test_support_deadline_routes.py::test_pipeline_owns_candidate_deadline[after_support-images]`; real pipeline, labelled composer/editor/verification doubles, fake clock | Passed; automated checks reach result gate |
+| Gemini finishes after support, before candidate | Same test `[after_support-gemini]` | Passed; automated checks reach result gate |
+| Pipeline outlives candidate deadline | Same test `[after_candidate-images]` and `[after_candidate-gemini]` | Passed; `timed_out`, `deadline_exceeded`, detected before technical verification |
+| SAM finishes at support deadline | `test_support_assembly.py::test_sam_finishing_at_support_deadline_is_refused` | Passed; receives 4-second remaining budget and exact support deadline, returns `support_deadline_expired` with no edit input |
+| Equal support/candidate deadline | Route test `[equal-images]` and `[equal-gemini]` | Passed; deadline equality retained, normal completion |
+| HTTP reviewed execution | `test_correction_api.py::test_reviewed_execution_caps_candidate_deadline_to_request` (4 cases) | Passed; min(request, existing work deadline); expired work refuses before claim/runner |
+| Cancellation after support expiry | Route test `[cancel-images]` and `[cancel-gemini]`; existing route async cancellation/ownership tests in delta | Passed; cooperative cancellation wins, later verifiers skipped, owned calls cleared. New fake-clock tests exercise the real pipeline with an editor double; they do not simulate a live remote cancellation |
+| Watchdog / cleanup reserve | Every route case asserts pipeline deadline equals context work deadline; coordinator trace `:419-456, :472-522`; existing coordinator deadline/cleanup tests in delta | Passed; no arithmetic, watchdog, resource gate or cleanup timeout changes |
+| Served evidence scope | Entire `test_evidence_hash_scopes.py` within delta; source/scope crosswalk below | Passed; scope definitions remain correct, old qualification bytes become stale |
+| Unsafe candidate stop accounting | `test_wp8_report.py::test_candidate_review_stop_accounting[candidate_outcome_not_retry_safe]` | Passed; REVIEW is processed; isolated accounting can complete with ground/selection present |
+| Unknown stop reason | Same test `[unknown_stop_reason]`; `test_unknown_stop_reasons_remain_unprocessed` | Passed; generated unknown reasons across all outcomes stay unprocessed (Hypothesis default deterministic CI profile) |
+| Base defect detection | M1/M2 each exercise both `after_support` and `after_candidate`; M5 exercises the accounting regression | Every selected test fails under its base-equivalent handoff/allowlist mutation |
+
+### Deadline sibling sweep
+
+Search scope: all `src/image_correction/*.py`, plus tests for the named readers. No new external API was introduced; the installed Pydantic `model_copy(update=...)` API is exercised by the delta. The coordinator is the only production writer of `CandidateExecutionContext`; the two named routes are its only support-deadline readers.
+
+| Reader / producer | Verdict |
+|---|---|
+| `candidate_coordinator.py:94-95, :419-456` | Defines both clocks and writes support=min(work, start+support timeout), work=min(candidate, remaining job)-shutdown reserve. Unchanged authoritative budget source |
+| `openai_images_correction_route.py:388-389` | Entry refuses an expired candidate or support budget; remains appropriate before assembly |
+| Images route `:531-536` | SAM timeout uses remaining support budget; assembly request gets support deadline. Unchanged |
+| Images route `:548-552` | Fixed: runner receives copied work with candidate deadline, exactly equal to context |
+| `gemini_correction_route.py:259-260` | Same pre-assembly entry refusal; unchanged |
+| Gemini route `:380-385` | Same remaining SAM/support budget; unchanged |
+| Gemini route `:399-418` | Fixed: restore candidate deadline before preserving the existing edit-ID rewrite |
+| Both route editor closures / capacity gates | Already use `context.deadline_monotonic` for dispatch, wait and adapter budgets; no support-clock read after composition |
+| `support_assembly.py:271, :593-594, :637, :892` | Validate assembly deadline, cap SAM timeout, refuse late SAM result, propagate assembly deadline to SAM work. Unchanged |
+| `support_assembly.py:1293` | Copies request deadline into generic pipeline input. Retained: the composer has no candidate context; both candidate consumers now assign their candidate deadline after assembly |
+| `correction_composition.py:362` | SAM adapter forwards SAM work deadline; appropriate support-only propagation |
+| `correction_composition.py:377-512` | Generic composer assembles support and returns a binding. Runner receives its argument; no callback rereads the assembled pipeline deadline |
+| `correction_pipeline.py:150-159` | Input declaration and finite-value validation; no relation with another timeout field |
+| Pipeline `:923` and visual invocation | Passes work deadline to bounded visual verification; now the candidate clock on both routes |
+| Pipeline `:1263, :1288-1302` | Composite stop predicate checks only passed work deadline and cancellation |
+| Pipeline `:1358` / execution-control checks | Edit, technical, visual and result-gate checks read only work deadline; no support-clock import/read |
+| `correction_api.py:403-409` | Keeps min(envelope request timeout, existing registered work cap). It has no candidate/support context and cannot invent a different candidate budget. Test covers absent, shorter, longer and expired binding caps |
+| `correction_gate.py:408` and API binding producers | Generic gated composer can preserve a caller-supplied execution deadline, but no production candidate-route binding is registered into `create_correction_app`. Routes call their runner directly; production durable HTTP jobs use `correction_jobs_api` and the coordinator. No demonstrated API support-clock leak; runtime API code unchanged |
+| `correction_jobs_api` request deadlines | Separate request-operation limits, not readers of `CorrectionPipelineInput` or candidate support clocks; unchanged |
+
+### Stop-reason sibling sweep
+
+Traced producers: `candidate_coordinator.py`, `correction_jobs.py`, durable job runtime wrappers and the WP8 `outcome_for_state` / `_terminal_outcome` mapping. Findings below are accounting residuals, not silently admitted reasons. Unknown or mismatched outcomes remain fail closed.
+
+| Coordinator reason (producer line) | Produced state / WP8 outcome | Accounting verdict |
+|---|---|---|
+| `candidate_routes_exhausted` (334, 404, 648) | needs_review / REVIEW | Already allowlisted |
+| `cancellation_acknowledged` (347, 530, 786) | cancelled / CANCELLED | Already allowlisted |
+| `job_deadline_exceeded` (354) | timed_out / TIMED_OUT | Already allowlisted |
+| `candidate_route_authorization_required` (373) | awaiting_route_authorization | Nonterminal; WP8 can report dispatch interrupted, not a completed stop |
+| `candidate_support_probe_failed` (391) | needs_review / REVIEW | **Mismatch:** allowlisted only under FAILED; REVIEW remains unprocessed |
+| `candidate_route_unsupported` (415) | candidate_queued intermediate | Not a terminal completion; final route exhaustion is separately allowlisted |
+| `candidate_deadline_unavailable` (429) | timed_out / TIMED_OUT | **Missing** |
+| `candidate_deadline_exceeded` (537) | timed_out / TIMED_OUT | Already allowlisted |
+| `candidate_cleanup_failed` (544) | needs_review / REVIEW | **Missing** |
+| `candidate_outcome_ambiguous` (551) | needs_review / REVIEW | **Missing** (also produced by runtime wrappers) |
+| `candidate_job_identity_mismatch` (558) | failed / FAILED | **Missing** |
+| `composite_evidence_unbound` (579, 602) | needs_review / REVIEW, or awaiting_candidate_review / pending | **Missing** for terminal REVIEW; pending must remain unprocessed |
+| `candidate_accepted_automatically` (615) | completed / COMPLETED | Existing completed-with-one-generation rule |
+| `candidate_review_required` (621) | awaiting_candidate_review / pending | Intentionally unprocessed until candidate review |
+| `candidate_support_mask_empty` (632-640) | needs_review / REVIEW | **Missing**; distinct empty-mask no-op review reason |
+| `candidate_outcome_not_retry_safe` (634-640) | needs_review / REVIEW or cancelled / CANCELLED | REVIEW fixed; **CANCELLED remains missing**; disproves the brief's exclusivity premise |
+| `candidate_rejected_by_gate` (659) | candidate_queued intermediate | Not a terminal completion; existing rejected-outcome rule is separately constrained |
+| `candidate_accepted_by_review` (722) | completed / COMPLETED | Existing review-with-one-generation rule |
+| `evaluation_candidate_not_production_eligible` (728) | needs_review; WP8 review layer remaps an accepted evaluation candidate to its named review reason | Accepted evaluation receipt handled by existing special rule; a raw REVIEW with this reason is **not allowlisted** |
+| `placement_candidate_rejected` (735) | needs_review / REVIEW | **Missing** |
+| `candidate_rejected_by_review` (741) | candidate_queued intermediate; WP8 reviewer maps rejection to REJECTED | Existing reviewed-rejection rule applies to WP8 receipt |
+
+`correction_jobs.py` introduces only these additional named transition reasons: `cancellation_requested` (1147, nonterminal flag); `submission_recovered` (1794, queued, nonterminal); `interrupted_placement_fork` (1782, FAILED, missing); `incomplete_submission_recovered` (1796, FAILED, missing); `restart_after_ambiguous_work` (1808, REVIEW, missing). General `transition` and artifact persistence methods forward reasons from callers; they do not mint an implicit completion reason.
+
+The runtime sibling wrapper additionally emits `candidate_coordination_failed` (1261, FAILED), `cancellation_cleanup_failed` (1363, REVIEW), `background_outcome_ambiguous` / `background_task_failed` (1387, REVIEW / FAILED), `planning_outcome_ambiguous` (1421, REVIEW), `planning_review_bundle_missing` (1113, FAILED), and `reviewed_replay_required` (1128, awaiting_plan_review, nonterminal). The named terminal reasons here are missing; `planning_requires_review`, `planning_no_op`, acknowledged cancellation and job deadline stops already have handling. No speculative catch-all was added. The PM should decide which separately traced residuals warrant another accounting assignment.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Support budget on both routes | `correction.service.support_timeout_seconds` | `CorrectionServiceSettings` strict positive finite float, <=3600; runtime configuration covers SAM end-to-end budget. Existing SAM request timeout maximum remains 600 | `configs/dev.yaml:1431`; `configs/r1-c06-three-route-evaluation.example.yaml:746`; external FLUX example `:540` | Route cases bind support at 104 vs candidate 110; equal case at 110; real assembly receives 4 seconds and refuses SAM at 104 | configurable |
+| Whole candidate pipeline work budget on both routes | `correction.service.candidate_timeout_seconds` | Strict positive finite float <=7200; `config.py:5065-5068` checks support+slowest editor+cleanup floor; coordinator bounds remaining job and subtracts shutdown reserve | `configs/dev.yaml:1432`; C06 example `:747`; external FLUX example `:541` | Both routes assert work=110 exactly, pass at 105 after support=104, time out at 111; M1-M4 detect support reuse, absent cap or extension | configurable |
+| Job upper bound / cleanup reserve | Existing `correction.service.job_timeout_seconds` and `shutdown_timeout_seconds`; no changed arithmetic or default | Positive finite bounded configuration; candidate coordinator selects min(candidate, remaining job)-shutdown | Same correction-service profiles, unchanged | Exact context equality in every route test; existing coordinator timeout/cleanup tests in 402-test delta | configurable |
+| HTTP reviewed-execution cap | Existing `ReviewedCorrectionExecutionEnvelope.timeout_seconds` and registered work deadline; unchanged runtime | Envelope positivity / API ceiling; min(existing cap, request) and refusal if expired | Existing API protocol, no added profile setting | Four fake-clock cap cases, including expired work; preserves request and caller/job cap | protocol-bound |
+| REVIEW terminal reason accounting | No deployment setting: fixed coordinator reason and `Outcome.REVIEW` map | Producer trace plus strict WP8 outcome/stage allowlist; no free-text inference | WP8 protocol / evaluation settings unchanged | Named stop completes isolated accounting; unknown stop and generated unknown reasons across all outcomes remain unprocessed; M5/M6 killed | protocol-bound |
+| Runtime dictionary key `deadline_monotonic` | Existing `CorrectionPipelineInput` field | Existing finite-value model validator; trusted coordinator constructs context; no other coupled deadline field | Existing schema; no new default | Route equality assertions and all deadline mutants | protocol-bound |
+| Test clocks, dummy endpoint/key, synthetic masks, statuses and numeric values | Test fixtures only | Labelled test doubles; no production use | Unit tests only | Exercised by focused CPU tests; no external request in new tests | test-only |
+
+No model, format, endpoint, device, dtype, RAM/VRAM, worker, concurrency, batch, geometry, steps, guidance, strength, seed, retry, directory, warm-pool or lifecycle setting was introduced or changed. Runtime patch adds only the existing schema key and the producer-bound stop reason; no new numerical/material default or artifact/safety literal is retained.
+
+### Evidence hashes and expected requalification
+
+Scope crosswalk and exact before/after per-file SHA-256 values are in `.tmp/r3-t-reports/hash-scopes.json`. The same two route files change every listed top scope: Images Edit served micro-batch, Images Edit capacity-one, FLUX HTTP, Qwen HTTP and Gemini reference influence. Their manifests and scope membership remain unchanged and the scope tests pass. `wp8_evaluation.implementation_closure` hashes every package module, so the WP8 freeze changes for all three runtime files, including `wp8_report.py`.
+
+SDXL/FLUX/Qwen service-only scopes and Qwen base scope do not contain these files; their direct hashes are unchanged. Historical reports/freeze files were not edited, rebound or requalified. At R3 integration, freeze the final source/config and run the required fresh route/served/Gemini qualifications and WP8 run according to PM authorization; do not reuse an old hash by relabelling it.
+
+### Commands, reports and development checks
+
+All commands ran from this worktree. The required canonical `.venv/Scripts/python.exe -s` was reused read-only because this worktree has no `.venv`. No main checkout source, configuration, run evidence or credential was inspected or modified. `TMP`/`TEMP`, bytecode/site settings, Ruff/Mypy caches and basetemps stayed worktree-local. `PYTHONPATH` points to this `src`; the `r3_origin` pytest plugin asserts package origin in the controller and each xdist worker. Mutation runs assert the copied `src` origin instead. Python 3.12.10 and pip 25.0.1 were confirmed; no install ran.
+
+The temporary launcher set `PYTHONDONTWRITEBYTECODE=1`, `PYTHONNOUSERSITE=1`, `TMP=TEMP=<worktree>/.tmp/r3-t/env`, `RUFF_CACHE_DIR=.tmp/r3-t/ruff`, `MYPY_CACHE_DIR=.tmp/r3-t/mypy`, and appended the origin plugin directory to `PYTHONPATH`. Hypothesis uses the repository's project-local deterministic CI profile. Full command forms (replace `$PY` with the verified canonical interpreter):
+
+```powershell
+& $PY -s -m pytest -p r3_origin tests/unit/test_support_deadline_routes.py tests/unit/test_openai_images_correction_route.py tests/unit/test_gemini_correction_route.py tests/unit/test_wp8_report.py tests/unit/test_support_assembly.py tests/unit/test_correction_api.py tests/unit/test_candidate_coordinator.py tests/unit/test_evidence_hash_scopes.py -n 2 --basetemp=.tmp/r3-t/pytest-delta-valid -q --tb=short
+& $PY -s -m pytest -p r3_origin tests/unit/test_support_deadline_routes.py -n 2 --basetemp=.tmp/r3-t/pytest-typed-tests -q --tb=short
+& $PY -s -m pytest -p r3_origin tests/unit/test_correction_api.py -k caps_candidate_deadline -n 2 --basetemp=.tmp/r3-t/pytest-api-typed -q --tb=short
+& $PY -s -m ruff check src/image_correction/openai_images_correction_route.py src/image_correction/gemini_correction_route.py src/image_correction/wp8_report.py tests/unit/test_support_deadline_routes.py tests/unit/test_gemini_correction_route.py tests/unit/test_wp8_report.py tests/unit/test_support_assembly.py tests/unit/test_correction_api.py
+& $PY -s -m ruff format --check src/image_correction/openai_images_correction_route.py src/image_correction/gemini_correction_route.py src/image_correction/wp8_report.py tests/unit/test_support_deadline_routes.py tests/unit/test_gemini_correction_route.py tests/unit/test_wp8_report.py tests/unit/test_support_assembly.py tests/unit/test_correction_api.py
+& $PY -s -m flake8 src/image_correction/openai_images_correction_route.py src/image_correction/gemini_correction_route.py src/image_correction/wp8_report.py tests/unit/test_support_deadline_routes.py tests/unit/test_gemini_correction_route.py tests/unit/test_wp8_report.py tests/unit/test_support_assembly.py tests/unit/test_correction_api.py
+& $PY -s -m mypy src/image_correction/openai_images_correction_route.py src/image_correction/gemini_correction_route.py src/image_correction/wp8_report.py
+# MYPYPATH=<worktree>/src;<worktree>/tests/unit for this new test typing check:
+& $PY -s -m mypy --follow-imports=silent tests/unit/test_support_deadline_routes.py
+git diff --check
+```
+
+Reports retained: `delta.log` (402 passed, 149.01 s), `typed-test-delta.log` (8 passed, 5.71 s), `api-type-delta.log` (4 passed, 2.01 s), `mutants.json` plus M1-M6 logs, runtime/new-test mypy logs, and `mypy-test-baseline.json` plus base/current diagnostics, all under `.tmp/r3-t-reports/`. The legacy-test comparison used `--follow-imports=silent --explicit-package-bases` with the applicable test directory, worktree `src` and worktree root in `MYPYPATH`, both on HEAD copies and current tests: 18 errors in API tests, 24 in support tests, 25 in Gemini tests, none in WP8 report tests; diagnostic multisets are identical.
+
+| Mutant | Changed line / selected checks | Observed |
+|---|---|---|
+| M1 | Images handoff restores support instead of candidate; select `(after_support or after_candidate) and images` | 2 expected assertion failures; base-equivalent defect detected |
+| M2 | Gemini handoff restores support instead of candidate; same Gemini selection | 2 expected assertion failures; base-equivalent defect detected |
+| M3 | Images handoff removes deadline; select `after_candidate and images` | 1 expected assertion failure |
+| M4 | Gemini handoff extends candidate by 100; select `after_candidate and gemini` | 1 expected assertion failure |
+| M5 | Remove new REVIEW reason; select named unsafe-stop accounting case | 1 expected assertion failure; base allowlist defect detected |
+| M6 | Substitute unknown reason in REVIEW allowlist; select unknown-stop accounting case | 1 expected assertion failure; fail-closed invariant detected |
+
+Mutants used an owned copy of `src`, `-o pythonpath=<copied-src>`, controller/worker origin assertions, `-n 2`, per-mutant local basetemp and only the named test selection. All exited 1 for the intended assertion, not collection/import/setup errors. No original source revert or Git write occurred.
+
+Development corrections: the initial synthetic Images executor needed its approved test-owned prompt counter, Gemini needed diagnostic mask data, and deadline detection occurs before technical verification rather than at EDIT. These fixture/assertion problems were corrected before the passing delta. A nonexistent composition test filename produced zero collected tests and was removed from the selection. Strict mypy first lacked the test-helper search path; correct paths then reproduced legacy errors and exposed one new callback parameter-name mismatch, which was fixed. Only affected tests were repeated after the typing changes. No runtime workaround, timeout widening or evidence rebinding was used.
+
+### Single-pass self-review
+
+| Dimension | Checked conclusion |
+|---|---|
+| Correctness and bug-class sweep | Both candidate consumers fixed; all support/work readers traced; API cap preserved; producer exclusivity contradiction and other stop gaps recorded |
+| Edge/failure paths | Support expiry, equal clocks, candidate expiry, cancellation and expired HTTP binding tested; unknown accounting reasons remain blocked |
+| Security/secrets and boundaries | No real secret, model, external network/GPU/install, main-source or sealed-evidence access; only canonical Python environment reused read-only |
+| Evidence binding | Scope tests pass; five top scopes plus WP8 closure stale; historical bytes untouched |
+| Configuration/literals | Audit rows cover both budgets, cap/reserve, fixed reason/key and test values; no default/profile change |
+| Lifecycle and cleanup | Owned-call maps clear; existing async cancellation/cleanup tests pass; coordinator arithmetic and reserves unchanged; scratch cleanup recorded below |
+| Tests and static checks | 402-test delta + affected typing deltas, six killed mutants, clean lint/runtime/new-test mypy; 67 legacy-test errors honestly retained |
+| Documentation and acceptance | Code comments state the deadline boundary. Per lean delivery, PM updates `configs/README.md:286` and associated deadline/operator docs once at acceptance; proposed wording below. Independent review remains pending |
+
+**PM documentation update:** Add at `configs/README.md:286`: "The support timeout bounds support assembly only. After assembly, editing, technical verification, deterministic composition, visual verification and the result gate use the coordinator's candidate work deadline, bounded by the remaining job deadline and its cleanup reserve." Keep existing profile floors and all profile values unchanged. No README/config schema text was found claiming the leaking behavior was intended.
+
+**not_run:** Full suite; Linux tests; GPU/model/provider/cloud inference; performance or image-quality review; fresh served/HTTP/Gemini/WP8 qualification; external network; dependency installs; real credentials; independent review; PM acceptance docs/integration; commit and push. These are forbidden, unavailable locally or assigned to PM/reviewers. Old mutants outside the three changed runtime locations were not replayed (targeted mutation policy).
+
+## Completed four-label handoff
+
+- **Current status:** IMPLEMENTED, ready for independent review in Windows CPU/contract scope. Not release-qualified. Strict legacy-test typing gate remains unclean (67 HEAD-reproduced errors, zero new diagnostics); PM must explicitly resolve acceptance criterion 5's intended scope rather than assume a fully green changed-test mypy gate.
+- **What was already done:** Two route handoffs fixed, requested REVIEW reason added, tracked attack table and deadline/stop sweeps recorded, 402-test delta and affected typing deltas passed, six mutants killed, configuration audit and hash-scope crosswalk completed. All changes remain uncommitted on `r3-deadline-20261006`.
+- **What the next agent must do:** Review this exact delta and the residual accounting table; decide separately on CANCELLED and other missing stop pairs; resolve baseline test-typing acceptance; update operator/config docs at acceptance; freeze final integration bytes and obtain fresh authorized qualification for affected top scopes/WP8. PM alone commits and integrates.
+- **What must not be repeated:** Do not alter candidate arithmetic, timeout floors, profiles or sealed evidence; do not widen support timeouts, rebind old hashes or run live/full-suite work here; do not relabel labelled doubles as inference; do not replay unrelated mutants or repeat successful checks on identical bytes; do not touch main or make Git writes from this worktree.
+
+### Cleanup and final local state
+
+Removed 208 owned per-test roots, the copied-source/type-baseline trees, pytest basetemps, redirected temp root, tool caches and Hypothesis scratch. Ownership of test roots was matched to the 402 collected test IDs, not inferred from creation time. Verified every resolved deletion target stayed inside this worktree `.tmp`, and refused reparse points before recursion. Reclaimed 226,162,962 bytes (215.69 MiB). Kept only small cited reports and the eight-Python-file SHA-256 manifest under `.tmp/r3-t-reports/`; cleanup details are in `cleanup.json`. The additional 58 UUID registry roots were traced to `tests/registry_authority_fixtures.py:148` (the test-only `review_registry` helper exercised by this task) and removed after the same containment/reparse checks. Unknown test roots left: 0. No model, environment, real credential, run ledger or sealed evidence was deleted. No owned test server, worker or mutation subprocess remained running at handoff.
+
+Final Git state: three runtime files, four existing test files and this task file modified; `tests/unit/test_support_deadline_routes.py` is new and untracked. No staged changes, commit, push or Git mutation. The final static API-only recheck passed after the callback typing correction; earlier clean results for unchanged files were reused. `git diff --check` is rerun after this final task-text update.
