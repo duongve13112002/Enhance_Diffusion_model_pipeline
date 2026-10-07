@@ -4334,3 +4334,8 @@ The user returned briefly and answered:
 - **PM decision pending user review.** `correction_jobs.py` is in the evidence hash scopes, and changing it in R2 would invalidate the bound R2 evidence.
   - The fix (a no-clobber publish via `os.link`, or accepting an identical-digest winner as existing) goes into R3 as task **R3-STORE-1**. It is requalified with the R3 batch, which already reruns the affected scopes.
   - The failed Ubuntu job is rerun once (attempt 2) to confirm the rest of the suite, including CI fix 4's serial_lifecycle tests. This test is not weakened.
+
+- **CI run 37556172005, attempt 2 (Ubuntu, `4dda173`): green.**
+  - Main pass: 12754 passed, 181 skipped. serial_lifecycle: 633 passed, 13 skipped, which proves CI fix 4 on Linux. Coverage 88.36%.
+  - **R2 CI is closed:** Windows green in run 37551919831, and Ubuntu green in run 37556172005 attempt 2. The intermittent `add_artifact` race is tracked as R3-STORE-1 (Opus tier 3, attempt 1, worktree `r3-store-publish-race-20261007`).
+- **Next:** push the docs-only merge, then the P8 audit by Fable 5.1 (decision 152) at the pushed head.
