@@ -436,3 +436,10 @@ Initial regression-development runs are not passing evidence: first 7 passed/24 
 - **What was already done:** three recount callers share one bound plan builder; both diagnostic arms retain completed native evidence across post-result failure siblings; audit/check/mutation evidence is embedded here.
 - **What the next agent must do:** fresh review of this delta and its invariants; commit from an authorized Git context without attribution or push; PM integrates/requalifies only after acceptance and separately authorized live work.
 - **What must not be repeated:** full suite/broad mutations, first-attempt research/default parity, original reviewer scratch probes superseded by tracked regressions, installs or worktree-venv workaround, secrets/network/GPU/provider calls, historical rebinding, default/B production changes or push.
+
+## PM acceptance of phase 2 (2026-10-08)
+
+- Attempt 2 (`2bb12ba`) delta reviews: Gemini READY (`tasks/R3_QCS_REVIEW_2_GEMINI.md`, 3 non-blocking notes), Sol 6.1 READY (`tasks/R3_QCS_REVIEW_2_SOL.md`, 65 passed, 2/2 reviewer mutants killed, F1 and F2 reproductions replayed).
+- Accepted in CPU/source scope. Remaining gates: the single final Opus 5.5 review of the phase 2 candidate (decision 168), the one-image A/B GPU run and the user's review (decision 164), requalification of the affected scopes at the R3 batch merge, docs at acceptance.
+- The SDXL base hash change is explained by Sol review 1 (shared `BackendCompatibilityKey` in `local_editor.py`); no SDXL inference change.
+
