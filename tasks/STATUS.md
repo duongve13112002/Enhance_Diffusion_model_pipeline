@@ -4253,3 +4253,20 @@ Review 1 returned the attempt (RETURN) and review 2 failed it (FAIL). The files 
 **PM decision pending user review (A3-T1/T2 scope).** Attempt 2 synthesizes a REPLACE or ATTRIBUTE edit for a present-wrong `mismatch`, through the same gate and permission checks as planner edits. An `absent` keyword without a planned ADD reuses the existing reviewed placement path if one applies; otherwise it stays capped at NEEDS_REVIEW and is recorded as a residual. Facets come only from trusted ATTRIBUTE dependents in the ledger.
 
 **Next.** Attempt 2 runs on Opus tier 3 (attempt 2 of 4, `opus-implementer-xhigh`). Two fresh opus-qa-high reviewers then re-review only the delta.
+
+## R3-E1 done, R3-E2 started (2026-10-07)
+
+- **E1.** Research note N060 is committed on `r3-embedding-gemma2-20261007` (`e538fb6`).
+  - The model pin is `914f7f89142e33e77833254d9c9b90c3cef7303b`: 14 files, 1,525,808,822 bytes.
+  - The first release of `transformers` that ships the model is 5.19.0 on PyPI, so the Git pin that decision 161b allowed is not needed.
+  - Neither vLLM v0.31.0 nor SGLang v0.5.21 serves this model, so our server is the only implementation. It adopts vLLM's `messages` grammar with `text` and `image_url` parts, plus `encoding_format: base64`.
+- **PM decisions on the N060 open questions (PM decision pending user review):**
+  - Our server applies the Gemma prompts by role.
+  - E3 is a comparison only; no image index is built.
+  - Mixed text plus image input is `unsupported`.
+  - Gemma records use `title: none | text:`, plus one titled arm.
+  - A2 is not reopened. The auto-bundle path refuses any family other than Qwen until a digest v2 exists, and that work starts only if the user switches the default.
+  - The Gemma Prohibited Use Policy acknowledgement is recorded as pending the user's acknowledgement.
+  - The Gemma profile gets a larger `max_request_bytes`.
+- **Question for the user (not blocking).** Do you acknowledge the Gemma Prohibited Use Policy (https://ai.google.dev/gemma/prohibited_use_policy) for this project's use of EmbeddingGemma 2?
+- **E2.** Implementation runs on Opus 5.5 (`opus-implementer-xhigh`, tier 3, attempt 1) under the brief `tasks/R3_E2_EMBEDDINGGEMMA2_TASK.md`. It covers the venv install, the pinned download, hash verification and CPU load checks; there is no GPU work.
