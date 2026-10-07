@@ -62,6 +62,46 @@ class ServiceBusyError(RuntimeError):
     """Raised when bounded service admission cannot accept another request."""
 
 
+def raise_cleanup_failures(errors: Sequence[BaseException], failure: Exception) -> None:
+    """Preserve every cleanup failure and the identity of the first interrupt."""
+
+    if not errors:
+        return
+
+    def first_interrupt(error: BaseException) -> BaseException | None:
+        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+            return error
+        if isinstance(error, BaseExceptionGroup):
+            for nested in error.exceptions:
+                found = first_interrupt(nested)
+                if found is not None:
+                    return found
+        return None
+
+    interrupt = next(
+        (found for error in errors if (found := first_interrupt(error)) is not None), None
+    )
+    if interrupt is not None:
+        # Keep a prior nested aggregate when an outer cleanup adds more failures.
+        others: list[BaseException] = []
+        for error in errors:
+            if isinstance(error, BaseExceptionGroup):
+                remaining = error.subgroup(
+                    lambda item: not isinstance(item, BaseExceptionGroup) and item is not interrupt
+                )
+                if remaining is not None:
+                    others.append(remaining)
+            elif error is not interrupt:
+                others.append(error)
+        if interrupt.__cause__ is not None:
+            others.insert(0, interrupt.__cause__)
+        if others:
+            raise interrupt from BaseExceptionGroup(str(failure), others)
+        raise interrupt
+    cause = errors[0] if len(errors) == 1 else BaseExceptionGroup(str(failure), errors)
+    raise failure from cause
+
+
 class ServiceDeadlineError(TimeoutError):
     """Raised when a request expires before a result is available."""
 
@@ -146,6 +186,7 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         self._pending: list[_Pending[InputT, OutputT, KeyT]] = []
         self._workers: set[threading.Thread] = set()
         self._unverified_workers: set[threading.Thread] = set()
+        self._worker_done: dict[threading.Thread, threading.Event] = {}
         self._closed = False
         self._admitted = 0
         self._completed = 0
@@ -271,76 +312,86 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             pending, self._pending = self._pending, []
             for request in pending:
                 request.future.cancel()
-            workers = tuple(self._workers | self._unverified_workers)
+            workers = tuple(
+                (worker, self._worker_done.get(worker))
+                for worker in self._workers | self._unverified_workers
+            )
             self._condition.notify_all()
         deadline = self._clock() + timeout_seconds
         errors: list[BaseException] = []
-        unverified_workers: set[threading.Thread] = set()
-        for worker in workers:
+        for worker, done in workers:
             try:
                 worker.join(timeout=max(0.0, deadline - self._clock()))
             except BaseException as error:
                 errors.append(error)
-                unverified_workers.add(worker)
+            try:
+                if done is None or not done.wait(timeout=max(0.0, deadline - self._clock())):
+                    errors.append(RuntimeError("service workers did not stop before the deadline"))
+            except BaseException as error:
+                errors.append(error)
         with self._condition:
-            self._unverified_workers.difference_update(workers)
-            self._unverified_workers.update(unverified_workers)
             self._prune_workers_locked()
-            if errors:
-                interrupt = next(
-                    (error for error in errors if not isinstance(error, Exception)), None
-                )
-                if interrupt is not None:
-                    raise interrupt
-                raise RuntimeError("service worker cleanup failed") from errors[0]
-            if self._workers:
-                raise RuntimeError("service workers did not stop before the deadline")
+        raise_cleanup_failures(errors, RuntimeError("service worker cleanup failed"))
 
     def _ensure_workers_locked(self) -> None:
         missing = self._configured_workers - len(self._workers)
         for index in range(missing):
+            done = threading.Event()
             worker = threading.Thread(
-                target=self._worker,
+                target=self._run_worker,
+                args=(done,),
                 name=f"inference-batch-{index}",
                 daemon=False,
             )
             self._workers.add(worker)
+            self._worker_done[worker] = done
             worker.start()
 
     def _prune_workers_locked(self) -> None:
-        # A failed join is not proof of teardown, even if is_alive says False.
-        self._workers = {
-            worker
-            for worker in self._workers | self._unverified_workers
-            if worker in self._unverified_workers or worker.is_alive()
-        }
+        # Only the owned worker's final completion signal can release ownership.
+        for worker in tuple(self._workers | self._unverified_workers):
+            done = self._worker_done.get(worker)
+            if done is not None and done.is_set():
+                self._workers.discard(worker)
+                self._unverified_workers.discard(worker)
+                del self._worker_done[worker]
+            else:
+                self._workers.add(worker)
+                self._unverified_workers.add(worker)
 
-    def _worker(self) -> None:
+    def _run_worker(self, done: threading.Event) -> None:
         current = threading.current_thread()
         try:
-            while True:
-                with self._condition:
-                    batch = self._take_batch_locked()
-                    if not batch:
-                        return
-                    self._active_batches += 1
-                    self._max_active_batches = max(
-                        self._max_active_batches,
-                        self._active_batches,
-                    )
-                    self._max_batch_size_seen = max(self._max_batch_size_seen, len(batch))
-                try:
-                    self._process_batch(batch)
-                finally:
-                    with self._condition:
-                        self._active_batches -= 1
-                        self._condition.notify_all()
+            self._worker()
         finally:
             with self._condition:
+                # No callback or resource release remains after this point.
+                done.set()
                 self._workers.discard(current)
+                self._unverified_workers.discard(current)
+                self._worker_done.pop(current, None)
                 if self._pending and not self._closed:
                     self._ensure_workers_locked()
                 self._condition.notify_all()
+
+    def _worker(self) -> None:
+        while True:
+            with self._condition:
+                batch = self._take_batch_locked()
+                if not batch:
+                    return
+                self._active_batches += 1
+                self._max_active_batches = max(
+                    self._max_active_batches,
+                    self._active_batches,
+                )
+                self._max_batch_size_seen = max(self._max_batch_size_seen, len(batch))
+            try:
+                self._process_batch(batch)
+            finally:
+                with self._condition:
+                    self._active_batches -= 1
+                    self._condition.notify_all()
 
     def _take_batch_locked(self) -> list[_Pending[InputT, OutputT, KeyT]]:
         while True:

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from image_correction.concurrency import raise_cleanup_failures
 from image_correction.correction_jobs import (
     CorrectionArtifactRecord,
     CorrectionJobState,
@@ -983,18 +984,25 @@ class ServiceSession:
         settings = self._settings
         remaining: list[tuple[ServiceSpec, OwnedChild]] = []
         errors: list[BaseException] = []
+        deadline = self._clock.monotonic() + settings.service_stop_timeout_seconds
         for spec, child in reversed(self._started):
             try:
-                stopped = child.stop(settings.service_stop_timeout_seconds)
+                stopped = child.stop(max(0.0, deadline - self._clock.monotonic()))
+                if not stopped:
+                    errors.append(RuntimeError("owned service tree cleanup is unverified"))
             except BaseException as error:
                 errors.append(error)
                 stopped = False
             try:
+                remaining_timeout = max(0.0, deadline - self._clock.monotonic())
                 released = self._ports.released(
                     spec.readiness_base_url,
-                    settings.service_stop_timeout_seconds,
-                    settings.release_poll_interval_seconds,
+                    remaining_timeout,
+                    # The native probe uses its poll interval as a wait floor.
+                    min(settings.release_poll_interval_seconds, remaining_timeout),
                 )
+                if not released:
+                    errors.append(RuntimeError("owned service port cleanup is unverified"))
             except BaseException as error:
                 errors.append(error)
                 released = False
@@ -1004,12 +1012,12 @@ class ServiceSession:
         if remaining:
             if self not in _UNVERIFIED_SERVICE_SESSIONS:
                 _UNVERIFIED_SERVICE_SESSIONS.append(self)
-            interrupt = next((error for error in errors if not isinstance(error, Exception)), None)
-            if interrupt is not None:
-                raise interrupt
-            raise InfrastructureStopError(
-                OWNED_CLEANUP_UNVERIFIED, "an owned service tree or port was not released"
-            ) from (errors[0] if errors else None)
+            raise_cleanup_failures(
+                errors or [RuntimeError("an owned service tree or port was not released")],
+                InfrastructureStopError(
+                    OWNED_CLEANUP_UNVERIFIED, "an owned service tree or port was not released"
+                ),
+            )
         if self in _UNVERIFIED_SERVICE_SESSIONS:
             _UNVERIFIED_SERVICE_SESSIONS.remove(self)
 
