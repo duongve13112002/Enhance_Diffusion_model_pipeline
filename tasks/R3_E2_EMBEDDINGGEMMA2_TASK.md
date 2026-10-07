@@ -404,3 +404,20 @@ Ten targeted mutants ran in copied `src` trees, each with its focused test (`-p 
 - **What was already done:** both findings fixed at class level, with tests, 10 mutants, the explore sweep, lint and mypy. Scratch removed: 211,129,647 bytes reclaimed (pytest trees, mutant copies, `.mypy_cache`, `.ruff_cache`, the Hypothesis database and runner scripts). Kept: attempt 1's `.tmp/r3e2` reports and the pre-existing empty `.tmp/tests`. No process was started outside pytest, and none remains.
 - **What the next agent must do:** delta re-review of P2 and P3 only (per decision 112, cross-family: Sol 6.1, plus a fresh Opus for high-risk work, or as the PM routes it). Then the PM commits and re-merges into `r3-a2-digest-v2-20261007`. At acceptance, document the role-probe evidence and, if wanted, schedule a `probe_roles` CLI.
 - **What must not be repeated:** attempt-1 research, the snapshot download, CPU live and parity runs, the attempt-1 mutants, and the openai 3.13.0 raw-response inspection above.
+
+## Round-2 triage and PM fix (2026-10-07, PM, decision 130)
+
+Review 2 (fresh Sol 6.1, `tasks/R3_E2_REVIEW_2_SOL.md`) returned FAIL with one P2 and one P3.
+
+| Finding | Triage | Action |
+|---|---|---|
+| P2: `probe_roles` re-read the caller's mutable sequence per role request, so changed text could qualify role processing (sync and async) | Confirmed; a false qualification, not fail-closed, so it blocks | PM fix (small, local): both `probe_roles` take one bounded immutable snapshot (`_validate_embedding_inputs`) before the loop and pass it to both role requests. Regression `test_role_probe_binds_both_roles_to_one_input_snapshot` (sync and async double that mutates the caller list during the first request). |
+| P3: `create_managed_embedding_app(prompts=...)` advertises a caller-supplied prompt record not bound to the service's worker | Confirmed, non-blocking. The only production caller, `compose_managed_embedding_service`, passes the same record to the worker and the builder; the mismatch needs a programmatic caller that composes the pieces by hand | Residual R-E2-1: make the verified prompt record service-owned and have the builder read it; a later small task. |
+
+Sibling sweep (PM): `input_texts` is read once per request in `embed`/`_embed` (validated into a tuple before the transport call); the probe was the only multi-request path over one caller sequence, in both clients. Evidence building reads only the observations.
+
+Checks (PM, Windows CPU, canonical `.venv`, origin asserted): `tests/unit/test_embedding_role_header.py` 50 passed (-n 2); ruff check and format clean on the two files; mypy clean on `openai_embeddings.py`. Targeted mutants: reverting the snapshot in the async client and in the sync client are each killed by the new test (2/2). `not_run`: full suite (worktree rule), Linux, live endpoint, GPU.
+
+Configuration audit: no setting added or changed; the snapshot reuses the configured `max_batch_size` bound (configurable, existing row).
+
+Next: one fresh Opus 5.5 review of the final candidate (high-risk evidence binding), then re-merge into `r3-a2-digest-v2`.

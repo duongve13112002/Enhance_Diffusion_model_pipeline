@@ -685,8 +685,11 @@ class AsyncOpenAIEmbeddingClient:
         """
 
         _require_probe_policy(self._config, "input_kind_header_v1")
+        # One bounded immutable snapshot for both roles: re-reading a mutable caller
+        # sequence per request could pass changed text off as role processing.
+        texts = self._validate_inputs(input_texts)
         observations = [
-            (kind, *await self._embed(input_texts, input_kind=kind)) for kind in _PROBED_ROLES
+            (kind, *await self._embed(texts, input_kind=kind)) for kind in _PROBED_ROLES
         ]
         return _embedding_role_probe_evidence(
             self._config,
@@ -862,9 +865,8 @@ class OpenAIEmbeddingClient:
         """Qualify ``input_kind_header_v1`` synchronously (see the async client)."""
 
         _require_probe_policy(self._config, "input_kind_header_v1")
-        observations = [
-            (kind, *self._embed(input_texts, input_kind=kind)) for kind in _PROBED_ROLES
-        ]
+        texts = _validate_embedding_inputs(self._config, input_texts)  # one snapshot, both roles
+        observations = [(kind, *self._embed(texts, input_kind=kind)) for kind in _PROBED_ROLES]
         return _embedding_role_probe_evidence(
             self._config,
             observations,

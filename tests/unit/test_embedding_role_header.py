@@ -468,6 +468,63 @@ async def test_role_probe_requires_an_exact_echo_and_role_processing(
     assert caught.value.code == sync_caught.value.code == code
 
 
+_TEXT_VECTORS = {"lake": (1.0, 0.0, 0.0), "river": (0.0, 1.0, 0.0)}
+
+
+class TextOnlyEchoTransport:
+    """Test double: echoes the role but embeds only the text, and mutates the caller's
+    input list during the first request (review-2 P2 reproduction)."""
+
+    def __init__(self, caller_inputs: list[str]) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self._caller_inputs = caller_inputs
+
+    def _reply(self, kwargs: Mapping[str, Any]) -> object:
+        texts = tuple(kwargs["input_texts"])
+        self.calls.append(texts)
+        self._caller_inputs[0] = "river"
+        return EmbeddingRoleReply(
+            response=_response(len(texts), vector=_TEXT_VECTORS[texts[0]]),
+            acknowledged_input_kind=kwargs["extra_headers"][EMBEDDING_INPUT_KIND_HEADER],
+        )
+
+    async def create_embeddings(self, **kwargs: Any) -> object:
+        return self._reply(kwargs)
+
+    async def close(self) -> None:
+        return None
+
+
+class TextOnlyEchoSyncTransport(TextOnlyEchoTransport):
+    def create_embeddings(self, **kwargs: Any) -> object:  # type: ignore[override]
+        return self._reply(kwargs)
+
+    def close(self) -> None:  # type: ignore[override]
+        return None
+
+
+async def test_role_probe_binds_both_roles_to_one_input_snapshot() -> None:
+    # Changing the caller's list between the role requests must not turn text-driven
+    # vector differences into proof of role processing.
+    inputs = ["lake"]
+    transport = TextOnlyEchoTransport(inputs)
+    async with AsyncOpenAIEmbeddingClient(
+        _header_config(), lambda: SECRET, transport=transport
+    ) as client:
+        with pytest.raises(OpenAIEmbeddingError) as caught:
+            await client.probe_roles(inputs, backend_revision="r")
+    sync_inputs = ["lake"]
+    sync_transport = TextOnlyEchoSyncTransport(sync_inputs)
+    with (
+        OpenAIEmbeddingClient(_header_config(), lambda: SECRET, transport=sync_transport) as sync,
+        pytest.raises(OpenAIEmbeddingError) as sync_caught,
+    ):
+        sync.probe_roles(sync_inputs, backend_revision="r")
+
+    assert caught.value.code == sync_caught.value.code == "embedding_role_not_processed"
+    assert transport.calls == sync_transport.calls == [("lake",), ("lake",)]
+
+
 @pytest.mark.parametrize("kind", [None, "image", "QUERY", "query-v1", ""])
 async def test_header_policy_requires_a_text_role(kind: object) -> None:
     transport = RecordingTransport()
