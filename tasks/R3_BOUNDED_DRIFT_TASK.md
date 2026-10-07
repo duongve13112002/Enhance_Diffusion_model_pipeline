@@ -993,7 +993,7 @@ Per the pre-registration nothing was retuned, and the thresholds are **not** rec
   - the CLI exit codes 0, 1 and 2.
 - **safety-bound:** `MIN_TILE_PX` 32 (the estimator's validity floor) and the 8 px minimum of `phase_correlation`.
 - **artifact-bound:** `QWEN21_VAE_SCALE` 16 and `QWEN21_DIMENSION_MULTIPLE` 32 (pinned diffusers `e0118ade`).
-- **protocol-bound (label page, added after review 3 F3):** the storage key prefix `preservation-labels-v2:` plus the package id, the export file name `labels-filled.csv`, the exported `package_id` column, the page CSS, and the 600 ms flicker interval (a viewing aid with no effect on labels or evidence).
+- **protocol-bound (label page, added after review 3 F3):** the storage key prefix `preservation-labels-v2:` plus the package id, the export file name `labels-filled.csv`, the exported `package_id` column, the page CSS, the 600 ms flicker interval (a viewing aid with no effect on labels or evidence), and the `package_id` format check (64 lower-case hex characters, a sha256 digest; re-review R1).
 - **test-only:** fixture textures, sizes and shifts.
 
 **Self-review** (every dimension):
@@ -1083,3 +1083,14 @@ Review 3 (`tasks/R3P_ATTEMPT3_REVIEW.md`) returned the attempt on F1 (P2). The P
   - ruff, ruff format --check, flake8 and mypy are clean on the three touched code files.
   - `test_bounded_drift_realdata.py`: 33 passed with 2 workers.
   - The import origin is the worktree `src`.
+
+### Delta re-review of the PM fix (2026-10-07)
+
+The verdict is ACCEPT WITH RESIDUALS (`tasks/R3P_ATTEMPT3_REREVIEW.md`). F1 to F4 are fixed. R1 is classified above. The remaining items are residuals, and none blocks the labelling:
+- **R2.** The page-script tests match strings, so mutant M1, which removes the not-an-object guard, survived.
+- **N1.** A stored array fails closed but loses the labels; adding `Array.isArray` to the guard would fix it.
+- **N2.** `contact_sheet_html` should refuse duplicate `item_id` values itself.
+- **N3 (required before any label is scored).** Ingesting `labels-filled.csv` must check that `package_id` equals the manifest's CSV digest, that the non-label columns equal `labels.csv`, and that every image file still matches its digest.
+- **N4.** The `__PACKAGE__` sentinel is replaced after the item data is inserted; this fails closed as a blank page.
+
+The next R3-P step is to receive the user's labels, then build the N3 ingestion, then follow the pre-registration.
