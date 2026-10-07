@@ -1,0 +1,366 @@
+{
+  "base_commit": "450e2b3",
+  "result_class": "unit/mock_contract; static",
+  "environment": {
+    "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+    "executable": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "import_origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r2-p8fix\\src\\image_correction\\__init__.py",
+    "versions": {
+      "pip": "25.0.1",
+      "pydantic": "2.13.5",
+      "pytest": "9.1.1",
+      "pytest-xdist": "3.8.0",
+      "hypothesis": "6.168.3",
+      "httpx": "0.28.1",
+      "ruff": "0.16.7",
+      "flake8": "7.3.0",
+      "mypy": "2.3.1"
+    }
+  },
+  "file_hashes": {
+    "src/image_correction/correction_api.py": "e3890b97f01892f35163df88982c010b72eeb8f75401003996aae7d83893a69f",
+    "src/image_correction/wp8_live_process.py": "61b45726aa819b462a0d5759039d60e6ee9fd001999d61e86fca1f6cae5cf323",
+    "tests/unit/test_correction_api.py": "4aefae40734e071af29c14d6058d11efa4df8407dd999cd2875205caa3a7e260",
+    "tests/unit/test_wp8_live_process.py": "7877b058108fadfd0af1d62b54466b1fcc2784082a63322f1a0497d0fd84ef36"
+  },
+  "base_file_hashes": {
+    "src/image_correction/correction_api.py": "660fb1bfebe8e9a011defd18662575948d106e1d182a1f8d6f49539d41df8655",
+    "src/image_correction/wp8_live_process.py": "f972b243e7b139a4567603111c8f31eba2f987e490b70555fa2f10da18fbab8e",
+    "tests/unit/test_correction_api.py": "cdf2783aaef3cde98c1d0f16a05562d0ccb56c6608023f390223142f50eef661",
+    "tests/unit/test_wp8_live_process.py": "3eb378cf1df3e0e318cc465ab6badeb7913745f88ebcb689cef7f5ed1d8f0aff"
+  },
+  "scope_membership": {
+    "src/image_correction/correction_api.py": [
+      "gemini-reference",
+      "flux-http",
+      "qwen-http",
+      "served",
+      "capacity-one",
+      "WP8 implementation_closure (all package modules)"
+    ],
+    "src/image_correction/wp8_live_process.py": [
+      "WP8 implementation_closure (all package modules)"
+    ]
+  },
+  "static_checks": {
+    "ruff": {
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "ruff",
+        "check",
+        "src/image_correction/correction_api.py",
+        "src/image_correction/wp8_live_process.py",
+        "tests/unit/test_correction_api.py",
+        "tests/unit/test_wp8_live_process.py"
+      ],
+      "returncode": 0,
+      "output": "All checks passed!\n"
+    },
+    "format": {
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "ruff",
+        "format",
+        "--check",
+        "src/image_correction/correction_api.py",
+        "src/image_correction/wp8_live_process.py",
+        "tests/unit/test_correction_api.py",
+        "tests/unit/test_wp8_live_process.py"
+      ],
+      "returncode": 0,
+      "output": "4 files already formatted\n"
+    },
+    "flake8": {
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "flake8",
+        "src/image_correction/correction_api.py",
+        "src/image_correction/wp8_live_process.py",
+        "tests/unit/test_correction_api.py",
+        "tests/unit/test_wp8_live_process.py"
+      ],
+      "returncode": 0,
+      "output": ""
+    },
+    "mypy-all": {
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "mypy",
+        "--cache-dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/mypy-final",
+        "src/image_correction/correction_api.py",
+        "src/image_correction/wp8_live_process.py",
+        "tests/unit/test_correction_api.py",
+        "tests/unit/test_wp8_live_process.py"
+      ],
+      "returncode": 1,
+      "output": "tests\\unit\\test_correction_api.py:150: error: Argument \"evidence_source\" to \"ReplayExpectations\" has incompatible type \"str\"; expected \"PlannerEvidenceSource\"  [arg-type]\ntests\\unit\\test_correction_api.py:184: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:191: error: Argument \"evidence_source\" to \"ReviewedCorrectionExecutionEnvelope\" has incompatible type \"str\"; expected \"Literal['qwen_live', 'luna_agent_simulation']\"  [arg-type]\ntests\\unit\\test_correction_api.py:206: error: Argument \"size\" to \"ExecutionBinaryMetadata\" has incompatible type \"dict[str, int]\"; expected \"ImageSize\"  [arg-type]\ntests\\unit\\test_correction_api.py:213: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:250: error: Argument \"size\" to \"ImageDescriptor\" has incompatible type \"dict[str, int]\"; expected \"ImageSize\"  [arg-type]\ntests\\unit\\test_correction_api.py:498: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:540: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:547: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\ntests\\unit\\test_correction_api.py:547: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\ntests\\unit\\test_correction_api.py:578: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:587: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\ntests\\unit\\test_correction_api.py:587: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\ntests\\unit\\test_correction_api.py:617: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:633: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\ntests\\unit\\test_correction_api.py:633: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\ntests\\unit\\test_correction_api.py:666: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:682: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\ntests\\unit\\test_correction_api.py:682: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\ntests\\unit\\test_correction_api.py:721: error: Function is missing a return type annotation  [no-untyped-def]\ntests\\unit\\test_correction_api.py:735: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\ntests\\unit\\test_correction_api.py:735: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\ntests\\unit\\test_correction_api.py:786: error: Argument \"files\" to \"post\" of \"AsyncClient\" has incompatible type \"list[tuple[str, tuple[str, Sequence[object], str]]]\"; expected \"Mapping[str, IO[bytes] | bytes | str | tuple[str | None, IO[bytes] | bytes | str] | tuple[str | None, IO[bytes] | bytes | str, str | None] | tuple[str | None, IO[bytes] | bytes | str, str | None, Mapping[str, str]]] | Sequence[tuple[str, IO[bytes] | bytes | str | tuple[str | None, IO[bytes] | bytes | str] | tuple[str | None, IO[bytes] | bytes | str, str | None] | tuple[str | None, IO[bytes] | bytes | str, str | None, Mapping[str, str]]]] | None\"  [arg-type]\ntests\\unit\\test_wp8_live_process.py:20: error: Cannot find implementation or library stub for module named \"test_wp8_evaluation\"  [import-not-found]\ntests\\unit\\test_wp8_live_process.py:20: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\ntests\\unit\\test_wp8_live_process.py:28: error: Cannot find implementation or library stub for module named \"test_wp8_live_runtime\"  [import-not-found]\ntests\\unit\\test_wp8_live_process.py:76: error: Module \"image_correction.wp8_live_process\" does not explicitly export attribute \"sys\"  [attr-defined]\ntests\\unit\\test_wp8_live_process.py:203: error: Module \"image_correction.wp8_live_process\" does not explicitly export attribute \"sys\"  [attr-defined]\ntests\\unit\\test_wp8_live_process.py:279: error: Module \"image_correction.wp8_live_process\" does not explicitly export attribute \"os\"  [attr-defined]\nFound 23 errors in 2 files (checked 4 source files)\n"
+    },
+    "mypy-runtime": {
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "mypy",
+        "--cache-dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/mypy-final",
+        "src/image_correction/correction_api.py",
+        "src/image_correction/wp8_live_process.py"
+      ],
+      "returncode": 0,
+      "output": "Success: no issues found in 2 source files\n"
+    },
+    "mypy-baseline": {
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "mypy",
+        "--cache-dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/mypy-baseline",
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r2-p8fix\\.tmp\\r2-p8fix\\baseline\\src\\image_correction\\correction_api.py",
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r2-p8fix\\.tmp\\r2-p8fix\\baseline\\src\\image_correction\\wp8_live_process.py",
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r2-p8fix\\.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py",
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r2-p8fix\\.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_wp8_live_process.py"
+      ],
+      "returncode": 1,
+      "output": ".tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:147: error: Argument \"evidence_source\" to \"ReplayExpectations\" has incompatible type \"str\"; expected \"PlannerEvidenceSource\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:181: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:188: error: Argument \"evidence_source\" to \"ReviewedCorrectionExecutionEnvelope\" has incompatible type \"str\"; expected \"Literal['qwen_live', 'luna_agent_simulation']\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:203: error: Argument \"size\" to \"ExecutionBinaryMetadata\" has incompatible type \"dict[str, int]\"; expected \"ImageSize\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:210: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:247: error: Argument \"size\" to \"ImageDescriptor\" has incompatible type \"dict[str, int]\"; expected \"ImageSize\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:495: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:537: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:544: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:544: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:575: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:584: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:584: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:614: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:630: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:630: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:663: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:679: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:679: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:718: error: Function is missing a return type annotation  [no-untyped-def]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:732: error: Argument 3 to \"ReviewedCorrectionBinding\" has incompatible type \"Callable[[CorrectionPipelineInput], Any]\"; expected \"PipelineRunner\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:732: note: \"PipelineRunner.__call__\" has type \"def __call__(self, work: CorrectionPipelineInput) -> CorrectionPipelineResult\"\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_correction_api.py:783: error: Argument \"files\" to \"post\" of \"AsyncClient\" has incompatible type \"list[tuple[str, tuple[str, Sequence[object], str]]]\"; expected \"Mapping[str, IO[bytes] | bytes | str | tuple[str | None, IO[bytes] | bytes | str] | tuple[str | None, IO[bytes] | bytes | str, str | None] | tuple[str | None, IO[bytes] | bytes | str, str | None, Mapping[str, str]]] | Sequence[tuple[str, IO[bytes] | bytes | str | tuple[str | None, IO[bytes] | bytes | str] | tuple[str | None, IO[bytes] | bytes | str, str | None] | tuple[str | None, IO[bytes] | bytes | str, str | None, Mapping[str, str]]]] | None\"  [arg-type]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_wp8_live_process.py:20: error: Cannot find implementation or library stub for module named \"test_wp8_evaluation\"  [import-not-found]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_wp8_live_process.py:20: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_wp8_live_process.py:28: error: Cannot find implementation or library stub for module named \"test_wp8_live_runtime\"  [import-not-found]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_wp8_live_process.py:76: error: Module \"image_correction.wp8_live_process\" does not explicitly export attribute \"sys\"  [attr-defined]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_wp8_live_process.py:203: error: Module \"image_correction.wp8_live_process\" does not explicitly export attribute \"sys\"  [attr-defined]\n.tmp\\r2-p8fix\\baseline\\tests\\unit\\test_wp8_live_process.py:279: error: Module \"image_correction.wp8_live_process\" does not explicitly export attribute \"os\"  [attr-defined]\nFound 23 errors in 2 files (checked 4 source files)\n",
+      "same_error_signatures_as_final": true
+    }
+  },
+  "mutants": [
+    {
+      "id": "M01-old-wire-bound",
+      "module": "correction_api.py",
+      "replacement": "timeout_seconds: StrictFloat = Field(gt=0, le=3_600)",
+      "test": "tests/unit/test_correction_api.py::test_reviewed_request_deadline_boundary",
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "origin_guard",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M01-old-wire-bound/src",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M01-old-wire-bound/pytest",
+        "tests/unit/test_correction_api.py::test_reviewed_request_deadline_boundary"
+      ],
+      "returncode": 1,
+      "origin_verified": true,
+      "killed": true,
+      "summary": "6 failed in 3.66s"
+    },
+    {
+      "id": "M02-ignore-policy",
+      "module": "correction_api.py",
+      "replacement": "if False:",
+      "test": "tests/unit/test_correction_api.py::test_reviewed_request_deadline_boundary",
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "origin_guard",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M02-ignore-policy/src",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M02-ignore-policy/pytest",
+        "tests/unit/test_correction_api.py::test_reviewed_request_deadline_boundary"
+      ],
+      "returncode": 1,
+      "origin_verified": true,
+      "killed": true,
+      "summary": "2 failed, 4 passed in 3.01s"
+    },
+    {
+      "id": "M03-skip-before-reader-start",
+      "module": "wp8_live_process.py",
+      "replacement": "stopped = child.stop(resources.service_stop_timeout_seconds) if reader_started else True",
+      "test": "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[verified-start]",
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "origin_guard",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M03-skip-before-reader-start/src",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M03-skip-before-reader-start/pytest",
+        "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[verified-start]"
+      ],
+      "returncode": 1,
+      "origin_verified": true,
+      "killed": true,
+      "summary": "1 failed in 9.08s"
+    },
+    {
+      "id": "M04-skip-interrupted-poll",
+      "module": "wp8_live_process.py",
+      "replacement": "stopped = child.stop(resources.service_stop_timeout_seconds) if exit_code is not None else True",
+      "test": "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[verified-sleep]",
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "origin_guard",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M04-skip-interrupted-poll/src",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M04-skip-interrupted-poll/pytest",
+        "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[verified-sleep]"
+      ],
+      "returncode": 1,
+      "origin_verified": true,
+      "killed": true,
+      "summary": "1 failed in 9.48s"
+    },
+    {
+      "id": "M05-join-unstarted-reader",
+      "module": "wp8_live_process.py",
+      "replacement": "reader_started = True",
+      "test": "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[verified-start]",
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "origin_guard",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M05-join-unstarted-reader/src",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M05-join-unstarted-reader/pytest",
+        "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[verified-start]"
+      ],
+      "returncode": 1,
+      "origin_verified": true,
+      "killed": true,
+      "summary": "1 failed in 7.91s"
+    },
+    {
+      "id": "M06-drop-raised-stop-owner",
+      "module": "wp8_live_process.py",
+      "replacement": "                pass",
+      "test": "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[raise-sleep]",
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "origin_guard",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M06-drop-raised-stop-owner/src",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M06-drop-raised-stop-owner/pytest",
+        "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[raise-sleep]"
+      ],
+      "returncode": 1,
+      "origin_verified": true,
+      "killed": true,
+      "summary": "1 failed in 7.59s"
+    },
+    {
+      "id": "M07-ignore-unverified-stop",
+      "module": "wp8_live_process.py",
+      "replacement": "            if False:\n                raise InfrastructureStopError(",
+      "test": "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[unverified-sleep]",
+      "command": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "0",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "origin_guard",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M07-ignore-unverified-stop/src",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r2-p8fix/.tmp/r2-p8fix/M07-ignore-unverified-stop/pytest",
+        "tests/unit/test_wp8_live_process.py::test_operator_runner_cleans_up_every_post_spawn_failure[unverified-sleep]"
+      ],
+      "returncode": 1,
+      "origin_verified": true,
+      "killed": true,
+      "summary": "1 failed in 10.08s"
+    }
+  ],
+  "initial_pytest": {
+    "name": "pytest",
+    "errors": "0",
+    "failures": "0",
+    "skipped": "0",
+    "tests": "66",
+    "time": "36.466",
+    "timestamp": "2026-10-07T19:32:59.074413+07:00",
+    "hostname": "LAPTOP-537ED1SL"
+  },
+  "final_pytest": {
+    "name": "pytest",
+    "errors": "0",
+    "failures": "0",
+    "skipped": "0",
+    "tests": "130",
+    "time": "102.362",
+    "timestamp": "2026-10-07T19:36:57.426230+07:00",
+    "hostname": "LAPTOP-537ED1SL"
+  },
+  "child_origin_pytest": {
+    "name": "pytest",
+    "errors": "0",
+    "failures": "0",
+    "skipped": "0",
+    "tests": "1",
+    "time": "44.907",
+    "timestamp": "2026-10-07T19:41:50.411012+07:00",
+    "hostname": "LAPTOP-537ED1SL"
+  },
+  "child_origin_guard": "Existing subprocess -c program prefixed with: from pathlib import Path; import image_correction; assert Path(image_correction.__file__).resolve().is_relative_to(Path(worktree/src)). Parent asserts the same origin; inherited PYTHONPATH uses forward slashes.",
+  "git": {
+    "branch": "r2-p8fix-20261007",
+    "commit": null,
+    "push": "not_run",
+    "staged": false,
+    "blocker": "git add failed: unable to create canonical .git/worktrees/r2-p8fix/index.lock: Permission denied",
+    "configured_identity": "duongve13112002 <71595470+duongve13112002@users.noreply.github.com>"
+  },
+  "audit_sha256": "44bbb46298c8cde8ab5357adf1c60e6813f74b97ddb6e6cb9b07169b9fd94d07",
+  "cleanup": {
+    "deleted_paths": [
+      ".tmp/r2-p8fix",
+      ".tmp/hypothesis",
+      ".tmp/tests/80aec80f2f55-7c730625",
+      ".tmp/tests/f0f52eda2e36-6388913a"
+    ],
+    "reclaimed_file_bytes": 590621493,
+    "links_encountered": false,
+    "retained_scratch_reports": [],
+    "retained_report": "tasks/R2_P8FIX_CHECKS.json"
+  }
+}

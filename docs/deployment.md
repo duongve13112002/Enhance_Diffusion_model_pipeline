@@ -18,23 +18,22 @@ rather than repeating it.
 - **WP12-A0/A1/A2 (code):** `DONE`, merged to `main` (commits `241f81f`,
   `d9a50e4`, `b2b640e`, and the WeeLLM pin bump `de0fa799329d`). Every rule in
   this guide is implemented and CPU-tested (`unit`/`mock_contract` evidence).
-- **WP12-B (live GPU re-qualification, including the loopback cluster smoke
-  of step 8):** `BLOCKED` as of this writing (`tasks/STATUS.md`, "WP12-B
-  blocked: GPU shared with another project"). It has **not run**.
-- **Consequence:** every served `/v1/images/edits` endpoint (SDXL, FLUX.2
-  Klein, Qwen-Image-2.1), every editor/SAM/VLM service and HTTP report, and
-  the multi-host cluster smoke are stale or not-yet-produced. `configs/dev.yaml`
-  and `configs/linux-h200.yaml` bind their Images Edit routes to
-  all-zero-digest placeholder evidence, so durable correction composition
-  fails closed until WP12-B binds real evidence. Do not read any diagram,
-  port number or example profile in this guide as proof that a live multi-host
-  deployment has been measured. A real multi-host run, and the FLUX/Qwen
-  ordered-reference and 2048x2048 qualifications, are `not_run`.
+- **WP12-B (live GPU re-qualification on the single 8 GB Windows GPU):**
+  done in phases B1-B2f (2026-09-26 to 2026-09-28) and requalified for R2
+  under `runs/r2-final/` (latest set `20261006-122105`).
+  `configs/dev.yaml` binds those real reports; the evidence checkers pass
+  (`tasks/R2_FINAL_REPORT_DRAFT.md`, section 6). `configs/linux-h200.yaml`
+  has no Linux live evidence: its SDXL bindings are all-zero placeholders that
+  fail closed until H200 evidence is bound.
+- **Still `not_run` or not qualified:** a real multi-host run, Linux live,
+  H200 and multi-GPU measurements, and container build and start. The B3
+  loopback cluster smoke ran live twice on one 8 GB GPU and is recorded as
+  not qualified there (decision 152b). Do not read any diagram, port number
+  or example profile in this guide as proof that a live multi-host
+  deployment has been measured.
 - Label every capability below as either **implemented, CPU-tested** or
-  **live-qualified**; nothing in this guide is live-qualified yet except the
-  managed llama.cpp VLM re-qualification already recorded for WP10 (itself
-  stale again after WP12-A0/A1/A2/pin-bump edits, per those phases' "stale
-  evidence" lists, and due for re-run in WP12-B).
+  **live-qualified (single 8 GB Windows GPU)**; a change to a hash-scoped
+  source file makes the bound evidence stale until it is requalified.
 
 ## 1. Topology: which service calls which
 

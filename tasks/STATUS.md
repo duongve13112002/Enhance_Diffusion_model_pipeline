@@ -3,15 +3,15 @@
 Live status. Closed history is archived verbatim (documentation release 0.22, 2026-10-07):
 [archive/STATUS_THROUGH_R2.md](archive/STATUS_THROUGH_R2.md) (everything up to the R2 requalification close, including every numbered user decision 1-157 and the R2 task chronicle) and [archive/STATUS_R3_EARLY.md](archive/STATUS_R3_EARLY.md) (R2 close and R3 start, 2026-10-06 to 2026-10-07 midday). Decision provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md). Live snapshot: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Append new entries below the "Current state" block, newest last.
 
-## Current state (2026-10-07 20:20)
+## Current state (2026-10-08 00:40)
 
-- **Plan phase:** R2 code and CI are closed (Windows run 37551919831, Ubuntu run 37556172005); R2 closes fully when R2-P8FIX is accepted and the R2 final report and artifact are done. R3 work runs on worktree branches and merges as one R3 batch after every branch is reviewed (decisions 146, 161d). Code pushes are held to that batch; docs-only pushes are allowed. Main = docs condense (release 0.22, decision 165 token economy).
+- **Plan phase:** R2 code and CI are closed (Windows run 37551919831, Ubuntu run 37556172005). R2-P8FIX is accepted on its branch and merges with the R3 batch (entry "R2 close-out 2026-10-08" below); R2 closes when the final report and artifact are done. R3 work runs on worktree branches and merges as one R3 batch after every branch is reviewed (decisions 146, 161d). Code pushes are held to that batch; docs-only pushes are allowed. Main = docs condense (release 0.22, decision 165 token economy).
 - **Mode:** "With Codex" (decision 163). Claude-scarce (decision 135) until the 21:00 Claude reset. User away since about 19:50: conservative choices are logged as "PM decision pending user review". No Codex fast mode (user, 2026-10-07).
 - **Branches and state:**
 
 | Branch (worktree) | Task | State |
 |---|---|---|
-| `r2-p8fix-20261007` (r2-p8fix) | P8 audit F1/F2 fixes | attempt 1 `172fbfd` Sol review READY + inherited P2 (multi-owner teardown on interrupt); attempt 2 Sol running; Gemini review queued |
+| `r2-p8fix-20261007` (r2-p8fix) | P8 audit F1/F2 fixes | accepted `4bc3f0e` (attempt 5 Gemini, Sol, Opus READY; PM F1 fix Gemini READY); merges in the R3 batch (stales 8 served routes) |
 | `r3-a3-20261007` (r3-a3) | A3 orchestration, high-risk | attempt 2 `7921bc6`: Gemini READY, Sol FAIL (P1 revoked prepared refs stay executable, P2 expiry cleanup off without references block); attempt 3 Astra running |
 | `r3-store-publish-race-20261007` | STORE-1 | accepted `0dea745` (residuals STORE-P3-1 staging leak, STORE-P3-2 stale handoff hashes, R1 marker lock) |
 | `r3-embedding-gemma2-20261007` | E2 | Gemini READY, Sol FAIL (P2 role-header capability not bound to probe evidence, P3 builder identity); attempt 2 Opus after 21:00 |
@@ -30,7 +30,7 @@ Live status. Closed history is archived verbatim (documentation release 0.22, 20
   - STORE-1 overlaps `r3-a3`, `r3-depth`, `r3-semantic` (R4); CI-fix-4 P3 (`test_b3_cluster_smoke.py:1625-1630`).
   - `configs/external-sglang-qwen-image-2-1.example.yaml` fails to load (explicit prompt contract required); owner: A1 profile follow-up.
   - R2 residuals are in the archive.
-- **Operator actions at the R3 merge:** add the 11 embedding keys to the 120 ignored `configs/evaluation/*.local.yaml`; never stage `.venv-embedding-gemma2/`; requalify Qwen evidence as v7 and FLUX reference evidence as v2; add `triton` and `triton-windows` to `SERVED_RUNTIME_DISTRIBUTIONS` and requalify SDXL concurrency and every served Images Edit route.
+- **Operator actions at the R3 merge:** merge `r2-p8fix-20261007` and apply P8 F5 (`*.local.yaml` in `.gitignore`); add the 11 embedding keys to the 120 ignored `configs/evaluation/*.local.yaml`; never stage `.venv-embedding-gemma2/`; requalify Qwen evidence as v7 and FLUX reference evidence as v2; add `triton` and `triton-windows` to `SERVED_RUNTIME_DISTRIBUTIONS` and requalify SDXL concurrency and every served Images Edit route.
 - **Cleanup:** `.tmp/tests` purge done (about 5.5 GB); C: npm cache 3.34 GB and gemma pip cache 2.00 GB deleted. Deferred: about 23 merged R2 worktrees (about 6 GB with R2 worktrees) after R2 closes; Codex-sandbox-owned pytest dirs need the user's elevated takeown (decision 117).
 
 ## User decision 159 (2026-10-07)
@@ -212,3 +212,11 @@ The user returned briefly and answered:
 - N3 conclusion accepted: no route adopts drift thresholds; pipeline unchanged (composite keeps pixels by construction, other routes reviewed).
 - (a) **Prefer Qwen for local edits now.** New task R3-QPREF: put `qwen-image-images-edit` first in `configs/dev.yaml` `correction.candidate_policy.ordered_service_ids` (then FLUX, SDXL), with its technical-verification and preservation entries, `max_edit_rounds` >= 3, tests and the config audit; update `docs/editors.md` and `configs/README.md` (stale route names). Runs after QCS is accepted (same Qwen config). H200: add a Qwen route when its live evidence exists. Claude-light routing: Sol implements, Gemini reviews.
 - (b) **Preservation metric redesign** (R3-P N4): perceptual metrics, new pre-registration, then a small label round focused on bad cases; Sol drafts the pre-registration, Gemini reviews, then the user approves before any labels.
+
+## R2 close-out 2026-10-08 (user away; PM decisions pending user review)
+
+- **R2-P8FIX accepted** on `r2-p8fix-20261007` (`4bc3f0e`): attempt 5 Gemini, Sol and the final Opus review READY; Opus P3 F1 (work admitted and health true after a worker start failure) fixed by the PM in `06e3d2b`, Gemini READY. Residuals N1-N7 in `tasks/R2_P8FIX_TASK.md`.
+- **PM decision pending user review: P8FIX merges with the R3 batch, not into R2 `main`.** Evidence: a trial merge on main passed flake8, ruff, format and mypy (win32 and linux), `verify_evidence_bindings` failures 0, but `check_evidence_composition configs/dev.yaml` failed 8 Images Edit routes ("implementation files changed since it ran: concurrency.py, correction_api.py, editor_service.py, sam3_service.py"). Pushing would leave the R2 dev profile failing closed until a GPU requalification, which the R3 batch runs anyway. Same reasoning as R3-STORE-1. The local trial merge was undone (never pushed).
+- **N3 Sol review not relaunched** (job died after a cancel): PM decision pending user review; N3 is fail-closed, superseded by N4 (decision 169b), and Gemini returned READY.
+- **P8 audit F4 fixed by the PM** (current status in `docs/deployment.md` and `docs/note/README.md`; report draft push count and CI rows). **F5** (`.gitignore`: replace `configs/evaluation/*.local.yaml` with `*.local.yaml`) is applied at the R3 batch push, since a `.gitignore` change starts a full CI run. The P8 audit and P8FIX records are copied to `main` as docs. `tasks/R2_FINAL_REPORT_DRAFT.md` now records the P8 result, Ubuntu run 37556172005 attempt 2 green and the P8FIX residuals.
+- **Remaining for R2:** private R2 report artifact (decision 147) and the Vietnamese chat report; cleanup after the R3 batch.

@@ -12,7 +12,7 @@ Authoritative compact snapshot, rewritten 2026-10-07 (documentation release 0.22
 ## State: R3 in progress (state `IMPLEMENTING` and `REVIEWING`)
 
 - **R1 and R2 are closed.** R2 delivered: editor runtime pins and requalification (SDXL, SAM 3, FLUX.2 Klein as the default managed route first in dev, Qwen-Image-2.1 through WeeLLM `de0fa799`), external Images Edit routes in the durable correction pipeline, `deterministic_composite`, independently deployable services and Docker examples, language-neutral planner and reviewed-ledger admission, missing-object placement (C2/C2R/N1), reviewed placement execution (F4), WP8 end-to-end evaluation, B3 cluster smoke (recorded as not qualified on a single 8 GB GPU), CI hardening. CI green on 2026-10-07 (Windows run 37551919831; Ubuntu run 37556172005 attempt 2). Evidence is bound by hash scopes; any change to a hash-scoped source file stales evidence and forces requalification.
-- **R2 leftovers:** the P8 audit (Astra, decision 163), then the R2 final report and the private artifact (Vietnamese chat summary plus artifact, load `artifact-design` first). Docs close-out ran in worktree `r2-closeout-docs-20261007`.
+- **R2 leftovers (2026-10-08):** P8 audit done (Astra); its F1/F2 code fixes (R2-P8FIX, `4bc3f0e`) are accepted and merge with the R3 batch because they stale 8 served-route bindings (PM decision pending user review); F3-F5 fixed in docs. Remaining: the private R2 artifact and the Vietnamese chat summary (load `artifact-design` first).
 - **R3 work packages** (each on its own worktree branch, merged as one R3 batch after R2 closes and all branches are reviewed; GPU requalification once after the merge):
 
 | WP | Purpose | State |
@@ -23,7 +23,8 @@ Authoritative compact snapshot, rewritten 2026-10-07 (documentation release 0.22
 | A3 (`r3-a3-20261007`) | Orchestration of automatic retrieval, `references.mode: off` in every tracked profile until A4/A5 | Attempt 2 by Astra running; decisions 161e, 162b apply |
 | A4/A5 | Threshold calibration and live qualification of references | Not started |
 | E1-E3 (`r3-embedding-gemma2-20261007`) | EmbeddingGemma 2 as a selectable backend in `.venv-embedding-gemma2`, compare with Qwen embedding | E1 done; E2 reviews running; E3 GPU comparison next |
-| R3-STORE-1 (`r3-store-publish-race-20261007`) | `publish_no_clobber` fix for the `add_artifact` race | Attempt 1 done; reviews running |
+| R3-STORE-1 (`r3-store-publish-race-20261007`) | `publish_no_clobber` fix for the `add_artifact` race | Accepted `0dea745` with residuals |
+| R2-P8FIX (`r2-p8fix-20261007`) | P8 audit F1/F2: timeout bound, operator-child cleanup, scheduler restart refusal | Accepted `4bc3f0e`; merges and requalifies with the R3 batch |
 | WeeLLM bump (`r3-weellm-bump-20261006`) | Pin `f9330d1`, `triton`/`triton-windows` | Phase 1 accepted; phase 2 (install + GPU requalification) merges together with phase 1 |
 | R3 semantic / C07 / depth / residual tasks | See `tasks/R3_*` task files | Per STATUS |
 
