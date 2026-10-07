@@ -1,18 +1,91 @@
-"""Stable, bounded reads for project-owned runtime artifacts."""
+"""Stable, bounded reads and no-clobber publication for project-owned runtime artifacts."""
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 _BOUNDED_READ_CHUNK_BYTES = 1_048_576
 _REPARSE_POINT_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+# Protocol-bound: link(2) reports a filesystem that cannot create hard links with EPERM
+# (Linux man-pages 6.19); FUSE and network filesystems use the generic "not supported"
+# codes. Any other failure still fails closed, only with a less specific message.
+_NO_HARD_LINK_ERRNOS = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS})
 
 
 class ProjectArtifactSizeError(ValueError):
     """A project artifact exceeded its explicit byte bound."""
+
+
+class NoClobberPublishUnsupportedError(OSError):
+    """This platform or filesystem cannot publish a name without risking a replacement."""
+
+
+def publish_no_clobber(staging: Path, target: Path) -> bool:
+    """Atomically give the complete ``staging`` file the name ``target`` unless it exists.
+
+    Return ``True`` when this call created ``target``. Return ``False`` when ``target``
+    already existed: it is left untouched, and the caller must verify it before trusting
+    it. The step never replaces an existing name, so two concurrent writers of one
+    content-addressed name cannot overwrite each other (R3-STORE-1).
+
+    On Windows ``staging`` is renamed, so it is gone after ``True``. On POSIX it is
+    hard-linked, so it remains a second name of the published file until the caller
+    removes it. In every case the caller still owns ``staging`` cleanup. A platform or
+    filesystem without the primitive raises ``NoClobberPublishUnsupportedError``; there
+    is no fallback to a replacing rename.
+    """
+
+    publisher = _NO_CLOBBER_PUBLISHERS.get(os.name)
+    if publisher is None:
+        raise NoClobberPublishUnsupportedError(
+            errno.ENOSYS, "no-clobber publication is unavailable on this platform"
+        )
+    try:
+        publisher(staging, target)
+    except FileExistsError:
+        return False
+    return True
+
+
+def _rename_without_replace(staging: Path, target: Path) -> None:
+    # Windows only: os.rename calls MoveFileExW without MOVEFILE_REPLACE_EXISTING, which
+    # fails with ERROR_ALREADY_EXISTS (FileExistsError) and works on NTFS and ReFS. On
+    # POSIX os.rename replaces silently, so this adapter is never selected there.
+    os.rename(staging, target)
+
+
+def _link_without_replace(staging: Path, target: Path) -> None:
+    # POSIX: link(2) fails with EEXIST and never overwrites an existing name.
+    # follow_symlinks=False links the staging name itself (linkat without
+    # AT_SYMLINK_FOLLOW), as os.replace would have moved it.
+    try:
+        os.link(staging, target, follow_symlinks=False)
+    except NotImplementedError as error:
+        # The os.link docstring (3.12): follow_symlinks "may not be implemented on your
+        # platform" and then raises NotImplementedError. Fail closed; never follow.
+        raise NoClobberPublishUnsupportedError(
+            errno.ENOSYS, "this platform cannot hard-link a name without following it"
+        ) from error
+    except OSError as error:
+        # EEXIST (FileExistsError) is not in the set, so it reaches the caller as is.
+        if error.errno in _NO_HARD_LINK_ERRNOS:
+            raise NoClobberPublishUnsupportedError(
+                error.errno, "the artifact filesystem cannot create hard links"
+            ) from error
+        raise
+
+
+# Explicit platform adapters keyed by ``os.name`` (safety-bound: the replacing POSIX
+# rename must never be selected).
+_NO_CLOBBER_PUBLISHERS: dict[str, Callable[[Path, Path], None]] = {
+    "nt": _rename_without_replace,
+    "posix": _link_without_replace,
+}
 
 
 def require_safe_project_artifact_path(
@@ -159,7 +232,9 @@ def _is_link_like(path: Path, metadata: os.stat_result) -> bool:
 
 
 __all__ = [
+    "NoClobberPublishUnsupportedError",
     "ProjectArtifactSizeError",
+    "publish_no_clobber",
     "read_bounded_project_file",
     "require_safe_project_artifact_path",
 ]

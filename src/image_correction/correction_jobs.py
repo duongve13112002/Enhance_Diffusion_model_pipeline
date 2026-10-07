@@ -39,6 +39,7 @@ from image_correction.json_depth import (
     loads_bounded,
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
@@ -1283,52 +1284,39 @@ class CorrectionJobStore:
             finally:
                 os.close(descriptor)
             assert staging_identity is not None
+            # Publication never replaces a name (R3-STORE-1). A concurrent writer of the
+            # same job, kind and digest may publish first; this writer then treats the
+            # name as existing and verifies the winner's contained bytes instead.
+            self._validated_artifact_directory(job_id, create=False)
             self._validate_owned_artifact_path(
                 staging,
                 expected_identity=staging_identity,
                 expected_size=len(data),
                 label="staging",
             )
-            if target.exists():
-                self._validated_artifact_directory(job_id, create=False)
-                existing = self._read_stable_artifact(
-                    target,
-                    expected_size=len(data),
+            try:
+                target_created = publish_no_clobber(staging, target)
+            except NoClobberPublishUnsupportedError as error:
+                raise CorrectionJobStoreError(
+                    "correction artifact filesystem cannot publish without replacing a name"
+                ) from error
+            except OSError as error:
+                raise CorrectionJobStoreError(
+                    "correction artifact could not be published"
+                ) from error
+            self._validate_artifact_destination(job_id, target, artifact_directory)
+            published = self._read_stable_artifact(
+                target,
+                expected_size=len(data),
+                # Only the writer that created the name can bind it to its own inode.
+                expected_identity=staging_identity if target_created else None,
+            )
+            if hashlib.sha256(published).hexdigest() != digest:
+                raise CorrectionJobStoreError(
+                    "published correction artifact content does not match its identity"
+                    if target_created
+                    else "existing correction artifact content does not match its identity"
                 )
-                if hashlib.sha256(existing).hexdigest() != digest:
-                    raise CorrectionJobStoreError(
-                        "existing correction artifact content does not match its identity"
-                    )
-            else:
-                self._validated_artifact_directory(job_id, create=False)
-                self._validate_owned_artifact_path(
-                    staging,
-                    expected_identity=staging_identity,
-                    expected_size=len(data),
-                    label="staging",
-                )
-                os.replace(staging, target)
-                target_created = True
-                self._validated_artifact_directory(job_id, create=False)
-                resolved_target = resolve_project_path(
-                    self._project_root,
-                    target,
-                    approved_directories=None,
-                    require_exists=True,
-                )
-                if resolved_target.parent != artifact_directory:
-                    raise CorrectionJobStoreError(
-                        "correction artifact destination changed during its write"
-                    )
-                published = self._read_stable_artifact(
-                    target,
-                    expected_size=len(data),
-                    expected_identity=staging_identity,
-                )
-                if hashlib.sha256(published).hexdigest() != digest:
-                    raise CorrectionJobStoreError(
-                        "published correction artifact content does not match its identity"
-                    )
         finally:
             if staging_identity is not None:
                 self._unlink_artifact_if_owned(staging, staging_identity)
@@ -2346,6 +2334,35 @@ class CorrectionJobStore:
         if resolved != directory:
             raise CorrectionJobStoreError("correction artifact directory changed after startup")
         return resolved
+
+    def _validate_artifact_destination(
+        self,
+        job_id: str,
+        target: Path,
+        artifact_directory: Path,
+    ) -> None:
+        """Bind a published or already existing name to its own contained entry.
+
+        ``target`` is built from the resolved job directory, so it resolves to itself
+        unless the name is a link or junction, which is refused on every platform.
+        """
+
+        self._validated_artifact_directory(job_id, create=False)
+        try:
+            resolved_target = resolve_project_path(
+                self._project_root,
+                target,
+                approved_directories=None,
+                require_exists=True,
+            )
+        except ProjectPathError as error:
+            raise CorrectionJobStoreError(
+                "correction artifact destination changed during its write"
+            ) from error
+        if resolved_target != target or resolved_target.parent != artifact_directory:
+            raise CorrectionJobStoreError(
+                "correction artifact destination changed during its write"
+            )
 
     @contextmanager
     def _write_transaction(self) -> Iterator[sqlite3.Connection]:
