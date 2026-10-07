@@ -31,3 +31,245 @@
 ### Configuration impact
 
 New comparison configuration (validated, with example and a non-default override test): dataset paths, the two service profiles or endpoints, k values, query and batch sizes, concurrency, the Gemma arms, warm-up count, cool-down seconds, timeouts, VRAM sampling interval, output directory (inside the project root). No change to any service profile, default backend, threshold or index setting.
+
+## Implementation record (tier 2 attempt 1)
+
+### Research evidence (recorded before code)
+
+| Question | Source and version | Read raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Existing labels and metric code | `src/image_correction/embedding_live_smoke.py:46-72`, `:84-89`, HEAD `5087f5a`; N060 section 10 | Raw | Four queries, eight documents, one positive and one hard negative per query; previous smoke checks positive > paired negative, not recall/MRR. No delivered A4 dataset in this checkout or canonical evaluation/fixture paths. The 48-record/296-query set in N060 is a plan. Ask the user about a pilot; never call this the A4 set. | source-verified |
+| Images | N060 section 10; current tracked fixtures/evaluation inventory | Raw | No labelled retrieval image set supplied. An optional explicit image manifest was considered before PM steering; the PM constrained image work to not_run, so no image-input field was implemented. Text-to-image remains not_run without it. | source-verified |
+| Start/stop and credentials | `cli.py:461-468`, `embedding_server.py:506-617`, `config.py:4702-4754`, `b3_cluster_smoke.py:759-893` at `5087f5a` | Raw | Actual command is embedding-serve. Production composition creates lazy managed scheduler, family backend and GPU lease. Temporary test security requires generated TLS and bearer credentials under an owned .tmp child; never use canonical real credentials. Evaluation child uses the same composition and uvicorn with an owned stop sentinel and finally-close. | source-verified |
+| Request grammar | `embedding_server.py:110-133`, `:339-505`, `embedding_inputs.py:104-164` at `5087f5a` | Raw | Qwen input list; Gemma messages as list of one-message conversations, text or data-URI image parts. float encoding, model and dimensions must match. Text role header query-v1/document-v1; image has no text role header. Echo must match. | source-verified |
+| Prompt arms | N060 sections 7 and 10; `embedding_gemma2_backend.py:373-393`, `embedding_families.py:62`, `embedding_gemma2_artifacts.py:91-98` | Raw | Baseline Document prefix is title: none followed by text. Titled evaluation arm derives title prefix from the verified Document string and passes explicit per-record titles; composition binds its changed document prompt hash to the same worker. It is an evaluation-only prompt-loader injection, never production qualification. | source-verified / documented (reused N060) |
+| A2 threshold | `knowledge_auto_bundles.py:595-612`, `:220-269` at `5087f5a` | Raw | min_dense_cosine is inclusive raw cosine admission before candidate window, rights and semantic gates. Separation must use raw scores, not weighted hybrid fusion. Prompt/model/dtype/record-form-specific thresholds never transfer automatically. | source-verified |
+| Earlier VRAM method | `scripts/wp10_vlm_live_requalification.py:136-170`; `embedding_live_smoke.py:92-99`, `:445` | Raw | Earlier runs sample board MiB by bounded nvidia-smi polls; embedding smoke also records CUDA allocator values. E3 reports sampled board peak explicitly, baseline/after and process inventory; no claim it is exact allocator peak. | source-verified |
+| HTTP and parsing | installed canonical httpx 0.28.1 `_client.py:639-710`; PyYAML 6.0.3 `__init__.py:117-124`; pydantic 2.13.5 `main.py:694-740`, `functional_validators.py:409`, `:668` | Raw | httpx Client supports TLS context, explicit timeout, trust_env=False and follow_redirects=False; safe_load uses SafeLoader; model_validate and validators reject invalid configuration. No model calls from these libraries. | source-verified |
+| Child lifecycle | installed uvicorn 0.52.4 `server.py:58-108`, `config.py:192-249`; psutil 7.2.2 `__init__.py:951`, `:1321-1340`, `:1570-1624` | Raw | Server.serve is async, should_exit triggers graceful lifecycle; psutil enumerates owned descendants and waits with bounded force-kill fallback. Worktree origin asserted before importing service code in every Python child. | source-verified |
+| Metrics | Evaluation contract defined here; Python 3.12 statistics implementation inspected before use | Raw | Recall@k = fraction of acceptable documents found, macro over queries with nonempty labels; MRR = reciprocal first relevant rank, same population. No-match queries excluded from ranking mean but included in threshold analysis. Linear quantiles use sorted (n-1)*p interpolation; suggested band (irrelevant top-1 p95, positive best-relevant p10] exists only when strictly separated. Pilot empirical suggestion, no calibrated statistical guarantee. | defined protocol / assumption for suggestion |
+
+### Configuration impact (expanded from the task template)
+
+- Schema: new `ComparisonConfig`, `BackendConfig`, `Record` and `Query` text dataset models in `src/image_correction/embedding_comparison.py`; standalone evaluation tooling only, deliberately no edit to production config.py.
+- Example: `configs/evaluation/r3-e3.example.yaml`; labelled pilot copied verbatim from the frozen smoke source to an explicit evaluation JSON file. User clarification requested before relying on pilot results.
+- Explicit fields: dataset/image manifest/source root; Qwen/Gemma profile, interpreter, port; k values/query limit/batch size/concurrency; Gemma arms; warmups/latency repetitions; startup/request/shutdown/poll/probe deadlines; sampling interval; cooldown; allowed baseline VRAM, return tolerance and unit-norm tolerance; output parent and temp parent. All operational fields required, finite and bounded, with cross-field checks. Model, dtype, topology and resource budgets remain supplied by validated existing profiles and are recorded per run.
+- Lifecycle: one backend/arm child at a time, stop sentinel then bounded process-tree reap, before/peak/after board samples; stop the run at any live failure. No retries are enabled (within the at-most-one retry constraint). Cooldown between Qwen and Gemma, no warm-pool change.
+- Paths: source and all inputs inside canonical project root; profiles may be read from this worktree. Evidence restricted to canonical runs/r3-e3/new UTC directory, scratch inside .tmp. Neither venv nor models is written. No deployment/provider/index/default/threshold change.
+- Not applicable: generation geometry, steps, guidance, seeds, editor settings and image generation; E3 retrieves existing inputs only.
+
+### Task-local plan
+
+1. Implement strict config/dataset/path validation and traceable ranking/separation metrics, with labelled pilot and optional image manifest.
+2. Implement production-composition child, loopback TLS client, raw records and hashes, modest latency trials, resource sampling and fail-stop teardown.
+3. Test only new/affected CPU cases and 3-10 targeted copied-source metric/config mutants; lint changed files, configured mypy once.
+4. Attempt canonical evidence creation before any service; if permission denies it, preserve the exact blocker locally and mark dependent GPU measurements not_run. Never move live evidence into the worktree as a workaround.
+5. Complete report/audit/handoff, remove owned scratch, inspect intended diff and attempt authorized local commit, never push.
+
+### PM steering and research addendum (before code)
+
+Before adding child allocator counters: installed torch CUDA source in both read-only venvs, `cuda/__init__.py:549` and `cuda/memory.py:381-398`, `:542-590`, read raw, verifies init/reset_peak_memory_stats/max_memory_allocated/max_memory_reserved and their optional device argument. The child resets once before requests and records peak allocated/reserved bytes after service exit, separately from sampled board MiB. These are source-verified APIs, not new live evidence. No backend resets allocator peaks in the current project source.
+
+Additional inspected evaluation dependencies: `reference_retrieval.py:46`, `:617-620`, `:659-680` at `5087f5a` verifies Unicode token extraction, quoted OR query, unicode61 FTS5, bm25 then record-id ordering, reciprocal-rank lexical score; `:529-565` verifies weighted fusion and raw-cosine gating. E3 reproduces this tiny in-memory lexical diagnostic on synthetic text, with weights/candidate limit taken from the validated profile; it does not create or qualify a production snapshot. Standard-library sqlite3 is used with an explicitly closed in-memory connection. `cli.py:531-555` proves doctor requires canonical .venv even for Gemma; run that preflight from canonical .venv, then bootstrap/service in the family's own venv. No workaround to a failed doctor.
+
+PM decision pending user review: the user is away; do not ask further questions. Follow N060 section 10 and build the text-only N059 section 9.2 set: 48 records, 296 queries. Keep the existing four-case smoke separate. No images or image baseline. This supersedes the pilot-only dataset plan above.
+
+| Question | Source and version | Read raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Exact dataset and calibration specification | `git show r3-auto-retrieval-20261006:docs/note/N059-retrieval-calibration-and-evaluation.md`, branch commit `2bd53bf155fd5f6c2a58fcc109804f33848432f9`, sections 8-9 | Raw | 12/10/12/6/8 records; four phrasings per object; 24 contradictory-facet near-misses excluded from fitting; 64 absent in-domain and 16 out-of-domain negatives, half English/Vietnamese. C/H = 36/12 objects and 56/24 negatives, clustered by object. Margin rule N95 + 0.6*(P10-N95) if gap >= .05; otherwise lowest observed threshold with one-sided 95% FAR bound <= .10, stop useful-threshold claim if recall < .5. Bootstrap 2000, stability SD <= .02; leave-category-out FAR <= .15; H FAR <= .10 and recall >= .75. | source-verified (procedure itself is a proposal adopted for this comparison) |
+| Statistical implementation without installs | Python 3.12 math/statistics/random standard library; installed numpy quantile source `numpy/lib/_function_base_impl.py:4268-4335` | Raw | Linear quantile convention verified; implement directly for tiny score vectors. Exact one-sided binomial limits invert the finite binomial CDF by bounded bisection, tested against n=24/56/80 zero-error closed forms and an n=2 hand example. Cluster bootstrap resamples complete object clusters and independent negative queries; seeded repeats are explicit configuration. No scipy in canonical venv, so no dependency added. | source-verified / mathematical definition |
+
+Interpretations to record in the data README and report: category counts cannot all be split into integer quarters; use largest-remainder stratification totalling 36/12. The specified 56/24 negative split is 70/30 rather than 75/25; preserve the explicit counts. Near-miss query count and sibling list are not enumerated, so author deterministic facet contradictions and explicit sibling pairs. Object-level threshold recall requires all four phrasings accepted (conservative), with query-level recall separately. Synthetic canonical JSON is a stated simplified record schema, not a production knowledge-store import. No images. Same agent authors and measures the data: bias risk. N059's ignored-image rule does not override the PM's explicit tracked text-data instruction.
+
+## Completion report
+
+### Current status
+
+`BLOCKED` for the live comparison and default recommendation. Evaluation implementation is complete for CPU review; GPU evidence is `not_run`. The PM's dataset steering is **PM decision pending user review**, recorded here because this assignment prohibits editing central status/snapshot files.
+
+### Work completed
+
+- Added `src/image_correction/embedding_comparison.py`: required validated evaluation configuration, frozen labels, cosine/ranking/separation, exact one-sided binomial limits, calibration/confirmation separation, clustered bootstrap, language/category diagnostics and synthetic FTS5/fusion diagnostics.
+- Added `scripts/r3_e3_compare_embeddings.py`: canonical-root run freeze, same production service composition, verified role echo/unit vectors, per-batch embeddings and per-query scores, repeats/MRL/CPU-reference comparisons, latency trials, disposable TLS/bearer security, one owned child at a time, resource sampling, worker/port/VRAM teardown and fail-stop results. Titled prompt injection is evaluation-only and identity-bound to the worker; no service implementation/profile/default was edited.
+- Added `scripts/r3_e3_build_dataset.py`, `evaluation-data/r3-e3-v1/{README.md,synthetic-v1.jsonl,sanity-v1.jsonl,manifest.json}`: deterministic written synthetic text, 48/296 exact counts, 36/12 object and 56/24 negative split. SHA-256 `90b5f196af31d7b3936fee33d939c245420c115b6eb50b16a9c0e4456f679695`. Dataset fixture constants are test-only; seed 0 denotes no randomized generation, not a model seed. Independent label review is pending.
+- Added `configs/evaluation/r3-e3.example.yaml`, `tests/unit/test_embedding_comparison.py` and `tasks/R3_E3_EMBEDDING_COMPARISON_REPORT.md`.
+
+### Result and evidence
+
+All checks use canonical `.venv` read-only, disabled user site and dependency bytecode, worktree import origin, TEMP/TMP under this worktree's `.tmp/e3`, at most 2 pytest workers. No install, provider call or model load was performed. Pydantic strict aliases were additionally source-verified in installed 2.13.5 `types.py:144`, `:361`, `:623`; the CPU-reference flag refuses numeric coercion.
+
+| Class | Check | Actual result / small retained evidence |
+|---|---|---|
+| unit / mock_contract | New suite before final refinements | 114 passed, `.tmp/e3/reports/pytest-allocator.txt` |
+| unit / mock_contract | Final affected lifecycle/config delta | 7 passed (origin, 3 profile overlays, request/child-exit failure, allocator double), `.tmp/e3/reports/pytest-handoff.txt` |
+| unit | Strict config guard delta | 17 passed, `.tmp/e3/reports/pytest-strict-bool.txt` |
+| static | Ruff check on four changed Python files | Clean, `.tmp/e3/reports/ruff-check.txt` |
+| static | Ruff format --check on those files | Clean, `.tmp/e3/reports/ruff-format.txt` |
+| static | Configured mypy scope, once | 180 source files checked; 2 missing list annotations in new module; corrected, `.tmp/e3/reports/mypy.txt` |
+| static | Focused new-module mypy after corrections and strict-bool refinement | Clean, `.tmp/e3/reports/mypy-final-module.txt`; configured scope was not rerun |
+| mutation / CPU | 10 copied-source metric/config/lifecycle mutants | 10 killed, origins asserted; `.tmp/e3/reports/mutants.json`, `M1.txt` through `M10.txt` |
+| operator admission | One canonical live invocation | Failed first mkdir: PermissionError `[WinError 5] Access is denied: D:\Project_github\Enhance_Diffusion_model_pipeline\runs\r3-e3`; tool exit code 1 |
+| GPU live / CPU live / performance / quality review | All model-derived measurements, smoke pilot, threshold fit | not_run: canonical evidence write denied before any service or model started; no retry |
+| image retrieval | Gemma text-to-image | not_run: no A4 rendered, labelled reference images; no images generated |
+
+The final tests cover 119 distinct cases collectively (114-case baseline plus bounded deltas); no final 119-case full-file rerun is claimed. The configured-scope type result is the original failure plus a clean corrected-module check, not a fabricated clean global rerun.
+
+### Commands actually used
+
+Common PowerShell environment before Python: `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src`, TEMP/TMP redirected into `<worktree>/.tmp/e3/temp`; ruff cache and mypy cache also under `.tmp/e3`. Final deltas set `HYPOTHESIS_STORAGE_DIRECTORY=<worktree>/.tmp/e3/hypothesis`. All Python below means the absolute canonical `.venv/Scripts/python.exe`.
+
+```text
+python scripts/r3_e3_build_dataset.py
+python -m pytest tests/unit/test_embedding_comparison.py -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src -n 2 --basetemp=.tmp/e3/pytest-allocator
+python -m pytest tests/unit/test_embedding_comparison.py::test_source_origin tests/unit/test_embedding_comparison.py::test_overlay_overrides_reach_validated_service_schema tests/unit/test_embedding_comparison.py::test_live_variant_request_failure_reaps_and_preserves_evidence tests/unit/test_embedding_comparison.py::test_allocator_stats_are_device_bound_and_cpu_refuses_cuda -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src -n 2 --basetemp=.tmp/e3/pytest-handoff
+python -m pytest tests/unit/test_embedding_comparison.py::test_invalid_config_fails -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src -n 2 --basetemp=.tmp/e3/pytest-strict-bool
+python -m ruff check src/image_correction/embedding_comparison.py scripts/r3_e3_compare_embeddings.py scripts/r3_e3_build_dataset.py tests/unit/test_embedding_comparison.py
+python -m ruff format --check src/image_correction/embedding_comparison.py scripts/r3_e3_compare_embeddings.py scripts/r3_e3_build_dataset.py tests/unit/test_embedding_comparison.py
+python -m mypy --cache-dir .tmp/e3/mypy
+python -m mypy --cache-dir .tmp/e3/mypy --follow-imports=silent src/image_correction/embedding_comparison.py
+```
+
+There were earlier incremental CPU runs (110/113 cases), formatting repairs, a focused annotation correction check, and a 3-case overlay test that first exposed two invalid absolute lease directories and then passed after the relative-path fix. Retesting followed changed code or concrete failures; unchanged model tests and prior E2 mutants were not replayed.
+
+One live attempt, cwd canonical checkout, canonical interpreter, this worktree's src, offline flags `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, user site/bytecode disabled:
+
+```text
+D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+Observed stdout (controlled failure): `{"status":"failed","reason_type":"PermissionError","reason":"[WinError 5] Access is denied: D:\\Project_github\\Enhance_Diffusion_model_pipeline\\runs\\r3-e3"}`. No canonical run directory, baseline/peak/after GPU sample or child process exists from this attempt. Changes made later affect only CPU review; the failed write boundary was not retried.
+
+### Configuration audit
+
+Schema is `ComparisonConfig` / `BackendConfig` / `CalibrationConfig` in the new module unless a production schema is named. Every evaluation value is required, documented in `configs/evaluation/r3-e3.example.yaml` (E below), and has no source default. `test_nondefault_settings_roundtrip` (O), `test_calibration_setting_override` (C), `test_invalid_config_fails` (F) and `test_every_operational_value_is_required` (R) are parametrized by the listed field. A single-value measurement invariant uses failure tests rather than a nonexistent legal alternative. Remaining inherited deployment settings come from validated unchanged service profiles and are copied into each run.
+
+| Operational value / behavior | Validated configuration path | Validation | Example/profile | Override/failure or effect test | Literal class |
+|---|---|---|---|---|---|
+| Evaluation schema | schema_version | r3-e3-v1 only, required | E | R | protocol-bound |
+| Source tree | source_root | exists inside root; selected package origin | E | O; test_paths_reject_escapes_and_wrong_output; test_source_origin | configurable |
+| Synthetic dataset | dataset | contained path, manifest SHA and 48/296 labels | E | O; test_frozen_dataset_and_verbatim_smoke; test_manifest_corruption_is_refused | configurable |
+| Dataset manifest | dataset_manifest | contained existing input; exact dataset byte hash | E | O; test_manifest_corruption_is_refused | configurable |
+| Separate pilot data | sanity_dataset | contained existing input; labels/targets validated | E | O; test_frozen_dataset_and_verbatim_smoke | configurable |
+| Backend families/order | backends[].family | exactly Qwen then Gemma; no substitution | E | test_backend_and_calibration_failures | configurable |
+| Service profiles | backends[].profile | inside root, family match; RuntimeSettings load before spawn | E | test_paths_reject_escapes_and_wrong_output; test_overlay_overrides_reach_validated_service_schema | configurable |
+| Interpreters | backends[].interpreter | contained existing input; family venv check in child | E | test_paths_reject_escapes_and_wrong_output; test_environment_is_offline_and_project_local | configurable |
+| Listener ports | backends[].port | unique unprivileged range; ownership probe before spawn | E | test_backend_and_calibration_failures; test_overlay_overrides_reach_validated_service_schema (18093/18094) | configurable |
+| Ranking cutoffs | k_values | positive, sorted, unique | E [1,3,5,10,20] | O; F; test_metrics_against_hand_computed_values | configurable |
+| Query budget | query_limit | positive; full frozen set must fit before evaluation | E 296 | O; R; dataset count test | configurable |
+| Embedding request size | batch_size | positive; <= selected profile capacity | E 8 | O; F; test_embedding_batches_consume_config_and_persist_raw (2) | configurable |
+| Concurrent callers | concurrency | 2..4; <= service capacity | E 2 | O; F; test_latency_consumes_config_with_labelled_request_double (3) | configurable |
+| Gemma arms | gemma_arms | baseline then titled required | E | F (reversed arms) | protocol-bound |
+| Text-form grid | text_forms | canonical JSON then prose required | E | F; test_frozen_dataset_and_verbatim_smoke | protocol-bound |
+| Qwen candidate instruction | qwen_candidate_instruction | nonempty; selected only in candidate overlay | E | O; test_overlay_overrides_reach_validated_service_schema | configurable |
+| Repeat uncertainty | embedding_passes | exactly 2 under N060 | E | F (1 refused) | protocol-bound |
+| CPU float32 reference | gemma_cpu_float32_reference | StrictBool true required; 1/false refused | E | F; test_allocator_stats_are_device_bound_and_cpu_refuses_cuda | protocol-bound |
+| Offline MRL widths | gemma_mrl_dimensions | 512/256 native-prefix analyses, no model rerun | E | F (128 refused); cosine hand-computation test | artifact-bound |
+| Discarded warmups | warmup_count | nonnegative; no warm pool implied | E 1 | O; test_latency_consumes_config_with_labelled_request_double (2) | configurable |
+| Latency repeat count | latency_repetitions | positive | E 6 | O; test_latency_consumes_config_with_labelled_request_double (2) | configurable |
+| Latency request batch sizes | latency_batch_sizes | positive unique; service capacity checked | E [1,8,32] | O; F; test_latency_consumes_config_with_labelled_request_double [1,2] | configurable |
+| Readiness deadline | startup_seconds | finite positive; poll fits | E 180 | O; F; R | configurable |
+| HTTP and barrier deadline | request_seconds | finite positive; lease/sample fit | E 600 | O; F; request grammar/latency doubles | configurable |
+| Stop/reap/resource-return deadline | shutdown_seconds | finite positive; poll fits | E 45 | O; test_reaper_forces_only_owned_tree (7) | configurable |
+| Readiness/stop polling | poll_seconds | finite positive, within startup/shutdown | E .25 | O; F | configurable |
+| nvidia-smi subprocess timeout | resource_probe_seconds | finite positive; both probes bounded | E 5 | O; R | configurable |
+| Board/RSS sampling interval | sample_seconds | finite positive, <= request deadline | E .5 | O; F (NaN); R | configurable |
+| Inter-backend cooldown | cooldown_seconds | finite >=300 s; no overlap | E 300 | O 301; F 299; M7 | configurable |
+| GPU lease wait | lease_seconds | finite positive < request deadline; production lease schema | E 30 | O; F; profile-overlay effect test 5 s; M9 | configurable |
+| Baseline board admission | baseline_max_mib | nonnegative; reject existing compute processes | E 512 | O; R; resource baseline labelled double | configurable |
+| VRAM return tolerance | return_tolerance_mib | nonnegative; compare same boards to baseline | E 64 | O; R; live-variant labelled resource double | configurable |
+| Vector unit tolerance | unit_norm_tolerance | finite 0..1 exclusive | E 1e-5 | O; test_request_grammar_role_echo_and_vector_checks | configurable |
+| Evidence parent | output_parent | inside canonical runs/r3-e3, new UTC directory only | E | O; test_paths_reject_escapes_and_wrong_output; actual denied live mkdir | configurable |
+| Temp parent | temp_parent | contained .tmp path, owned named trees | E | O; test_paths_reject_escapes_and_wrong_output; environment test | configurable |
+| Negative quantile | calibration.negative_quantile | finite fraction | E .95 | C; threshold margin test | configurable |
+| Positive quantile | calibration.positive_quantile | finite fraction | E .10 | C; threshold margin test | configurable |
+| Clean separation gap | calibration.clean_gap | finite >=0 | E .05 | C; clean/weak threshold branches | configurable |
+| Placement within gap | calibration.gap_fraction | finite fraction | E .60 | C; threshold effect .80 => .68 | configurable |
+| One-sided confidence alpha | calibration.alpha | finite fraction | E .05 | C; test_backend_and_calibration_failures; exact-bound hand tests; M3 | configurable |
+| Weak-fit FAR upper ceiling | calibration.max_far_upper | finite fraction | E .10 | C; inclusive ties test; M5 | configurable |
+| Minimum useful recall | calibration.minimum_useful_recall | finite fraction | E .50 | C; all-tied not-useful test | configurable |
+| Cluster bootstrap count | calibration.bootstrap_repetitions | positive | E 2000 | C; confirmation/bootstrap effect 8 repetitions | configurable |
+| Bootstrap seed | calibration.bootstrap_seed | strict nonnegative integer | E 160 | C; cluster/paired bootstrap test | configurable |
+| Bootstrap lower quantile | calibration.bootstrap_low | finite fraction below high | E .05 | C; interval cross-field failure | configurable |
+| Bootstrap upper quantile | calibration.bootstrap_high | finite fraction above low | E .95 | C; interval cross-field failure | configurable |
+| Bootstrap stability cap | calibration.maximum_threshold_sd | finite positive | E .02 | C; deterministic stability test; M6 | configurable |
+| Leave-category-out FAR ceiling | calibration.category_max_far | finite fraction | E .15 | C; confirmation/category diagnostics test | configurable |
+| Confirmation FAR ceiling | calibration.confirmation_max_far | finite fraction | E .10 | C; hostile held-out counts rejected | configurable |
+| Confirmation object recall floor | calibration.confirmation_min_recall | finite fraction | E .75 | C; hostile H test; clustered object-count test | configurable |
+| Language-gap warning | calibration.language_gap_warning | finite positive; diagnostic only | E .05 | C; source consumption in calibrate, no automatic offset | configurable |
+| Loopback/TLS test mode | RuntimeSettings.loopback_test_security; listener fields | typed owned .tmp credential root; loopback IP/service TLS/key, no proxy/remote bind | ephemeral overlay only | test_overlay_overrides_reach_validated_service_schema; mock HTTP role test | safety-bound |
+| No acquisition/cloud calls | RuntimeSettings.model_setup; process offline flags | allow_network/download false, token path null; no redirect/proxy client | ephemeral overlay only | overlay schema test; environment test | safety-bound |
+| Artifact/model/dtype/budgets/attention | existing knowledge.embedding profile fields | unchanged production family/artifact/resource contract; recorded raw profile and identity | unchanged selected service profiles | overlay schema test; E2 evidence reused, no model reload test repeated | configurable |
+| Lease directory | knowledge.embedding.gpu_sharing.lease_directory | relative .tmp path; owned run, no host-service-set substitution | ephemeral overlay only | real RuntimeSettings overlay tests; M9 | configurable |
+| Cache/temp roots | knowledge.embedding.cache_path/temp_path; paths.temp_root/cache_root/output_root | resolved canonical containment; cache/temp under owned scratch | ephemeral overlay only | overlay schema test; environment path test | configurable |
+| Prompt ownership / titled grammar | evaluation arm; verified prompt-loader record | prefix derived from verified Document template; worker/info share same record; no double prefix | E arms + runtime identity | request grammar double; source-verified E2 composition; live not_run | protocol-bound |
+| CPU precision/topology reference | reference flag -> existing device_ids/dtype/gpu_sharing | cpu/float32/no lease; CUDA hidden with -1 and availability asserted | explicit E protocol + CPU overlay | overlay CPU test; allocator CPU-refusal double | protocol-bound |
+| Worker/load/unload policy | existing worker_count/device_ids/idle_timeout_seconds/unload_when_idle | single CUDA0 worker; reject unsupported topology/warm residency; preserve queue-drain unload | unchanged selected profiles | overlay tests; owned-process success/failure doubles; final lifecycle failure test | safety-bound |
+| Retry/lifecycle evidence | fixed fail-stop evaluation protocol | no retry; nonzero/forced exit, sampler error, leftover port/VRAM/worker prevent measured outcome | documented CLI/report | owned-process/reaper/live-variant doubles; M10 | safety-bound |
+
+Profile-field source validation is CPU contract evidence, not GPU readiness. Hardware-specific sampler/deadline/resource rows cannot be advertised as live-tested. Resource admission and path constraints are fully implemented; live observations remain blocked. No new backend/service is introduced; geometry/steps/guidance/image generation/model downloads/index construction are not applicable to this text-only evaluation task.
+
+Retained literals classified exhaustively by category: report schemas/filenames, closed label/role/family names, HTTP route/header/status, canonical JSON serialization, FTS grammar/reciprocal rank, raw cosine and nDCG@10/quantile definitions, 1%/5% FAR diagnostic points and two-pass/grid rules are **protocol-bound**. Approved model/revision and native/MRL widths are **artifact-bound** (existing profiles/family contract). Venv isolation, offline/token/proxy exclusion, single selected GPU worker, required unload, no overwrite, bounded process reap, CP bisection's 80 iterations, confidence-cache cap 1024, cosine [-1,1] clamp and 30-second CLI cooldown-progress slices are **safety-bound** (numeric convergence/resource/liveness bounds, not deployment defaults). Every operational scalar is **configurable** and explicit in E or a validated unchanged service profile. Authored data, synthetic fixture descriptions/labels/splits/seed and all test-double constants are **test-only**. No unclassified retained literal or known ignored field remains. **defect:** none found in the final CPU self-review; live execution is unverified, and missing live acceptance is not hidden by this classification.
+
+### Targeted mutants
+
+Each copied-source child used absolute canonical Python, disabled user site/bytecode, its own PYTHONPATH, forward-slash `-o pythonpath=<copy>/src`, `test_source_origin`, `-n 0 -x -q`, and basetemp under `.tmp/e3/mutants/<id>`. M9/M10 also select a copied script via the test-only E3_RUNNER_PATH fixture; no tracked source is mutated.
+
+| Mutant | Changed behavior | Killing test | Result |
+|---|---|---|---|
+| M1 | Remove relevant-set denominator from recall | hand-computed metric test | killed |
+| M2 | Offset reciprocal rank denominator | hand-computed metric test | killed |
+| M3 | Reverse binomial CDF inversion | exact-bound test | killed |
+| M4 | Use P10 directly instead of margin point | threshold margin test | killed |
+| M5 | Use strict > instead of inclusive >= at weak-fit threshold | inclusive ties test | killed |
+| M6 | Admit near-misses to threshold fitting | excluded-near/confirmation stability test | killed |
+| M7 | Remove 300-second cooldown floor | invalid config test | killed |
+| M8 | Ignore extra fields | invalid config test | killed |
+| M9 | Return absolute lease directory (fixed CPU finding) | actual profile-schema overlay test | killed |
+| M10 | Ignore failed child exit despite healthy final snapshot | live-variant labelled exit double; DID NOT RAISE proves false-success mutant | killed |
+
+Old E2 mutants and M1-M8 replays after annotation-only/strict-boolean changes are not_run: their targeted lines/behaviors were unchanged. No broad mutation sweep or old-model requalification ran.
+
+### Self-review, risks and lessons
+
+Reviewed metric formulas/ties/denominators, object split and held-out leakage, dataset hash/counts/labels, strict types and every configured consumer, protocol/prompt ownership, import/environment containment, dummy-only credential path, offline client policy, failure/teardown/exit semantics and traceable evidence. No review by another agent or human is claimed. Separate operator/reviewer acceptance is still required.
+
+Lessons for the PM (central LESSONS_LEARNED.md intentionally not edited): profile-overlay string syntax is part of the contract; a contained absolute lease path is still rejected by GPUSharingSettings, so validate the real profile schema before live launch. Type-empty lists explicitly before the single configured-scope check. A closed healthy-looking lifecycle snapshot does not override a nonzero process exit; the test and M10 prove the failure class.
+
+Remaining limits: canonical output permissions; unmeasured GPU/CPU live and performance; absent rendered images; no approved warm pool (steady-state warm latency not_run); synthetic/agent-authored labels and ordered split bias; simplified JSON record schema; no real-corpus/visual/Linux/H200/multi-GPU qualification. Threshold values in E are adopted proposals, not a measured band or a default switch.
+
+## Handoff
+
+- **Current status:** BLOCKED for live comparison; CPU tooling ready for review, NOT READY for a backend/default decision.
+- **What was already done:** research tables recorded before code (N059/N060 reused); deterministic 48/296 text dataset plus separate pilot; comparison/config/tests/report; clean lint and focused corrected-module types; bounded CPU checks and 10 killed mutants; one denied canonical first-write attempt, no live services started.
+- **What the next agent must do:** review labels and tooling, then run from an execution context authorized to write canonical runs/r3-e3 and owned canonical scratch. Use the frozen branch/source, read-only family venvs, offline loopback/dummy TLS, one model at a time, cooldown and teardown gates. Replace not_run report cells only with actual evidence; the user decides a default switch.
+- **What must not be repeated:** E1 archaeology, E2 implementation/reviews/downloads/parity, old mutants, full worktree suite, or the denied canonical write in this restricted session. Do not create substitute live evidence in the worktree, render A4 images, inspect real credentials, install packages, alter service defaults/indexes or push.
+- **Git and cleanup:** final actual outcomes appended below after the authorized Git attempt and owned scratch removal.
+
+### Configuration impact addendum before final path-resolution fix
+
+The final source sweep (`config.py:5713-5735`, `knowledge_runtime.py:209`, B3 overlay at `b3_cluster_smoke.py:1333-1341`) verifies that managed embedding caches must resolve under .cache, while temps must resolve under .tmp. Add required validated `cache_parent` to ComparisonConfig and E; give each owned run a unique cache tree there and remove it with the owned scratch reaper. Test the real resolve_runtime_settings path boundary, not only RuntimeSettings's string schema. This supersedes the earlier proposal to put a managed cache inside the credential scratch root. No canonical live retry is authorized or attempted.
+
+### Final CPU path and cooldown audit amendment
+
+This amendment supersedes earlier cache-placement wording and the 119-case count. Collective coverage is **122 distinct cases**, from the 114-case baseline plus bounded changed/new-case deltas; no final 122-case rerun is claimed. Final added checks: 8 passed in `.tmp/e3/reports/pytest-cache-resolution.txt` (real `resolve_runtime_settings`, cache override/required field, path escape and lifecycle doubles); 1 passed in `pytest-worker-origin.txt` (every worker now also asserts source during module collection); 1 passed in `pytest-cooldown.txt` (simulated clock, non-default 301 seconds). Final focused module mypy is clean in `mypy-final-module.txt`. Final ruff check/format checks are clean. No GPU admission retry occurred.
+
+| Operational value / behavior | Validated configuration path | Validation | Example/profile | Override/failure or effect test | Literal class |
+|---|---|---|---|---|---|
+| Managed cache parent | ComparisonConfig.cache_parent | required, resolved under canonical .cache, unique owned run tree; production resolver verifies the managed cache area | E `.cache/e3` | O/R cache_parent; test_paths_reject_escapes_and_wrong_output; test_overlay_overrides_reach_validated_service_schema `.cache/custom-evaluation` reaches resolved component path | configurable |
+| Owned cache/temp children | existing knowledge.embedding.cache_path/temp_path | cache under cache_parent/.cache; temp under owned .tmp credential root; both owned and removed after workers stop | ephemeral overlay only | test_overlay_overrides_reach_validated_service_schema now uses the real path resolver, not only schema parsing | configurable |
+| Cooldown per GPU arm | cooldown_seconds | N060 section 10.7 interpreted conservatively as between each GPU-run instance: three intervals for four GPU arms, 300 seconds each in E | E and run start/end markers | test_cooldown_consumes_override_without_real_sleep observes 301 seconds and capped progress slices; prior M7 retains the floor test | configurable |
+
+The actual cache is never put under .tmp; Python/HF/Torch offline environment scratch caches and managed model cache are distinct, owned locations. Extra mutation of the final cache-directory consumer and cooldown helper is not_run: the 10-mutant ceiling is exhausted; real path-resolution and simulated-clock regressions directly cover these changes. Replaying old metrics/config mutants is not_run because their targets are unchanged.
+
+Additional lesson for the PM: validate both the profile string schema and `resolve_runtime_settings` before live work; lexical containment alone does not establish the correct approved directory class for a managed component. No central lesson/status/plan document was edited.
+
+### Final Git and cleanup outcomes
+
+- Actual branch `r3-a2-digest-v2-20261007`, HEAD remains `5087f5a`. `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` both matched configured user `duongve13112002 <71595470+duongve13112002@users.noreply.github.com>`; no agent identity or attribution trailer was used.
+- Authorized `git add --` of the 11 intended files failed: `fatal: Unable to create D:/Project_github/Enhance_Diffusion_model_pipeline/.git/worktrees/r3-a2-digest-v2/index.lock: Permission denied`. No commit was attempted after the failed index write; all changes remain unstaged. No push was attempted. Proposed English commit message for the next authorized operator: `Add synthetic embedding comparison and lifecycle evidence harness`.
+- Automatic command review rejected the owned scratch-removal command as `blocked by policy`; no detailed reason was returned. No alternative deletion method or escalation was attempted. **0 bytes reclaimed; 241,577,279 bytes retained** in `.tmp/e3` (2,042 files, including 61,266 bytes of small reports). All listed trees are this task's own copied-source mutants, type/lint caches and pytest/temp roots. They remain because deletion is disallowed in this session. No operator model/server/subprocess was launched by the live attempt; pytest invocations completed. No models, venvs, real credentials or existing run evidence were touched by cleanup.
+- Retained scratch names for an authorized cleanup later: `mutants`, `mypy`, `ruff`, `temp`, all this task's named `pytest*` roots, `run_mutants.py` and `run_delta_mutants.py`; keep the small cited `reports/`. Check containment and reject links/junctions before any recursive deletion. Do not delete other tasks' trees or any canonical evidence.
+- **Current status:** BLOCKED / NOT READY for model/default selection; local implementation and task records ready for scoped review.
+- **What was already done:** complete safe local work, source-backed research, tracked synthetic text data, explicit configuration/audit, bounded CPU/static checks and 10 killed mutants; live and Git failures preserved truthfully.
+- **What the next agent must do:** use a context with canonical evidence/index write permission, review the code/data, commit the intended delta, run the comparison with the documented gates, and update the measured report. Coordinate cleanup of this owned scratch in a context that permits deletion.
+- **What must not be repeated:** no live retry, Git retry or cleanup bypass in this restricted session; no E1/E2 repetition, package install, image rendering, real-credential access, default/index change or push.

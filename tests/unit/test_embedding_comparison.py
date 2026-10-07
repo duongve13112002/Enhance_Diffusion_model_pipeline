@@ -1,0 +1,801 @@
+"""E3 CPU contracts; all vectors, child handles and HTTP services below are labelled doubles."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import os
+import subprocess
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any, ClassVar
+
+import httpx
+import pytest
+import yaml
+from pydantic import ValidationError
+
+import image_correction
+import image_correction.embedding_comparison as comparison_module
+from image_correction.embedding_comparison import (
+    CalibrationConfig,
+    ComparisonConfig,
+    Query,
+    Record,
+    binomial_upper,
+    bootstrap_ranking,
+    calibrate,
+    cosine,
+    fit_threshold,
+    lexical_diagnostics,
+    load_dataset,
+    operating_counts,
+    quantile,
+    ranking_metrics,
+    score_rows,
+    separation,
+    verify_dataset_manifest,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLE = ROOT / "configs/evaluation/r3-e3.example.yaml"
+DATA = ROOT / "evaluation-data/r3-e3-v1"
+SCRIPT = ROOT / "scripts/r3_e3_compare_embeddings.py"
+EXPECTED_SOURCE = Path(os.environ.get("PYTHONPATH", str(ROOT / "src"))).resolve()
+# Each pytest worker checks origin during collection, before executing any case.
+assert Path(image_correction.__file__).resolve().parent.parent == EXPECTED_SOURCE
+assert Path(comparison_module.__file__).resolve().parent.parent == EXPECTED_SOURCE
+
+
+@pytest.fixture
+def config() -> ComparisonConfig:
+    return ComparisonConfig.model_validate(yaml.safe_load(EXAMPLE.read_text()))
+
+
+@pytest.fixture
+def runner() -> Any:
+    selected = Path(os.environ.get("E3_RUNNER_PATH", str(SCRIPT)))
+    specification = importlib.util.spec_from_file_location("e3_test_runner", selected)
+    assert specification and specification.loader
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+def record(rid: str, split: str = "calibration") -> Record:
+    return Record.model_validate(
+        {
+            "kind": "record",
+            "id": rid,
+            "title": rid,
+            "alias_vi": "mẫu",
+            "category": "control",
+            "facets": {"color": "red"},
+            "description": rid,
+            "siblings": [],
+            "split": split,
+            "synthetic_test_data": True,
+        }
+    )
+
+
+def query(
+    qid: str,
+    target: list[str],
+    *,
+    label: str = "positive",
+    split: str = "calibration",
+    near: list[str] | None = None,
+    cluster: str | None = None,
+) -> Query:
+    return Query.model_validate(
+        {
+            "kind": "query",
+            "id": qid,
+            "text": qid,
+            "category": "control",
+            "phrasing": "en_keyword",
+            "label": label,
+            "acceptable": target,
+            "near_miss": near or [],
+            "cluster": cluster or qid,
+            "split": split,
+            "synthetic_test_data": True,
+        }
+    )
+
+
+def test_source_origin() -> None:
+    # pytest pythonpath and child PYTHONPATH must both point at the selected source.
+    expected = EXPECTED_SOURCE
+    assert Path(image_correction.__file__).resolve().parent.parent == expected
+    import image_correction.embedding_comparison as module
+
+    assert Path(module.__file__).resolve().parent.parent == expected
+
+
+def test_frozen_dataset_and_verbatim_smoke() -> None:
+    from image_correction.embedding_live_smoke import _DOCUMENT_PAIRS, _QUERIES
+
+    verify_dataset_manifest(DATA / "manifest.json", DATA / "synthetic-v1.jsonl")
+    records, queries = load_dataset(DATA / "synthetic-v1.jsonl")
+    assert {c: sum(r.category == c for r in records) for c in {r.category for r in records}} == {
+        "uniforms": 12,
+        "hanoi_landmarks": 10,
+        "foods": 12,
+        "cultural_items": 6,
+        "generic_control": 8,
+    }
+    assert sum(q.label == "positive" for q in queries) == 192
+    assert sum(q.label == "near_miss" for q in queries) == 24
+    negatives = [q for q in queries if q.label == "no_match"]
+    assert len(negatives) == 80
+    assert sum(q.phrasing == "en" for q in negatives) == 40
+    assert sum(q.category == "out_of_domain" for q in negatives) == 16
+    assert sum(q.split == "calibration" for q in negatives) == 56
+    assert len({q.cluster for q in queries if q.label == "positive"}) == 48
+    smoke_records, smoke_queries = load_dataset(DATA / "sanity-v1.jsonl")
+    assert [r.description for r in smoke_records] == [
+        text for pair in _DOCUMENT_PAIRS for text in pair
+    ]
+    assert tuple(q.text for q in smoke_queries) == _QUERIES
+    assert all(q.acceptable == [f"smoke-{i}-0"] for i, q in enumerate(smoke_queries))
+
+
+# Every setting has an explicit non-default roundtrip; effect tests follow for consumers.
+OVERRIDES = {
+    "source_root": "another-source",
+    "dataset": "fixture.jsonl",
+    "dataset_manifest": "fixture-manifest.json",
+    "sanity_dataset": "sanity.jsonl",
+    "k_values": [1, 2],
+    "query_limit": 300,
+    "batch_size": 2,
+    "concurrency": 3,
+    "qwen_candidate_instruction": "Retrieve the named synthetic object.",
+    "warmup_count": 0,
+    "latency_repetitions": 2,
+    "latency_batch_sizes": [1, 2],
+    "startup_seconds": 90.0,
+    "request_seconds": 200.0,
+    "shutdown_seconds": 25.0,
+    "poll_seconds": 0.1,
+    "resource_probe_seconds": 2.0,
+    "sample_seconds": 0.2,
+    "cooldown_seconds": 301.0,
+    "lease_seconds": 10.0,
+    "baseline_max_mib": 123,
+    "return_tolerance_mib": 32,
+    "unit_norm_tolerance": 0.0001,
+    "output_parent": "runs/r3-e3/another",
+    "temp_parent": ".tmp/another",
+    "cache_parent": ".cache/another",
+}
+
+
+@pytest.mark.parametrize("name,value", OVERRIDES.items())
+def test_nondefault_settings_roundtrip(config: ComparisonConfig, name: str, value: Any) -> None:
+    raw = config.model_dump()
+    raw[name] = value
+    assert getattr(ComparisonConfig.model_validate(raw), name) == value
+
+
+@pytest.mark.parametrize("name", list(CalibrationConfig.model_fields))
+def test_calibration_setting_override(config: ComparisonConfig, name: str) -> None:
+    raw = config.calibration.model_dump()
+    if name == "bootstrap_seed":
+        value: Any = 7
+    elif name == "bootstrap_repetitions":
+        value = 4
+    elif name == "bootstrap_high":
+        value = 0.8
+    else:
+        value = raw[name] / 2
+    raw[name] = value
+    assert getattr(CalibrationConfig.model_validate(raw), name) == value
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"concurrency": True},
+        {"sample_seconds": float("nan")},
+        {"cooldown_seconds": 299.0},
+        {"k_values": [2, 1]},
+        {"k_values": [1, 1]},
+        {"batch_size": 0},
+        {"concurrency": 1},
+        {"gemma_arms": ["titled", "baseline"]},
+        {"text_forms": ["prose_v1"]},
+        {"embedding_passes": 1},
+        {"gemma_cpu_float32_reference": False},
+        {"gemma_cpu_float32_reference": 1},
+        {"gemma_mrl_dimensions": [128]},
+        {"poll_seconds": 999.0},
+        {"lease_seconds": 601.0},
+        {"latency_batch_sizes": [1, 1]},
+        {"unknown": "ignored"},
+    ],
+)
+def test_invalid_config_fails(config: ComparisonConfig, raw: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ComparisonConfig.model_validate(config.model_dump() | raw)
+
+
+@pytest.mark.parametrize("name", list(ComparisonConfig.model_fields))
+def test_every_operational_value_is_required(config: ComparisonConfig, name: str) -> None:
+    raw = config.model_dump()
+    del raw[name]
+    with pytest.raises(ValidationError):
+        ComparisonConfig.model_validate(raw)
+
+
+def test_backend_and_calibration_failures(config: ComparisonConfig) -> None:
+    raw = config.model_dump()
+    raw["backends"][1]["port"] = raw["backends"][0]["port"]
+    with pytest.raises(ValidationError, match="ports must differ"):
+        ComparisonConfig.model_validate(raw)
+    raw["backends"].reverse()
+    with pytest.raises(ValidationError, match="Qwen then Gemma"):
+        ComparisonConfig.model_validate(raw)
+    for field in ("alpha", "negative_quantile", "gap_fraction"):
+        with pytest.raises(ValidationError):
+            CalibrationConfig.model_validate(
+                config.calibration.model_dump() | {field: float("inf")}
+            )
+    with pytest.raises(ValidationError):
+        CalibrationConfig.model_validate(config.calibration.model_dump() | {"bootstrap_high": 0.01})
+
+
+def test_paths_reject_escapes_and_wrong_output(config: ComparisonConfig, tmp_path: Path) -> None:
+    for folder in ("code/src/image_correction", ".venv/Scripts", ".venv-gemma/Scripts"):
+        (tmp_path / folder).mkdir(parents=True)
+    for name in (
+        "code/src/image_correction/__init__.py",
+        ".venv/Scripts/python.exe",
+        ".venv-gemma/Scripts/python.exe",
+        "dataset",
+        "manifest",
+        "sanity",
+        "qwen.yaml",
+        "gemma.yaml",
+    ):
+        (tmp_path / name).write_text("test-only")
+    raw = config.model_dump() | {
+        "source_root": "code",
+        "dataset": "dataset",
+        "dataset_manifest": "manifest",
+        "sanity_dataset": "sanity",
+    }
+    raw["backends"][0].update(profile="qwen.yaml", interpreter=".venv/Scripts/python.exe")
+    raw["backends"][1].update(profile="gemma.yaml", interpreter=".venv-gemma/Scripts/python.exe")
+    valid = ComparisonConfig.model_validate(raw)
+    assert valid.resolve_paths(tmp_path)["source_root"] == tmp_path / "code"
+    for name, value in [
+        ("output_parent", "runs/other"),
+        ("temp_parent", "../outside"),
+        ("source_root", "../outside"),
+        ("dataset", "../dataset"),
+        ("cache_parent", ".tmp/cache"),
+    ]:
+        with pytest.raises(ValueError):
+            ComparisonConfig.model_validate(raw | {name: value}).resolve_paths(tmp_path)
+
+
+def test_metrics_against_hand_computed_values() -> None:
+    records = [record("a"), record("b"), record("c")]
+    queries = [query("q1", ["a", "c"]), query("q2", ["b"]), query("q3", [], label="no_match")]
+    rows = score_rows(
+        records,
+        queries,
+        [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]],
+        [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        [1, 2, 3],
+    )
+    result = ranking_metrics(rows, [1, 2, 3])
+    # q1 ranks a,b,c: recall 1/2,1/2,1; q2 ranks a,b,c: 0,1,1; MRR=(1+1/2)/2.
+    assert result["positive_queries"] == 2
+    assert result["recall"] == {"1": 0.25, "2": 0.75, "3": 1.0}
+    assert result["mrr"] == 0.75
+    assert rows[0]["ndcg10"] == pytest.approx((1 + 1 / math.log2(4)) / (1 + 1 / math.log2(3)))
+    assert rows[2]["recall"] == {}
+    assert rows[0]["scores"] == {"a": 1.0, "b": 0.0, "c": -1.0}
+    assert quantile([0.0, 1.0, 2.0, 3.0], 0.95) == pytest.approx(2.85)
+    assert cosine([3.0, 4.0], [0.0, 2.0]) == 0.8
+    assert separation(rows)["relevant_pairs"]["count"] == 3
+    assert separation(rows)["irrelevant_pairs"]["count"] == 6
+
+
+@pytest.mark.parametrize(
+    "a,b", [([], []), ([0.0], [1.0]), ([1.0], [1.0, 0.0]), ([float("nan")], [1.0])]
+)
+def test_invalid_vectors(a: list[float], b: list[float]) -> None:
+    with pytest.raises(ValueError):
+        cosine(a, b)
+
+
+def test_threshold_exact_bounds_margin_and_inclusive_ties(config: ComparisonConfig) -> None:
+    for n in (24, 56, 80):
+        assert binomial_upper(0, n, 0.05) == pytest.approx(1 - 0.05 ** (1 / n), abs=1e-12)
+    # P(X<=1) = 1-p^2 = alpha with n=2.
+    assert binomial_upper(1, 2, 0.05) == pytest.approx(math.sqrt(0.95))
+    assert binomial_upper(2, 2, 0.05) == 1.0
+    cfg = config.calibration
+    clean = fit_threshold([0.8] * 40, [0.2] * 56, cfg)
+    assert clean["threshold"] == pytest.approx(0.2 + 0.6 * (0.8 - 0.2))
+    weak = fit_threshold([0.52] * 40, [0.5] * 56, cfg)
+    assert weak["threshold"] == 0.52  # .5 admits all negatives (inclusive), so cannot qualify.
+    assert weak["status"] == "weak_separation"
+    failed = fit_threshold([0.5] * 40, [0.5] * 56, cfg)
+    assert failed["threshold"] is None
+    assert failed["status"] == "not_useful"
+    changed = CalibrationConfig.model_validate(cfg.model_dump() | {"gap_fraction": 0.8})
+    assert fit_threshold([0.8] * 40, [0.2] * 56, changed)["threshold"] == pytest.approx(0.68)
+
+
+def test_confirmation_is_never_used_to_fit_and_near_misses_excluded(
+    config: ComparisonConfig,
+) -> None:
+    cfg = CalibrationConfig.model_validate(
+        config.calibration.model_dump() | {"bootstrap_repetitions": 8}
+    )
+    rows = []
+    for i in range(36):
+        rows.append({"query": query(f"p{i}", ["a"]).model_dump(), "s_true": 0.8, "s1": 0.8})
+    for i in range(56):
+        rows.append(
+            {"query": query(f"n{i}", [], label="no_match").model_dump(), "s_true": None, "s1": 0.2}
+        )
+    held = [
+        {"query": query("hp", ["a"], split="confirmation").model_dump(), "s_true": 0.1, "s1": 0.1},
+        {
+            "query": query("hn", [], label="no_match", split="confirmation").model_dump(),
+            "s_true": None,
+            "s1": 0.9,
+        },
+    ]
+    rows.append(
+        {
+            "query": query("near", [], label="near_miss", near=["a"]).model_dump(),
+            "s_true": None,
+            "s1": 1.0,
+        }
+    )
+    result = calibrate(rows + held, cfg)
+    assert result["fit"]["threshold"] == pytest.approx(0.56)
+    assert result["confirmation_passed"] is False
+    assert result["calibration"]["near_miss_admission_before_gates"] == 1
+    assert result["stability"]["repetitions"] == 8
+    assert result["stability"]["distribution"]["sd"] == pytest.approx(0.0, abs=1e-12)
+    assert result["stability"]["stable"] is True
+
+
+def test_cluster_counts_and_paired_bootstrap(config: ComparisonConfig) -> None:
+    records = [record("a"), record("b")]
+    queries = [query("p1", ["a"], cluster="object"), query("p2", ["a"], cluster="object")]
+    rows = score_rows(records, queries, [[1.0, 0.0], [0.0, 1.0]], [[1.0, 0.0], [0.0, 1.0]], [1, 2])
+    counts = operating_counts(rows, 0.8, config.calibration)
+    assert counts["query_recall"]["rate"] == 0.5
+    assert counts["object_recall_all_phrasings"]["n"] == 1
+    assert counts["object_recall_all_phrasings"]["rate"] == 0.0
+    cfg = CalibrationConfig.model_validate(
+        config.calibration.model_dump() | {"bootstrap_repetitions": 8}
+    )
+    difference = bootstrap_ranking(rows, [1, 2], cfg, rows)
+    assert difference["mrr"]["mean"] == 0
+    assert difference["recall@1"]["sd"] == 0
+    with pytest.raises(ValueError):
+        bootstrap_ranking(rows, [1, 2], cfg, rows[:1])
+
+
+def test_lexical_fusion_and_rescue_have_raw_cosine_threshold() -> None:
+    records = [record("a"), record("b")]
+    queries = [query("red", ["a"])]
+    rows = score_rows(records, queries, [[1.0, 0.0], [0.0, 1.0]], [[0.0, 1.0]], [1, 2])
+    diagnostic = lexical_diagnostics(
+        records,
+        ["red", "blue"],
+        rows,
+        candidate_limit=1,
+        lexical_weight=0.9,
+        dense_weight=0.1,
+        threshold=0.5,
+    )[0]
+    assert diagnostic["lexical_rank"] == ["a"]
+    assert diagnostic["fused_scores"]["a"] == pytest.approx(0.95)
+    assert diagnostic["fused_ranking"] == ["a", "b"]
+    assert diagnostic["lexical_rescue"] is True
+    assert diagnostic["fused_recall"] == {"1": 1.0, "2": 1.0}
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_owned_process_stops_and_reaps_on_success_and_failure(runner: Any, failure: bool) -> None:
+    events = []
+
+    # Labelled process double: no process and no GPU are started.
+    def start() -> str:
+        events.append("start")
+        return "dummy-child"
+
+    def stop() -> None:
+        events.append("stop")
+
+    def reap(process: str) -> None:
+        assert process == "dummy-child"
+        events.append("reap")
+
+    with (
+        pytest.raises(RuntimeError) if failure else nullcontext(),
+        runner.owned_process(start, stop, reap),
+    ):
+        events.append("run")
+        if failure:
+            raise RuntimeError("labelled failure")
+    assert events == ["start", "run", "stop", "reap"]
+
+
+def test_stop_failure_still_reaps(runner: Any) -> None:
+    events = []
+
+    def stop() -> None:
+        raise RuntimeError("labelled stop failure")
+
+    with (
+        pytest.raises(RuntimeError),
+        runner.owned_process(lambda: "double", stop, lambda p: events.append(p)),
+    ):
+        pass
+    assert events == ["double"]
+
+
+def test_request_grammar_role_echo_and_vector_checks(runner: Any) -> None:
+    observed = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        observed.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            headers={"X-Image-Correction-Input-Kind": "document-v1"},
+            json={"model": "double", "data": [{"index": 0, "embedding": [1.0, 0.0]}]},
+        )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handle), base_url="https://127.0.0.1:8094"
+    ) as client:
+        identity = {"model": "double", "dimensions": 2}
+        assert runner.request_embeddings(
+            client, "qwen3_embedding", identity, ["raw"], "document", 0.0001
+        )[0] == [[1.0, 0.0]]
+        runner.request_embeddings(client, "embeddinggemma2", identity, ["raw"], "document", 0.0001)
+        assert observed[0]["input"] == ["raw"]
+        assert observed[1]["messages"] == [
+            [{"role": "user", "content": [{"type": "text", "text": "raw"}]}]
+        ]
+        with pytest.raises(RuntimeError, match="role not acknowledged"):
+            runner.request_embeddings(client, "embeddinggemma2", identity, ["raw"], "query", 0.0001)
+
+
+def test_environment_is_offline_and_project_local(runner: Any, tmp_path: Path) -> None:
+    env = runner.environment(tmp_path, tmp_path / "code", tmp_path / ".tmp/e3")
+    assert env["PYTHONNOUSERSITE"] == "1"
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
+    assert env["TEMP"] == str(tmp_path / ".tmp/e3")
+    assert env["PYTHONPATH"] == str(tmp_path / "code/src")
+    with pytest.raises(RuntimeError):
+        runner.environment(tmp_path, tmp_path / "code", tmp_path.parent / "outside")
+
+
+def test_reaper_forces_only_owned_tree(runner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    events = []
+
+    class ChildDouble:
+        def terminate(self) -> None:
+            events.append("terminate-descendant")
+
+        def kill(self) -> None:
+            events.append("kill-descendant")
+
+    descendant = ChildDouble()
+
+    class ProcessDouble:
+        pid = 42
+        returncode = 0
+        waits = 0
+
+        def wait(self, timeout: float) -> None:
+            assert timeout == 7.0
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("double", timeout)
+
+        def terminate(self) -> None:
+            events.append("terminate-parent")
+
+    class PsutilDouble:
+        def children(self, recursive: bool) -> list[ChildDouble]:
+            assert recursive
+            return [descendant]
+
+    monkeypatch.setattr(runner.psutil, "Process", lambda pid: PsutilDouble())
+    monkeypatch.setattr(runner.psutil, "wait_procs", lambda procs, timeout: (procs, []))
+    result = runner.reap_tree(ProcessDouble(), 7.0)
+    assert result["forced"] is True
+    assert events == ["terminate-descendant", "terminate-parent"]
+
+
+def test_embedding_batches_consume_config_and_persist_raw(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = ComparisonConfig.model_validate(config.model_dump() | {"batch_size": 2})
+    observed = []
+
+    def double(
+        client: Any, family: str, identity: Any, texts: list[str], role: str, norm: float
+    ) -> Any:
+        observed.append((list(texts), role, norm))
+        return [[1.0, 0.0] for _ in texts], 0.3
+
+    monkeypatch.setattr(runner, "request_embeddings", double)
+    vectors = runner.embed_all(
+        None, cfg, {"family": "double"}, ["a", "b", "c"], "document", tmp_path / "raw.jsonl"
+    )
+    assert len(vectors) == 3
+    assert [v[0] for v in observed] == [["a", "b"], ["c"]]
+    assert len((tmp_path / "raw.jsonl").read_text().splitlines()) == 3
+
+
+def test_latency_consumes_config_with_labelled_request_double(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = ComparisonConfig.model_validate(
+        config.model_dump()
+        | {
+            "warmup_count": 2,
+            "latency_repetitions": 2,
+            "latency_batch_sizes": [1, 2],
+            "concurrency": 3,
+        }
+    )
+    calls = []
+
+    def request_double(
+        client: Any, family: str, identity: Any, texts: list[str], role: str, norm: float
+    ) -> Any:
+        calls.append(len(texts))
+        return [[1.0, 0.0] for _ in texts], len(texts) * 0.1
+
+    monkeypatch.setattr(runner, "request_embeddings", request_double)
+    runner.latency(None, cfg, {"family": "labelled-double"}, ["a", "b"], tmp_path)
+    raw = json.loads((tmp_path / "latency.json").read_text())
+    assert len(calls) == 2 + 2 * 2 * (1 + 3)
+    assert len(raw["raw_trials"]) == 8
+    assert raw["groups"]["concurrent/2"]["p95"] == 0.2
+    assert "not_run" in raw["warm_latency"]
+
+
+@pytest.mark.parametrize("failure_mode", ["request", "child_exit"])
+def test_live_variant_request_failure_reaps_and_preserves_evidence(
+    runner: Any,
+    config: ComparisonConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_mode: str,
+) -> None:
+    import image_correction.b3_cluster_smoke as b3
+    import image_correction.cli as cli
+    import image_correction.config as runtime_config
+
+    events = []
+    sample = {"boards": [{"index": 0, "used_mib": 10}], "compute_processes_csv": ""}
+    monkeypatch.setattr(runner, "gpu_sample", lambda seconds: sample)
+    monkeypatch.setattr(runner, "port_free", lambda port: True)
+    monkeypatch.setattr(runtime_config, "load_runtime_settings", lambda *args: None)
+    monkeypatch.setattr(cli, "main", lambda args: 0)
+
+    class ScratchDouble:
+        root = tmp_path
+        run = tmp_path / ".tmp/test-owned"
+        tokens: ClassVar[dict[str, str]] = {
+            "embedding": "generated-dummy-token-for-labelled-double"
+        }
+
+        def add_tree(self, path: Path) -> None:
+            path.mkdir(parents=True)
+
+        def remove(self) -> int:
+            events.append("scratch-remove")
+            return 123
+
+    owned = ScratchDouble()
+    owned.run.mkdir(parents=True)
+    monkeypatch.setattr(b3.OwnedScratch, "create", lambda root: owned)
+    monkeypatch.setattr(b3, "generate_material", lambda *args: None)
+    monkeypatch.setattr(runner, "overlay", lambda *args: {"knowledge": {"index": {}}})
+    monkeypatch.setattr(runner.ssl, "create_default_context", lambda **kwargs: None)
+    identity = {"family": "qwen3_embedding", "model": "labelled-double", "dimensions": 2}
+    monkeypatch.setattr(
+        runner.EmbeddingRunIdentity,
+        "from_service_info",
+        lambda value: type("IdentityDouble", (), {"model_dump": lambda self, **kwargs: identity})(),
+    )
+
+    class PopenDouble:
+        pid = 987654321
+
+        def poll(self) -> None:
+            return None
+
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: PopenDouble())
+
+    def reap(process: Any, seconds: float) -> dict[str, Any]:
+        assert (owned.run / "stop").is_file()
+        events.append("reap")
+        if failure_mode == "child_exit":
+            # A healthy-looking final snapshot must not override a failed process exit.
+            target = tmp_path / "runs/qwen3_embedding-baseline-current-gpu/child-lifecycle.json"
+            target.write_text(
+                json.dumps(
+                    {
+                        "closed": True,
+                        "worker_count": 0,
+                        "cleanup_error_code": None,
+                        "max_observed_batch_requests": 2,
+                    }
+                )
+            )
+        return {"forced": False, "exit_code": 0 if failure_mode == "request" else 2}
+
+    monkeypatch.setattr(runner, "reap_tree", reap)
+
+    class ClientDouble:
+        def __enter__(self) -> ClientDouble:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            events.append("http-close")
+
+        def get(self, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(200, json={}, request=httpx.Request("GET", "https://127.0.0.1"))
+
+    monkeypatch.setattr(runner.httpx, "Client", lambda **kwargs: ClientDouble())
+
+    def fail(*args: Any) -> Any:
+        if failure_mode == "request":
+            raise RuntimeError("labelled inference failure")
+        return [[1.0, 0.0] for _ in args[3]], 0.1
+
+    monkeypatch.setattr(runner, "request_embeddings", fail)
+    monkeypatch.setattr(runner, "evaluate", lambda *args: [])
+    run_dir = tmp_path / "runs"
+    run_dir.mkdir()
+    paths = {
+        "qwen3_embedding_profile": tmp_path / "profile",
+        "qwen3_embedding_interpreter": tmp_path / "python",
+        "temp_parent": tmp_path / ".tmp/e3",
+        "cache_parent": tmp_path / ".cache/e3",
+        "dataset": DATA / "synthetic-v1.jsonl",
+        "sanity_dataset": DATA / "sanity-v1.jsonl",
+    }
+    reason = "labelled inference failure" if failure_mode == "request" else "lifecycle gate failed"
+    with pytest.raises(RuntimeError, match=reason):
+        runner.run_variant(
+            tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
+        )
+    directory = run_dir / "qwen3_embedding-baseline-current-gpu"
+    assert (directory / "failure.json").is_file() == (failure_mode == "request")
+    assert json.loads((directory / "cleanup.json").read_text())["vram_returned"] is True
+    assert events == ["http-close", "reap", "scratch-remove"]
+
+
+def test_manifest_corruption_is_refused(tmp_path: Path) -> None:
+    altered = tmp_path / "altered.jsonl"
+    altered.write_bytes((DATA / "synthetic-v1.jsonl").read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        verify_dataset_manifest(DATA / "manifest.json", altered)
+
+
+def test_allocator_stats_are_device_bound_and_cpu_refuses_cuda(runner: Any) -> None:
+    events = []
+
+    class CudaDouble:
+        available = False
+
+        def is_available(self) -> bool:
+            return self.available
+
+        def init(self) -> None:
+            events.append("init")
+
+        def reset_peak_memory_stats(self, device: int) -> None:
+            events.append(device)
+
+    cuda = CudaDouble()
+    torch = type("TorchDouble", (), {"cuda": cuda})()
+    assert runner.prepare_allocator_stats(torch, "CUDA2") == 2
+    assert events == ["init", 2]
+    assert runner.prepare_allocator_stats(torch, "cpu") is None
+    cuda.available = True
+    with pytest.raises(RuntimeError, match="still sees CUDA"):
+        runner.prepare_allocator_stats(torch, "cpu")
+
+
+@pytest.mark.parametrize(
+    "family,cpu",
+    [("qwen3_embedding", False), ("embeddinggemma2", False), ("embeddinggemma2", True)],
+)
+def test_overlay_overrides_reach_validated_service_schema(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, family: str, cpu: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+
+    raw_config = config.model_dump() | {
+        "lease_seconds": 5.0,
+        "cache_parent": ".cache/custom-evaluation",
+        "qwen_candidate_instruction": "Retrieve the named synthetic object.",
+    }
+    position = 0 if family == "qwen3_embedding" else 1
+    raw_config["backends"][position]["port"] = 18093 + position
+    cfg = ComparisonConfig.model_validate(raw_config)
+    backend = cfg.backends[position]
+    owned = SimpleNamespace(
+        root=tmp_path, run=tmp_path / ".tmp/b3-20261008t000000-0000000000000000"
+    )
+    owned.run.mkdir(parents=True)
+    name = (
+        "embedding-b3-single-gpu.example.yaml" if position == 0 else "embedding-gemma2.example.yaml"
+    )
+    raw = runner.overlay(
+        ROOT / "configs/services" / name,
+        tmp_path,
+        owned,
+        cfg,
+        backend,
+        family == "qwen3_embedding",
+        cpu,
+    )
+    settings = RuntimeSettings.model_validate(raw)
+    resolved = resolve_runtime_settings(settings, tmp_path)
+    assert settings.knowledge is not None
+    embedding = settings.knowledge.embedding
+    api = settings.knowledge.embedding_service
+    assert api.bind_host == "127.0.0.1"
+    assert api.port == 18093 + position
+    assert api.tls.mode == "service"
+    assert api.allow_remote_bind is False
+    assert settings.model_setup is not None
+    assert settings.model_setup.allow_network is False
+    assert settings.model_setup.hf_token_file is None
+    assert embedding.cache_path == str(tmp_path / cfg.cache_parent / owned.run.name)
+    assert resolved.component_paths["knowledge_embedding_cache"] == Path(embedding.cache_path)
+    assert embedding.temp_path == str(owned.run / "temp")
+    if cpu:
+        assert embedding.device_ids == ("cpu",)
+        assert embedding.dtype == "float32"
+        assert embedding.gpu_sharing is None
+    else:
+        assert embedding.gpu_sharing is not None
+        assert embedding.gpu_sharing.lease_timeout_seconds == 5.0
+    if position == 0:
+        assert embedding.instruction == cfg.qwen_candidate_instruction
+
+
+def test_cooldown_consumes_override_without_real_sleep(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = ComparisonConfig.model_validate(config.model_dump() | {"cooldown_seconds": 301.0})
+    elapsed = [0.0]
+
+    def sleep_double(seconds: float) -> None:
+        assert 0 < seconds <= 30.0
+        elapsed[0] += seconds
+
+    monkeypatch.setattr(runner.time, "monotonic", lambda: elapsed[0])
+    monkeypatch.setattr(runner.time, "sleep", sleep_double)
+    runner.cooldown(cfg, tmp_path, 1)
+    assert elapsed == [301.0]
+    assert json.loads((tmp_path / "cooldown-1-start.json").read_text())["seconds"] == 301.0
+    assert (tmp_path / "cooldown-1-end.json").is_file()

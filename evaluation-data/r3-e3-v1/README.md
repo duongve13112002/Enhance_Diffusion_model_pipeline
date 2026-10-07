@@ -1,0 +1,19 @@
+# R3-E3 synthetic text evaluation data v1
+
+Origin: N059 sections 8 and 9.2, read by `git show r3-auto-retrieval-20261006:docs/note/N059-retrieval-calibration-and-evaluation.md` at `2bd53bf155fd5f6c2a58fcc109804f33848432f9`; N060 section 10. Author: the user-assigned GPT-6.1 Sol E3 implementer (runtime model identity not independently attested). **All labels and specifications are synthetic.** The same agent authors the data and operates the comparison, so selection and wording bias are limitations. No authenticity or official-reference claim is made. No image has been rendered or provided.
+
+`synthetic-v1.jsonl` has 48 records and 296 queries: 192 positives (four per object), 24 facet contradictions, 64 absent in-domain concepts and 16 absent out-of-domain concepts. The absent concepts are half English, half Vietnamese. One acceptable record per positive is defined by construction. Explicit siblings are near-misses when their stated identity differs; other pairs are unrelated. Near-miss queries never participate in threshold fitting. Vietnamese aliases are deliberate multilingual fixture data; the unaccented arm removes combining marks and folds đ/Đ explicitly. Each row carries `synthetic_test_data: true`.
+
+Reproduce using the canonical interpreter with this worktree's `src` on PYTHONPATH and run `scripts/r3_e3_build_dataset.py`. This overwrites only these tracked fixture files; never run it against immutable live evidence. `manifest.json` pins the JSONL byte SHA-256, generator version and origin. A4 may reuse the frozen files; it must review labels independently before treating them as gold.
+
+Interpretations (PM decision pending user review):
+
+- Integer 75/25 stratification uses largest-remainder allocation, with category order breaking the tie: held-out objects are 3 uniforms, 3 landmarks, 3 foods, 1 cultural item and 2 controls (12 total). Objects are ordered by the written fixture list, not sampled. All four positive phrasings stay together. This can bias the split toward later variants; report it.
+- Explicit N059 negative counts take precedence over its percentage wording: 56 calibration / 24 confirmation negatives. Calibration counts are 9/9/9/9/8 in-domain plus 12 out-of-domain. Objects are 36/12, negatives are 70/30.
+- The two unspecified Hanoi landmarks are Ngọc Sơn and Trấn Quốc. Landmark labels mean synthetic written specifications named after the landmark, never historical or photographic authenticity. Generic controls have one explicit colour/model each; alternative colours/models are absent, not extra records.
+- The 24 contradictory queries use an absent transparent-glass material facet against the first 24 records. Material contradiction is synthetic; this heavily concentrates near-misses in uniforms, landmarks and the first foods. It is reported separately and is not a general gate-quality test. The dataset does not simulate product rights or VLM gates.
+- `canonical_json_v1` here is a simplified evaluation record containing the six production text-form sections; it is **not** a valid production knowledge-store import. `prose_v1` includes both language aliases and written facets. Comparing either cannot qualify the real index.
+- Exact binomial intervals use conservative object success only when all four phrasings meet the threshold. Query-level rates are also reported, with a correlation warning. Bootstrap resamples complete positive-object clusters and individual no-match concepts.
+- The explicit PM instruction authorizes tracked text files despite N059's ignored-image storage rule. Images, real credentials and live model outputs are absent from this directory.
+
+`sanity-v1.jsonl` copies the existing four query/eight document smoke texts verbatim from `embedding_live_smoke.py` at `5087f5a`; it is reported separately, with original document text (no added fixture title/prose), and never used to fit a threshold.

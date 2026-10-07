@@ -1,0 +1,1044 @@
+"""Offline E3 comparison using production embedding composition and disposable TLS.
+
+Run from the canonical checkout with the selected worktree src on PYTHONPATH.
+Evidence directories are create-only. Any failure stops the entire comparison.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import hashlib
+import importlib.metadata
+import json
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import psutil
+import yaml
+
+import image_correction
+from image_correction.embedding_comparison import (
+    ComparisonConfig,
+    Record,
+    bootstrap_ranking,
+    calibrate,
+    canonical_bytes,
+    distribution,
+    fixed_far_diagnostics,
+    lexical_diagnostics,
+    load_dataset,
+    ranking_metrics,
+    score_rows,
+    separation,
+    verify_dataset_manifest,
+)
+from image_correction.embedding_families import EmbeddingRunIdentity
+from image_correction.paths import resolve_project_path
+
+
+def assert_origin(source: Path) -> None:
+    if Path(image_correction.__file__).resolve().parent.parent != source.resolve():
+        raise RuntimeError("worktree import origin mismatch")
+
+
+def write_json(path: Path, value: Any) -> None:
+    with path.open("xb") as stream:
+        stream.write(canonical_bytes(value) + b"\n")
+
+
+def source_hashes(source: Path) -> dict[str, str]:
+    return {
+        p.relative_to(source).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted((source / "src/image_correction").glob("*.py"))
+    }
+
+
+def gpu_sample(seconds: float) -> dict[str, Any]:
+    def command(query: str) -> str:
+        return subprocess.run(
+            ["nvidia-smi", query, "--format=csv,noheader,nounits"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=seconds,
+        ).stdout
+
+    board = command(
+        "--query-gpu=index,name,uuid,memory.used,memory.total,temperature.gpu,driver_version"
+    )
+    processes = command("--query-compute-apps=pid,process_name,used_memory")
+    rows = list(csv.reader(board.splitlines(), skipinitialspace=True))
+    if not rows:
+        raise RuntimeError("GPU resource probe returned no boards")
+    return {
+        "utc": datetime.now(UTC).isoformat(),
+        "boards": [
+            {
+                "index": int(r[0]),
+                "name": r[1],
+                "uuid": r[2],
+                "used_mib": int(r[3]),
+                "total_mib": int(r[4]),
+                "temperature_c": int(r[5]),
+                "driver": r[6],
+            }
+            for r in rows
+        ],
+        "compute_processes_csv": processes,
+    }
+
+
+def port_free(port: int) -> bool:
+    with socket.socket() as listener:
+        try:
+            listener.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def prepare_allocator_stats(torch: Any, device: str) -> int | None:
+    if device == "cpu":
+        if torch.cuda.is_available():
+            raise RuntimeError("CPU float32 reference still sees CUDA")
+        return None
+    index = int(device.removeprefix("CUDA"))
+    torch.cuda.init()
+    torch.cuda.reset_peak_memory_stats(index)
+    return index
+
+
+def reap_tree(process: subprocess.Popen[Any], seconds: float) -> dict[str, Any]:
+    descendants = []
+    with suppress(psutil.NoSuchProcess):
+        descendants = psutil.Process(process.pid).children(recursive=True)
+    forced = False
+    try:
+        process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        forced = True
+        for child in reversed(descendants):
+            with suppress(psutil.NoSuchProcess):
+                child.terminate()
+        process.terminate()
+        try:
+            process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=seconds)
+    _, alive = psutil.wait_procs(descendants, timeout=seconds)
+    for child in alive:
+        with suppress(psutil.NoSuchProcess):
+            child.kill()
+    _, remaining = psutil.wait_procs(alive, timeout=seconds)
+    if remaining:
+        raise RuntimeError("owned descendants remain")
+    return {
+        "pid": process.pid,
+        "exit_code": process.returncode,
+        "forced": forced,
+        "descendants_remaining": 0,
+    }
+
+
+@contextmanager
+def owned_process(
+    start: Callable[[], Any], stop: Callable[[], None], reap: Callable[[Any], Any]
+) -> Iterator[Any]:
+    """Always stop and reap even when readiness, inference or cancellation fails."""
+    process = start()
+    try:
+        yield process
+    finally:
+        try:
+            stop()
+        finally:
+            reap(process)
+
+
+def environment(root: Path, source: Path, scratch: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    for name in ("TEMP", "TMP", "TMPDIR"):
+        env[name] = str(scratch)
+    env.update(
+        PYTHONPATH=str(source / "src"),
+        PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+        HF_DATASETS_OFFLINE="1",
+        HF_HOME=str(scratch / "hf"),
+        XDG_CACHE_HOME=str(scratch / "cache"),
+        PIP_CACHE_DIR=str(scratch / "pip"),
+        TORCH_HOME=str(scratch / "torch"),
+        HUGGINGFACE_HUB_CACHE=str(scratch / "hf/hub"),
+        HF_HUB_DISABLE_TELEMETRY="1",
+        DO_NOT_TRACK="1",
+    )
+    # Provider tokens/proxies are never used by this offline loopback operator.
+    for name in (
+        "HF_TOKEN",
+        "HUGGING_FACE_HUB_TOKEN",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "CUDA_VISIBLE_DEVICES",
+    ):
+        env.pop(name, None)
+    if not scratch.resolve().is_relative_to(root.resolve() / ".tmp"):
+        raise RuntimeError("temporary directory escaped project root")
+    return env
+
+
+def request_embeddings(
+    client: httpx.Client,
+    family: str,
+    identity: dict[str, Any],
+    texts: Sequence[str],
+    role: str,
+    norm_tolerance: float,
+) -> tuple[list[list[float]], float]:
+    start = time.perf_counter()
+    body: dict[str, Any] = {
+        "model": identity["model"],
+        "dimensions": identity["dimensions"],
+        "encoding_format": "float",
+    }
+    if family == "qwen3_embedding":
+        body["input"] = list(texts)
+    else:
+        body["messages"] = [
+            [{"role": "user", "content": [{"type": "text", "text": text}]}] for text in texts
+        ]
+    response = client.post(
+        "/v1/embeddings", json=body, headers={"X-Image-Correction-Input-Kind": f"{role}-v1"}
+    )
+    response.raise_for_status()
+    if response.headers.get("X-Image-Correction-Input-Kind") != f"{role}-v1":
+        raise RuntimeError("embedding role not acknowledged")
+    raw = response.json()
+    if raw.get("model") != identity["model"] or len(raw.get("data", [])) != len(texts):
+        raise RuntimeError("embedding response identity or count mismatch")
+    vectors = []
+    for i, row in enumerate(raw["data"]):
+        vector = row["embedding"]
+        if (
+            row["index"] != i
+            or not isinstance(vector, list)
+            or len(vector) != identity["dimensions"]
+        ):
+            raise RuntimeError("embedding response order or dimension mismatch")
+        import math
+
+        if any(type(v) not in (int, float) or not math.isfinite(v) for v in vector):
+            raise RuntimeError("embedding response is not finite")
+        if abs(sum(v * v for v in vector) - 1) > norm_tolerance:
+            raise RuntimeError("embedding response is not unit norm")
+        vectors.append(vector)
+    return vectors, time.perf_counter() - start
+
+
+def embed_all(
+    client: httpx.Client,
+    cfg: ComparisonConfig,
+    identity: dict[str, Any],
+    texts: Sequence[str],
+    role: str,
+    path: Path,
+) -> list[list[float]]:
+    vectors = []
+    with path.open("x", encoding="utf-8") as stream:
+        for offset in range(0, len(texts), cfg.batch_size):
+            batch = texts[offset : offset + cfg.batch_size]
+            result, seconds = request_embeddings(
+                client, identity["family"], identity, batch, role, cfg.unit_norm_tolerance
+            )
+            for i, (text, vector) in enumerate(zip(batch, result, strict=True)):
+                stream.write(
+                    canonical_bytes(
+                        {
+                            "index": offset + i,
+                            "role": role,
+                            "text": text,
+                            "vector": vector,
+                            "request_seconds": seconds,
+                        }
+                    ).decode()
+                    + "\n"
+                )
+            stream.flush()
+            vectors.extend(result)
+    return vectors
+
+
+def evaluate(
+    client: httpx.Client,
+    cfg: ComparisonConfig,
+    identity: dict[str, Any],
+    records: list[Record],
+    queries: list[Any],
+    form: str,
+    arm: str,
+    output: Path,
+    index: dict[str, Any],
+) -> list[dict[str, Any]]:
+    texts = [r.text(form) for r in records]
+    if arm == "titled":
+        texts = [f"{r.title} | text: {text}" for r, text in zip(records, texts, strict=True)]
+    prior = None
+    first_rows = []
+    drift = 0.0
+    for pass_index in range(cfg.embedding_passes):
+        docs = embed_all(
+            client, cfg, identity, texts, "document", output / f"documents-{pass_index}.jsonl"
+        )
+        vectors = embed_all(
+            client,
+            cfg,
+            identity,
+            [q.text for q in queries],
+            "query",
+            output / f"queries-{pass_index}.jsonl",
+        )
+        rows = score_rows(records, queries, docs, vectors, cfg.k_values)
+        write_json(output / f"matrix-{pass_index}.json", rows)
+        if prior is None:
+            first_rows = rows
+            prior = rows
+        else:
+            drift = max(
+                abs(row["scores"][key] - old["scores"][key])
+                for row, old in zip(rows, prior, strict=True)
+                for key in row["scores"]
+            )
+        if identity["family"] == "embeddinggemma2" and pass_index == 0:
+            for dimension in cfg.gemma_mrl_dimensions:
+                # cosine renormalises the stored prefix; no extra model inference.
+                mrl_rows = score_rows(
+                    records,
+                    queries,
+                    [v[:dimension] for v in docs],
+                    [v[:dimension] for v in vectors],
+                    cfg.k_values,
+                )
+                write_json(
+                    output / f"mrl-{dimension}.json",
+                    {
+                        "rows": mrl_rows,
+                        "ranking": ranking_metrics(mrl_rows, cfg.k_values),
+                        "source": "stored native vectors, prefix then cosine renormalisation",
+                    },
+                )
+    calibration = calibrate(first_rows, cfg.calibration)
+    diagnostics = lexical_diagnostics(
+        records,
+        texts,
+        first_rows,
+        candidate_limit=index["candidate_limit"],
+        lexical_weight=index["lexical_weight"],
+        dense_weight=index["dense_weight"],
+        threshold=calibration["fit"]["threshold"],
+    )
+    write_json(output / "lexical.json", diagnostics)
+    positives = {r["query"]["id"] for r in first_rows if r["query"]["label"] == "positive"}
+    fused_rr = [d["fused_rr"] for d in diagnostics if d["query_id"] in positives]
+    fused_positive = [d for d in diagnostics if d["query_id"] in positives]
+    write_json(
+        output / "summary.json",
+        {
+            "identity": identity,
+            "form": form,
+            "arm": arm,
+            "ranking": ranking_metrics(first_rows, cfg.k_values),
+            "separation": separation(first_rows),
+            "calibration": calibration,
+            "fixed_far_diagnostics": fixed_far_diagnostics(first_rows, cfg.calibration),
+            "ranking_bootstrap": bootstrap_ranking(first_rows, cfg.k_values, cfg.calibration),
+            "max_repeat_cosine_drift": drift,
+            "fused_mrr": sum(fused_rr) / len(fused_rr),
+            "fused_recall": {
+                str(k): sum(d["fused_recall"][str(k)] for d in fused_positive) / len(fused_positive)
+                for k in cfg.k_values
+            },
+            "fused_ndcg10": sum(d["fused_ndcg10"] for d in fused_positive) / len(fused_positive),
+            "lexical_rescue_count": sum(d["lexical_rescue"] for d in diagnostics),
+            "slices": {
+                name: {
+                    value: ranking_metrics(
+                        [r for r in first_rows if r["query"][name] == value], cfg.k_values
+                    )
+                    for value in sorted({r["query"][name] for r in first_rows})
+                }
+                for name in ("category", "phrasing")
+            },
+        },
+    )
+    return first_rows
+
+
+def latency(
+    client: httpx.Client,
+    cfg: ComparisonConfig,
+    identity: dict[str, Any],
+    texts: list[str],
+    output: Path,
+) -> None:
+    for _ in range(cfg.warmup_count):
+        request_embeddings(
+            client, identity["family"], identity, texts[:1], "query", cfg.unit_norm_tolerance
+        )
+    trials = []
+    with ThreadPoolExecutor(max_workers=cfg.concurrency) as pool:
+        for batch_size in cfg.latency_batch_sizes:
+            for mode in ("single", "concurrent"):
+                for repeat in range(cfg.latency_repetitions):
+                    callers = 1 if mode == "single" else cfg.concurrency
+                    barrier = threading.Barrier(callers)
+
+                    def call(gate: threading.Barrier = barrier, size: int = batch_size) -> float:
+                        gate.wait(timeout=cfg.request_seconds)
+                        batch = [texts[i % len(texts)] for i in range(size)]
+                        return request_embeddings(
+                            client,
+                            identity["family"],
+                            identity,
+                            batch,
+                            "query",
+                            cfg.unit_norm_tolerance,
+                        )[1]
+
+                    started = time.perf_counter()
+                    futures = [pool.submit(call) for _ in range(callers)]
+                    durations = [f.result() for f in futures]
+                    trials.append(
+                        {
+                            "mode": mode,
+                            "batch_inputs": batch_size,
+                            "repeat": repeat,
+                            "caller_seconds": durations,
+                            "group_seconds": time.perf_counter() - started,
+                        }
+                    )
+    write_json(
+        output / "latency.json",
+        {
+            "raw_trials": trials,
+            "scope": "HTTP latency with load/queue waits; unload can finish after reply",
+            "warm_latency": "not_run: queue-drain unload required; no warm pool approved",
+            "groups": {
+                f"{mode}/{batch}": distribution(
+                    [
+                        v
+                        for t in trials
+                        if t["mode"] == mode and t["batch_inputs"] == batch
+                        for v in t["caller_seconds"]
+                    ]
+                )
+                for mode in ("single", "concurrent")
+                for batch in cfg.latency_batch_sizes
+            },
+        },
+    )
+
+
+async def child(args: argparse.Namespace) -> None:
+    import uvicorn
+
+    from image_correction.cli import _require_embedding_environment
+    from image_correction.cli import main as project_main
+    from image_correction.config import load_runtime_settings
+    from image_correction.embedding_gemma2_artifacts import load_embeddinggemma2_prompts
+    from image_correction.embedding_server import compose_managed_embedding_service
+    from image_correction.host_service_set import validate_host_service_set
+
+    source, output = args.source.resolve(), args.output.resolve()
+    assert_origin(source / "src")
+    frozen = json.loads((args.run / "source.json").read_text(encoding="utf-8"))
+    if (
+        source_hashes(source) != frozen["files"]
+        or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != frozen["script_sha256"]
+    ):
+        raise RuntimeError("source changed after run freeze")
+    resolved = load_runtime_settings(args.profile, args.root)
+    _require_embedding_environment(resolved)
+    if project_main(
+        ["embedding-bootstrap", "--project-root", str(args.root), "--config", str(args.profile)]
+    ):
+        raise RuntimeError("offline embedding bootstrap failed")
+    validate_host_service_set(resolved, "embedding")
+    import torch
+
+    assert resolved.settings.knowledge is not None
+    device = resolved.settings.knowledge.embedding.device_ids[0]
+    gpu_index = prepare_allocator_stats(torch, device)
+    prompt_loader = None
+    if args.arm == "titled":
+
+        def titled(settings: Any) -> Any:
+            prompts = load_embeddinggemma2_prompts(settings)
+            # Artifact-bound grammar; refuse any different verified Document template.
+            if prompts.document != "title: none | text: ":
+                raise RuntimeError("titled arm template is not the reviewed Document prompt")
+            return replace(prompts, document="title: ")
+
+        prompt_loader = titled
+    composition = compose_managed_embedding_service(resolved, prompt_loader=prompt_loader)
+    api = composition.api_settings
+    runtime = uvicorn.Server(
+        uvicorn.Config(
+            composition.app,
+            host=api.bind_host,
+            port=api.port,
+            workers=api.server_workers,
+            backlog=api.server_backlog,
+            limit_concurrency=api.max_concurrent_requests + 1,
+            timeout_keep_alive=api.keep_alive_timeout_seconds,
+            timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
+            access_log=False,
+            proxy_headers=False,
+            server_header=False,
+            ws="none",
+            **composition.security.uvicorn_kwargs(),
+        )
+    )
+    write_json(
+        output / "child-environment.json",
+        {
+            "pid": os.getpid(),
+            "python": sys.version,
+            "executable": sys.executable,
+            "prefix": sys.prefix,
+            "import_origin": image_correction.__file__,
+            "versions": {
+                name: importlib.metadata.version(name)
+                for name in ("torch", "transformers", "httpx", "pydantic", "uvicorn")
+            },
+        },
+    )
+    serving = asyncio.create_task(runtime.serve())
+    try:
+        while not serving.done():
+            if args.stop.exists():
+                runtime.should_exit = True
+            await asyncio.sleep(args.poll)
+        await serving
+    finally:
+        runtime.should_exit = True
+        await composition.service.close()
+        write_json(output / "child-lifecycle.json", asdict(composition.service.snapshot()))
+        write_json(
+            output / "allocator-peaks.json",
+            {
+                "device": device,
+                "peak_allocated_bytes": torch.cuda.max_memory_allocated(gpu_index)
+                if gpu_index is not None
+                else None,
+                "peak_reserved_bytes": torch.cuda.max_memory_reserved(gpu_index)
+                if gpu_index is not None
+                else None,
+                "scope": "child allocator, reset before requests; separate from board samples",
+            },
+        )
+
+
+def overlay(
+    profile: Path,
+    root: Path,
+    owned: Any,
+    cfg: ComparisonConfig,
+    backend: Any,
+    candidate: bool,
+    cpu: bool,
+) -> dict[str, Any]:
+    raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
+    if raw["knowledge"]["embedding"]["family"] != backend.family:
+        raise RuntimeError("profile family mismatch")
+    raw["loopback_test_security"] = {
+        "mode": "temporary_credentials_v1",
+        "credential_project_root": owned.run.relative_to(root).as_posix(),
+    }
+    raw["model_setup"].update(
+        download_missing=False, allow_network=False, inference_local_only=True, hf_token_file=None
+    )
+    embedding = raw["knowledge"]["embedding"]
+    if embedding["unload_when_idle"] is not True or embedding["idle_timeout_seconds"] != 0.0:
+        raise RuntimeError("profile requests unapproved warm residency")
+    if embedding["device_ids"] != ["CUDA0"] or embedding["worker_count"] != 1:
+        raise RuntimeError("this laptop comparison requires one worker on CUDA0")
+    if (
+        cfg.batch_size > embedding["max_batch_inputs"]
+        or max(cfg.latency_batch_sizes) > embedding["max_batch_inputs"]
+    ):
+        raise RuntimeError("evaluation batch exceeds service capacity")
+    if cfg.concurrency > embedding["max_concurrent_requests"]:
+        raise RuntimeError("evaluation concurrency exceeds service capacity")
+    if candidate:
+        embedding["instruction"] = cfg.qwen_candidate_instruction
+    if cpu:
+        embedding.update(device_ids=["cpu"], dtype="float32", gpu_sharing=None)
+    else:
+        embedding["gpu_sharing"] = {
+            "mode": "host_lease",
+            "lease_directory": (owned.run / "leases").relative_to(root).as_posix(),
+            "lease_timeout_seconds": cfg.lease_seconds,
+            "host_service_set": None,
+        }
+    cache = resolve_project_path(root, cfg.cache_parent, approved_directories={".cache"})
+    embedding.update(cache_path=str(cache / owned.run.name), temp_path=str(owned.run / "temp"))
+    raw["paths"].update(
+        temp_root=str(owned.run),
+        output_root=str(root / "runs"),
+    )
+    api = raw["knowledge"]["embedding_service"]
+    api.update(
+        bind_host="127.0.0.1",
+        port=backend.port,
+        allow_remote_bind=False,
+        proxy_headers_enabled=False,
+        access_log_enabled=False,
+        inbound_api_key_file=".secrets/embedding.api-key",
+        tls={
+            "mode": "service",
+            "certificate_file": ".secrets/embedding.crt",
+            "private_key_file": ".secrets/embedding.key",
+            "trusted_proxy_addresses": [],
+        },
+    )
+    return raw
+
+
+def run_variant(
+    root: Path,
+    source: Path,
+    run: Path,
+    cfg: ComparisonConfig,
+    paths: dict[str, Path],
+    backend: Any,
+    arm: str,
+    candidate: bool,
+    cpu: bool,
+) -> dict[str, list[dict[str, Any]]]:
+    from image_correction.b3_cluster_smoke import OwnedScratch, generate_material
+    from image_correction.cli import main as project_main
+    from image_correction.config import load_runtime_settings
+
+    name = (
+        backend.family
+        + "-"
+        + arm
+        + ("-candidate" if candidate else "-current")
+        + ("-cpu-float32" if cpu else "-gpu")
+    )
+    output = run / name
+    output.mkdir(exist_ok=False)
+    baseline = gpu_sample(cfg.resource_probe_seconds)
+    write_json(output / "baseline.json", baseline)
+    if any(b["used_mib"] > cfg.baseline_max_mib for b in baseline["boards"]):
+        raise RuntimeError("GPU baseline exceeds configured admission bound")
+    if baseline["compute_processes_csv"].strip():
+        raise RuntimeError("existing compute process: do not start another heavy model")
+    if not port_free(backend.port):
+        raise RuntimeError("embedding port already owned")
+    owned = OwnedScratch.create(root)
+    results = {}
+    samples = []
+    sampling_errors = []
+    stop_sampling = threading.Event()
+    cleanup: dict[str, Any] = {}
+    pid: int | None = None
+
+    def sample() -> None:
+        try:
+            with (output / "resource-samples.jsonl").open("x", encoding="utf-8") as stream:
+                while not stop_sampling.is_set():
+                    value = gpu_sample(cfg.resource_probe_seconds)
+                    if pid is not None:
+                        with suppress(psutil.NoSuchProcess):
+                            value["child_rss_bytes"] = psutil.Process(pid).memory_info().rss
+                    samples.append(value)
+                    stream.write(canonical_bytes(value).decode() + "\n")
+                    stream.flush()
+                    stop_sampling.wait(cfg.sample_seconds)
+        except Exception as error:
+            sampling_errors.append(type(error).__name__)
+
+    sampler = threading.Thread(target=sample, name="e3-board-sampler")
+    sampler_started = False
+    try:
+        owned.add_tree(paths["cache_parent"] / owned.run.name)
+        generate_material(owned, "127.0.0.1")
+        raw = overlay(paths[backend.family + "_profile"], root, owned, cfg, backend, candidate, cpu)
+        profile = output / "profile.yaml"
+        profile.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        load_runtime_settings(profile, root)
+        # doctor is intentionally canonical-.venv-only; parent owns that preflight.
+        if project_main(["doctor", "--project-root", str(root), "--config", str(profile)]):
+            raise RuntimeError("doctor failed")
+        owned.add_tree(paths["temp_parent"] / name.replace("_", "-"))
+        temp = paths["temp_parent"] / name.replace("_", "-")
+        env = environment(root, source, temp)
+        if cpu:
+            env["CUDA_VISIBLE_DEVICES"] = "-1"
+        sentinel = owned.run / "stop"
+        command = [
+            str(paths[backend.family + "_interpreter"]),
+            str(Path(__file__).resolve()),
+            "--child",
+            "--root",
+            str(root),
+            "--source",
+            str(source),
+            "--run",
+            str(run),
+            "--output",
+            str(output),
+            "--profile",
+            str(profile),
+            "--arm",
+            arm,
+            "--stop",
+            str(sentinel),
+            "--poll",
+            str(cfg.poll_seconds),
+        ]
+        write_json(output / "command.json", command)
+        sampler.start()
+        sampler_started = True
+
+        def reap(process: Any) -> None:
+            cleanup.update(reap_tree(process, cfg.shutdown_seconds))
+
+        start = time.perf_counter()
+        with (
+            (output / "server.log").open("xb") as log,
+            owned_process(
+                lambda: subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=log),
+                lambda: sentinel.touch(exist_ok=False),
+                reap,
+            ) as process,
+        ):
+            pid = process.pid
+            tls = ssl.create_default_context(cafile=str(owned.run / "ca.pem"))
+            with httpx.Client(
+                base_url=f"https://127.0.0.1:{backend.port}",
+                verify=tls,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=cfg.request_seconds,
+                headers={"Authorization": "Bearer " + owned.tokens["embedding"]},
+            ) as client:
+                deadline = time.monotonic() + cfg.startup_seconds
+                while True:
+                    if process.poll() is not None:
+                        raise RuntimeError("child exited before ready")
+                    try:
+                        info = client.get("/v1/service-info", timeout=cfg.poll_seconds)
+                        info.raise_for_status()
+                        break
+                    except httpx.TransportError:
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("service readiness timeout") from None
+                        time.sleep(cfg.poll_seconds)
+                identity = EmbeddingRunIdentity.from_service_info(info.json()).model_dump(
+                    mode="json"
+                )
+                if identity["family"] != backend.family:
+                    raise RuntimeError("served family mismatch")
+                write_json(output / "service-info.json", info.json())
+                startup = time.perf_counter() - start
+                _, first_request = request_embeddings(
+                    client,
+                    backend.family,
+                    identity,
+                    ["startup probe"],
+                    "query",
+                    cfg.unit_norm_tolerance,
+                )
+                write_json(
+                    output / "startup.json",
+                    {
+                        "http_ready_seconds": startup,
+                        "first_embedding_request_seconds": first_request,
+                        "total_first_embedding_seconds": time.perf_counter() - start,
+                        "model_loading": "lazy; first embedding includes model startup and request",
+                    },
+                )
+                records, queries = load_dataset(paths["dataset"])
+                if cfg.query_limit < len(queries):
+                    raise RuntimeError("full N059 evaluation needs all 296 queries")
+                for form in cfg.text_forms:
+                    directory = output / form
+                    directory.mkdir(exist_ok=False)
+                    results[form] = evaluate(
+                        client,
+                        cfg,
+                        identity,
+                        records,
+                        queries,
+                        form,
+                        arm,
+                        directory,
+                        raw["knowledge"]["index"],
+                    )
+                if arm == "baseline":
+                    smoke_records, smoke_queries = load_dataset(paths["sanity_dataset"])
+                    smoke_docs = embed_all(
+                        client,
+                        cfg,
+                        identity,
+                        [r.description for r in smoke_records],
+                        "document",
+                        output / "smoke-documents.jsonl",
+                    )
+                    smoke_vectors = embed_all(
+                        client,
+                        cfg,
+                        identity,
+                        [q.text for q in smoke_queries],
+                        "query",
+                        output / "smoke-queries.jsonl",
+                    )
+                    smoke = score_rows(
+                        smoke_records, smoke_queries, smoke_docs, smoke_vectors, cfg.k_values
+                    )
+                    write_json(
+                        output / "sanity.json",
+                        {
+                            "scope": "verbatim four-case pilot, baseline Document prefix",
+                            "rows": smoke,
+                            "ranking": ranking_metrics(smoke, cfg.k_values),
+                            "paired_positive_above_negative": [
+                                r["s_true"] > r["s_near"] for r in smoke
+                            ],
+                        },
+                    )
+                else:
+                    write_json(
+                        output / "sanity.json",
+                        {
+                            "status": "not_run: smoke has no titles; see baseline pilot",
+                        },
+                    )
+                latency(client, cfg, identity, [q.text for q in queries], output)
+    except BaseException as error:
+        write_json(
+            output / "failure.json",
+            {
+                "status": "failed",
+                "reason_type": type(error).__name__,
+                "retry": "not_run: stop after first failure",
+            },
+        )
+        raise
+    finally:
+        stop_sampling.set()
+        if sampler_started:
+            sampler.join(timeout=2 * cfg.resource_probe_seconds + cfg.sample_seconds)
+            if sampler.is_alive():
+                raise RuntimeError("resource sampler did not stop")
+        deadline = time.monotonic() + cfg.shutdown_seconds
+        while True:
+            after = gpu_sample(cfg.resource_probe_seconds)
+            returned = all(
+                b["used_mib"] <= old["used_mib"] + cfg.return_tolerance_mib
+                for b, old in zip(after["boards"], baseline["boards"], strict=True)
+            )
+            free = port_free(backend.port)
+            if (returned and free) or time.monotonic() >= deadline:
+                break
+            time.sleep(cfg.poll_seconds)
+        write_json(output / "after.json", after)
+        cleanup.update(
+            port_free=free,
+            vram_returned=returned,
+            sampled_peak_mib={
+                str(b["index"]): max(
+                    [b["used_mib"], *[s["boards"][i]["used_mib"] for s in samples]]
+                )
+                for i, b in enumerate(baseline["boards"])
+            },
+            sampler_errors=sampling_errors,
+            scratch_removed_bytes=owned.remove(),
+        )
+        write_json(output / "cleanup.json", cleanup)
+        if (
+            not returned
+            or not free
+            or sampling_errors
+            or cleanup.get("forced")
+            or cleanup.get("exit_code", 0) != 0
+            or (sampler_started and not samples)
+        ):
+            raise RuntimeError("resource-return or graceful-lifecycle gate failed")
+    lifecycle = json.loads((output / "child-lifecycle.json").read_text(encoding="utf-8"))
+    if not lifecycle["closed"] or lifecycle["worker_count"] or lifecycle["cleanup_error_code"]:
+        raise RuntimeError("child lifecycle closure not proven")
+    if lifecycle["max_observed_batch_requests"] < 2:
+        raise RuntimeError("micro-batched concurrent execution not observed")
+    return results
+
+
+def cooldown(cfg: ComparisonConfig, run_dir: Path, number: int) -> None:
+    write_json(
+        run_dir / f"cooldown-{number}-start.json",
+        {
+            "utc": datetime.now(UTC).isoformat(),
+            "seconds": cfg.cooldown_seconds,
+        },
+    )
+    deadline = time.monotonic() + cfg.cooldown_seconds
+    while time.monotonic() < deadline:
+        print("E3 cooldown in progress", flush=True)
+        time.sleep(min(30.0, max(0.0, deadline - time.monotonic())))
+    write_json(run_dir / f"cooldown-{number}-end.json", {"utc": datetime.now(UTC).isoformat()})
+
+
+def run(args: argparse.Namespace) -> Path:
+    root = args.root.resolve(strict=True)
+    if root != Path.cwd().resolve():
+        raise RuntimeError("run from the canonical project root")
+    cfg_path = resolve_project_path(root, args.config, require_exists=True)
+    cfg = ComparisonConfig.model_validate(yaml.safe_load(cfg_path.read_text(encoding="utf-8")))
+    paths = cfg.resolve_paths(root)
+    source = paths["source_root"]
+    assert_origin(source / "src")
+    if Path(sys.prefix).resolve() != root / ".venv":
+        raise RuntimeError("comparison parent requires canonical .venv")
+    verify_dataset_manifest(paths["dataset_manifest"], paths["dataset"])
+    identifier = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    run_dir = paths["output_parent"] / identifier
+    # First write is canonical evidence. Never launch anything if this is denied.
+    run_dir.mkdir(parents=True, exist_ok=False)
+    write_json(run_dir / "configuration.json", cfg.model_dump())
+    source_commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=source,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=cfg.resource_probe_seconds,
+    ).stdout.strip()
+    write_json(
+        run_dir / "source.json",
+        {
+            "commit": source_commit,
+            "files": source_hashes(source),
+            "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        },
+    )
+    for name in ("dataset", "dataset_manifest", "sanity_dataset"):
+        (run_dir / paths[name].name).write_bytes(paths[name].read_bytes())
+    results: dict[str, Any] = {}
+    try:
+        qwen, gemma = cfg.backends
+        for candidate in (False, True):
+            if candidate:
+                cooldown(cfg, run_dir, 1)
+            results[f"qwen-{'candidate' if candidate else 'current'}"] = run_variant(
+                root, source, run_dir, cfg, paths, qwen, "baseline", candidate, False
+            )
+        for arm_index, arm in enumerate(cfg.gemma_arms):
+            cooldown(cfg, run_dir, arm_index + 2)
+            results[f"gemma-{arm}"] = run_variant(
+                root, source, run_dir, cfg, paths, gemma, arm, False, False
+            )
+        if cfg.gemma_cpu_float32_reference:
+            results["gemma-cpu-float32"] = run_variant(
+                root, source, run_dir, cfg, paths, gemma, "baseline", False, True
+            )
+        paired = {}
+        for form in cfg.text_forms:
+            a, b = results["qwen-current"][form], results["gemma-baseline"][form]
+            paired[form] = {
+                "qwen_minus_gemma": bootstrap_ranking(a, cfg.k_values, cfg.calibration, b),
+                "gemma_bf16_vs_cpu_fp32_max_cosine_drift": max(
+                    abs(r["scores"][key] - other["scores"][key])
+                    for r, other in zip(b, results["gemma-cpu-float32"][form], strict=True)
+                    for key in r["scores"]
+                ),
+            }
+        write_json(run_dir / "paired-summary.json", paired)
+        write_json(
+            run_dir / "result.json",
+            {
+                "status": "measured",
+                "classes": ["gpu_live", "performance", "quality_review"],
+                "text_to_image": "not_run: A4 rendered references absent",
+                "default_switch": "user decision only",
+            },
+        )
+    except BaseException as error:
+        write_json(
+            run_dir / "result.json",
+            {
+                "status": "failed",
+                "reason_type": type(error).__name__,
+                "remaining": "not_run",
+                "retry": "not_run",
+            },
+        )
+        raise
+    finally:
+        write_json(
+            run_dir / "evidence-hashes.json",
+            {
+                p.relative_to(run_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(run_dir.rglob("*"))
+                if p.is_file()
+            },
+        )
+    return run_dir
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--child", action="store_true")
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--profile", type=Path)
+    parser.add_argument("--arm", choices=["baseline", "titled"])
+    parser.add_argument("--stop", type=Path)
+    parser.add_argument("--poll", type=float)
+    args = parser.parse_args()
+    try:
+        if args.child:
+            asyncio.run(child(args))
+        else:
+            print(run(args))
+        return 0
+    except Exception as error:
+        # Preserve type and controlled reason only; never provider payloads/credentials.
+        print(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "reason_type": type(error).__name__,
+                    "reason": str(error)
+                    if isinstance(error, (PermissionError, RuntimeError))
+                    else "evaluation refused",
+                }
+            )
+        )
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
