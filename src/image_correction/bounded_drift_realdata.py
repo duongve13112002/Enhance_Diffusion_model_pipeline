@@ -913,6 +913,17 @@ def labels_csv(items: Sequence[LabelItem]) -> str:
     return buffer.getvalue()
 
 
+def _script_json(value: object) -> str:
+    """Serialize JSON for an inline <script>: escaping every <, > and & keeps HTML tokenization
+    from seeing comment or script openings (e.g. "<!--<script>") inside evidence text."""
+
+    text = json.dumps(value, sort_keys=True)
+    for raw, escaped in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"),
+                         (chr(0x2028), "\\u2028"), (chr(0x2029), "\\u2029")):
+        text = text.replace(raw, escaped)
+    return text
+
+
 def contact_sheet_html(
     items: Sequence[LabelItem],
     *,
@@ -953,14 +964,14 @@ def contact_sheet_html(
                 "absolute_difference_data": difference,
             }
         )
-    data = json.dumps(records, sort_keys=True).replace("</", "<\\/")
+    data = _script_json(records)
     instructions = "".join(f"<li>{html.escape(text)}</li>" for text in LABEL_INSTRUCTIONS)
-    columns = json.dumps(list(CSV_COLUMNS))
+    columns = _script_json(list(CSV_COLUMNS))
     return (
         _PAGE.replace("__INSTRUCTIONS__", instructions)
         .replace("__COLUMNS__", columns)
-        .replace("__PACKAGE__", json.dumps(package_id))
-        .replace("__QUESTIONS__", json.dumps(LABEL_QUESTIONS))
+        .replace("__PACKAGE__", _script_json(package_id))
+        .replace("__QUESTIONS__", _script_json(LABEL_QUESTIONS))
         .replace("__DATA__", data)
     )
 

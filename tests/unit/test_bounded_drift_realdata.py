@@ -414,6 +414,30 @@ def test_contact_sheet_links_images_relatively_and_escapes_its_data(tmp_path: Pa
     assert page.count("</script>") == 1 and data[0]["case"] == "</script><b>x</b>"
 
 
+@pytest.mark.parametrize(
+    "text", ["<!--<script>", "<!--<SCRIPT>", "<!-- a --><ScRiPt x>", "a & b > c"]
+)
+def test_contact_sheet_script_data_has_no_raw_markup(tmp_path: Path, text: str) -> None:
+    # Label page review F1: "<!--<script>" switched the HTML tokenizer into the double-escaped
+    # script state, so the closing tag was swallowed and the whole page failed to load.
+    _project(tmp_path)
+    candidates = _candidates(tmp_path)
+    items, _ = build_label_items(candidates, GROUPS, set(), root=tmp_path, max_per_group=5)
+    hostile = dataclasses.replace(items[0], case=text, edit_request=text)
+    page = contact_sheet_html(
+        [hostile, *items[1:]],
+        root=tmp_path,
+        sheet_dir=tmp_path / ".tmp" / "labels",
+        package_id="a" * 64,
+        max_image_pixels=100_000,
+    )
+    script = page.split("<script>\n", 1)[1].split("</script>", 1)[0]
+    assert "<" not in script.split("const items = ", 1)[1].split(";\nconst columns", 1)[0]
+    assert page.count("</script>") == 1
+    data = json.loads(page.split("const items = ", 1)[1].split(";\nconst columns", 1)[0])
+    assert data[0]["case"] == text and data[0]["edit_request"] == text
+
+
 def test_saved_labels_are_bound_to_the_package_and_the_output_bytes(tmp_path: Path) -> None:
     # Review 3 F1: item ids repeat across packages, so labels saved by one page must
     # never prefill another package or attach to different output bytes.
