@@ -276,3 +276,11 @@ No literal is classified as `defect` or `configurable`.
   - the sibling-sweep classification of the unchanged sites;
   - the scope-digest computation, unless the bytes change (rerun `.tmp/store-race/scope_digests.py` while that report is kept);
   - weakening `test_failure_publishes_no_manifest_and_concurrent_seal_is_singleton`, or rerunning CI as a fix.
+
+## PM triage of attempt 1 (2026-10-07)
+
+- Reviews: GPT-6.1 Sol READY (tasks/R3_STORE_1_REVIEW_1_SOL.md); Gemini 3.8 Flash high READY (tasks/R3_STORE_1_REVIEW_2_GEMINI.md). No P0-P2.
+- **Accepted for the R3 batch** (decision 120 high-risk rule: two fresh reviewers; Claude-scarce mode, decision 135).
+- Residual STORE-P3-1: staging files leak when a write fails or the process dies (reproduced by Sol; no partial content accepted, no data loss). Follow-up task: record ownership before writing and add guarded orphan recovery.
+- Residual STORE-P3-2: the five "after" scope hashes in this file are stale. The PM recomputes them at R3 integration, where the scopes are requalified anyway; Sol's values are in its review.
+- R1 (model_artifacts marker written outside the acquisition lock) confirmed by Sol; stays a separate follow-up. R4 textual conflicts refuted at heads 2896e4b, 58f4c01 and d48185e; semantic overlap remains for the merge.
