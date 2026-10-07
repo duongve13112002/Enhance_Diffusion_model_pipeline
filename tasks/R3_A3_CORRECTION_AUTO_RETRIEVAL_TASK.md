@@ -1171,3 +1171,24 @@ Nine unique copied-source mutants, focused tests only and at most one worker per
 - **What was already done:** F1/F2 one-door redesign, fresh resolution, reference-only carriers/transforms, fully bound store leases, opaque redacted materialization, one clock and explicit margin/TTL, attack table/state machine, scoped checks, nine mutants and cleanup.
 - **What the next agent must do:** assigned fresh Sol 6.1 plus Gemini review of 6a. Review store mint/read ownership, fresh authorization, carrier replacement, transform recreation, Pydantic error JSON and weak lifetime first. Then implement 6b's frozen rights/publication obligations; PM owns final combined review, integration docs and qualification.
 - **What must not be repeated:** unchanged research/mutants or full-suite worktree runs; no secrets inspection, provider/GPU work, historical evidence rebinding, central-doc churn, commit/push, or promotion of CPU doubles/6a admission to release/visual success.
+
+## PM triage of 6a review round 1 (2026-10-08)
+
+Reviews: Gemini READY (`5ae03f6`, `tasks/R3_A3_REVIEW_A6A_GEMINI.md`); Sol FAIL (`tasks/R3_A3_REVIEW_A6A_SOL.md`). Gemini missed F1-F3 (review miss; not charged to the implementer). One deduplicated list, all accepted:
+
+| ID | Severity | Class | Decision |
+|---|---|---|---|
+| F1 | P1 (fail-closed availability) | Execution-context propagation across the owned CPU worker seam (`submit_ephemeral_cpu_work`, plain `ThreadPoolExecutor.submit`) | Fix: run submitted work inside the admitting context (captured `contextvars` copy) while cancellation and scope exit still invalidate it; real-adapter automatic-reference test plus worker cancellation and late-read refusal tests. Sweep every executor or thread seam a consumer reaches. |
+| F2 | P1 (byte lifetime and redaction) | Downstream materialization recreates plain byte carriers (`_PreparedEdit.images`, visual `_attachment`, identity `JudgedItem`, Gemini base64 dicts) | Fix the class: consumers keep locators or a scope-bound opaque, redacted input; raw bytes or base64 exist only inside the admitted transport invocation; repr, logging, Pydantic `errors()` input and retained preparation objects never expose bytes after scope exit. Cover Images Edit, visual verifier, identity and Gemini consumers with tests. |
+| F3 | P1 (deadline) | Time-of-check versus byte return in the cached accessor | Fix: recheck scope, lease and deadline after fresh durable resolution, immediately before returning bytes (store read already does); regression with an observation list outside dispatch; same check on the first `AutomaticReferenceImage.data` path. |
+| N1 | P3 | Invariant wording versus maintenance integrity reads | Classify the publication and purge integrity reads in the secondary inventory as non-exporting maintenance reads with a tested non-export contract; never remove the integrity checks. |
+| N2 | P3 | Property observability | Enrich the interleaving assertion with the early pipeline result; keep the recorded `FlakyFailure`. |
+
+## Attempt 6a fix brief (2026-10-08)
+
+- **Model and effort:** Codex GPT-6 Astra, high (tier 4, attempt 3 of 3; Fable follows if needed). Same branch; base `5ae03f6` plus the Sol review commit.
+- **Objective:** close F1-F3 as classes and N1-N2, keeping the 6a invariant, T3 precedence, T5 types, the 12 off-mode byte pins, all ten profiles `references.mode: off`, and 6b's frozen interfaces.
+- **Research required before code:** `contextvars.copy_context`/`Context.run` and `concurrent.futures` semantics (Python 3.12 docs or source) for context propagation and cancellation; how the OpenAI SDK multipart file argument and the google-genai inline-data argument accept bytes at call time (installed versions, source read), so raw bytes are built only inside the admitted call.
+- **Configuration impact:** none expected; the clock, TTL and safety margin already exist. A new setting needs a stop-and-report.
+- **Acceptance:** each finding has a tracked regression that fails on `5ae03f6`; sibling sweep table per class; 3-10 targeted mutants; focused suites from the 6a brief plus new tests; ruff, format, flake8, mypy once; scratch removed; one-page handoff with the four labels.
+- **Next:** delta re-review (round 2 of this chain) by a fresh Sol and Gemini; then 6b.
