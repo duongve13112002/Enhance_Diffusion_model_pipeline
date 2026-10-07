@@ -1,0 +1,14 @@
+﻿{
+    "target":  "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check",
+    "bytes":  316339171,
+    "files":  10812,
+    "links":  [
+                  "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\pytest-union\\popen-gw0\\test_resolution_refuses_bundle0\\owned-root\\tls-link",
+                  "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\pytest-final\\popen-gw0\\test_resolution_refuses_bundle0\\owned-root\\tls-link"
+              ],
+    "reclaimed_bytes":  0,
+    "cleanup_status":  "blocked_before_execution_by_automatic_approval_review",
+    "remaining_owned_scratch":  [
+                                    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check"
+                                ]
+}
