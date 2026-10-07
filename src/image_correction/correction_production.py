@@ -101,6 +101,7 @@ from image_correction.qwen_prompt_tokens import (
     prompt_sizing_plan,
 )
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
+from image_correction.reference_prompt_compiler import ReferencePromptError
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.reviewed_authorizations import (
@@ -188,25 +189,28 @@ class CorrectionProductionComposition:
             cloud_editor=settings.editor.route_uses_cloud_boundary(authorization.service_id),
             evaluated_at=evaluated_at,
         )
-        if authorization.service_id in self.flux_budget_routes and not _flux_route_budget_fits(
-            authorization.support_request.reviewed_plan.plan,
-            authorization.service_id,
-            assets.references,
-            self.flux_budget_routes,
-        ):
-            raise CorrectionProductionError(
-                "FLUX prompt budget is unsupported before authorization"
-            )
-        if authorization.service_id in self.qwen_budget_routes and not _qwen_route_budget_fits(
-            authorization.support_request.reviewed_plan.plan,
-            assets.request.source_size,
-            self.qwen_budget_routes[authorization.service_id],
-            assets.references,
-            authorization.support_request,
-        ):
-            raise CorrectionProductionError(
-                "Qwen prompt budget is unsupported before authorization"
-            )
+        try:
+            if authorization.service_id in self.flux_budget_routes and not _flux_route_budget_fits(
+                authorization.support_request.reviewed_plan.plan,
+                authorization.service_id,
+                assets.references,
+                self.flux_budget_routes,
+            ):
+                raise CorrectionProductionError(
+                    "FLUX prompt budget is unsupported before authorization"
+                )
+            if authorization.service_id in self.qwen_budget_routes and not _qwen_route_budget_fits(
+                authorization.support_request.reviewed_plan.plan,
+                assets.request.source_size,
+                self.qwen_budget_routes[authorization.service_id],
+                assets.references,
+                authorization.support_request,
+            ):
+                raise CorrectionProductionError(
+                    "Qwen prompt budget is unsupported before authorization"
+                )
+        except ReferencePromptError as error:
+            raise CorrectionProductionError(error.code) from None
         return self.registry.register(
             authorization,
             idempotency_key=idempotency_key,
@@ -365,6 +369,7 @@ def correction_production_from_settings(
 
     def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
         input_refusal: InputRefusalCode | None = None
+        compiler_refusal: str | None = None
         for route_id in correction.candidate_policy.ordered_service_ids:
             if route_id not in flux_budget_routes and route_id not in qwen_budget_routes:
                 return True
@@ -399,10 +404,17 @@ def correction_production_from_settings(
                         else InputRefusalCode.CORRECTION_RUNTIME_REFUSED
                     )
                 continue
+            except ReferencePromptError as error:
+                if compiler_refusal is None:
+                    compiler_refusal = error.code
+                continue
             except (TypeError, ValueError, FluxPromptTokenizerError):
                 continue
-        # Keep the first non-budget input refusal when later routes also fail their
-        # independent prompt budgets. Route traversal still gives a fitting route priority.
+        # Non-budget refusals are never masked by another route's prompt budget
+        # (R3-RESID): report the first compiler refusal, then the first input refusal.
+        # Route traversal still gives a fitting route priority.
+        if compiler_refusal is not None:
+            return compiler_refusal
         if input_refusal is not None:
             return input_refusal.value
         return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
@@ -565,29 +577,36 @@ def _import_reviewed_authorization(
         cloud_editor=settings.editor.route_uses_cloud_boundary(authorization.service_id),
         evaluated_at=evaluated_at,
     )
-    if (
-        flux_budget_routes
-        and authorization.service_id in flux_budget_routes
-        and not _flux_route_budget_fits(
-            authorization.support_request.reviewed_plan.plan,
-            authorization.service_id,
-            assets.references,
-            flux_budget_routes,
-        )
-    ):
-        raise CorrectionProductionError("FLUX prompt budget is unsupported before authorization")
-    if (
-        qwen_budget_routes
-        and authorization.service_id in qwen_budget_routes
-        and not _qwen_route_budget_fits(
-            authorization.support_request.reviewed_plan.plan,
-            assets.request.source_size,
-            qwen_budget_routes[authorization.service_id],
-            assets.references,
-            authorization.support_request,
-        )
-    ):
-        raise CorrectionProductionError("Qwen prompt budget is unsupported before authorization")
+    try:
+        if (
+            flux_budget_routes
+            and authorization.service_id in flux_budget_routes
+            and not _flux_route_budget_fits(
+                authorization.support_request.reviewed_plan.plan,
+                authorization.service_id,
+                assets.references,
+                flux_budget_routes,
+            )
+        ):
+            raise CorrectionProductionError(
+                "FLUX prompt budget is unsupported before authorization"
+            )
+        if (
+            qwen_budget_routes
+            and authorization.service_id in qwen_budget_routes
+            and not _qwen_route_budget_fits(
+                authorization.support_request.reviewed_plan.plan,
+                assets.request.source_size,
+                qwen_budget_routes[authorization.service_id],
+                assets.references,
+                authorization.support_request,
+            )
+        ):
+            raise CorrectionProductionError(
+                "Qwen prompt budget is unsupported before authorization"
+            )
+    except ReferencePromptError as error:
+        raise CorrectionProductionError(error.code) from None
     return registry.import_manifest(
         payload,
         idempotency_key=idempotency_key,
@@ -613,6 +632,8 @@ def _flux_route_budget_fits(
             references=references,
         )
         return len(prompt) <= max_prompt_characters and counter.fits(prompt)
+    except ReferencePromptError:
+        raise
     except (TypeError, ValueError, FluxPromptTokenizerError):
         return False
 
@@ -679,6 +700,8 @@ def _qwen_route_budget_fits(
             **({"sizing_plan": sizing} if sizing is not None else {}),
         )
         return True
+    except ReferencePromptError:
+        raise
     except (TypeError, ValueError, QwenPromptError):
         return False
 
@@ -720,6 +743,8 @@ def _candidate_flux_budget_fits(
 ) -> bool:
     """Allow review when one candidate can fit; registration checks its chosen route."""
 
+    compiler_refusal: ReferencePromptError | None = None
+    budget_refused = False
     for service_id in service_ids:
         if service_id not in routes:
             return True
@@ -728,8 +753,15 @@ def _candidate_flux_budget_fits(
                 plan, service_id, references_for_service(service_id), routes
             ):
                 return True
+            budget_refused = True
+        except ReferencePromptError as error:
+            if compiler_refusal is None:
+                compiler_refusal = error
         except Exception:
+            budget_refused = True
             continue
+    if compiler_refusal is not None and not budget_refused:
+        raise compiler_refusal
     return False
 
 

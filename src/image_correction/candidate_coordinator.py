@@ -1619,8 +1619,8 @@ def _result_summary(
     prompt_record = None if compiled is None else editor_prompt_record(compiled)
     if prompt_record is not None:
         # R3-A1: the exact sent text, its tag style and the ordered image hashes with the
-        # positions the text names; present only for an indexed prompt, so earlier
-        # summaries keep their shape.
+        # positions the text names. SDXL_CLIP_V1 is also recorded; V06 and
+        # FLUX_CORRECTION_COMPACT_V1 keep their earlier summary shape.
         summary["editor_prompt"] = prompt_record
     return summary
 

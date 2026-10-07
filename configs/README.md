@@ -271,8 +271,9 @@ Durable correction reaches a managed SDXL, FLUX.2 Klein or Qwen-Image-2.1 editor
 **Client side.** `editor.openai_images_routes.<route_id>` gives each `openai_images_edit` route its own binding with the same fields as `editor.openai_images`, which remains the shared binding for a single route. At most one enabled route may use the shared binding. Every binding also declares `prompt_projection` (an optional key that defaults to `edit_instruction_v06`):
 
 - `sdxl_clip_v1` is required for the `sdxl-inpaint-0.1` model variant.
-- `flux_reference_compact_v1` is required for a `flux2-klein-4b` or `flux2-klein-9b` binding with `max_reference_images` of 1 or more (R2 WP12-B2b, decision 54), and valid nowhere else.
-- `edit_instruction_v06` is used by every other binding.
+- `flux_reference_compact_v2` is required for a `flux2-klein-4b` or `flux2-klein-9b` binding with `max_reference_images` of 1 or more; v1 is retired for route bindings.
+- `qwen_image_indexed_v1` is required for every `qwen-image-2.1` binding, together with an explicit `reference_tag_style` of `qwen_angle` or `picture_n`. Other variants refuse that tag-style field.
+- `flux_correction_compact_v1` is required for reference-free FLUX bindings. The schema default `edit_instruction_v06` must be overridden to satisfy these variant-specific requirements; every reference route requires a position-indexed projection.
 
 `extension_fields` may now also list `strength`, sent only when the evidence lists it in `extension_fields_tested`. `reference_max_pixels` (decision 55) is described under [Limits](#pointing-an-images-edit-route-at-a-server). A binding may set `max_concurrent_requests: 1` only against `concurrency_mode: capacity_one` evidence, and `correction.candidate_policy.ordered_service_ids` refuses a capacity-one route at load.
 
