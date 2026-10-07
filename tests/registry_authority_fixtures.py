@@ -1,9 +1,12 @@
 """Test-owned durable registries for visual authority boundary tests."""
 
+import atexit
 import hashlib
 import io
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, Self
 from uuid import uuid4
 
 from PIL import Image
@@ -33,6 +36,7 @@ from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 from image_correction.support_assembly import policy_sha256
+from tests.conftest import _safe_cleanup_fixture_dir, register_test_cleanup
 
 
 def review_context():
@@ -121,6 +125,53 @@ def review_bundle(plan: ReviewedPlanReplay, context=None):
     )
 
 
+class RegistryAuthorityResult(tuple):
+    """Tuple (registry, authority) that manages directory cleanup at teardown."""
+
+    def __new__(
+        cls,
+        registry: ReviewedExecutionRegistry,
+        authority: Any,
+        *,
+        directory: Path | None = None,
+        root: Path | None = None,
+        cleanup_fn: Callable[[], None] | None = None,
+    ) -> Self:
+        return super().__new__(cls, (registry, authority))
+
+    def __init__(
+        self,
+        registry: ReviewedExecutionRegistry,
+        authority: Any,
+        *,
+        directory: Path | None = None,
+        root: Path | None = None,
+        cleanup_fn: Callable[[], None] | None = None,
+    ) -> None:
+        self._directory = directory
+        self._root = root
+        self._cleanup_fn = cleanup_fn
+        self._closed = False
+
+    @property
+    def directory(self) -> Path | None:
+        return self._directory
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            if self._cleanup_fn is not None:
+                self._cleanup_fn()
+            elif self._directory is not None:
+                _safe_cleanup_fixture_dir(self._directory, project_root=self._root)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        self.close()
+
+
 def review_registry(
     root: Path,
     plan: ReviewedPlanReplay,
@@ -184,7 +235,21 @@ def review_registry(
         expected_bundle_sha256=record.sha256,
         audit_context=context,
     )
-    return registry, authority
+
+    def _cleanup() -> None:
+        _safe_cleanup_fixture_dir(directory, project_root=root)
+
+    registered = register_test_cleanup(_cleanup)
+    result = RegistryAuthorityResult(
+        registry,
+        authority,
+        directory=directory,
+        root=root,
+        cleanup_fn=_cleanup,
+    )
+    if not registered:
+        atexit.register(_cleanup)
+    return result
 
 
 def request_with_references(request, ledger, bindings):
