@@ -181,6 +181,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "flux_prompt_tokens.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
+    "qwen_condition_size.py",
+    "qwen_condition_diagnostic.py",
     # R2 WP12-B2d: the rest of the import closure (the package init and every project
     # module these files import).
     "__init__.py",

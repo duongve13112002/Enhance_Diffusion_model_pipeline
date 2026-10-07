@@ -47,7 +47,11 @@ from .outbound_tls import (
     validate_ca_bundle_setting,
 )
 from .paths import ProjectPathError, ProjectPaths
-from .qwen_prompt_contract import QwenPromptContract, require_supported_qwen_prompt_mapping
+from .qwen_prompt_contract import (
+    QwenPromptContract,
+    require_supported_condition_transport,
+    require_supported_qwen_prompt_mapping,
+)
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .vlm_evidence import (
@@ -1559,6 +1563,9 @@ class QwenImageRouteSettings(FrozenConfigModel):
     # Area side length the pipeline resizes every condition image to (its
     # ``output_resolution``); larger values cost more tokens, VRAM and time.
     condition_resolution: StrictInt = Field(ge=256, le=2_048)
+    condition_size_policy: Literal["runtime_default", "match_output", "match_condition"] = (
+        "runtime_default"
+    )
     # Prefix KV cache of text and condition tokens after the first step. Enabled and
     # disabled runs are distinct but equally valid samples (pinned pipeline docstring).
     use_kv_cache: StrictBool
@@ -2089,6 +2096,8 @@ class LocalEditorSettings(FrozenConfigModel):
             or self.qwen_prompt_contract.max_prompt_tokens != self.qwen_image.max_prompt_tokens
             or self.qwen_prompt_contract.condition_resolution
             != self.qwen_image.condition_resolution
+            or self.qwen_prompt_contract.condition_size_policy
+            != self.qwen_image.condition_size_policy
         ):
             raise ValueError("Qwen listener prompt contract differs from backend settings")
         if flux:
@@ -2676,7 +2685,20 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if qwen and self.prompt_projection != "edit_instruction_v06":
             raise ValueError("Qwen Images Edit route requires V06 instruction projection")
         if qwen:
-            require_supported_qwen_prompt_mapping(self.model, self.runtime_revision)
+            require_supported_condition_transport(
+                self.runtime_id,
+                self.provider_id,
+                self.qwen_prompt_contract.condition_size_policy
+                if self.qwen_prompt_contract
+                else "runtime_default",
+            )
+            require_supported_qwen_prompt_mapping(
+                self.model,
+                self.runtime_revision,
+                self.qwen_prompt_contract.condition_size_policy
+                if self.qwen_prompt_contract
+                else "runtime_default",
+            )
             if self.source_size_multiple != 32:
                 raise ValueError("Qwen Images Edit source geometry requires multiple 32")
         if (

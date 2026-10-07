@@ -67,6 +67,7 @@ from image_correction.editor_contracts import (
     PreservationMode,
     RawCandidateProvenance,
     ReferenceSupport,
+    reference_input_manifest,
 )
 from image_correction.flux_prompt_contract import FluxPromptContract
 from image_correction.flux_prompt_tokens import (
@@ -89,8 +90,15 @@ from image_correction.openai_transport_safety import (
 )
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
+from image_correction.qwen_condition_size import (
+    QwenGeometryTransport,
+    QwenSizingError,
+    build_sizing_plan,
+)
 from image_correction.qwen_prompt_contract import (
+    QWEN_PROMPT_RUNTIME_REVISION,
     QwenPromptContract,
+    require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
 from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
@@ -292,7 +300,20 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
                 or self.flux_prompt_contract is not None
             ):
                 raise ValueError("v6 evidence requires the exact Qwen V06 prompt contract")
-            require_supported_qwen_prompt_mapping(self.model, self.runtime_revision)
+            require_supported_condition_transport(
+                self.runtime_id,
+                self.provider_id,
+                self.qwen_prompt_contract.condition_size_policy
+                if self.qwen_prompt_contract
+                else "runtime_default",
+            )
+            require_supported_qwen_prompt_mapping(
+                self.model,
+                self.runtime_revision,
+                self.qwen_prompt_contract.condition_size_policy
+                if self.qwen_prompt_contract
+                else "runtime_default",
+            )
         elif (
             self.prompt_projection is not None
             or self.flux_prompt_contract is not None
@@ -496,7 +517,20 @@ class OpenAIImagesEditConfig(BaseModel):
         if qwen and self.prompt_projection != "edit_instruction_v06":
             raise ValueError("Qwen Images Edit route requires V06 instruction projection")
         if qwen:
-            require_supported_qwen_prompt_mapping(self.model, self.runtime_revision)
+            require_supported_condition_transport(
+                self.runtime_id,
+                self.provider_id,
+                self.qwen_prompt_contract.condition_size_policy
+                if self.qwen_prompt_contract
+                else "runtime_default",
+            )
+            require_supported_qwen_prompt_mapping(
+                self.model,
+                self.runtime_revision,
+                self.qwen_prompt_contract.condition_size_policy
+                if self.qwen_prompt_contract
+                else "runtime_default",
+            )
             if self.source_size_multiple != 32:
                 raise ValueError("Qwen Images Edit source geometry requires multiple 32")
         if (
@@ -990,6 +1024,20 @@ class AsyncOpenAIImagesEditorAdapter:
 
         evidence = self._config.capability_evidence
         capabilities = request.capabilities
+        contract = self._config.qwen_prompt_contract
+        if contract is not None and contract.condition_size_policy != "runtime_default":
+            try:
+                require_supported_condition_transport(
+                    self._config.runtime_id,
+                    self._config.provider_id,
+                    contract.condition_size_policy,
+                )
+            except ValueError:
+                return "condition_size_policy_unqualified"
+            if self._config.runtime_revision != QWEN_PROMPT_RUNTIME_REVISION:
+                return "condition_size_policy_unqualified"
+            if contract.condition_size_policy == "match_condition":
+                return "condition_output_size_mismatch"
         if capabilities.provider_id != self._config.provider_id:
             return "openai_images_provider_mismatch"
         if capabilities.model_id != self._config.model:
@@ -1079,6 +1127,19 @@ class AsyncOpenAIImagesEditorAdapter:
                         condition_sizes=sizes,
                         target_size=sizes[0],
                         max_prompt_characters=self._config.max_prompt_characters,
+                        sizing_plan=(
+                            build_sizing_plan(
+                                counter.contract.condition_size_policy,
+                                counter.contract.condition_resolution,
+                                sizes,
+                                max_side=self._config.max_input_pixels,
+                                max_pixels=self._config.max_input_pixels,
+                                max_reference_pixels=self._config.max_input_pixels
+                                * self._config.max_reference_images,
+                            )
+                            if counter.contract.condition_size_policy != "runtime_default"
+                            else None
+                        ),
                     )
                 elif isinstance(counter, FluxPromptTokenCounter):
                     if not counter.fits(prompt):
@@ -1087,6 +1148,8 @@ class AsyncOpenAIImagesEditorAdapter:
                     return "openai_images_prompt_tokenizer_setup_required"
             except QwenPromptError as error:
                 return "openai_images_" + error.code
+            except QwenSizingError as error:
+                return error.code
             except FluxPromptTokenizerError:
                 return "openai_images_" + PROMPT_TOKENIZER_SETUP_CODE
         try:
@@ -1243,6 +1306,41 @@ class AsyncOpenAIImagesEditorAdapter:
             )
 
         digest = hashlib.sha256(candidate_bytes).hexdigest()
+        geometry = None
+        contract = self._config.qwen_prompt_contract
+        if contract is not None and contract.condition_size_policy != "runtime_default":
+            try:
+                extension = QwenGeometryTransport.model_validate_json(
+                    json.dumps(_field(response, "x_qwen_geometry_record"))
+                )
+                geometry = extension.geometry
+                sizes = (
+                    (request.source.descriptor.size.width, request.source.descriptor.size.height),
+                    *(
+                        (r.image.descriptor.size.width, r.image.descriptor.size.height)
+                        for r in request.references
+                    ),
+                )
+                if (
+                    extension.source_sha256 != request.source.descriptor.sha256
+                    or extension.reference_sha256s
+                    != tuple(r.image.descriptor.sha256 for r in request.references)
+                    or extension.raw_candidate_sha256 != digest
+                    or extension.capability_id != request.capabilities.capability_id
+                    or extension.provider_id != request.capabilities.provider_id
+                    or extension.model_id != request.capabilities.model_id
+                    or extension.runtime_revision != request.capabilities.runtime_revision
+                    or geometry.plan.condition_size_policy != contract.condition_size_policy
+                    or geometry.plan.configured_condition_resolution
+                    != contract.condition_resolution
+                    or geometry.plan.condition_input_sizes != sizes
+                    or geometry.actual_output_size != (header.width, header.height)
+                ):
+                    raise QwenSizingError("geometry_record_digest_mismatch")
+            except (ValueError, TypeError):
+                return _failed(
+                    request, EditorResultStatus.FAILED, "geometry_record_digest_mismatch"
+                )
         suffix = digest[:32]
         candidate = ImagePayload(
             descriptor=ImageDescriptor(
@@ -1263,6 +1361,9 @@ class AsyncOpenAIImagesEditorAdapter:
             raw_candidate_sha256=digest,
             raw_candidate_byte_count=len(candidate_bytes),
             raw_candidate_retained=True,
+            qwen_geometry=geometry,
+            source_sha256=request.source.descriptor.sha256 if geometry is not None else None,
+            reference_inputs=reference_input_manifest(request) if geometry else (),
         )
         return EditorResult(
             request_id=request.request_id,
@@ -1744,7 +1845,12 @@ def _validate_response_byte_bound(response: Any, max_response_bytes: int) -> Non
                             "url": _field(item, "url"),
                         }
                         for item in data
-                    ]
+                    ],
+                    **(
+                        {"x_qwen_geometry_record": _field(response, "x_qwen_geometry_record")}
+                        if _field(response, "x_qwen_geometry_record") is not None
+                        else {}
+                    ),
                 },
                 ensure_ascii=False,
                 allow_nan=False,

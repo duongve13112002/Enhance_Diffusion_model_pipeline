@@ -198,6 +198,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch, project_tmp: Path) -> list[FakeAdapte
             source_max_pixels=local.source_max_pixels,
             source_size_multiple=local.source_size_multiple,
             condition_resolution=local.qwen_image.condition_resolution,
+            condition_size_policy=local.qwen_image.condition_size_policy,
             inference_steps=local.inference_steps,
             use_kv_cache=local.qwen_image.use_kv_cache,
         )

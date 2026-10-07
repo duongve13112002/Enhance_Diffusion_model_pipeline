@@ -165,6 +165,7 @@ editor:
       algorithm_revision: qwen21-raw-template-rope-v1
       max_prompt_tokens: 2048
       condition_resolution: 1024
+      condition_size_policy: runtime_default
     model_package_id: qwen-image-2.1-weellm-components-v1
     model_family: qwen_image
     model_variant: qwen_image_2_1
@@ -208,6 +209,7 @@ editor:
       vae_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-vae-f32-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
       vae_directory: ./models/editors/qwen-image-2.1/vae
       condition_resolution: 1024
+      condition_size_policy: runtime_default
       use_kv_cache: false
       max_prompt_tokens: 2048
     local_files_only: true
@@ -370,6 +372,7 @@ placement_planning: null
 #   vae_artifact_manifest_path: null
 #   vae_directory: null
 #   condition_resolution: 1024
+#   condition_size_policy: runtime_default
 #   use_kv_cache: false
 #   max_prompt_tokens: 2048
 
@@ -412,5 +415,6 @@ placement_planning: null
 #   vae_artifact_manifest_path: null
 #   vae_directory: null
 #   condition_resolution: 1024
+#   condition_size_policy: runtime_default
 #   use_kv_cache: false
 #   max_prompt_tokens: 2048

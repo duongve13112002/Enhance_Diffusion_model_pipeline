@@ -649,11 +649,29 @@ def _qwen_route_budget_fits(
             mask_transport=MaskTransport.NONE,
             references=references,
         )
+        from .qwen_condition_size import build_sizing_plan
+
+        contract = route.counter.contract
+        sizing = None
+        if getattr(contract, "condition_size_policy", "runtime_default") != "runtime_default":
+            # Route input limits are enforced again by the adapter and managed
+            # admission. Here the same exact plan supplies pre-review RoPE frames.
+            from .config import EDITOR_SOURCE_MAX_PIXELS_LIMIT, EDITOR_SOURCE_MAX_SIDE_LIMIT
+
+            sizing = build_sizing_plan(
+                contract.condition_size_policy,
+                contract.condition_resolution,
+                (sent, *reference_sizes),
+                max_side=EDITOR_SOURCE_MAX_SIDE_LIMIT,
+                max_pixels=EDITOR_SOURCE_MAX_PIXELS_LIMIT,
+                max_reference_pixels=EDITOR_SOURCE_MAX_PIXELS_LIMIT * route.max_reference_images,
+            )
         route.counter.check(
             prompt,
             condition_sizes=(sent, *reference_sizes),
             target_size=sent,
             max_prompt_characters=route.max_prompt_characters,
+            **({"sizing_plan": sizing} if sizing is not None else {}),
         )
         return True
     except (TypeError, ValueError, QwenPromptError):

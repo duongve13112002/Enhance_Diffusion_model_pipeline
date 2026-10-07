@@ -271,6 +271,8 @@ IMPLEMENTATION_FILES = (
     "qwen_embedding_backend.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
+    "qwen_condition_size.py",
+    "qwen_condition_diagnostic.py",
     "qwen_requirement_provider.py",
     "qwen_service.py",
     "qwen_smoke.py",
