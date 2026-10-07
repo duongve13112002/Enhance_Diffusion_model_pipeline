@@ -542,3 +542,31 @@ Final SHA256: `concurrency.py=ba190458d79145dbaef9360087874d26bc45175e6a6992fbf2
 - **What was already done:** All four triaged rows are fixed as classes with failing-before tracked regressions (17 new tests, one ordered property); attempts 1-3 regressions still pass (215 across six affected files); 11 mutants killed; static checks clean. Changes are uncommitted in the worktree: three files plus this record.
 - **What the next agent must do:** Review the delta against the four rows only (S1 identity removal, S2 chain traversal, start-failure ownership at both sites, the two-level test), including the extra submit withdrawal and the moved SAM start error. The PM updates shared docs, residuals (the `sam3_process.py` `_io_thread` start-failure sibling, the inherited aggregators, `service_stop_timeout_seconds` as one whole-session budget) and commits.
 - **What must not be repeated:** Full suite, unchanged mutant replay, the explore profile, attempt 1-3 reviewer probes now tracked, secrets or provider access, historical evidence rebinding, claims of OS-signal, native process or GPU lifecycle qualification.
+
+## PM triage of attempt 4 (2026-10-07, attempt-3 chain review round 2)
+
+Reviews of 9893587: Opus 5.5 READY with two P3 (`tasks/R2_P8FIX_REVIEW_4_OPUS.md`); fresh Sol 6.1 FAIL with two reproduced P2 (`tasks/R2_P8FIX_REVIEW_4_SOL.md`). Rows A3-S1, A3-S2 and O-P3-2 are fixed and confirmed by both reviewers.
+
+- **A4-S1 (P2, both reviewers, Opus F1):** the new `ident is None` drop releases a launched, pre-bootstrap thread (scheduler and SAM): false cleanup success and a lost late interrupt. Not fail-closed.
+- **A4-S2 (P2, Sol):** the SAM native-failure branch appends its error in the first loop, so a later owner's interrupt outranks the first owner's.
+- Both regressions come only from the O-P3-1 drop branch. O-P3-1 itself was a fail-closed P3.
+
+**Decision (decision 130, second round):** redesign as attempt 5 to an allowlist invariant: *only the owned work's own completion signal releases ownership; a `start()` failure of any type never releases a record*, and every failure, including start failures, is collected per owner and flattened in owner order. This removes the drop branches at both sites, which restores the attempt-3 fail-closed behaviour for O-P3-1. O-P3-1 becomes a recorded fail-closed residual: after a native thread-start failure the scheduler or SAM service refuses work and close until the process restarts.
+
+Kept from attempt 4: identity-checked removal (A3-S1), chain traversal (A3-S2), the nested-cause test (O-P3-2), submit withdrawal of its own request, starting-call ownership of the SAM start error, and the `_run_worker` notify in `finally`.
+
+Residuals (no attempt cost): O-P3-1 as above; Opus N1 (`__context__` overwrite inside an active handler), N2, N4; the `sam3_process.py:442-445` `_io_thread` start residual; inherited `errors[0]` aggregators; `owned_services` Ctrl-C wrapping; whole-session WP8 stop budget wording.
+
+## Attempt 5 brief (2026-10-07)
+
+- **Name / host / model:** R2-P8FIX attempt 5, Claude Code, Sonnet 5.5 (`sonnet-implementer-high`), the last tier-2 attempt. Effort high (concurrency invariants); skills `config-audit`, `handoff-report`.
+- **Scope:** `concurrency.py` `_ensure_workers_locked` and `sam3_service.py` `_cleanup_operations` start sites, plus their tests in `tests/unit/test_multi_owner_cleanup.py`. No other runtime change.
+- **Required changes:**
+  1. Remove the `ident is None` drop at both sites. Any `start()` failure keeps the record. In SAM, record the start error against its owner and append it only in the second, owner-ordered loop; no first-loop `continue`.
+  2. Rewrite the four start tests to assert retention, not recovery: native failure and interrupt-after-start both keep the record; the next `close()` fails closed; the submit still withdraws its own request and counts it rejected.
+  3. Add tracked regressions: (a) A4-S1, an ordinary exception raised from the start wait after a real launch and before bootstrap sets `ident`, at both sites: record kept, `close()` refuses, and a late `SystemExit` from the SAM operation is re-raised by a later close; (b) A4-S2, public SAM close where owner 0's operation raises one interrupt and owner 1's start fails with an exception carrying a different interrupt: the exact owner-0 interrupt wins, both interrupt types; (c) a killing test for MC (`_run_worker` restart notifies in `finally`).
+  4. Mutants: re-add the drop (killed), first-loop append for the start error (killed), notify outside `finally` (killed), plus 0-4 more on changed lines.
+- **Research:** reuse the attempt 4 table (CPython 3.12.10 `Thread.start` and `_bootstrap_inner`); no new external API.
+- **Configuration impact:** none; no setting, default or literal outside safety-bound or protocol-bound text.
+- **Acceptance:** all tests in the three delta files pass; every new regression fails on 9893587; ruff, ruff format --check, flake8, strict mypy clean; handoff with Research evidence, Configuration audit, sibling sweep, `not_run` and four labels in this file.
+- **Constraints:** as attempt 4 (canonical `.venv` read-only, `-o pythonpath=<src under test>` and import origin asserted inside pytest, `-n` at most 2, basetemp `<worktree>/.tmp/r2-p8fix-a5/`, no full suite, no GPU, provider or network calls, no `.secrets/`, no commit, delete scratch).
