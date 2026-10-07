@@ -1,0 +1,142 @@
+{
+  "results": [
+    {
+      "name": "M1-api-rollback-close",
+      "argv": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\review-int2-sol\\pytest_entry.py",
+        "-p",
+        "review_origin",
+        "-p",
+        "tests.conftest",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "-o",
+        "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutant-cache",
+        "-n",
+        "2",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/M1-api-rollback-close-basetemp",
+        "-q",
+        "-ra",
+        "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutants/M1-api-rollback-close/test_knowledge_api.py::test_conflict_mid_transaction_failure_rolls_back_every_head_and_audit"
+      ],
+      "edits": [
+        [
+          "    with closing(sqlite3.connect(store.database_path)) as connection, connection:",
+          "    with sqlite3.connect(store.database_path) as connection:"
+        ]
+      ],
+      "environment": {
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "TMPDIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/hypothesis",
+        "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/cache"
+      },
+      "exit_code": 1,
+      "owned_residue": [
+        ".tmp\\tests\\fdf9bc4f2ff5-de5c4ac2"
+      ]
+    },
+    {
+      "name": "M2-lease-capture",
+      "argv": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\review-int2-sol\\pytest_entry.py",
+        "-p",
+        "review_origin",
+        "-p",
+        "tests.conftest",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "-o",
+        "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutant-cache",
+        "-n",
+        "2",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/M2-lease-capture-basetemp",
+        "-q",
+        "-ra",
+        "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutants/M2-lease-capture/test_embedding_server.py::test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy",
+        "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutants/M2-lease-capture/test_embedding_server.py::test_stranded_factory_refuses_a_cuda_load_at_once"
+      ],
+      "edits": [
+        [
+          "            leases.append(lease)",
+          "            pass  # Reviewer mutant: owner fails to capture actual lease."
+        ]
+      ],
+      "environment": {
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "TMPDIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/hypothesis",
+        "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/cache"
+      },
+      "exit_code": 1,
+      "owned_residue": [
+        ".tmp\\tests\\2406213d07b2-a37a6f97",
+        ".tmp\\tests\\8a0c7b6bc008-f4f4f13b"
+      ]
+    },
+    {
+      "name": "M3-early-release-regressions",
+      "argv": [
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+        "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\review-int2-sol\\pytest_entry.py",
+        "-p",
+        "review_origin",
+        "-p",
+        "tests.conftest",
+        "-o",
+        "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "-o",
+        "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutant-cache",
+        "-n",
+        "2",
+        "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/M3-early-release-regressions-basetemp",
+        "-q",
+        "-ra",
+        "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutants/M3-early-release-regressions/test_r3_handle_ownership.py::test_deliberately_leaked_handle_still_fails_strict_teardown"
+      ],
+      "edits": [
+        [
+          "                assert connection.execute(\"SELECT COUNT(*) FROM proof\").fetchone() == (0,)",
+          "                assert connection.execute(\"SELECT COUNT(*) FROM proof\").fetchone() == (0,)\n                connection.close()"
+        ],
+        [
+          "                assert manager.snapshot()[\"held_gpu_ids\"] == [0]",
+          "                assert manager.snapshot()[\"held_gpu_ids\"] == [0]\n                lease.release()"
+        ]
+      ],
+      "environment": {
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+        "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "TMPDIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp",
+        "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/hypothesis",
+        "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/cache"
+      },
+      "exit_code": 1,
+      "owned_residue": []
+    }
+  ],
+  "unchanged_original_hashes": {
+    "tests\\unit\\test_embedding_server.py": "c2ff3b8ac043225eedb3697846ee64921c8207c00288c3dd77e36fe234bbe8c6",
+    "tests\\unit\\test_knowledge_api.py": "03be4a44d6974d3b78391dafc247fdf737e958081cd1d833663fddadb497b798",
+    "tests\\unit\\test_knowledge_store.py": "db60727c84091cbd7d99c7eafd4331151d43dd022720e13369aaba4c0d6a33af",
+    "tests\\unit\\test_correction_jobs.py": "efc90fc235f4d1d0f19ba1f995629e8318528e451c659327415e83a932d72374",
+    "tests\\unit\\test_r3_handle_ownership.py": "fc6e0c2221bc50733b0e5913e7b9c1faef26dd3687ced6fd0cf12e65fa3903a4",
+    "tests\\conftest.py": "8ad9c5e00eac4e45973f338f2a74029778219a21b983045de03bde22cc45f6b8"
+  }
+}

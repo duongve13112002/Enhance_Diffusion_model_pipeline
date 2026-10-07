@@ -1,0 +1,240 @@
+{
+  "files": [
+    {
+      "file": "tests/unit/test_embedding_server.py",
+      "baseline_assertions": 77,
+      "current_assertions": 78,
+      "existing_assertions_unchanged": true,
+      "pytest_raises_unchanged": true,
+      "skips_unchanged": true,
+      "test_functions_unchanged": 15,
+      "raw_connects": []
+    },
+    {
+      "file": "tests/unit/test_knowledge_api.py",
+      "baseline_assertions": 279,
+      "current_assertions": 279,
+      "existing_assertions_unchanged": true,
+      "pytest_raises_unchanged": true,
+      "skips_unchanged": true,
+      "test_functions_unchanged": 54,
+      "raw_connects": [
+        {
+          "line": 325,
+          "closing": true
+        },
+        {
+          "line": 1836,
+          "closing": true
+        }
+      ]
+    },
+    {
+      "file": "tests/unit/test_knowledge_store.py",
+      "baseline_assertions": 77,
+      "current_assertions": 77,
+      "existing_assertions_unchanged": true,
+      "pytest_raises_unchanged": true,
+      "skips_unchanged": true,
+      "test_functions_unchanged": 34,
+      "raw_connects": [
+        {
+          "line": 930,
+          "closing": false
+        },
+        {
+          "line": 280,
+          "closing": true
+        },
+        {
+          "line": 617,
+          "closing": true
+        },
+        {
+          "line": 619,
+          "closing": true
+        },
+        {
+          "line": 631,
+          "closing": true
+        },
+        {
+          "line": 636,
+          "closing": true
+        },
+        {
+          "line": 644,
+          "closing": true
+        },
+        {
+          "line": 657,
+          "closing": true
+        },
+        {
+          "line": 782,
+          "closing": true
+        },
+        {
+          "line": 791,
+          "closing": true
+        },
+        {
+          "line": 804,
+          "closing": true
+        },
+        {
+          "line": 814,
+          "closing": true
+        },
+        {
+          "line": 823,
+          "closing": true
+        },
+        {
+          "line": 833,
+          "closing": true
+        },
+        {
+          "line": 863,
+          "closing": true
+        },
+        {
+          "line": 872,
+          "closing": true
+        },
+        {
+          "line": 906,
+          "closing": true
+        },
+        {
+          "line": 954,
+          "closing": true
+        },
+        {
+          "line": 975,
+          "closing": true
+        },
+        {
+          "line": 995,
+          "closing": true
+        },
+        {
+          "line": 1001,
+          "closing": true
+        },
+        {
+          "line": 1015,
+          "closing": true
+        },
+        {
+          "line": 1020,
+          "closing": true
+        },
+        {
+          "line": 1028,
+          "closing": true
+        },
+        {
+          "line": 1039,
+          "closing": true
+        },
+        {
+          "line": 1040,
+          "closing": true
+        },
+        {
+          "line": 1293,
+          "closing": true
+        },
+        {
+          "line": 1306,
+          "closing": true
+        }
+      ]
+    },
+    {
+      "file": "tests/unit/test_correction_jobs.py",
+      "baseline_assertions": 98,
+      "current_assertions": 98,
+      "existing_assertions_unchanged": true,
+      "pytest_raises_unchanged": true,
+      "skips_unchanged": true,
+      "test_functions_unchanged": 34,
+      "raw_connects": [
+        {
+          "line": 150,
+          "closing": true
+        },
+        {
+          "line": 263,
+          "closing": true
+        },
+        {
+          "line": 275,
+          "closing": true
+        },
+        {
+          "line": 292,
+          "closing": true
+        },
+        {
+          "line": 320,
+          "closing": true
+        },
+        {
+          "line": 338,
+          "closing": true
+        },
+        {
+          "line": 361,
+          "closing": true
+        },
+        {
+          "line": 375,
+          "closing": true
+        },
+        {
+          "line": 386,
+          "closing": true
+        },
+        {
+          "line": 404,
+          "closing": true
+        },
+        {
+          "line": 413,
+          "closing": true
+        },
+        {
+          "line": 415,
+          "closing": true
+        },
+        {
+          "line": 487,
+          "closing": true
+        },
+        {
+          "line": 501,
+          "closing": true
+        },
+        {
+          "line": 503,
+          "closing": true
+        },
+        {
+          "line": 515,
+          "closing": true
+        },
+        {
+          "line": 517,
+          "closing": true
+        },
+        {
+          "line": 831,
+          "closing": true
+        }
+      ]
+    }
+  ],
+  "runtime_conftest_config_delta": ""
+}

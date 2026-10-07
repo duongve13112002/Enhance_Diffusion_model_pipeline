@@ -1,0 +1,42 @@
+$ErrorActionPreference = 'Stop'
+$reviewWorkspace = (Resolve-Path -LiteralPath '.').Path
+$reviewReports = Join-Path $reviewWorkspace 'tasks\reports\r3-integration-review2-sol'
+$reviewScratch = Join-Path $reviewWorkspace '.tmp\review-int2-sol'
+foreach ($name in @('pytest_entry.py', 'review_origin.py', 'run_mutants.py', 'static_audit.py', 'cleanup.ps1')) {
+    Copy-Item -LiteralPath (Join-Path $reviewScratch $name) -Destination (Join-Path $reviewReports ($name + '.txt'))
+}
+$mutants = Get-Content -LiteralPath (Join-Path $reviewReports 'mutants.json') -Raw | ConvertFrom-Json
+$reviewTargets = @($reviewScratch)
+foreach ($result in $mutants.results) {
+    foreach ($relative in $result.owned_residue) {
+        if (-not $relative.StartsWith('.tmp\tests\')) { throw "Unexpected residue path: $relative" }
+        $reviewTargets += Join-Path $reviewWorkspace $relative
+    }
+}
+$reviewTargets = @($reviewTargets | Select-Object -Unique)
+$reviewBytes = [long]0
+foreach ($target in $reviewTargets) {
+    $resolved = (Resolve-Path -LiteralPath $target).Path
+    if (-not $resolved.StartsWith($reviewWorkspace + '\.tmp\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Target outside workspace scratch: $resolved"
+    }
+    $queue = [System.Collections.Generic.Stack[string]]::new()
+    $queue.Push($resolved)
+    while ($queue.Count -gt 0) {
+        $current = $queue.Pop()
+        $entry = Get-Item -LiteralPath $current -Force
+        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refuse to traverse or remove reparse point: $current"
+        }
+        if ($entry.PSIsContainer) {
+            foreach ($child in Get-ChildItem -LiteralPath $current -Force) { $queue.Push($child.FullName) }
+        } else {
+            $reviewBytes += $entry.Length
+        }
+    }
+}
+foreach ($target in $reviewTargets) { Remove-Item -LiteralPath $target -Recurse -Force }
+$remaining = @($reviewTargets | Where-Object { Test-Path -LiteralPath $_ })
+@{ removed = $reviewTargets; reclaimed_bytes = $reviewBytes; remaining = $remaining } |
+    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $reviewReports 'cleanup.json') -Encoding UTF8
+Write-Output "Removed $($reviewTargets.Count) owned trees; reclaimed $reviewBytes bytes; remaining $($remaining.Count)."

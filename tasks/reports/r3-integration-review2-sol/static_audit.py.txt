@@ -1,0 +1,36 @@
+import ast
+import json
+from pathlib import Path
+import subprocess
+
+root = Path(__file__).resolve().parents[2]
+reports = root / 'tasks/reports/r3-integration-review2-sol'
+result = []
+for name in ['embedding_server', 'knowledge_api', 'knowledge_store', 'correction_jobs']:
+    filename = f'tests/unit/test_{name}.py'
+    old = ast.parse(subprocess.check_output(['git', 'show', f'79dccbc:{filename}'], cwd=root, encoding='utf-8'))
+    new = ast.parse((root / filename).read_text(encoding='utf-8'))
+    comparable = ast.Module(body=[node for node in new.body if not isinstance(node, ast.FunctionDef) or node.name != 'stranded_lease_owner'], type_ignores=[])
+    def nodes(tree, kind):
+        return [ast.dump(node, include_attributes=False) for node in ast.walk(tree) if isinstance(node, kind)]
+    def calls(tree, label):
+        return [ast.dump(node, include_attributes=False) for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == label]
+    assertions_equal = nodes(old, ast.Assert) == nodes(comparable, ast.Assert)
+    raises_equal = calls(old, 'pytest.raises') == calls(new, 'pytest.raises')
+    skips_equal = all(calls(old, label) == calls(new, label) for label in ['pytest.skip', 'pytest.mark.skip', 'pytest.mark.skipif', 'pytest.mark.xfail'])
+    old_tests = {node.name for node in ast.walk(old) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_')}
+    new_tests = {node.name for node in ast.walk(new) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_')}
+    assert assertions_equal and raises_equal and skips_equal and old_tests == new_tests, filename
+    raw = []
+    parents = {child: parent for parent in ast.walk(new) for child in ast.iter_child_nodes(parent)}
+    for node in ast.walk(new):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == 'sqlite3.connect':
+            parent = parents[node]
+            is_closing = isinstance(parent, ast.Call) and ast.unparse(parent.func) == 'closing'
+            raw.append({'line': node.lineno, 'closing': is_closing})
+    result.append({'file': filename, 'baseline_assertions': len(nodes(old, ast.Assert)), 'current_assertions': len(nodes(new, ast.Assert)), 'existing_assertions_unchanged': assertions_equal, 'pytest_raises_unchanged': raises_equal, 'skips_unchanged': skips_equal, 'test_functions_unchanged': len(old_tests), 'raw_connects': raw})
+paths = subprocess.check_output(['git', 'diff', '--name-only', '79dccbc..49c52e3', '--', 'src', 'tests/conftest.py', 'pyproject.toml'], cwd=root, encoding='utf-8')
+assert not paths.strip(), paths
+(reports / 'static-audit.json').write_text(json.dumps({'files': result, 'runtime_conftest_config_delta': paths}, indent=2), encoding='utf-8')
+for row in result:
+    print(row['file'], row['baseline_assertions'], 'existing assertions unchanged;', row['current_assertions'], 'current assertions;', len(row['raw_connects']), 'raw connects;', sum(item['closing'] for item in row['raw_connects']), 'explicit closing')

@@ -1,0 +1,257 @@
+[
+  {
+    "file": "tests\\unit\\test_knowledge_api.py",
+    "line": 325,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_api.py",
+    "line": 1836,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 930,
+    "call": "sqlite3.connect(store.database_path, isolation_level=None)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 715,
+    "call": "original_connect(*args, **kwargs)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 916,
+    "call": "original_connect(self)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 280,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 617,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 619,
+    "call": "sqlite3.connect(old_snapshot)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 631,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 636,
+    "call": "sqlite3.connect(old_snapshot)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 644,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 657,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 782,
+    "call": "sqlite3.connect(legacy_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 791,
+    "call": "sqlite3.connect(legacy_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 804,
+    "call": "sqlite3.connect(missing_identity_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 814,
+    "call": "sqlite3.connect(missing_identity_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 823,
+    "call": "sqlite3.connect(newer_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 833,
+    "call": "sqlite3.connect(newer_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 863,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 872,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 906,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 954,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 975,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 995,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1001,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1015,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1020,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1028,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1039,
+    "call": "sqlite3.connect(source_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1040,
+    "call": "sqlite3.connect(destination_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1293,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_knowledge_store.py",
+    "line": 1306,
+    "call": "sqlite3.connect(store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 486,
+    "call": "job_store._connection()"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 150,
+    "call": "sqlite3.connect(job_store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 263,
+    "call": "sqlite3.connect(original.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 275,
+    "call": "sqlite3.connect(migrated.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 292,
+    "call": "sqlite3.connect(database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 320,
+    "call": "sqlite3.connect(migrated.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 338,
+    "call": "sqlite3.connect(original.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 361,
+    "call": "sqlite3.connect(database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 375,
+    "call": "sqlite3.connect(database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 386,
+    "call": "sqlite3.connect(job_store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 404,
+    "call": "sqlite3.connect(job_store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 413,
+    "call": "sqlite3.connect(source_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 415,
+    "call": "sqlite3.connect(destination_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 487,
+    "call": "sqlite3.connect(job_store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 501,
+    "call": "sqlite3.connect(job_store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 503,
+    "call": "sqlite3.connect(snapshot)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 515,
+    "call": "sqlite3.connect(snapshot)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 517,
+    "call": "sqlite3.connect(job_store.database_path)"
+  },
+  {
+    "file": "tests\\unit\\test_correction_jobs.py",
+    "line": 831,
+    "call": "sqlite3.connect(job_store.database_path)"
+  }
+]

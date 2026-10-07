@@ -1,0 +1,22 @@
+import json
+import os
+from pathlib import Path
+
+import image_correction
+
+
+def verify(session, phase):
+    expected = Path(os.environ['R3_EXPECTED_SRC']).resolve() / 'image_correction'
+    actual = Path(image_correction.__file__).resolve().parent
+    assert actual == expected, (actual, expected)
+    worker = os.environ.get('PYTEST_XDIST_WORKER', 'controller')
+    evidence = Path(os.environ['R3_REVIEW_REPORTS']) / f'origin-{worker}-{phase}.json'
+    evidence.write_text(json.dumps({'origin': str(actual), 'worker': worker, 'phase': phase}), encoding='utf-8')
+
+
+def pytest_sessionstart(session):
+    verify(session, 'start')
+
+
+def pytest_sessionfinish(session, exitstatus):
+    verify(session, 'finish')

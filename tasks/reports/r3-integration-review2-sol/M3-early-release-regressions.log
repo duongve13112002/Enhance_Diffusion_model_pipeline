@@ -1,0 +1,56 @@
+{"name": "M3-early-release-regressions", "argv": ["D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\review-int2-sol\\pytest_entry.py", "-p", "review_origin", "-p", "tests.conftest", "-o", "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "-o", "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutant-cache", "-n", "2", "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/M3-early-release-regressions-basetemp", "-q", "-ra", "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/mutants/M3-early-release-regressions/test_r3_handle_ownership.py::test_deliberately_leaked_handle_still_fails_strict_teardown"], "edits": [["                assert connection.execute(\"SELECT COUNT(*) FROM proof\").fetchone() == (0,)", "                assert connection.execute(\"SELECT COUNT(*) FROM proof\").fetchone() == (0,)\n                connection.close()"], ["                assert manager.snapshot()[\"held_gpu_ids\"] == [0]", "                assert manager.snapshot()[\"held_gpu_ids\"] == [0]\n                lease.release()"]], "environment": {"PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp", "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp", "TMPDIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/temp", "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/hypothesis", "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/review-int2-sol/cache"}}
+bringing up nodes...
+bringing up nodes...
+
+FF                                                                       [100%]
+================================== FAILURES ===================================
+_____ test_deliberately_leaked_handle_still_fails_strict_teardown[lease] ______
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+handle_kind = 'lease'
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows denies deleting open handles")
+    @pytest.mark.parametrize("handle_kind", ["sqlite", "lease"])
+    def test_deliberately_leaked_handle_still_fails_strict_teardown(
+        project_root: Path, handle_kind: str
+    ) -> None:
+        path: Path | None = None
+        connection: sqlite3.Connection | None = None
+        lease = None
+        try:
+            with (
+>               pytest.raises(PermissionError) as caught,
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                _project_tmp_scope(project_root, f"intentional-leak-{handle_kind}") as path,
+            ):
+E           Failed: DID NOT RAISE PermissionError
+
+.tmp\review-int2-sol\mutants\M3-early-release-regressions\test_r3_handle_ownership.py:25: Failed
+_____ test_deliberately_leaked_handle_still_fails_strict_teardown[sqlite] _____
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+handle_kind = 'sqlite'
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows denies deleting open handles")
+    @pytest.mark.parametrize("handle_kind", ["sqlite", "lease"])
+    def test_deliberately_leaked_handle_still_fails_strict_teardown(
+        project_root: Path, handle_kind: str
+    ) -> None:
+        path: Path | None = None
+        connection: sqlite3.Connection | None = None
+        lease = None
+        try:
+            with (
+>               pytest.raises(PermissionError) as caught,
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                _project_tmp_scope(project_root, f"intentional-leak-{handle_kind}") as path,
+            ):
+E           Failed: DID NOT RAISE PermissionError
+
+.tmp\review-int2-sol\mutants\M3-early-release-regressions\test_r3_handle_ownership.py:25: Failed
+=========================== short test summary info ===========================
+FAILED .tmp/review-int2-sol/mutants/M3-early-release-regressions/test_r3_handle_ownership.py::test_deliberately_leaked_handle_still_fails_strict_teardown[lease]
+FAILED .tmp/review-int2-sol/mutants/M3-early-release-regressions/test_r3_handle_ownership.py::test_deliberately_leaked_handle_still_fails_strict_teardown[sqlite]
+2 failed in 1.20s

@@ -1,0 +1,56 @@
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[2]
+scratch = root / '.tmp/review-int2-sol'
+reports = root / 'tasks/reports/r3-integration-review2-sol'
+files = [root / 'tests/unit' / f'test_{name}.py' for name in ['embedding_server', 'knowledge_api', 'knowledge_store', 'correction_jobs', 'r3_handle_ownership']]
+files.append(root / 'tests/conftest.py')
+hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+inventory = []
+for path in files[:4]:
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in ['sqlite3.connect', 'original_connect', 'store._connection', 'job_store._connection']:
+            inventory.append({'file': str(path.relative_to(root)), 'line': node.lineno, 'call': ast.unparse(node)})
+(reports / 'handle-inventory.json').write_text(json.dumps(inventory, indent=2), encoding='utf-8')
+
+specs = [
+    ('M1-api-rollback-close', 'test_knowledge_api.py', ['test_conflict_mid_transaction_failure_rolls_back_every_head_and_audit'], [('    with closing(sqlite3.connect(store.database_path)) as connection, connection:', '    with sqlite3.connect(store.database_path) as connection:')], 'last'),
+    ('M2-lease-capture', 'test_embedding_server.py', ['test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy', 'test_stranded_factory_refuses_a_cuda_load_at_once'], [('            leases.append(lease)', '            pass  # Reviewer mutant: owner fails to capture actual lease.')], 'unique'),
+    ('M3-early-release-regressions', 'test_r3_handle_ownership.py', ['test_deliberately_leaked_handle_still_fails_strict_teardown'], [('                assert connection.execute("SELECT COUNT(*) FROM proof").fetchone() == (0,)', '                assert connection.execute("SELECT COUNT(*) FROM proof").fetchone() == (0,)\n                connection.close()'), ('                assert manager.snapshot()["held_gpu_ids"] == [0]', '                assert manager.snapshot()["held_gpu_ids"] == [0]\n                lease.release()')], 'unique'),
+]
+results = []
+for name, filename, tests, edits, mode in specs:
+    text = (root / 'tests/unit' / filename).read_text(encoding='utf-8')
+    for before, after in edits:
+        assert text.count(before) == (2 if mode == 'last' else 1), (name, text.count(before))
+        if mode == 'last':
+            head, tail = text.rsplit(before, 1)
+            text = head + after + tail
+        else:
+            text = text.replace(before, after, 1)
+    directory = scratch / 'mutants' / name
+    directory.mkdir(parents=True)
+    copied = directory / filename
+    copied.write_text(text, encoding='utf-8', newline='\n')
+    owned_before = set((root / '.tmp/tests').iterdir())
+    args = [sys.executable, str(scratch / 'pytest_entry.py'), '-p', 'review_origin', '-p', 'tests.conftest', '-o', f'pythonpath={root.as_posix()}/src', '-o', f'cache_dir={scratch.as_posix()}/mutant-cache', '-n', '2', f'--basetemp={scratch.as_posix()}/{name}-basetemp', '-q', '-ra', *[f'{copied.as_posix()}::{test}' for test in tests]]
+    record = {'name': name, 'argv': args, 'edits': edits, 'environment': {key: os.environ.get(key) for key in ['PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPATH', 'R3_EXPECTED_SRC', 'TEMP', 'TMP', 'TMPDIR', 'HYPOTHESIS_STORAGE_DIRECTORY', 'XDG_CACHE_HOME']}}
+    with (reports / f'{name}.log').open('w', encoding='utf-8') as log:
+        log.write(json.dumps(record) + '\n')
+        log.flush()
+        completed = subprocess.run(args, cwd=root, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+    record['exit_code'] = completed.returncode
+    record['owned_residue'] = [str(p.relative_to(root)) for p in set((root / '.tmp/tests').iterdir()) - owned_before]
+    results.append(record)
+    print(name, completed.returncode, flush=True)
+    assert completed.returncode == 1, name
+
+assert hashes == {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+(reports / 'mutants.json').write_text(json.dumps({'results': results, 'unchanged_original_hashes': hashes}, indent=2), encoding='utf-8')
