@@ -73,6 +73,9 @@ class BackendCompatibilityKey:
     # Per-request strength override (served Images Edit only); one native call takes one
     # strength, so requests with different overrides never share a batch.
     strength: float | None = None
+    condition_size_policy: str | None = None
+    effective_condition_resolution: int | None = None
+    sizing_plan_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

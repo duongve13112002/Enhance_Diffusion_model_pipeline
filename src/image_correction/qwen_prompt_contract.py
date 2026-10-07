@@ -6,7 +6,14 @@ import hashlib
 import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    SerializerFunctionWrapHandler,
+    StrictInt,
+    model_serializer,
+    model_validator,
+)
 
 from .qwen21_artifacts import _OFFICIAL_FILES, QWEN21_OFFICIAL_REPOSITORY, QWEN21_OFFICIAL_REVISION
 
@@ -42,6 +49,16 @@ class QwenPromptContract(BaseModel):
     algorithm_revision: Literal["qwen21-raw-template-rope-v1"]
     max_prompt_tokens: StrictInt
     condition_resolution: StrictInt
+    condition_size_policy: Literal["runtime_default", "match_output", "match_condition"] = (
+        "runtime_default"
+    )
+
+    @model_serializer(mode="wrap")
+    def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        payload: dict[str, object] = handler(self)
+        if self.condition_size_policy == "runtime_default":
+            payload.pop("condition_size_policy", None)
+        return payload
 
     @model_validator(mode="after")
     def validate_pinned_contract(self) -> QwenPromptContract:
@@ -60,6 +77,18 @@ class QwenPromptContract(BaseModel):
         return self
 
 
-def require_supported_qwen_prompt_mapping(model: str, runtime_revision: str) -> None:
+def require_supported_qwen_prompt_mapping(
+    model: str, runtime_revision: str, policy: str = "runtime_default"
+) -> None:
     if model != QWEN_PROMPT_MODEL_ID or runtime_revision != QWEN_PROMPT_RUNTIME_REVISION:
+        if policy != "runtime_default":
+            raise ValueError("condition_size_policy_unqualified")
         raise ValueError("Qwen prompt algorithm mapping is unsupported for this model/runtime")
+
+
+def require_supported_condition_transport(runtime_id: str, provider_id: str, policy: str) -> None:
+    """Only the measured project Images Edit service implements these new policies."""
+    if policy != "runtime_default" and (
+        runtime_id != "editor-serve" or provider_id != "project-editor-serve"
+    ):
+        raise ValueError("condition_size_policy_unqualified")

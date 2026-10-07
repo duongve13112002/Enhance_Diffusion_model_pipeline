@@ -414,7 +414,12 @@ def _local_settings(project_root: Path, backend: str, layout: str) -> None:
     )
     if not flux:
         for name in raw["qwen_image"]:
-            if name not in {"condition_resolution", "use_kv_cache", "max_prompt_tokens"}:
+            if name not in {
+                "condition_resolution",
+                "condition_size_policy",
+                "use_kv_cache",
+                "max_prompt_tokens",
+            }:
                 raw["qwen_image"][name] = None
     result = LocalEditorSettings.model_validate(raw)
     return raw, result

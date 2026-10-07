@@ -961,6 +961,8 @@ def _build_report(
 SERVICE_IMPLEMENTATION_FILES = (
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
+    "qwen_condition_size.py",
+    "qwen_condition_diagnostic.py",
     "concurrency.py",
     "editor_concurrency_smoke.py",
     "editor_contracts.py",

@@ -159,7 +159,7 @@ def _run_generation(
     request_text: tuple[str, ...] = ()
     try:
         launch = loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)
-        if set(launch) != {
+        if set(launch) - {"qwen_diagnostic"} != {
             "project_root",
             "backend_id",
             "backend",
@@ -176,6 +176,9 @@ def _run_generation(
             "max_process_rss_bytes",
         }:
             raise ValueError("invalid trusted editor worker launch")
+        diagnostic = launch.get("qwen_diagnostic", False)
+        if type(diagnostic) is not bool:
+            raise ValueError("invalid diagnostic launch")
         root = Path(launch["project_root"]).resolve(strict=True)
         if (
             Path(sys.prefix).resolve() != (root / ".venv").resolve()
@@ -183,6 +186,8 @@ def _run_generation(
         ):
             raise ValueError("editor worker interpreter is not the project virtual environment")
         project_editor_python(root)
+        if not Path(__file__).resolve().is_relative_to(root / "src"):
+            raise ValueError("editor worker import origin differs from its project source")
         raw_backend = launch["backend"]
         raw_backend["project_root"] = root
         backend_id = launch["backend_id"]
@@ -266,14 +271,38 @@ def _run_generation(
         else:
             backend_instance = SdxlDiffusersBackend(config.backend)
         registry.register(backend_instance)
+        if diagnostic:
+            from .qwen_condition_diagnostic import diagnostic_inference, diagnostic_preflight
+
+            if not isinstance(backend_instance, Qwen21ReferenceEditBackend) or len(requests) != 1:
+                raise ValueError("diagnostic launch requires one Qwen request")
+            diagnostic_preflight(backend_instance, requests[0])
+        elif isinstance(backend_instance, Qwen21ReferenceEditBackend):
+            # Check request geometry and dynamic RoPE before loading any weights,
+            # including direct worker invocations that bypass parent admission.
+            for request in requests:
+                backend_instance.position_budget(request)
         # Import, pipeline load, component verification and device placement are
         # complete, and no denoising step has run: the parent's startup deadline ends
         # here and its inference deadline begins.
         backend_instance.load()
         write_frame(wire, envelope(generation, "ready"), frame_limit)
         with step_reporting(_progress_writer(wire, generation, frame_limit)):
-            results = registry.edit_batch(tuple(EditorWorkItem(request) for request in requests))
-        write_frame(wire, result_payload(results, generation), frame_limit)
+            if diagnostic:
+                assert isinstance(backend_instance, Qwen21ReferenceEditBackend)
+                result = diagnostic_inference(backend_instance, requests[0])
+                write_frame(
+                    wire,
+                    envelope(
+                        generation, "result", diagnostic_result=result.model_dump(mode="json")
+                    ),
+                    frame_limit,
+                )
+            else:
+                results = registry.edit_batch(
+                    tuple(EditorWorkItem(request) for request in requests)
+                )
+                write_frame(wire, result_payload(results, generation), frame_limit)
         return 0
     except Exception as error:
         code = getattr(error, "code", "runtime_failed")
@@ -288,6 +317,13 @@ def _run_generation(
                 "deadline_exceeded",
                 QWEN21_PROMPT_TOO_LONG,
                 QWEN21_PROMPT_RESERVED_TOKEN,
+                "no_exact_condition_scalar",
+                "condition_output_size_mismatch",
+                "reference_geometry_exceeded",
+                "reference_pixel_budget_exceeded",
+                "condition_geometry_exceeded",
+                "observed_condition_mismatch",
+                "missing_geometry_observations",
             }
             | FLUX2_FINITE_FAILURE_CODES
             | QWEN21_FINITE_FAILURE_CODES

@@ -47,7 +47,11 @@ from image_correction.openai_images_editor import (
     openai_images_capabilities_from_config,
 )
 from image_correction.qwen_client import CredentialProvider
-from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
+from image_correction.qwen_prompt_tokens import (
+    QwenPromptCounter,
+    QwenPromptError,
+    prompt_sizing_plan,
+)
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
@@ -481,11 +485,21 @@ class OpenAIImagesCorrectionRouteExecutor:
                                     for reference in request.references
                                 ),
                             ]
+                            sizing = prompt_sizing_plan(
+                                counter.contract,
+                                condition_sizes=sizes,
+                                target_size=sizes[0],
+                                max_side=self._config.max_input_pixels,
+                                max_pixels=self._config.max_input_pixels,
+                                max_reference_pixels=self._config.max_input_pixels
+                                * self._config.max_reference_images,
+                            )
                             counter.check(
                                 instruction.text,
                                 condition_sizes=sizes,
                                 target_size=sizes[0],
                                 max_prompt_characters=self._config.max_prompt_characters,
+                                **({"sizing_plan": sizing} if sizing is not None else {}),
                             )
                         except (QwenPromptError, ValueError):
                             return EditorResult(

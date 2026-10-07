@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -39,7 +40,16 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 import httpx
 from PIL import Image, ImageChops, ImageStat
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictFloat,
+    StrictInt,
+    model_serializer,
+    model_validator,
+)
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
@@ -165,6 +175,13 @@ from .qwen21_editor import (
     Qwen21ReferenceEditBackend,
     condition_frames,
 )
+from .qwen_condition_size import (
+    ConditionSizePolicy,
+    QwenGeometryObservation,
+    QwenSizingError,
+    QwenSizingPlan,
+    build_sizing_plan,
+)
 from .qwen_prompt_contract import QwenPromptContract
 from .qwen_smoke import _gpu_memory_snapshot
 from .references import ReferenceRole
@@ -205,6 +222,8 @@ BASE_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
+    "qwen_condition_size.py",
+    "qwen_condition_diagnostic.py",
     "qwen21_editor.py",
     "editor_safetensors.py",
     # R2 P4a (D3): the package identity the reports record.
@@ -225,6 +244,8 @@ SERVICE_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
+    "qwen_condition_size.py",
+    "qwen_condition_diagnostic.py",
     "editor_service.py",
     "images_edit_endpoint.py",
     "editor_process.py",
@@ -241,6 +262,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
+    "qwen_condition_size.py",
+    "qwen_condition_diagnostic.py",
     "flux_correction_prompt.py",
     "flux_prompt_preflight.py",
     "flux_prompt_contract.py",
@@ -415,6 +438,14 @@ class Qwen21QualificationError(QualificationCheckError):
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
+    @model_serializer(mode="wrap")
+    def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        payload: dict[str, Any] = handler(self)
+        for key in ("qwen_geometry", "condition_size_policy"):
+            if payload.get(key) is None:
+                payload.pop(key, None)
+        return payload
+
 
 _SHA = r"^[0-9a-f]{64}$"
 
@@ -458,6 +489,7 @@ class Qwen21PositionBudgetEvidence(_Model):
 
 
 class Qwen21CaseEvidence(_Model):
+    qwen_geometry: QwenGeometryObservation | None = None
     name: Literal["instruction", "reference"]
     request_id: Literal["qwen-base-instruction", "qwen-base-reference"]
     source_sha256: str = Field(pattern=_SHA)
@@ -560,6 +592,7 @@ class Qwen21ClosureReport(_Model):
 
 
 class Qwen21QualificationReport(_Model):
+    condition_size_policy: ConditionSizePolicy | None = None
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live"]
     test: Literal["qwen21_reference_edit_qualification"]
@@ -658,6 +691,19 @@ class Qwen21ServiceResourceEvidence(_Model):
     workers: tuple[ServiceWorkerCleanupEvidence, ...] = Field(min_length=1, max_length=32)
 
 
+class Qwen21ServiceCandidate(ServiceCandidateEvidence):
+    qwen_geometry: QwenGeometryObservation | None = None
+    source_sha256: str | None = Field(default=None, pattern=_SHA)
+
+    @model_serializer(mode="wrap")
+    def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        payload: dict[str, Any] = handler(self)
+        for key in ("qwen_geometry", "source_sha256"):
+            if payload.get(key) is None:
+                payload.pop(key, None)
+        return payload
+
+
 class Qwen21ServiceReport(_Model):
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live", "cpu_contract"]
@@ -677,7 +723,7 @@ class Qwen21ServiceReport(_Model):
     service_config_sha256: str = Field(pattern=_SHA)
     callers: tuple[ServiceCallerEvidence, ...] = Field(min_length=2, max_length=2)
     batches: tuple[ServiceBatchEvidence, ...] = Field(min_length=1, max_length=1)
-    candidates: tuple[ServiceCandidateEvidence, ...] = Field(min_length=2, max_length=2)
+    candidates: tuple[Qwen21ServiceCandidate, ...] = Field(min_length=2, max_length=2)
     independent_admission_observed: Literal[True]
     compatible_two_request_batch_observed: Literal[True]
     scheduler_admitted: Literal[2]
@@ -883,8 +929,19 @@ class _ResourceSampler:
         process_ids: Callable[[], Sequence[int]],
         *,
         deadline_seconds: float,
+        sample_interval_seconds: float = _SAMPLE_SECONDS,
     ) -> None:
         self._gpu_id = gpu_id
+        if (
+            isinstance(sample_interval_seconds, bool)
+            or not isinstance(sample_interval_seconds, (int, float))
+            or not math.isfinite(sample_interval_seconds)
+            or sample_interval_seconds <= 0
+        ):
+            raise ValueError(
+                "resource sampling interval must be finite, positive and within deadline"
+            )
+        self._sample_interval_seconds = sample_interval_seconds
         self._process_ids = process_ids
         self._deadline = time.monotonic() + deadline_seconds
         self._stop = threading.Event()
@@ -898,7 +955,7 @@ class _ResourceSampler:
     def stop(self) -> None:
         self._stop.set()
         if self._thread.is_alive():
-            self._thread.join(timeout=5 * _SAMPLE_SECONDS + 10)
+            self._thread.join(timeout=5 * self._sample_interval_seconds + 10)
 
     def sample_now(self) -> None:
         self._record()
@@ -932,7 +989,7 @@ class _ResourceSampler:
 
     def _run(self) -> None:
         # Ends when stopped or when the whole-qualification deadline passes.
-        while not self._stop.wait(_SAMPLE_SECONDS):
+        while not self._stop.wait(self._sample_interval_seconds):
             if time.monotonic() >= self._deadline:
                 return
             self._record()
@@ -1186,6 +1243,11 @@ def _run_live_qualification(
     peak_gpu, peak_rss = sampler.peaks()
     try:
         report = Qwen21QualificationReport(
+            condition_size_policy=(
+                backend.condition_size_policy
+                if backend.condition_size_policy != "runtime_default"
+                else None
+            ),
             schema_version="0.1",
             evidence_type="gpu_live",
             test="qwen21_reference_edit_qualification",
@@ -1247,6 +1309,11 @@ def validate_qwen21_qualification_report(
     assert paths is not None
     path = _run_file(paths.root, report_path)
     report = _read_model(path, Qwen21QualificationReport)
+    assert local.qwen_image is not None
+    if (
+        report.condition_size_policy or "runtime_default"
+    ) != local.qwen_image.condition_size_policy:
+        raise Qwen21QualificationError("Qwen evidence policy mismatch")
     try:
         require_package_identity(report.package_identity, _package_identity(paths, local))
     except PackageIdentityError as error:
@@ -1279,6 +1346,24 @@ def validate_qwen21_qualification_report(
         _require_file_sha(paths.root, path.parent / case.provenance_file, case.provenance_sha256)
         sizes = [source_size, *(reference_sizes if case.name == "reference" else ())]
         _require_position_budget(case.position_budget, local, sizes)
+        provenance = RawCandidateProvenance.model_validate_json(
+            read_bounded_project_file(
+                path.parent / case.provenance_file,
+                project_root=paths.root,
+                max_bytes=_MAX_PROVENANCE_BYTES,
+                expected_sha256=case.provenance_sha256,
+            )
+        )
+        _require_geometry_observation(provenance.qwen_geometry, local, sizes, source_size)
+        if provenance.qwen_geometry is not None and (
+            provenance.source_sha256 != report.source_sha256
+            or tuple(ref.sha256 for ref in provenance.reference_inputs) != case.reference_sha256s
+            or provenance.raw_candidate_sha256 != case.output_sha256
+            or provenance.request_id != case.request_id
+        ):
+            raise Qwen21QualificationError("Qwen geometry input or candidate binding differs")
+        if case.qwen_geometry != provenance.qwen_geometry:
+            raise Qwen21QualificationError("Qwen geometry provenance differs")
     return report
 
 
@@ -1523,6 +1608,15 @@ def validate_qwen21_service_report(
     if report.package_identity != base.package_identity:
         raise Qwen21QualificationError("Qwen service evidence names another package")
     for candidate in report.candidates:
+        local = _qwen_local(resolved)
+        _require_geometry_observation(
+            candidate.qwen_geometry,
+            local,
+            [(base.source_width, base.source_height)],
+            (candidate.width, candidate.height),
+        )
+        if candidate.qwen_geometry is not None and candidate.source_sha256 != base.source_sha256:
+            raise Qwen21QualificationError("Qwen service geometry source changed")
         data = _read_run_file(paths.root, path.parent / candidate.output_file)
         if len(data) != candidate.candidate_byte_count:
             raise Qwen21QualificationError("Qwen service candidate changed")
@@ -2167,6 +2261,20 @@ def validate_qwen21_http_report(
                 != item.reference_sha256s
             ):
                 raise ValueError("Qwen HTTP provenance changed")
+            _require_geometry_observation(
+                provenance.qwen_geometry,
+                local,
+                [
+                    (binding.source_width, binding.source_height),
+                    *(binding.reference_sizes if item.reference_sha256s else ()),
+                ],
+                (item.width, item.height),
+            )
+            if (
+                provenance.qwen_geometry is not None
+                and provenance.source_sha256 != item.source_sha256
+            ):
+                raise ValueError("Qwen geometry source changed")
     except (ManagedServiceServerError, OSError, ValueError) as error:
         raise Qwen21QualificationError("Qwen HTTP evidence is invalid") from error
     return report
@@ -2598,10 +2706,29 @@ def _run_base_case(
         or provenance.raw_candidate_sha256 != candidate.descriptor.sha256
         or provenance.client_postprocessing != "none"
         or provenance.reference_inputs != reference_input_manifest(request)
-        or candidate.descriptor.size != request.source.descriptor.size
     ):
         raise Qwen21QualificationError("Qwen raw candidate or provenance is invalid")
+    require_qwen_preservation_geometry(
+        (request.source.descriptor.size.width, request.source.descriptor.size.height),
+        (candidate.descriptor.size.width, candidate.descriptor.size.height),
+    )
     output_file = f"candidate-{name}.png"
+    contract = request.capabilities.qwen_prompt_contract
+    if contract is not None and contract.condition_size_policy != "runtime_default":
+        if provenance.qwen_geometry is None:
+            raise Qwen21QualificationError("missing_geometry_observations")
+        if (
+            provenance.qwen_geometry.plan.condition_size_policy != contract.condition_size_policy
+            or provenance.qwen_geometry.plan.configured_condition_resolution
+            != contract.condition_resolution
+            or provenance.qwen_geometry.plan.condition_input_sizes
+            != tuple(
+                (p.descriptor.size.width, p.descriptor.size.height)
+                for p in (request.source, *(r.image for r in request.references))
+            )
+            or provenance.source_sha256 != request.source.descriptor.sha256
+        ):
+            raise Qwen21QualificationError("Qwen evidence policy mismatch")
     provenance_file = f"provenance-{name}.json"
     provenance_bytes = provenance.model_dump_json().encode()
     _write_new_bytes(output / output_file, candidate.data)
@@ -2610,6 +2737,7 @@ def _run_base_case(
     difference = ImageChops.difference(source_image, _decode_rgb(candidate.data))
     peak_gpu, peak_rss = sampler.window(started, time.monotonic())
     return Qwen21CaseEvidence(
+        qwen_geometry=provenance.qwen_geometry,
         name=name,
         request_id=cast(Any, request.request_id),
         source_sha256=request.source.descriptor.sha256,
@@ -2637,7 +2765,7 @@ def _run_base_case(
     )
 
 
-def _retain_service_candidate(output: Path, result: EditorResult) -> ServiceCandidateEvidence:
+def _retain_service_candidate(output: Path, result: EditorResult) -> Qwen21ServiceCandidate:
     candidate, provenance = result.candidate, result.provenance
     if (
         candidate is None
@@ -2649,7 +2777,9 @@ def _retain_service_candidate(output: Path, result: EditorResult) -> ServiceCand
         raise Qwen21QualificationError("Qwen service did not retain a raw candidate")
     output_file = f"candidate-service-{result.request_id.removeprefix('qwen-service-')}.png"
     _write_new_bytes(output / output_file, candidate.data)
-    return ServiceCandidateEvidence(
+    return Qwen21ServiceCandidate(
+        qwen_geometry=provenance.qwen_geometry,
+        source_sha256=provenance.source_sha256,
         request_id=result.request_id,
         candidate_image_id=candidate.descriptor.image_id,
         candidate_sha256=candidate.descriptor.sha256,
@@ -2993,13 +3123,68 @@ def _require_position_budget(
     """Recompute a recorded budget's frames from the bound condition geometry."""
 
     qwen = local.qwen_image
+    resolution = qwen.condition_resolution if qwen is not None else 0
+    if qwen is not None and qwen.condition_size_policy != "runtime_default":
+        resolution = _local_sizing_plan(local, sizes).effective_condition_resolution
     if (
         qwen is None
         or budget.condition_count != len(sizes)
-        or budget.condition_frames != condition_frames(qwen.condition_resolution, sizes)
+        or budget.condition_frames != condition_frames(resolution, sizes)
         or budget.prompt_tokens > qwen.max_prompt_tokens
     ):
         raise Qwen21QualificationError("Qwen position budget differs from the bound conditions")
+
+
+def _local_sizing_plan(
+    local: LocalEditorSettings, sizes: Sequence[tuple[int, int]]
+) -> QwenSizingPlan:
+    qwen = local.qwen_image
+    assert qwen is not None and local.source_max_side is not None
+    assert local.source_max_pixels is not None
+    try:
+        return build_sizing_plan(
+            qwen.condition_size_policy,
+            qwen.condition_resolution,
+            sizes,
+            max_side=local.source_max_side,
+            max_pixels=local.source_max_pixels,
+            max_reference_pixels=local.max_total_reference_pixels,
+        )
+    except QwenSizingError as error:
+        raise Qwen21QualificationError(error.code) from error
+
+
+def require_qwen_preservation_geometry(
+    source_size: tuple[int, int], candidate_size: tuple[int, int]
+) -> None:
+    """Production scoring never resizes or pads a native diagnostic candidate."""
+    if source_size != candidate_size:
+        raise ValueError("cannot_evaluate_preservation_on_mismatched_diagnostic_output")
+
+
+def _require_geometry_observation(
+    record: QwenGeometryObservation | None,
+    local: LocalEditorSettings,
+    sizes: Sequence[tuple[int, int]],
+    output_size: tuple[int, int],
+) -> None:
+    qwen = local.qwen_image
+    assert qwen is not None
+    if qwen.condition_size_policy == "runtime_default":
+        if record is not None:
+            raise Qwen21QualificationError("Qwen evidence policy mismatch")
+        return
+    if record is None:
+        raise Qwen21QualificationError("missing_geometry_observations")
+    try:
+        checked = QwenGeometryObservation.model_validate_json(record.model_dump_json())
+    except ValueError as error:
+        raise Qwen21QualificationError("missing_geometry_observations") from error
+    if (
+        checked.plan != _local_sizing_plan(local, sizes)
+        or checked.actual_output_size != output_size
+    ):
+        raise Qwen21QualificationError("Qwen evidence policy mismatch")
 
 
 def _position_budgets(

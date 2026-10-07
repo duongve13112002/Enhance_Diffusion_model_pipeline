@@ -20,6 +20,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Hashable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -74,6 +75,15 @@ from .local_editor import (
 from .paths import resolve_project_path, resolve_project_root
 from .qwen21_artifacts import read_safetensors_header
 from .qwen21_component_mapping import QWEN21_GGUF_KEYMAP, TRANSFORMER_RAW_TENSOR_COUNT
+from .qwen_condition_size import (
+    OBSERVATION_REVISION,
+    ConditionSizePolicy,
+    QwenGeometryObservation,
+    QwenSizingError,
+    QwenSizingPlan,
+    build_sizing_plan,
+    observe_condition_geometry,
+)
 from .qwen_prompt_tokens import (
     condition_dimensions as _shared_condition_dimensions,
 )
@@ -176,8 +186,11 @@ class Qwen21BackendConfig:
     max_total_reference_pixels: int
 
     safetensors_package_json: str | None = None
+    condition_size_policy: ConditionSizePolicy = "runtime_default"
 
     def __post_init__(self) -> None:
+        if self.condition_size_policy not in ("runtime_default", "match_output", "match_condition"):
+            raise ValueError("Qwen condition size policy is invalid")
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
         for field_name in (
@@ -387,6 +400,7 @@ class Qwen21ReferenceEditBackend:
 
     def compatibility_key(self, request: EditRequest) -> Hashable:
         self._validate_request(request)
+        plan = self.sizing_plan(request)
         size = request.source.descriptor.size
         # One pipeline call shares one ordered condition-image set across all prompts,
         # so only requests with the same source and references can share a batch.
@@ -404,6 +418,9 @@ class Qwen21ReferenceEditBackend:
                     for ref in request.references
                 ),
             ),
+            condition_size_policy=plan.condition_size_policy,
+            effective_condition_resolution=plan.effective_condition_resolution,
+            sizing_plan_digest=plan.digest,
         )
 
     def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
@@ -426,14 +443,20 @@ class Qwen21ReferenceEditBackend:
                     references=references,
                 )
             )
-        images = self.infer_raw_batch(raw_items)
+        images, observation = self.infer_raw_observed(raw_items)
         return tuple(
-            self._result(item.request, image) for item, image in zip(items, images, strict=True)
+            self._result(item.request, image, observation)
+            for item, image in zip(items, images, strict=True)
         )
 
     def infer_raw_batch(
         self, raw_items: Sequence[Qwen21RawInferenceItem]
     ) -> tuple[Image.Image, ...]:
+        return self.infer_raw_observed(raw_items)[0]
+
+    def infer_raw_observed(
+        self, raw_items: Sequence[Qwen21RawInferenceItem], *, diagnostic: bool = False
+    ) -> tuple[tuple[Image.Image, ...], QwenGeometryObservation | None]:
         items = tuple(raw_items)
         if not items:
             raise LocalEditorError("invalid_request", "Qwen raw batch is empty.")
@@ -461,14 +484,15 @@ class Qwen21ReferenceEditBackend:
                 )
         self._validate_geometry(*first_size)
         condition_images = [first.source, *first.references]
+        plan = self._sizing_plan([image.size for image in condition_images], diagnostic=diagnostic)
         for item in items:
-            self._check_prompt(item.prompt, condition_images, first_size)
+            self._check_prompt(item.prompt, condition_images, plan.requested_output_size, plan)
         pipeline, torch = self._load()
         generators = [
             torch.Generator(device=self._generator_device()).manual_seed(item.seed)
             for item in items
         ]
-        width, height = first_size
+        width, height = plan.requested_output_size
         kwargs = {
             "prompt": [item.prompt for item in items],
             "image": condition_images,
@@ -483,7 +507,7 @@ class Qwen21ReferenceEditBackend:
             "return_dict": True,
             "callback_on_step_end": _finite_denoise_callback(torch),
             "callback_on_step_end_tensor_inputs": ["latents"],
-            "output_resolution": self.config.condition_resolution,
+            "output_resolution": plan.effective_condition_resolution,
             "use_kv_cache": self.config.use_kv_cache,
         }
         _validate_call(pipeline)
@@ -494,7 +518,15 @@ class Qwen21ReferenceEditBackend:
             )
         self._inference_consumed = True
         try:
-            output = pipeline(**kwargs)
+            context: AbstractContextManager[dict[str, tuple[tuple[int, int], ...]]] = (
+                observe_condition_geometry(pipeline, plan)
+                if plan.condition_size_policy != "runtime_default"
+                else nullcontext({})
+            )
+            with context as observed:
+                output = pipeline(**kwargs)
+        except QwenSizingError as error:
+            raise LocalEditorError(error.code, "Qwen condition observation failed.") from error
         except LocalEditorError:
             raise
         except Exception as error:
@@ -503,9 +535,23 @@ class Qwen21ReferenceEditBackend:
         images = getattr(output, "images", None)
         if not isinstance(images, list) or len(images) != len(items):
             raise LocalEditorError("runtime_failed", "Qwen returned an invalid image batch.")
-        if any(not isinstance(image, Image.Image) or image.size != first_size for image in images):
+        if any(
+            not isinstance(image, Image.Image) or image.size != plan.requested_output_size
+            for image in images
+        ):
             raise LocalEditorError("invalid_output", "Qwen returned invalid image geometry.")
-        return tuple(flatten_rgba_over_white(image) for image in images)
+        observation = None
+        if plan.condition_size_policy != "runtime_default":
+            observation = QwenGeometryObservation(
+                observation_revision=OBSERVATION_REVISION,
+                plan=plan,
+                plan_digest=plan.digest,
+                condition_vlm_sizes=observed["condition_vlm_sizes"],
+                condition_vae_sizes=observed["condition_vae_sizes"],
+                actual_output_size=images[0].size,
+                size_mismatch_action="none",
+            )
+        return tuple(flatten_rgba_over_white(image) for image in images), observation
 
     def unload(self) -> None:
         pipeline = self._pipeline
@@ -571,6 +617,7 @@ class Qwen21ReferenceEditBackend:
         prompt: str,
         condition_images: Sequence[_HasSize],
         target_size: tuple[int, int],
+        plan: QwenSizingPlan | None = None,
     ) -> Qwen21PositionBudget:
         tokenizer, drop_tokens = self._tokenizer_and_drop()
         if any(token in prompt for token in _reserved_tokens(tokenizer)):
@@ -584,7 +631,11 @@ class Qwen21ReferenceEditBackend:
                 prompt,
                 condition_sizes=[image.size for image in condition_images],
                 target_size=target_size,
-                resolution=self.config.condition_resolution,
+                resolution=(
+                    plan.effective_condition_resolution
+                    if plan
+                    else self.config.condition_resolution
+                ),
                 drop_tokens=drop_tokens,
             )
         except (TypeError, ValueError, KeyError) as error:
@@ -628,7 +679,39 @@ class Qwen21ReferenceEditBackend:
 
         return self._validate_request(request)
 
-    def _validate_request(self, request: EditRequest) -> Qwen21PositionBudget:
+    def _sizing_plan(
+        self, sizes: Sequence[tuple[int, int]], *, diagnostic: bool = False
+    ) -> QwenSizingPlan:
+        try:
+            return build_sizing_plan(
+                self.config.condition_size_policy,
+                self.config.condition_resolution,
+                sizes,
+                max_side=self.config.source_max_side,
+                max_pixels=self.config.source_max_pixels,
+                max_reference_pixels=self.config.max_total_reference_pixels,
+                diagnostic=diagnostic,
+            )
+        except QwenSizingError as error:
+            raise LocalEditorError(
+                error.code, f"Qwen sizing refused for ordered geometry {tuple(sizes)}."
+            ) from error
+
+    def sizing_plan(self, request: EditRequest, *, diagnostic: bool = False) -> QwenSizingPlan:
+        return self._sizing_plan(
+            [
+                (request.source.descriptor.size.width, request.source.descriptor.size.height),
+                *(
+                    (ref.image.descriptor.size.width, ref.image.descriptor.size.height)
+                    for ref in request.references
+                ),
+            ],
+            diagnostic=diagnostic,
+        )
+
+    def _validate_request(
+        self, request: EditRequest, *, diagnostic: bool = False
+    ) -> Qwen21PositionBudget:
         capabilities = request.capabilities
         if (
             capabilities.backend_id != self.backend_id
@@ -660,6 +743,16 @@ class Qwen21ReferenceEditBackend:
             raise LocalEditorError("unsupported", "Qwen request exceeds backend capabilities.")
         size = request.source.descriptor.size
         self._validate_geometry(size.width, size.height)
+        plan = self.sizing_plan(request, diagnostic=diagnostic)
+        contract = capabilities.qwen_prompt_contract
+        if contract is not None and (
+            contract.condition_size_policy != self.config.condition_size_policy
+            or contract.condition_resolution != self.config.condition_resolution
+            or contract.max_prompt_tokens != self.config.max_prompt_tokens
+        ):
+            raise LocalEditorError("capability_mismatch", "Qwen sizing contract differs.")
+        if self.config.condition_size_policy != "runtime_default" and contract is None:
+            raise LocalEditorError("capability_mismatch", "Qwen sizing contract is required.")
         if (
             len(request.references) > self.config.reference_soft_limit
             and self.config.reference_overflow_mode == "strict"
@@ -689,7 +782,8 @@ class Qwen21ReferenceEditBackend:
                     for ref in request.references
                 ),
             ],
-            (size.width, size.height),
+            plan.requested_output_size,
+            plan,
         )
 
     def _validate_geometry(self, width: int, height: int) -> None:
@@ -712,7 +806,12 @@ class Qwen21ReferenceEditBackend:
             ) from error
         return source, references
 
-    def _result(self, request: EditRequest, image: Image.Image) -> EditorResult:
+    def _result(
+        self,
+        request: EditRequest,
+        image: Image.Image,
+        observation: QwenGeometryObservation | None = None,
+    ) -> EditorResult:
         buffer = io.BytesIO()
         image.save(buffer, format="PNG", optimize=False)
         data = buffer.getvalue()
@@ -750,6 +849,8 @@ class Qwen21ReferenceEditBackend:
                 raw_candidate_byte_count=len(data),
                 raw_candidate_retained=True,
                 client_postprocessing="none",
+                qwen_geometry=observation,
+                source_sha256=request.source.descriptor.sha256 if observation is not None else None,
                 reference_inputs=reference_input_manifest(request),
             ),
         )

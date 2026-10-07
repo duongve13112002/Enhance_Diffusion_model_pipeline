@@ -95,7 +95,11 @@ from image_correction.production_prompt_formats import build_verified_prompt_env
 from image_correction.prompts import PromptRole
 from image_correction.qwen21_editor import QWEN21_BACKEND_ID
 from image_correction.qwen_client import LocalImageAttachment
-from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
+from image_correction.qwen_prompt_tokens import (
+    QwenPromptCounter,
+    QwenPromptError,
+    prompt_sizing_plan,
+)
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
@@ -652,11 +656,27 @@ def _qwen_route_budget_fits(
             references=references,
             reference_tag_style=route.reference_tag_style,
         )
+        contract = route.counter.contract
+        sizing = None
+        if getattr(contract, "condition_size_policy", "runtime_default") != "runtime_default":
+            # Route input limits are enforced again by the adapter and managed
+            # admission. Here the same exact plan supplies pre-review RoPE frames.
+            from .config import EDITOR_SOURCE_MAX_PIXELS_LIMIT, EDITOR_SOURCE_MAX_SIDE_LIMIT
+
+            sizing = prompt_sizing_plan(
+                contract,
+                condition_sizes=(sent, *reference_sizes),
+                target_size=sent,
+                max_side=EDITOR_SOURCE_MAX_SIDE_LIMIT,
+                max_pixels=EDITOR_SOURCE_MAX_PIXELS_LIMIT,
+                max_reference_pixels=EDITOR_SOURCE_MAX_PIXELS_LIMIT * route.max_reference_images,
+            )
         route.counter.check(
             prompt,
             condition_sizes=(sent, *reference_sizes),
             target_size=sent,
             max_prompt_characters=route.max_prompt_characters,
+            **({"sizing_plan": sizing} if sizing is not None else {}),
         )
         return True
     except (TypeError, ValueError, QwenPromptError):

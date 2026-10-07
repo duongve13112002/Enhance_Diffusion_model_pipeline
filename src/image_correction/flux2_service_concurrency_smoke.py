@@ -691,6 +691,8 @@ SERVICE_IMPLEMENTATION_FILES = (
     "flux2_service_concurrency_smoke.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
+    "qwen_condition_size.py",
+    "qwen_condition_diagnostic.py",
     "flux2_smoke.py",
     "editor_service.py",
     "images_edit_endpoint.py",

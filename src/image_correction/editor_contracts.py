@@ -23,6 +23,7 @@ from pydantic import (
 
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.flux_prompt_contract import FluxPromptContract
+from image_correction.qwen_condition_size import QwenGeometryObservation
 from image_correction.qwen_prompt_contract import QwenPromptContract
 from image_correction.references import ReferenceRole
 
@@ -734,6 +735,18 @@ class RawCandidateProvenance(EditorContractModel):
     raw_candidate_byte_count: StrictInt = Field(ge=1, le=MAX_CANDIDATE_IMAGE_BYTES)
     raw_candidate_retained: StrictBool
     client_postprocessing: Literal["none"] = "none"
+    qwen_geometry: QwenGeometryObservation | None = None
+    source_sha256: Sha256Digest | None = None
+
+    @model_serializer(mode="wrap")
+    def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        payload: dict[str, Any] = handler(self)
+        if self.qwen_geometry is None:
+            payload.pop("qwen_geometry", None)
+        if self.source_sha256 is None:
+            payload.pop("source_sha256", None)
+        return payload
+
     reference_inputs: Annotated[
         tuple[ReferenceInputProvenance, ...], Field(max_length=MAX_REFERENCES)
     ] = ()

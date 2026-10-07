@@ -16,7 +16,7 @@ import io
 import json
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,7 +38,10 @@ from image_correction.candidate_coordinator import (
     verify_stored_composite,
 )
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
-from image_correction.correction_composition import technical_profiles_from_runtime
+from image_correction.correction_composition import (
+    TechnicalVerificationProfile,
+    technical_profiles_from_runtime,
+)
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_production import (
     CorrectionProductionError,
@@ -51,6 +54,7 @@ from image_correction.deterministic_composite import (
     canonical_rgba8,
     downscaled_png,
 )
+from image_correction.editor_contracts import EditorResult, EditorResultStatus, EditRequest
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteError,
     OpenAIImagesCorrectionRouteExecutor,
@@ -58,6 +62,7 @@ from image_correction.openai_images_correction_route import (
     _TransportGate,
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
+from image_correction.qwen_prompt_tokens import QwenPromptCounter
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from tests.support.images_edit_mocks import (
     VLLM_OMNI_FLUX2_KLEIN,
@@ -73,6 +78,228 @@ PROFILE = "configs/external-vllm-omni-flux2-klein.example.yaml"
 ROUTE = "vllm-omni-flux2-klein"
 MODEL = "flux.2-klein-4b"
 DUMMY_KEY = "test-owned-dummy-route-key"
+
+
+def qwen_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+    request: EditRequest,
+    instruction: Any,
+    counter: QwenPromptCounter,
+    **limits: int,
+) -> tuple[EditorResult, list[tuple[EditRequest, Any]]]:
+    """Real execute entry; labelled authority/composer/transport, no sockets or child."""
+    from test_openai_images_editor import config
+
+    @dataclass
+    class SupportDouble:
+        reviewed_plan: Any
+        sam_timeout_seconds: float = 60.0
+        deadline_monotonic: float = 0.0
+
+    support = SupportDouble(
+        SimpleNamespace(provenance=SimpleNamespace(source_sha256=request.source.descriptor.sha256))
+    )
+    authorization = SimpleNamespace(
+        authorization_id="test-qwen-authorization",
+        capability_id=request.capabilities.capability_id,
+        job_id="test-qwen-job",
+        actor_id="test-qwen-actor",
+        support_request=support,
+        visual_context=object(),
+    )
+    # Constructor identity is covered separately; inject test-owned controls to exercise
+    # the complete execute entry and its real transport gate/final recount in isolation.
+    executor = object.__new__(OpenAIImagesCorrectionRouteExecutor)
+    executor._registry = SimpleNamespace(
+        for_job_route=lambda *_: authorization,
+        resolve_authority=lambda _: object(),
+        resolve_placement=lambda *_a, **_kw: None,
+    )
+    executor._service_id = "test-qwen-route"
+    executor._capabilities = request.capabilities
+    executor._config = config().model_copy(
+        update={
+            "model_variant": "qwen-image-2.1",
+            "prompt_projection": "edit_instruction_v06",
+            "qwen_prompt_contract": counter.contract,
+            "max_prompt_characters": 65536,
+            "max_input_pixels": 2048**2,
+            "max_reference_images": 2,
+            **limits,
+        }
+    )
+    executor._prompt_token_counter = counter
+    executor._resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1), placement_planning=None
+        )
+    )
+    executor._transport_slots = _TransportGate(2)
+    executor._lock, executor._calls = threading.Lock(), {}
+    executor._sam_client_factory = lambda: SimpleNamespace(
+        close=lambda: None, segment=lambda _: None
+    )
+    executor._technical_profile = TechnicalVerificationProfile(
+        max_candidate_bytes=1_000_000,
+        max_image_pixels=2048**2,
+        preservation=NATIVE_ONLY_PRESERVATION,
+    )
+    executor._source_geometry = executor._reference_cap = None
+    executor._revalidate = lambda *_a, **_kw: request.source.data
+
+    def check_source(sent: EditRequest, reviewed: bytes) -> None:
+        assert sent.source.data == reviewed == request.source.data
+
+    executor._check_sent_source = check_source
+    dispatched: list[tuple[EditRequest, Any]] = []
+
+    async def transport(
+        _owned: Any, _config: Any, sent: EditRequest, compiled: Any
+    ) -> EditorResult:
+        dispatched.append((sent, compiled))
+        return EditorResult(
+            request_id=sent.request_id,
+            capability_id=sent.capabilities.capability_id,
+            status=EditorResultStatus.UNSUPPORTED,
+            reason_codes=("labelled_transport_reached",),
+        )
+
+    executor._run_call = transport
+
+    def run_labelled_transport(coroutine: Any) -> EditorResult:
+        # This transport has no suspension or I/O; avoid creating an OS event loop.
+        try:
+            coroutine.send(None)
+        except StopIteration as done:
+            return done.value
+        finally:
+            coroutine.close()
+        pytest.fail("labelled transport unexpectedly suspended")
+
+    monkeypatch.setattr(route_module.asyncio, "run", run_labelled_transport)
+
+    class ComposerDouble:
+        def __init__(self, *, route_resolver: Any, **_kwargs: Any) -> None:
+            self.route_resolver = route_resolver
+
+        def compose(self, *_args: Any, **_kwargs: Any) -> Any:
+            route = self.route_resolver(request.capabilities)
+            assert route is not None
+            result = route.editor(request, instruction)
+            return SimpleNamespace(runner=lambda work: work, work=result)
+
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ComposerDouble)
+    monkeypatch.setattr(
+        route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
+    )
+    now = time.monotonic()
+    context = CandidateExecutionContext(
+        job_id=authorization.job_id,
+        ordinal=0,
+        service_id=executor._service_id,
+        capability_id=request.capabilities.capability_id,
+        authorization_id=authorization.authorization_id,
+        support_deadline_monotonic=now + 60,
+        deadline_monotonic=now + 60,
+        max_logical_calls=1,
+        max_safe_transport_attempts=1,
+        retry_ambiguous_outcomes=False,
+        gpu_ids=(),
+        max_gpu_workers=1,
+        cancel_requested=lambda: False,
+    )
+    result = executor.execute(context)
+    assert executor._calls == {} and executor._transport_slots._active == 0
+    return result, dispatched
+
+
+@pytest.mark.parametrize("policy", ["runtime_default", "match_output"])
+@pytest.mark.parametrize("references", [False, True])
+def test_qwen_executor_dispatches_with_request_bound_plan_and_preserves_default_call(
+    monkeypatch: pytest.MonkeyPatch, policy: str, references: bool
+) -> None:
+    from test_qwen_condition_size import FakeTokenizer, contract, plan, png_bytes, request
+
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    recorded: list[dict[str, Any]] = []
+
+    class RecordingCounter(QwenPromptCounter):
+        def check(self, prompt: str, **kwargs: Any) -> Any:
+            recorded.append(kwargs)
+            return super().check(prompt, **kwargs)
+
+    req = request(
+        policy,
+        references=(png_bytes(512, 768, (2, 3, 4)), png_bytes(768, 512, (4, 3, 2)))
+        if references
+        else (),
+    )
+    instruction = compile_edit_instruction(req)
+    counter = RecordingCounter(FakeTokenizer(), contract(policy))
+    result, dispatched = qwen_dispatch(monkeypatch, req, instruction, counter)
+    assert result.reason_codes == ("labelled_transport_reached",)
+    assert dispatched == [(req, instruction)]
+    sizes = [(1536, 1024), *((512, 768), (768, 512))] if references else [(1536, 1024)]
+    assert recorded[0]["condition_sizes"] == sizes
+    assert recorded[0]["target_size"] == sizes[0]
+    if policy == "match_output":
+        assert recorded[0]["sizing_plan"] == plan(sizes=tuple(sizes))
+    else:
+        assert "sizing_plan" not in recorded[0]
+
+
+def test_qwen_executor_refuses_dynamic_rope_overflow_before_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_qwen_condition_size import FakeTokenizer, contract, request
+
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    default = QwenPromptCounter(FakeTokenizer(), contract("runtime_default"))
+    req = request("match_output")
+    instruction = compile_edit_instruction(req)
+    sizes = ((1536, 1024),)
+    probe = default.check(
+        instruction.text, condition_sizes=sizes, target_size=sizes[0], max_prompt_characters=65536
+    )
+    prompt = instruction.text + " word" * (8191 - probe.target_frame)
+    assert (
+        default.check(
+            prompt, condition_sizes=sizes, target_size=sizes[0], max_prompt_characters=65536
+        ).target_frame
+        == 8191
+    )
+    compiled = replace(instruction, text=prompt)
+    counter = QwenPromptCounter(FakeTokenizer(), contract("match_output"))
+    result, dispatched = qwen_dispatch(monkeypatch, req, compiled, counter)
+    assert result.reason_codes == ("qwen_prompt_budget_unsupported",) and dispatched == []
+
+
+@pytest.mark.parametrize(
+    ("policy", "size", "limits"),
+    [
+        ("match_output", (320, 576), {}),
+        ("match_output", (1536, 1024), {"max_input_pixels": 1_000_000}),
+        ("match_condition", (1536, 1024), {}),
+    ],
+)
+def test_qwen_executor_refuses_unrepresentable_over_budget_or_production_b_before_transport(
+    monkeypatch: pytest.MonkeyPatch, policy: str, size: tuple[int, int], limits: dict[str, int]
+) -> None:
+    from test_qwen_condition_size import FakeTokenizer, contract, request
+
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    req = request(policy, size)
+    result, dispatched = qwen_dispatch(
+        monkeypatch,
+        req,
+        compile_edit_instruction(req),
+        QwenPromptCounter(FakeTokenizer(), contract(policy)),
+        **limits,
+    )
+    assert result.reason_codes == ("qwen_prompt_budget_unsupported",) and dispatched == []
 
 
 @pytest.fixture(autouse=True)

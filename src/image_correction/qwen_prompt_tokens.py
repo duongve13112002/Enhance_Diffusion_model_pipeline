@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import math
 import os
 import stat
 import threading
@@ -15,6 +14,8 @@ from typing import Any
 from .config import QWEN21_METADATA_MANIFEST_PATH, QWEN21_METADATA_MANIFEST_SHA256
 from .model_artifacts import ArtifactManifestError, load_artifact_manifest
 from .paths import ProjectPathError, ProjectPaths
+from .qwen_condition_size import QwenSizingError, QwenSizingPlan, build_sizing_plan
+from .qwen_condition_size import condition_dimensions as condition_dimensions
 from .qwen_prompt_contract import QWEN_PROCESSOR_FILES, QwenPromptContract
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 
@@ -25,6 +26,31 @@ _ROPE_POSITION_LIMIT = 8192  # Pinned QwenImage21Rope positive frame table.
 _VAE_SCALE = 16  # Pinned QwenImage21 VAE latent scale.
 _GEOMETRY_MULTIPLE = 32  # Pinned calculate_dimensions rounding multiple.
 _MAX_PROCESSOR_FILE_BYTES = 64 * 1024 * 1024  # Bounded parser input.
+
+
+def prompt_sizing_plan(
+    contract: QwenPromptContract,
+    *,
+    condition_sizes: Sequence[tuple[int, int]],
+    target_size: tuple[int, int],
+    max_side: int,
+    max_pixels: int,
+    max_reference_pixels: int,
+) -> QwenSizingPlan | None:
+    """Bind every non-default recount to the same production sizing contract."""
+    if contract.condition_size_policy == "runtime_default":
+        return None
+    plan = build_sizing_plan(
+        contract.condition_size_policy,
+        contract.condition_resolution,
+        condition_sizes,
+        max_side=max_side,
+        max_pixels=max_pixels,
+        max_reference_pixels=max_reference_pixels,
+    )
+    if plan.requested_output_size != target_size:
+        raise QwenSizingError("sizing_plan_mismatch")
+    return plan
 
 
 class QwenPromptError(ValueError):
@@ -65,16 +91,6 @@ class PinnedQwenTokenizer:
         if type(token_id) is not int:
             raise KeyError("Qwen tokenizer lacks a required special token")
         return token_id
-
-
-def condition_dimensions(resolution: int, width: int, height: int) -> tuple[int, int]:
-    ratio = width / height
-    target_width = math.sqrt(resolution * resolution * ratio)
-    target_height = target_width / ratio
-    return (
-        round(target_width / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
-        round(target_height / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
-    )
 
 
 def prompt_position_budget(
@@ -130,6 +146,7 @@ class QwenPromptCounter:
         condition_sizes: Sequence[tuple[int, int]],
         target_size: tuple[int, int],
         max_prompt_characters: int,
+        sizing_plan: QwenSizingPlan | None = None,
     ) -> QwenPositionBudget:
         if type(prompt) is not str or type(max_prompt_characters) is not int:
             raise QwenPromptError(QWEN21_PROMPT_SETUP_REQUIRED, "Qwen prompt inputs are invalid")
@@ -140,6 +157,18 @@ class QwenPromptCounter:
                 QWEN21_PROMPT_RESERVED_TOKEN,
                 "Qwen instruction contains a reserved chat-template control token",
             )
+        resolution = self.contract.condition_resolution
+        if sizing_plan is not None:
+            if (
+                sizing_plan.condition_size_policy != self.contract.condition_size_policy
+                or sizing_plan.configured_condition_resolution != resolution
+                or sizing_plan.condition_input_sizes != tuple(condition_sizes)
+                or sizing_plan.requested_output_size != target_size
+            ):
+                raise QwenPromptError(QWEN21_PROMPT_SETUP_REQUIRED, "Qwen sizing plan differs")
+            resolution = sizing_plan.effective_condition_resolution
+        elif self.contract.condition_size_policy != "runtime_default":
+            raise QwenPromptError(QWEN21_PROMPT_SETUP_REQUIRED, "Qwen sizing plan is required")
         try:
             with self._lock:
                 budget = prompt_position_budget(
@@ -147,7 +176,7 @@ class QwenPromptCounter:
                     prompt,
                     condition_sizes=condition_sizes,
                     target_size=target_size,
-                    resolution=self.contract.condition_resolution,
+                    resolution=resolution,
                     drop_tokens=self._drop_tokens,
                 )
         except (TypeError, ValueError, KeyError, ZeroDivisionError) as error:

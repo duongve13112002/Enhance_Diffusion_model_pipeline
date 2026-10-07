@@ -1007,6 +1007,7 @@ def qwen21_backend_config_from_settings(
         source_size_multiple=settings.source_size_multiple,
         inference_steps=settings.inference_steps,
         condition_resolution=qwen.condition_resolution,
+        condition_size_policy=qwen.condition_size_policy,
         use_kv_cache=qwen.use_kv_cache,
         max_prompt_tokens=qwen.max_prompt_tokens,
         max_output_bytes=settings.max_output_bytes,
@@ -1452,6 +1453,7 @@ def _service_failure(error: Exception, *, invalid_status: int) -> tuple[int, str
         return 504, "deadline_exceeded"
     if isinstance(error, LocalEditorError):
         status = {
+            "condition_output_size_mismatch": 400,
             "out_of_memory": 507,
             "setup_required": 503,
             "resource_limited": 429,

@@ -59,6 +59,7 @@ from .image_headers import (
     require_single_frame_image,
 )
 from .masking import MaskValidationError, validate_mask_png
+from .qwen_condition_size import QwenGeometryTransport
 from .references import ReferenceRole
 
 IMAGES_EDIT_PATH = "/v1/images/edits"
@@ -336,6 +337,11 @@ def build_images_edit_request(
     """Validate one upload against the route and return the internal edit request."""
 
     fields = upload.fields
+    if (
+        capabilities.qwen_prompt_contract is not None
+        and capabilities.qwen_prompt_contract.condition_size_policy == "match_condition"
+    ):
+        raise ImagesEditInputError("condition_output_size_mismatch")
     prompt = fields.get("prompt")
     if prompt is None or not prompt.strip() or "\x00" in prompt:
         raise ImagesEditInputError("prompt_required")
@@ -467,11 +473,35 @@ def images_edit_response(
         or descriptor.byte_count > max_output_bytes
     ):
         raise ValueError("Images Edit candidate violates the served contract")
-    return {
+    body: dict[str, Any] = {
         "created": int(time.time()),
         "data": [{"b64_json": base64.b64encode(candidate.data).decode("ascii")}],
         "output_format": "png",
     }
+    contract = request.capabilities.qwen_prompt_contract
+    if contract is not None and contract.condition_size_policy != "runtime_default":
+        if result.provenance is None or result.provenance.qwen_geometry is None:
+            raise ValueError("missing_geometry_observations")
+        record = result.provenance.qwen_geometry
+        if (
+            record.plan.condition_size_policy != contract.condition_size_policy
+            or record.plan.configured_condition_resolution != contract.condition_resolution
+            or record.plan.source_size != (descriptor.size.width, descriptor.size.height)
+        ):
+            raise ValueError("geometry_record_digest_mismatch")
+        if result.provenance.source_sha256 != request.source.descriptor.sha256:
+            raise ValueError("geometry_record_digest_mismatch")
+        body["x_qwen_geometry_record"] = QwenGeometryTransport(
+            geometry=record,
+            source_sha256=request.source.descriptor.sha256,
+            reference_sha256s=tuple(ref.image.descriptor.sha256 for ref in request.references),
+            raw_candidate_sha256=descriptor.sha256,
+            capability_id=request.capabilities.capability_id,
+            provider_id=request.capabilities.provider_id,
+            model_id=request.capabilities.model_id,
+            runtime_revision=request.capabilities.runtime_revision,
+        ).model_dump(mode="json")
+    return body
 
 
 def result_failure_status(result: EditorResult) -> tuple[int, str]:

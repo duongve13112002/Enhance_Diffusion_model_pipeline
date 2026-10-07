@@ -18,7 +18,7 @@ from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
-from .editor_contracts import EditorResult, EditRequest
+from .editor_contracts import EditorResult, EditRequest, reference_input_manifest
 from .editor_worker_protocol import (
     MAX_BATCH_ITEMS,
     MAX_PROGRESS_FRAMES,
@@ -370,6 +370,8 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
     environment.update(
         PATH=os.pathsep.join(search_path),
         PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONPATH=str(root / "src"),
         PYTHONUNBUFFERED="1",
         PYTHONUTF8="1",
         HF_HUB_OFFLINE="1",
@@ -582,6 +584,41 @@ class EditorProcessAdapter:
         return rss
 
     def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        results = self._execute_batch(work_items)
+        if any(not isinstance(result, EditorResult) for result in results):
+            raise EditorWorkerProtocolError("production editor result type is invalid")
+        return cast(tuple[EditorResult, ...], results)
+
+    def _decode_generation_result(
+        self, payload: dict[str, Any], requests: Sequence[EditRequest]
+    ) -> tuple[Any, ...]:
+        results = parse_results(
+            payload, self._generation, requests, max_output_bytes=self.config.max_output_bytes
+        )
+        if (
+            isinstance(self._admission, Qwen21ReferenceEditBackend)
+            and self._admission.config.condition_size_policy != "runtime_default"
+        ):
+            for request, result in zip(requests, results, strict=True):
+                provenance = result.provenance
+                if (
+                    provenance is None
+                    or provenance.qwen_geometry is None
+                    or result.candidate is None
+                ):
+                    raise EditorWorkerProtocolError("missing_geometry_observations")
+                record = provenance.qwen_geometry
+                size = result.candidate.descriptor.size
+                if (
+                    record.plan != self._admission.sizing_plan(request)
+                    or record.actual_output_size != (size.width, size.height)
+                    or provenance.source_sha256 != request.source.descriptor.sha256
+                    or provenance.reference_inputs != reference_input_manifest(request)
+                ):
+                    raise EditorWorkerProtocolError("geometry_record_digest_mismatch")
+        return results
+
+    def _execute_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[Any, ...]:
         items = tuple(work_items)
         self._validate_batch(items)
         now = time.monotonic()
@@ -718,6 +755,13 @@ class EditorProcessAdapter:
                             "unsupported_runtime",
                             QWEN21_PROMPT_TOO_LONG,
                             QWEN21_PROMPT_RESERVED_TOKEN,
+                            "no_exact_condition_scalar",
+                            "condition_output_size_mismatch",
+                            "reference_geometry_exceeded",
+                            "reference_pixel_budget_exceeded",
+                            "condition_geometry_exceeded",
+                            "observed_condition_mismatch",
+                            "missing_geometry_observations",
                         }
                         | FLUX2_FINITE_FAILURE_CODES
                         | QWEN21_FINITE_FAILURE_CODES
@@ -729,11 +773,9 @@ class EditorProcessAdapter:
                     raise EditorWorkerProtocolError(
                         "editor worker returned a result before readiness"
                     )
-                results = parse_results(
+                results = self._decode_generation_result(
                     payload,
-                    self._generation,
                     tuple(item.request for item in items),
-                    max_output_bytes=self.config.max_output_bytes,
                 )
                 with self._state_lock:
                     self._last_inference_seconds = time.monotonic() - ready_at[0]
