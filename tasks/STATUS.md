@@ -4318,3 +4318,8 @@ The user returned briefly and answered:
 - **CI fix 4 accepted** by one fresh opus-qa-high reviewer. The root cause was confirmed by mutants, and the sibling sweep of `tests/` found nothing else.
   - Residual P3, recorded for R3: the `finally` block at `test_b3_cluster_smoke.py:1625-1630` skips stopping the child when `close()` raises.
   - Pushing `main` now, and the push runs Ubuntu CI.
+
+- **R3-P label fix accepted with residuals** after a delta re-review (`2811e7a`). The user can label `.tmp/r3p-labels/index.html`, the package with CSV `f4160565…`.
+  - Ingesting the labels must first check the `package_id`, the non-label columns and the image digests (N3).
+  - The P3 residuals R2, N1, N2 and N4 are recorded in the task file.
+- **R2 close-out docs** run in worktree `r2-closeout-docs-20261007` (Sonnet 5.5, `sonnet-implementer-high`). They finish the report draft and apply the release-claim inventory to the README and docs. P8 (Fable 5.1) follows after Ubuntu CI run 37556172005.
