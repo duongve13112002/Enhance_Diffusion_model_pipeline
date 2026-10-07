@@ -7,3 +7,8 @@
 - **Configuration impact:** none (test-only code; `.tmp/tests` is the existing test-only location).
 - **not_run:** full suite (CI is the canonical full suite); mutants (review samples them); symlink cases needing elevation (junction cases ran).
 - **Next:** one fresh cross-family review (Sol 6.1).
+
+## Review 1 and PM triage (2026-10-07 21:00)
+
+- Sol review FAIL (tasks/TEST_FIXTURE_CLEANUP_REVIEW_1_SOL.md), all reproduced: F1 P1 deletion not bound to the owned directory (redirected base, root junction, replacement race, optional-root fallback, shared root); F2 P2 permission restoration changes outside hard-link modes and breaks POSIX traversal; F3 P2 registry setup exceptions leak before cleanup registration; F4 P2 tracker removal by equality. The task record lacked Research evidence and Configuration audit tables.
+- Ladder: Gemini used both tier-1 attempts; attempt 3 is tier 2, Sol 6.1 attempt 1. Invariant to design to (allowlist): cleanup deletes only a directory this process created directly under the real, non-redirected `<project_root>/.tmp/tests`, identified by its recorded (st_dev, st_ino), never follows or changes anything reached through a link, junction or shared inode, and never deletes the shared root.
