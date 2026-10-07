@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -36,6 +35,7 @@ from image_correction.auto_references import (
     finalize_result,
 )
 from image_correction.config import ResolvedRuntimeSettings
+from image_correction.correction_jobs import dispatch_auto_reference_use
 from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.editor_contracts import EditorCapabilities
 from image_correction.qwen_client import InlineImageAttachment
@@ -82,9 +82,7 @@ def prepare_auto_reference_support(
         cloud_route=resolved.settings.editor.route_uses_cloud_boundary(service_id),
         horizon=horizon,
     )
-    prepared = replace(
-        prepared, use_guard=registry.auto_reference_use_guard(authorization, material)
-    )
+    prepared = replace(prepared, use=registry.auto_reference_use(authorization, material))
     evidence = support.evidence
     if prepared.bindings:
         if evidence is None:
@@ -105,7 +103,7 @@ def prepare_auto_reference_support(
         support,
         evidence=evidence,
         auto_references=prepared.overlay,
-        auto_reference_use=prepared.use_guard,
+        auto_reference_use=prepared.use,
     ), prepared
 
 
@@ -138,7 +136,14 @@ def finalize_auto_reference_result(
     def record_replies(replies: tuple[JudgeReply, ...]) -> None:
         registry.store_auto_reference_replies(authorization, replies)
 
-    if prepared.evidence.bundle_sha256 is not None and prepared.use_guard is None:
+    use = prepared.use
+    carries_references = (
+        prepared.evidence.bundle_sha256 is not None
+        or bool(prepared.bindings)
+        or bool(prepared.images)
+        or bool(prepared.identity_items)
+    )
+    if carries_references and use is None:
         raise AutoReferenceIntegrityError("automatic references require current use authority")
 
     def guarded_judge(
@@ -149,7 +154,10 @@ def finalize_auto_reference_result(
         owner_run_id: str,
         response_schema: Mapping[str, Any],
     ) -> tuple[str, str]:
-        registry.require_auto_reference_current(authorization.job_id)
+        # The dispatch below already holds the lease; this check only stops later split
+        # calls once a revocation has committed, without taking a nested lease.
+        if use is not None:
+            use.require_current()
         assert judge is not None
         return judge(
             system_text=system_text,
@@ -159,19 +167,22 @@ def finalize_auto_reference_result(
             response_schema=response_schema,
         )
 
-    # One use lease covers all split identity calls and their final acceptance check.
-    # Revocation marks immediately; completion waits for this admitted use to drain.
-    with prepared.use_guard() if prepared.use_guard is not None else nullcontext():
-        return finalize_result(
-            result,
-            prepared,
-            judge=None if judge is None else guarded_judge,
-            max_identity_reference_images=references.max_identity_reference_images,
-            max_extra_calls=support.policy.max_extra_vlm_calls,
-            owner_run_id=owner_run_id,
-            remaining_seconds=lambda: deadline_monotonic - monotonic(),
-            record_replies=record_replies,
-        )
+    # The identity judgement reads the reference bytes, so it is one dispatched consumer:
+    # one lease covers every split call and the reply storage, revocation marks at once,
+    # purge completion waits for it, and a revocation during it invalidates the result.
+    return dispatch_auto_reference_use(
+        use,
+        carries_references,
+        finalize_result,
+        result,
+        prepared,
+        judge=None if judge is None else guarded_judge,
+        max_identity_reference_images=references.max_identity_reference_images,
+        max_extra_calls=support.policy.max_extra_vlm_calls,
+        owner_run_id=owner_run_id,
+        remaining_seconds=lambda: deadline_monotonic - monotonic(),
+        record_replies=record_replies,
+    )
 
 
 __all__ = ["finalize_auto_reference_result", "prepare_auto_reference_support"]

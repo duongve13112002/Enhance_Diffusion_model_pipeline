@@ -10,10 +10,11 @@ import math
 import re
 import time
 from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Protocol
+
+from pydantic import InstanceOf
 
 from .audit_plan import (
     AuditPlan,
@@ -27,6 +28,7 @@ from .audit_plan import (
 from .auto_reference_evidence import AutoReferenceOverlay
 from .config import SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
+from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
 from .deterministic_composite import PreservationStrategy
 from .editor_contracts import (
@@ -239,11 +241,19 @@ class SupportAssemblyRequest:
     # R3-A3: set only on a route attempt (never in a stored authorization); its
     # assignments append automatic reference ids after each edit's reviewed ones.
     auto_references: AutoReferenceOverlay | None = None
-    auto_reference_use: Callable[[], AbstractContextManager[None]] | None = None
+    # Registry-minted, never serialized: the only authority that dispatches the
+    # automatic reference bytes this request carries (``AutoReferenceUse``).
+    # ``InstanceOf`` lets the authorization adapter build a schema for an opaque object;
+    # the encoder refuses any request that carries one.
+    auto_reference_use: InstanceOf[AutoReferenceUse] | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if self.auto_reference_use is not None and not isinstance(
+            self.auto_reference_use, AutoReferenceUse
+        ):
+            raise ValueError("support automatic reference use authority is invalid")
         if self.auto_references is not None:
             if not isinstance(self.auto_references, AutoReferenceOverlay):
                 raise ValueError("support automatic references are invalid")

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -56,6 +55,7 @@ from image_correction.auto_reference_synthesis import (
     covering_edit_ids,
 )
 from image_correction.contracts import CorrectionPolicy
+from image_correction.correction_jobs import AutoReferenceUse
 from image_correction.correction_pipeline import (
     MAX_PIPELINE_REASONS,
     CorrectionPipelineResult,
@@ -324,7 +324,8 @@ class PreparedAutoReferences:
     bindings: tuple[ReferenceBinding, ...]
     images: Mapping[str, ReferenceImageEvidence]
     identity_items: tuple[JudgedItem, ...]
-    use_guard: Callable[[], AbstractContextManager[None]] | None = None
+    # Registry-minted dispatch authority for these bytes; None only without a bundle.
+    use: AutoReferenceUse | None = None
 
 
 @dataclass(slots=True)

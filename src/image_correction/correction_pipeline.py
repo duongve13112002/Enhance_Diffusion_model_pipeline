@@ -7,7 +7,6 @@ import math
 import re
 import time
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Literal, Protocol, Self
@@ -31,7 +30,11 @@ from image_correction.auto_reference_evidence import (
 )
 from image_correction.composite_transport import SentEdit, plan_sent_edit
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
-from image_correction.correction_jobs import AutoReferenceRevokedError
+from image_correction.correction_jobs import (
+    AutoReferenceRevokedError,
+    AutoReferenceUse,
+    dispatch_auto_reference_use,
+)
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     CompositeCode,
@@ -96,6 +99,9 @@ SOURCE_GEOMETRY_UNSUPPORTED = "source_geometry_unsupported"
 # Pre-call rejection when a reference image exceeds the route's per-reference pixel
 # budget. Like the source rule, it is route-local and lets the candidate policy advance.
 REFERENCE_GEOMETRY_UNSUPPORTED = "reference_geometry_unsupported"
+# Protocol-bound reason when automatic-reference authority was revoked, expired or is
+# missing before, during or after a consumer call; the attempt's evidence is dropped.
+AUTO_REFERENCE_AUTHORITY_REVOKED = "auto_reference_authority_revoked"
 
 
 class PipelineModel(BaseModel):
@@ -142,8 +148,9 @@ class ReplayDisposition(StrEnum):
 class CorrectionPipelineInput(PipelineModel):
     """Trusted one-round input after plan review and support construction."""
 
-    # Registry-minted process authority: never serialized, parsed, or replayed.
-    _auto_reference_use: Callable[[], AbstractContextManager[None]] | None = PrivateAttr(None)
+    # Registry-minted process authority: never serialized, parsed, or replayed. Only
+    # ``CorrectionPipeline._use`` reads it (a tracked structural test enforces this).
+    _auto_reference_use: AutoReferenceUse | None = PrivateAttr(None)
 
     job_id: RegistryId
     reviewed_plan: SkipValidation[ReviewedPlanReplay]
@@ -594,6 +601,31 @@ class CorrectionPipeline:
         self._monotonic = monotonic
         self._cancel_requested = cancel_requested
 
+    @staticmethod
+    def _use[**P, T](
+        work: CorrectionPipelineInput,
+        consumer: Callable[P, T],
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> T:
+        """The only path by which a request that may carry reference bytes reaches a call.
+
+        Every injected consumer and every library function that reads reference bytes
+        runs here: with automatic references, under the registry-minted use lease with
+        authority checked before and after the call (``AutoReferenceUse.dispatch``);
+        without them, unchanged. ``AutoReferenceRevokedError`` reaches the caller, which
+        drops that stage's evidence and reports ``auto_reference_authority_revoked``.
+        """
+
+        return dispatch_auto_reference_use(
+            work._auto_reference_use,
+            bool(work.auto_reference_assignments),
+            consumer,
+            *args,
+            **kwargs,
+        )
+
     def run(
         self,
         work: CorrectionPipelineInput,
@@ -781,7 +813,9 @@ class CorrectionPipeline:
         if self._reference_cap is None or not request.references:
             return request, ()
         try:
-            return cap_request_references(request, self._reference_cap)
+            return self._use(work, cap_request_references, request, self._reference_cap)
+        except AutoReferenceRevokedError:
+            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition)
         except ReferenceDownscaleError as error:
             return _result(
                 work,
@@ -824,7 +858,9 @@ class CorrectionPipeline:
         """
 
         try:
-            compiled = self._compiler(edit_request)
+            compiled = self._use(work, self._compiler, edit_request)
+        except AutoReferenceRevokedError:
+            return _revoked(work, PipelineStage.COMPILE, base_key, disposition)
         except Exception as error:
             # R3-A1: a prompt the compiler refuses (for example a reference without a
             # truthful subject noun) keeps its fixed reason code beside the stage code.
@@ -857,24 +893,9 @@ class CorrectionPipeline:
             return stop
 
         try:
-            if work.auto_reference_assignments and work._auto_reference_use is None:
-                raise AutoReferenceRevokedError("automatic reference use authority is missing")
-            with (
-                work._auto_reference_use()
-                if work._auto_reference_use is not None
-                else nullcontext()
-            ):
-                editor_result = self._editor(edit_request, compiled)
+            editor_result = self._use(work, self._editor, edit_request, compiled)
         except AutoReferenceRevokedError:
-            return _result(
-                work,
-                PipelineStatus.FAILED,
-                PipelineStage.EDIT,
-                ("auto_reference_authority_revoked",),
-                key,
-                disposition,
-                compiled=compiled,
-            )
+            return _revoked(work, PipelineStage.EDIT, key, disposition, compiled=compiled)
         except TimeoutError:
             return _result(
                 work,
@@ -942,11 +963,19 @@ class CorrectionPipeline:
             return stop
         try:
             if sent is not None and sent.transformed:
-                technical = self._technical_verifier(
-                    request, editor_result, raw_support_mask_png=sent.sent_support_mask_png
+                technical = self._use(
+                    work,
+                    self._technical_verifier,
+                    request,
+                    editor_result,
+                    raw_support_mask_png=sent.sent_support_mask_png,
                 )
             else:
-                technical = self._technical_verifier(request, editor_result)
+                technical = self._use(work, self._technical_verifier, request, editor_result)
+        except AutoReferenceRevokedError:
+            return _revoked(
+                work, PipelineStage.TECHNICAL_VERIFY, key, disposition, compiled=compiled
+            )
         except Exception:
             return _result(
                 work,
@@ -1008,9 +1037,14 @@ class CorrectionPipeline:
                 if stop is not None:
                     return stop
                 assert composite_mask is not None
-                verified = self._verify_composite_final(
-                    request, editor_result, composed, composite_mask
-                )
+                try:
+                    verified = self._verify_composite_final(
+                        work, request, editor_result, composed, composite_mask
+                    )
+                except AutoReferenceRevokedError:
+                    return _revoked(
+                        work, PipelineStage.TECHNICAL_VERIFY, key, disposition, compiled=compiled
+                    )
                 if isinstance(verified, TechnicalVerificationReport):
                     technical, composite = verified, composed
                 else:
@@ -1045,14 +1079,22 @@ class CorrectionPipeline:
                 return stop
             try:
                 if composite is None:
-                    visual = self._visual_verifier(request, editor_result, technical)
+                    visual = self._use(
+                        work, self._visual_verifier, request, editor_result, technical
+                    )
                 else:
-                    visual = self._visual_verifier(
+                    visual = self._use(
+                        work,
+                        self._visual_verifier,
                         request,
                         editor_result,
                         technical,
                         final_candidate=composite.final,
                     )
+            except AutoReferenceRevokedError:
+                return _revoked(
+                    work, PipelineStage.VISUAL_VERIFY, key, disposition, compiled=compiled
+                )
             except Exception as error:
                 return _result(
                     work,
@@ -1288,7 +1330,9 @@ class CorrectionPipeline:
         """Return the terminal pre-call result, or None when the route admits ``request``."""
 
         try:
-            issues = _validate_reason_codes(self._preflight(request))
+            issues = _validate_reason_codes(self._use(work, self._preflight, request))
+        except AutoReferenceRevokedError:
+            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition)
         except Exception:
             return _result(
                 work,
@@ -1315,13 +1359,17 @@ class CorrectionPipeline:
         """Derive the dilated and/or downscaled request, or stop before the editor call."""
 
         try:
-            return plan_sent_edit(
+            return self._use(
+                work,
+                plan_sent_edit,
                 request,
                 mask,
                 self._preservation,
                 size_multiple=self._size_multiple,
                 should_stop=lambda: self._composite_should_stop(work.deadline_monotonic),
             )
+        except AutoReferenceRevokedError:
+            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition)
         except CompositeInterruptedError:
             stop = self._stop_result(work, key, PipelineStage.PREFLIGHT, disposition)
             reasons: tuple[RegistryId, ...] = (_COMPOSITE_INTERRUPTED,)
@@ -1365,20 +1413,28 @@ class CorrectionPipeline:
 
     def _verify_composite_final(
         self,
+        work: CorrectionPipelineInput,
         request: EditRequest,
         editor_result: EditorResult,
         composite: CompositeRecord,
         mask: bytes,
     ) -> TechnicalVerificationReport | tuple[RegistryId, ...]:
-        """Re-verify the final through the technical verifier with zero outside tolerance."""
+        """Re-verify the final through the technical verifier with zero outside tolerance.
+
+        ``AutoReferenceRevokedError`` propagates so the caller can drop the evidence.
+        """
 
         try:
-            report = self._technical_verifier(
+            report = self._use(
+                work,
+                self._technical_verifier,
                 request,
                 editor_result,
                 final_candidate=composite.final,
                 composite_support_mask_png=mask,
             )
+        except AutoReferenceRevokedError:
+            raise
         except Exception:
             return ("composite_final_verifier_failed",)
         if not isinstance(report, TechnicalVerificationReport):
@@ -1698,6 +1754,30 @@ def _result(
         final_decision=decision,
         composite=composite,
         reference_aspect_refusal=reference_aspect_refusal,
+    )
+
+
+def _revoked(
+    work: CorrectionPipelineInput,
+    stage: PipelineStage,
+    key: PipelineReplayKey,
+    disposition: ReplayDisposition,
+    *,
+    compiled: CompiledEditorInstruction | None = None,
+) -> CorrectionPipelineResult:
+    """FAILED after a revocation: no candidate, report or composite made with the bytes.
+
+    The compiled instruction holds descriptors and text only, never reference bytes.
+    """
+
+    return _result(
+        work,
+        PipelineStatus.FAILED,
+        stage,
+        (AUTO_REFERENCE_AUTHORITY_REVOKED,),
+        key,
+        disposition,
+        compiled=compiled,
     )
 
 

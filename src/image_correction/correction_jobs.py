@@ -14,8 +14,9 @@ import os
 import re
 import sqlite3
 import stat
+import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -64,6 +65,13 @@ class AutoReferencePurgeError(CorrectionJobStoreError):
 
 class AutoReferenceRevokedError(CorrectionJobStoreError):
     """An attempt lost its automatic-reference authority and cannot be accepted."""
+
+
+class AutoReferenceUseNestedError(CorrectionJobStoreError):
+    """A consumer tried to dispatch automatic references from inside another dispatch.
+
+    Use leases are exclusive and never nest; the inner call is refused instead.
+    """
 
 
 def _missing_commit_token(generation: int) -> CorrectionJobStoreError:
@@ -1582,6 +1590,26 @@ class CorrectionJobStore:
             except OSError as error:
                 raise CorrectionJobStoreError("automatic reference lease release failed") from error
 
+    def check_auto_reference_use(
+        self,
+        job_id: str,
+        *,
+        bundle_artifact_sha256: str,
+        expires_at: datetime,
+        now: Callable[[], datetime],
+    ) -> None:
+        """Raise unless the purge token, the exact bundle binding and expiry are current."""
+
+        if self.auto_reference_purge_state(job_id) != "none" or expires_at <= now():
+            raise AutoReferenceRevokedError("automatic reference authority revoked or expired")
+        bundles = [
+            item.sha256
+            for item in self.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
+        ]
+        if bundles != [bundle_artifact_sha256]:
+            raise AutoReferenceRevokedError("automatic reference bundle binding changed")
+
     @contextmanager
     def auto_reference_use(
         self,
@@ -1591,27 +1619,36 @@ class CorrectionJobStore:
         expires_at: datetime,
         now: Callable[[], datetime],
     ) -> Iterator[None]:
-        """Use cached bytes only while their immutable job binding remains current.
+        """Hold the job's use lease around one consumer call (``AutoReferenceUse``).
 
         Purge-start is the irreversible generation change (no regrant/reset exists).
-        Revocation may commit while a call runs, but cannot complete its drain until
-        the lease exits. That call's return is invalidated, even after provider success.
+        Authority is checked once the lease is held and again when the call returns or
+        fails, so a revocation committed during the call invalidates its return (even
+        after provider success) or its error. Purge cannot complete its drain until the
+        lease exits. The lease never waits: a lease held elsewhere (a draining purge or
+        another use of the job) refuses this use instead of blocking or nesting.
         """
 
         def check() -> None:
-            if self.auto_reference_purge_state(job_id) != "none" or expires_at <= now():
-                raise AutoReferenceRevokedError("automatic reference authority revoked or expired")
-            bundles = [
-                item.sha256
-                for item in self.artifacts_for_job(job_id)
-                if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
-            ]
-            if bundles != [bundle_artifact_sha256]:
-                raise AutoReferenceRevokedError("automatic reference bundle binding changed")
+            self.check_auto_reference_use(
+                job_id,
+                bundle_artifact_sha256=bundle_artifact_sha256,
+                expires_at=expires_at,
+                now=now,
+            )
 
-        with self._auto_reference_lease(job_id):
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(self._auto_reference_lease(job_id))
+            except AutoReferencePurgeError as error:
+                raise AutoReferenceRevokedError("automatic reference use is unavailable") from error
             check()
-            yield
+            try:
+                yield
+            except Exception:
+                # A failed call is invalidated too: a revocation outranks the call's error.
+                check()
+                raise
             check()
 
     def purge_auto_reference_images(self, job_id: str, *, reason: str) -> AutoReferencePurgeResult:
@@ -2997,6 +3034,100 @@ class CorrectionJobStore:
         return _job_from_row(row)
 
 
+class AutoReferenceUse:
+    """Registry-minted authority to hand one job's automatic reference bytes to consumers.
+
+    It binds one job, its exact stored bundle digest and the bundle expiry. It is never
+    serialized: only ``ReviewedExecutionRegistry`` mints it, and a pipeline input rebuilt
+    from public fields has none. Every consumer of automatic reference bytes (editor,
+    compiler, preflight, reference cap, sent-edit planning, technical and visual
+    verification, the composite final check and the identity judgement) runs through
+    ``dispatch``, which checks authority, holds the job's use lease for the whole call
+    and rechecks afterwards. Between dispatches no lease is held, so a purge can complete
+    there and the next dispatch is refused. One accessor admits one call at a time; a
+    call from inside another is refused, so exclusive leases never nest.
+    """
+
+    __slots__ = ("_active", "_bundle_artifact_sha256", "_expires_at", "_job_id", "_now", "_store")
+
+    def __init__(
+        self,
+        store: CorrectionJobStore,
+        job_id: str,
+        *,
+        bundle_artifact_sha256: str,
+        expires_at: datetime,
+        now: Callable[[], datetime],
+    ) -> None:
+        if not isinstance(store, CorrectionJobStore):
+            raise TypeError("automatic reference use needs the job store")
+        _validate_identifier(job_id, "job_id")
+        _validate_sha256(bundle_artifact_sha256, "bundle_artifact_sha256")
+        _validate_time(expires_at, "expires_at")
+        if not callable(now):
+            raise TypeError("automatic reference use needs a clock")
+        self._store = store
+        self._job_id = job_id
+        self._bundle_artifact_sha256 = bundle_artifact_sha256
+        self._expires_at = expires_at
+        self._now = now
+        self._active = threading.Lock()
+
+    @property
+    def job_id(self) -> str:
+        return self._job_id
+
+    def require_current(self) -> None:
+        """Fail fast between split subcalls of one dispatched consumer (no lease)."""
+
+        self._store.check_auto_reference_use(
+            self._job_id,
+            bundle_artifact_sha256=self._bundle_artifact_sha256,
+            expires_at=self._expires_at,
+            now=self._now,
+        )
+
+    def dispatch[**P, T](self, consumer: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+        """Run ``consumer`` under the use lease; its return stands only if still current."""
+
+        if not self._active.acquire(blocking=False):
+            raise AutoReferenceUseNestedError("automatic reference use cannot nest")
+        try:
+            with self._store.auto_reference_use(
+                self._job_id,
+                bundle_artifact_sha256=self._bundle_artifact_sha256,
+                expires_at=self._expires_at,
+                now=self._now,
+            ):
+                return consumer(*args, **kwargs)
+        finally:
+            self._active.release()
+
+
+def dispatch_auto_reference_use[**P, T](
+    use: AutoReferenceUse | None,
+    carries_automatic_references: bool,
+    consumer: Callable[P, T],
+    /,
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> T:
+    """The single accessor through which automatic reference bytes reach any consumer.
+
+    Without automatic references and without authority the consumer runs unchanged, so
+    references-off requests, prompts and results stay byte-identical. Automatic
+    references without registry-minted authority are refused before any call.
+    """
+
+    if use is None:
+        if carries_automatic_references:
+            raise AutoReferenceRevokedError("automatic reference use authority is missing")
+        return consumer(*args, **kwargs)
+    if not isinstance(use, AutoReferenceUse):
+        raise AutoReferenceRevokedError("automatic reference use authority is invalid")
+    return use.dispatch(consumer, *args, **kwargs)
+
+
 def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
     return DurableCorrectionJob(
         job_id=str(row[0]),
@@ -3243,6 +3374,7 @@ def _rollback(connection: sqlite3.Connection) -> None:
 
 
 __all__ = [
+    "AutoReferenceUse",
     "CandidateAttemptRecord",
     "CorrectionArtifactKind",
     "CorrectionArtifactRecord",
@@ -3258,4 +3390,5 @@ __all__ = [
     "PlacementDecisionRecord",
     "PlacementDispatchRecord",
     "PlacementPublicationRecord",
+    "dispatch_auto_reference_use",
 ]

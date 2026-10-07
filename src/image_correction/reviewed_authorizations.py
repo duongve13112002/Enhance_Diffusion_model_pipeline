@@ -7,7 +7,6 @@ import hashlib
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
 from dataclasses import MISSING, dataclass, fields
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -47,6 +46,7 @@ from image_correction.contracts import (
 from image_correction.correction_composition import technical_profiles_from_runtime
 from image_correction.correction_gate import CorrectionReviewBundle
 from image_correction.correction_jobs import (
+    AutoReferenceUse,
     CorrectionArtifactKind,
     CorrectionAuthorizationRecord,
     CorrectionJobConflictError,
@@ -605,12 +605,12 @@ class ReviewedExecutionRegistry:
         if self._store.auto_reference_purge_state(job_id) != "none":
             raise AutoReferenceRevokedError("automatic reference authority revoked")
 
-    def auto_reference_use_guard(
+    def auto_reference_use(
         self,
         authorization: ReviewedExecutionAuthorization,
         material: AutoReferenceMaterial,
-    ) -> Callable[[], AbstractContextManager[None]] | None:
-        """Bind cached use to the exact job bundle and its irreversible purge token."""
+    ) -> AutoReferenceUse | None:
+        """Mint the use authority bound to the exact job bundle and its purge token."""
         if material.bundle is None:
             return None
         records = [
@@ -620,18 +620,13 @@ class ReviewedExecutionRegistry:
         ]
         if len(records) != 1:
             raise ReviewedAuthorizationError("automatic reference bundle binding changed")
-        bundle_digest = records[0].sha256
-        expires_at = material.bundle.expires_at
-
-        def guard() -> AbstractContextManager[None]:
-            return self._store.auto_reference_use(
-                authorization.job_id,
-                bundle_artifact_sha256=bundle_digest,
-                expires_at=expires_at,
-                now=self._now,
-            )
-
-        return guard
+        return AutoReferenceUse(
+            self._store,
+            authorization.job_id,
+            bundle_artifact_sha256=records[0].sha256,
+            expires_at=material.bundle.expires_at,
+            now=self._now,
+        )
 
     def store_auto_reference_replies(
         self,

@@ -703,3 +703,146 @@ Automatic approval review rejected temporary cleanup with "blocked by policy". N
 - Decision 130: second review round, wrong-authorization defect, so attempt 4 is a redesign to an allowlist invariant, not another instance fix.
 - Invariant for attempt 4: reference bytes reach any consumer (editor, identity checks, technical and visual verification, composite, retries, any future consumer) only through one guarded accessor that checks authority before dispatch, holds a use lease until the consumer returns or fails, rechecks authority afterwards and invalidates the result on revocation; purge stays incomplete (HTTP 409) while any lease is held. No code path reads the reference bytes directly; a tracked test enumerates every reader of request.references (AST or registry) and fails on an unguarded one.
 - Ladder: attempt 1 Opus, attempts 2-3 Astra in the Opus tier-3 slots (P-163b, approved in decision 166); attempt 4 is the last tier-3 attempt, Opus 5.5 (Claude available again).
+
+## Attempt 4 (2026-10-07, Claude Opus 5.5 `claude-opus-5-5`; skills loaded with the assignment: config-audit, gpu-live-run, handoff-report)
+
+### Brief and configuration impact
+
+- **Objective:** close R3-SOL-F1 as a class with the allowlist invariant above, keeping the attempt 2-3 retention cadence, startup refusal, synthesis flags (false in all ten profiles) and the 12 byte pins.
+- **Configuration impact: none.** The change replaces how the existing in-process authority travels and is enforced. No model, provider, endpoint, device, worker, geometry, deadline, retry, directory, lifecycle or profile value is added or changed. Evidence: `git diff` touches no `config.py`, `configs/` or profile file. The all-profile flag test and the off-mode byte pins pass unchanged.
+
+### Design (the invariant as code)
+
+- `correction_jobs.AutoReferenceUse` is the registry-minted authority, created only by `ReviewedExecutionRegistry.auto_reference_use`. It binds the job, the exact bundle digest and the expiry, and is never serialized.
+  - `dispatch(consumer, *args)` refuses a nested call (`AutoReferenceUseNestedError`).
+  - It takes the job's descriptor lease without waiting. A busy lease becomes `AutoReferenceRevokedError("... unavailable")`.
+  - It checks authority, runs the consumer, and checks again after a return or a failure. A revocation outranks the call's own error.
+- `dispatch_auto_reference_use(use, carries, consumer, ...)` is the single accessor.
+  - With no references it is a pass-through, so off-mode bytes are unchanged.
+  - It refuses missing or foreign authority when references are carried.
+- `CorrectionPipeline._use` is the only pipeline reader of the private authority. Every consumer call goes through it. On revocation the stage returns FAILED `auto_reference_authority_revoked` at that stage, with no editor, technical, visual or composite evidence.
+  - No lease is held between dispatches, so a purge can complete there and the next dispatch is refused.
+  - During a dispatch, purge stays `started` and raises HTTP 409.
+- Identity: `finalize_auto_reference_result` dispatches `finalize_result` as one consumer, so one lease covers every split call and the reply storage. `guarded_judge` rechecks before each split call, and `run_identity_judgement` re-raises a revocation instead of counting it as a failed call.
+- `SupportAssemblyRequest.auto_reference_use` is typed `InstanceOf[AutoReferenceUse]`, so `TypeAdapter(SupportAssemblyRequest)` can build. The encoder still refuses any request that carries the authority.
+
+### Consumer inventory (reference bytes, at `3b64212` plus this diff)
+
+| Consumer | Reads | Path | Revoked outcome |
+|---|---|---|---|
+| Capability preflight | request incl. references | `_use(work, self._preflight)` | FAILED at PREFLIGHT |
+| `plan_sent_edit` (composite) | decodes references for the sent canvas | `_use` | PREFLIGHT |
+| `cap_request_references` | decodes and downscales reference bytes | `_use` | PREFLIGHT |
+| Compiler (route `compiler`) | request manifest | `_use` | COMPILE |
+| Editor (route `edit` closures, `editor_with_exact_placement_support`, adapters, uploads, transport retries) | reference bytes | `_use` | EDIT |
+| Raw technical verifier (plain and transformed) | request | `_use` | TECHNICAL_VERIFY |
+| Composite final technical check | request | `_use`, re-raised by `_verify_composite_final` | TECHNICAL_VERIFY |
+| Visual verifier, ordinary and composite (incl. its repair calls) | request incl. references | `_use` | VISUAL_VERIFY |
+| Identity (`finalize_result` → `run_identity_judgement` → route `visual.complete_inline`, every split call) | candidate and reference bytes | `dispatch_auto_reference_use` in finalize, plus `guarded_judge` | finalize raises `AutoReferenceRevokedError` |
+
+Not consumers (in-process, no bytes leave): material load and allocation (registry, before minting), support-assembly hashing and binding, SAM (source only), the composite blend (source, candidate and mask), and result records (digests and descriptors). A new candidate attempt reloads material through the registry and is refused.
+
+### Research evidence
+
+| Question | Source / version | Raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Tombstone, descriptor lease, private attribute | Attempt 2-3 rows above (`correction_jobs.py`, `gpu_lease._lock_file`, Pydantic 2.13.5 `fields.py:1514`) | reused | Unchanged contracts; reused, not re-researched | source-verified |
+| Opaque field in an adapter-built dataclass | Pydantic 2.13.5 `functional_validators.py:739-803` (`InstanceOf`) | raw | Under type checking it is `Annotated[T, ...]`. At runtime it is an `is_instance_schema`, with a python-only fallback when the class has no schema. A bare class field broke `reviewed_authorizations.py:93` with `PydanticSchemaGenerationError` (reproduced). | source-verified + experiment |
+| Non-waiting and nesting primitives | Python 3.12.10 stdlib: `threading.Lock.acquire(blocking=False)`, `contextlib.ExitStack.enter_context`, PEP 695 `def f[**P, T]` (already used at `correction_jobs_api.py:1226`; ruff UP047 under py312) | summary | Acquire returns False immediately. An `__enter__` error propagates without an exit. Typing only, no runtime cost. | documented |
+| Consumer inventory | `correction_pipeline.py`, `correction_composition.py`, both route modules, `auto_reference_execution.py`, `auto_reference_audit.py` at `3b64212` | raw | Table above; pinned by the structural tests below | source-verified |
+| Tests | `ast` (3.12), Hypothesis 6.168.3 `st.data()` under the derandomized `ci` profile, httpx `ASGITransport` as in `test_correction_jobs_api.py`; API error body `{"error": code}` (`correction_jobs_api.py:1272`) | raw | Behaviour as documented and used by existing tests | source-verified |
+
+### Configuration audit — attempt 4 delta
+
+Every row below adds or changes no setting. All other rows from attempts 1-3 are unchanged.
+
+| Value or behaviour | Configuration path | Validation | Profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| One accessor per consumer, a lease per dispatch, checks before and after | none (registry-minted in-process authority) | AST taint scan and registries; entry assertions (state `none`, lease held) | all routes via prepared support | structural tests; 16-combination regression × 2 branches; 32-point sweep; property; M1, M2, M9 | safety-bound |
+| A failed call is rechecked; revocation outranks its error | none | `except Exception: check(); raise` | — | `test_a_failed_consumer_is_invalidated_by_a_revocation`; M3 | safety-bound |
+| A busy lease is refused, never awaited | none | existing nonblocking descriptor lock | — | `test_dispatch_never_nests_or_waits`, independent-store test; M4 | safety-bound |
+| Nested dispatch refused | none | per-accessor `threading.Lock`, nonblocking | — | `test_dispatch_never_nests_or_waits`; M5 | safety-bound |
+| Missing or foreign authority refused when references are carried | none | `dispatch_auto_reference_use`; `SupportAssemblyRequest.__post_init__`; `AutoReferenceUse.__init__` | — | `test_the_accessor_refuses_missing_or_foreign_authority`; M6 | safety-bound |
+| Identity split calls recheck; the audit loop re-raises | none | `guarded_judge.require_current`; `_run` re-raise | — | split-call and audit tests; M7, M8 | safety-bound |
+| `AUTO_REFERENCE_AUTHORITY_REVOKED` (existing spelling, now named), stage per consumer, error texts | wire and result contract | fixed codes | existing contracts | exact reason, stage and match assertions | protocol-bound |
+| `InstanceOf[AutoReferenceUse]` field type | schema only, never stored | encoder refusal; `_SupportWire` pins None | — | `test_a_stored_authorization_never_carries_an_overlay`; refusal test | safety-bound |
+| Reference cap 1024/1/4096/0.05, 24 examples, 15 s waits, mask box | tests only | — | — | — | test-only |
+
+### Sibling sweep (class: revocation not enforced on every consumer)
+
+- **Consumers × points:** every consumer in the inventory, either during its call or in each lease-free gap (after preparation and after each consumer). This covers ADD and REPLACE, ordinary and composite branches, and the owner, record, policy and blob selectors. The deterministic sweep `test_every_revocation_point_is_refused` covers 32 points with rotating selectors and operations. The Hypothesis property covers 24 interleavings.
+- **Reported 16 combinations:** reproduced as tests on both branches (32 cases). Visual is never entered after `before_visual`, and an `active_visual` result is invalidated. Purge is `started` (409) while active and completes after the drain.
+- **Concurrency and authority:**
+  - nested dispatch, a second accessor and another store or process;
+  - a failed call with and without revocation;
+  - missing, foreign or rebuilt authority (`model_copy` keeps it, a public rebuild drops it);
+  - HTTP 409 then 204 through the real API.
+- **Retries:** split identity calls and the audit loop.
+- **Structural:**
+  - a flow-insensitive taint scan of `correction_pipeline.py`, with self-tests that strip each `_use` and inject new reads;
+  - a constructor registry and an imported-reader registry;
+  - identity seam checks;
+  - route-level registries over seven modules: entry calls (minting, preparation, lease entry), every reference-container read with its count, and consumer handoffs. Self-tests inject a new reader in each.
+
+### Checks (canonical `.venv` Python 3.12.10, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, worktree `PYTHONPATH`, import origin asserted, `-n 2`, worktree basetemp)
+
+| Check | Result |
+|---|---|
+| Affected suites: all `test_auto_reference*`, `test_auto_references`, candidate coordinator, composite, correction jobs/API/pipeline/validation/runtime, evidence hash scopes, both routes, reference downscale, reviewed authorizations, support assembly, `test_b3_best_effort.py::test_source_origin` (29 modules) | 1383 passed, 1 host skip (directory links) |
+| New `test_auto_reference_use_guard.py` | 99 tests, included above |
+| `ruff check`, `ruff format --check`, `flake8` on the 9 changed files; `git diff --check`; CR scan | pass; LF only |
+| `mypy` (configured src scope, 187 files); `mypy --follow-imports=silent` on the 2 changed tests | pass |
+| Mutants on changed lines, copied `src`, focused tests (`-x -n 2`) | 9/9 killed (below) |
+
+Problems fixed during the attempt:
+
+- A bare `AutoReferenceUse` field broke the support `TypeAdapter`; it is now typed with `InstanceOf`.
+- Ruff UP047 flagged the old `ParamSpec`/`TypeVar` generics; they now use PEP 695 syntax.
+- Three test fixes:
+  - a double-parse identity comparison;
+  - the API error body shape;
+  - the blob path, now captured before revocation, because `artifact_path` correctly refuses after purge start.
+
+Mutants (each killed by an assertion in the named test):
+
+- M1 visual unguarded: structural scan.
+- M2 no post-call check: `active_visual` regression.
+- M3 no failed-call check: failed-consumer test.
+- M4 busy lease not mapped: nesting test.
+- M5 nesting not refused: nesting test.
+- M6 missing authority runs: accessor refusal test.
+- M7 split judge unchecked: split-call test.
+- M8 audit swallows revocation: audit test.
+- M9 no pre-call check: independent-store lease test. Its first run was discarded because the test file changed mid-run; the rerun is the one counted.
+
+No attempt-1 to attempt-3 mutant was replayed.
+
+### Named limits and not_run
+
+- **Limits:**
+  - The planning-time audit sends pre-storage bytes; this is unchanged, protected by late-write refusal and A2 freshness.
+  - Preparation and assembly read bytes in-process before the first dispatch, and nothing leaves the process.
+  - A provider call already in flight cannot be recalled. Its return is invalidated, and purge stays 409 until it returns.
+  - The taint scan is annotation-seeded and flow-insensitive. Route-level coverage is an exact site and handoff registry, so a new reader fails until it is classified.
+- **not_run:** the full suite (worktree rule), Linux, GPU, model, provider and network calls, live routes, `explore`-profile hunting, independent QA, and quality or performance acceptance.
+- **Hash scopes:** the changed runtime files invalidate the same source-bound scopes listed in attempt 2; the PM requalifies them. No evidence was rebound. `test_evidence_hash_scopes` passes, and no module was added.
+
+### Cleanup and Git
+
+- **Cleanup:** removed my own scratch without following links. That was `.tmp/a4-{temp,mypy,ruff,pytest,mutants,probe}`, `.tmp/hypothesis` (created in this session), 636 `.tmp/tests/*` directories created after 21:42:38, and the cleanup script itself. **319,936,444 bytes / 4,969 files reclaimed.**
+- **Left untouched:** the 854 earlier `.tmp/tests` directories and the attempt 3 and review trees.
+- **Processes:** none were started outside pytest, and no Python process remains.
+- **Git:** branch `r3-a3-20261007` at `3b64212`. 8 files are modified and 1 is new (`tests/unit/test_auto_reference_use_guard.py`), with no commit or push.
+
+### Handoff — attempt 4 (Claude Opus 5.5)
+
+- **Current status:** REVIEWING. The allowlist invariant is implemented and the scoped CPU and static checks pass. Independent review (Sol 6.1, plus a fresh Opus for high-risk work) is next.
+- **What was already done:**
+  - Every reference consumer, including identity split calls, runs only through `AutoReferenceUse.dispatch`. It checks before, holds the job lease, rechecks after a return or a failure, never waits and never nests.
+  - Purge returns 409 while any dispatch is active.
+  - Structural, regression, property, HTTP and mutation evidence are recorded above.
+  - Attempt 2-3 behaviour (cadence, startup refusal, flags, pins) is unchanged.
+- **What the next agent must do:**
+  - Review the delta, especially `correction_jobs.py` (`auto_reference_use`, `AutoReferenceUse`, `dispatch_auto_reference_use`), the `_use` call sites in `correction_pipeline.py`, and `test_auto_reference_use_guard.py`.
+  - The PM integrates, requalifies the source-bound scopes and updates the docs once at acceptance.
+- **What must not be repeated:** the attempt 2-3 research, unchanged mutants, full-suite runs in the worktree, old evidence rebinding, access to secrets, or treating CPU doubles as live or quality evidence.

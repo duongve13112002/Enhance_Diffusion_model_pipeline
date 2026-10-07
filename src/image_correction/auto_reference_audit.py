@@ -45,6 +45,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from image_correction.correction_jobs import AutoReferenceRevokedError
 from image_correction.qwen_client import (
     InlineImageAttachment,
     OwnedRawResponse,
@@ -363,6 +364,9 @@ def _run(
             # The call failed, but its received replies stay evidence (T9).
             replies.extend(item for item in error.replies if _bound_reply(item))
             continue
+        except AutoReferenceRevokedError:
+            # Lost authority ends the judgement; it is never one more failed call.
+            raise
         except Exception:
             continue
         reply = JudgeReply(sha256=digest, content=content)

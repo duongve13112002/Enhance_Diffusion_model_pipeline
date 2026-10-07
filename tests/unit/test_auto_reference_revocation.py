@@ -223,22 +223,23 @@ def test_use_lease_coordinates_independent_store_instances(tmp_path: Path) -> No
     support = _support()
     stored = Stored(tmp_path, support)
     _, prepared = _prepare(stored, support, _resolved())
-    assert prepared.use_guard is not None
+    assert prepared.use is not None
     other = CorrectionJobStore(
         tmp_path,
         stored.store.database_path,
         stored.store.artifact_root,
         stored.store._limits,
     )
-    with (
-        pytest.raises(AutoReferenceRevokedError),
-        prepared.use_guard(),
-        pytest.raises(AutoReferencePurgeError, match="active"),
-    ):
-        other.purge_auto_reference_images("job-1", reason="rights_revoked")
+
+    def purge_while_active() -> None:
+        with pytest.raises(AutoReferencePurgeError, match="active"):
+            other.purge_auto_reference_images("job-1", reason="rights_revoked")
+
+    with pytest.raises(AutoReferenceRevokedError):
+        prepared.use.dispatch(purge_while_active)
     other.purge_auto_reference_images("job-1", reason="rights_revoked")
-    with pytest.raises(AutoReferenceRevokedError), prepared.use_guard():
-        pytest.fail("cached authority survived restart/another store")
+    with pytest.raises(AutoReferenceRevokedError):
+        prepared.use.dispatch(pytest.fail, "cached authority survived restart/another store")
 
 
 def test_revocation_binding_property(tmp_path: Path) -> None:
@@ -266,13 +267,14 @@ def test_revocation_binding_property(tmp_path: Path) -> None:
             RevokedReferences(**{selector: frozenset({selected})}),
         )
         assert bool(results) is matches
-        assert prepared.use_guard is not None
+        assert prepared.use is not None
         if matches:
-            with pytest.raises(AutoReferenceRevokedError), prepared.use_guard():
-                pytest.fail("a matching revocation must invalidate the prepared binding")
+            with pytest.raises(AutoReferenceRevokedError):
+                prepared.use.dispatch(
+                    pytest.fail, "a matching revocation must invalidate the prepared binding"
+                )
         else:
-            with prepared.use_guard():
-                pass
+            assert prepared.use.dispatch(lambda: "dispatched") == "dispatched"
 
     check()
 
@@ -307,7 +309,7 @@ def test_cached_use_requires_exact_bundle_digest(tmp_path: Path) -> None:
 def test_revocation_coordinates_another_process(tmp_path: Path) -> None:
     stored = Stored(tmp_path, _support())
     _, prepared = _prepare(stored, _support(), _resolved())
-    assert prepared.use_guard is not None
+    assert prepared.use is not None
     code = """
 import sys
 from pathlib import Path
@@ -325,7 +327,8 @@ except AutoReferencePurgeError:
 else:
     raise AssertionError('revocation completed while another process was using the images')
 """
-    with pytest.raises(AutoReferenceRevokedError), prepared.use_guard():
+
+    def purge_from_another_process() -> None:
         result = subprocess.run(
             [
                 sys.executable,
@@ -342,6 +345,9 @@ else:
             check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+
+    with pytest.raises(AutoReferenceRevokedError):
+        prepared.use.dispatch(purge_from_another_process)
     revoke(stored)
 
 
@@ -448,7 +454,7 @@ def test_lease_io_failure_keeps_invalidation_retryable(
 ) -> None:
     stored = Stored(tmp_path, _support())
     _, prepared = _prepare(stored, _support(), _resolved())
-    assert prepared.use_guard is not None
+    assert prepared.use is not None
     original_open = os.open
 
     def deny_lease(path: Any, *args: Any, **kwargs: Any) -> int:
@@ -461,8 +467,10 @@ def test_lease_io_failure_keeps_invalidation_retryable(
         with pytest.raises(CorrectionJobStoreError, match="lease is unavailable"):
             revoke(stored)
     assert stored.store.auto_reference_purge_state("job-1") == "started"
-    with pytest.raises(AutoReferenceRevokedError), prepared.use_guard():
-        pytest.fail("a failed physical purge must still invalidate authority")
+    with pytest.raises(AutoReferenceRevokedError):
+        prepared.use.dispatch(
+            pytest.fail, "a failed physical purge must still invalidate authority"
+        )
     assert sweep_auto_reference_retention(stored.store, now=NOW)
     assert stored.store.auto_reference_purge_state("job-1") == "completed"
 
