@@ -696,3 +696,10 @@ Branch remains `r3-a3-20261007`, HEAD `8dc312c`. Git commit/index writes are blo
 - **Git:** `r3-a3-20261007` at `8dc312c`; changes remain uncommitted, as requested. No push.
 
 Automatic approval review rejected temporary cleanup with "blocked by policy". No deletion ran; 323,173,842 bytes remain in the exact owned manifest under `.tmp/a3-attempt3-reports/`. Code and tests are intact.
+
+## PM triage of attempt 3 (2026-10-07, review round 2)
+
+- Sol review FAIL (tasks/R3_A3_REVIEW_A3_SOL.md, full report R3_A3_REVIEW_A3_SOL_REPORT.md): R3-SOL-F1 P1, revoked references remain usable by visual verification (correction_pipeline.py:862 lease ends before the visual consumer at :1048; 16 reproduced combinations; purge reports completion while the visual call is active). Same bug class as attempt 2 F1: revocation not enforced on every consumer.
+- Decision 130: second review round, wrong-authorization defect, so attempt 4 is a redesign to an allowlist invariant, not another instance fix.
+- Invariant for attempt 4: reference bytes reach any consumer (editor, identity checks, technical and visual verification, composite, retries, any future consumer) only through one guarded accessor that checks authority before dispatch, holds a use lease until the consumer returns or fails, rechecks authority afterwards and invalidates the result on revocation; purge stays incomplete (HTTP 409) while any lease is held. No code path reads the reference bytes directly; a tracked test enumerates every reader of request.references (AST or registry) and fails on an unguarded one.
+- Ladder: attempt 1 Opus, attempts 2-3 Astra in the Opus tier-3 slots (P-163b, approved in decision 166); attempt 4 is the last tier-3 attempt, Opus 5.5 (Claude available again).
