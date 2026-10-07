@@ -248,5 +248,27 @@ The user returned briefly and answered:
   - Fix 1 (profile staging) and fix 2 (a duplicate uvicorn `proxy_headers` keyword killed every child; sanitized `failure.json` records added) are accepted.
   - Live run 3 (`runs/r3-e3/20261007T220850.338011Z`): both Qwen variants completed. The EmbeddingGemma 2 child failed with `ModuleNotFoundError`, because `image_correction.cli` imports the Gemini planner (`google.genai`, which is only in the editor profile). So the documented `embedding-serve` entry cannot start in `.venv-embedding-gemma2`, which is an E2 deployment defect.
   - Fix 3 (Sol) is running: entry imports limited to each service's dependency profile, with an import-blocker regression and a sweep of every service entry; nothing installed.
-- **R3-P N4:** revision 2 accepted by Gemini (`0e83fa6`). F-01 (data source) waits for the user's choice among three options.
+- **R3-A3 attempt 7 round 1:**
+  - Sol FAIL: A7-SOL-F1 P1 cancel or close does not stop release before drain; F2 P1 final checks not atomic with revocation or purge; F3 P2 the sync lock has no total-duration bound; N1 P3 inventory can be fooled.
+  - Gemini READY again (third miss on A3). On A3, Gemini cannot accept without a passing Sol review.
+  - Triage and brief: `aeadc07`. Fable's attempt 7 fix is the last tier-4 attempt.
+  - On failure, decision 170c applies: a joint research round, not BLOCKED.
+- **R3-E3:** fix 3 accepted (Gemini READY `6a79df8`). Residual P3: the CLI blocker helper hardcodes `.tmp/e3fix3`, plus one import-style note. Live run 4 was started by the PM.
+- **R3-P N4:** revision 2 accepted by Gemini (`0e83fa6`). Decision 170a picks option (b), an archive-only CPU pilot. Next: freeze the 36-row set, then CPU scoring; no held-out claim.
+- **Decision 170 (2026-10-08):** see [DECISIONS_INDEX](DECISIONS_INDEX.md).
+  - (a) N4 option (b).
+  - (b) Fixture cleanup accepted with its threat model, and test scratch must not leak.
+  - (c) A3 stays in R3; if attempt 7 fix fails, Astra, Fable and the PM run a joint design research round.
+  - (d) WeeLLM install and GPU requalification run after A3 is settled.
+- **Resume point (PM restart requested 2026-10-08):** the user asked for no new agent launches until the restart. Still running at the request:
+  - Fable attempt 7 fix in `r3-a3`, uncommitted. Next: PM commits by path, then a fresh Sol round 2 (final) plus a Gemini delta.
+  - E3 live run 4 (`runs/r3-e3/<newest>`). Next: check the child and parent `failure.json`, cleanup and VRAM, then a Gemini or Sol review of the report, then merge E3 into `r3-integration`.
+
+  Then, in order:
+  1. N4 option (b) on `r3-bounded-drift`.
+  2. Merge fixture cleanup into the integration branch, adding a leak check.
+  3. Merge A3 once accepted.
+  4. Run the local full suite at code freeze.
+  5. WeeLLM phase 2 and GPU requalification (including QCS A/B only if the user approves).
+  6. Push and CI.
 - **Locked Codex scratch (needs the user's takeown):** `r3-a2-digest-v2/.tmp/{merge-check, review-merge-sol, e3, e3fix, e3fix2}`, `r3-qpref/.tmp/r3-qpref`, `r3-qwen-cond/.tmp/qcs-a3`.
