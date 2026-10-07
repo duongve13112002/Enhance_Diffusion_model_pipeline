@@ -1299,3 +1299,37 @@ Removed the exact owned `.tmp/a6a-fix` tree and unchanged temporary pytest plugi
 - **What was already done:** F1-F3/N1-N2 class fixes, installed-source research, sibling sweeps and configuration/literal audit; real-consumer CPU regressions, base failures, eight targeted kills, focused/static checks and hash refresh. All owned test invocations exited; no service was started.
 - **What the next agent must do:** PM assigns round-2 Sol/Gemini delta review, including the final container lifecycle and SDK debug refusal; reconcile the unjournaled legacy scratch. Then 6b implements the frozen durable rights/publication obligations. PM owns integration, central docs/status/context and source-bound live requalification.
 - **What must not be repeated:** full suite in this worktree, unchanged mutant/research replay, secret inspection, GPU/model/provider/network work, qualification rebinding, commit/push, or promotion of scoped CPU doubles to live/visual/release acceptance. Reflection/private-state forgery and recalling copies already handed to an SDK/remote service remain outside the declared boundary. All 6b work, Linux/live/quality/performance and independent review are `not_run` here.
+
+## PM triage of 6a fix review round 2 (2026-10-08, final round of this chain)
+
+Reviews: Gemini READY (`9d362e0`, `tasks/R3_A3_REVIEW_A6A_R2_GEMINI.md`); Sol FAIL (`tasks/R3_A3_REVIEW_A6A_R2_SOL.md`). F2, N1 and N2 are fixed. Gemini again missed both blockers; this is logged as a review miss and not charged to the implementer. Both findings are reproduced, accepted at P1, and are wrong-authorization defects (decision 130: they always block and cannot be accepted as fail-closed residuals).
+
+| ID | Class | Root cause |
+|---|---|---|
+| R2-F1 | Cancellation and lifecycle authority: operation lifetime is shorter than dispatch lifetime | `copy_context().run` shares the dispatch `_Scope`, which becomes inactive only at dispatch exit. A cancelled operation's worker can still read automatic bytes while its owner drains it (`adapter.close()`) inside dispatch. The same window already existed for `asyncio.to_thread` (P1 review miss in unchanged code). |
+| R2-F2 | Time of check versus release: encoding and transport invocation happen after the last deadline check | `ReferenceWireValue` base64 and data-URL encoding runs after `MaterializedReferenceImage.data` is checked. `transport_payload` yields without rechecking, so the Gemini transport (and the Qwen consumers, by source reasoning) is invoked with an expired payload. |
+
+**PM decision:** after two rounds, the chain is returned for a **redesign as a new attempt with a stated invariant** (decision 130). The fix-by-instance approach has now produced sibling gaps in two consecutive rounds. Astra has used its 3 tier-4 attempts, so the next attempt goes to Fable 5.1 (tier 4, attempt 1 of 2; Fable for design). Claude-light mode allows this one Claude subagent.
+
+## Attempt 7 brief (2026-10-08): single release gate for automatic-reference bytes
+
+- **Model and agent:** Claude Fable 5.1 (`claude-fable-5-1`), agent definition `fable-escalation-high`, effort and skills from its frontmatter. Same branch; base `9d362e0` plus the round-2 Sol review commit.
+- **Invariant (allowlist; the design must make it structurally true, not true per call site):** automatic-reference material leaves the access layer, as raw bytes or any encoding, only through one release gate. The gate runs as the last step before the value is handed to the transport invocation. In one critical section it checks:
+  1. the per-operation admission is live (not cancelled and not closed);
+  2. the dispatch scope is active;
+  3. the lease is unrevoked and the clock is still before the deadline minus the existing safety margin.
+
+  Encodings are computed before the gate, never after it. The gate validates the complete transport plan (every automatic field) at once, immediately before the transport call. No other path returns automatic material or invokes a transport with it.
+- **Cancellation:** each owned seam (the changed ephemeral CPU submission, `asyncio.to_thread`, and any other executor or thread seam a consumer reaches) gets a per-operation admission token. It is revoked synchronously on cancellation, before any draining or close. A worker that resumes after cancellation is refused at the gate, and its outside observation stays empty. Keep bounded worker ownership, lease release, interrupt and exception precedence (T3), exact types (T5), and explicit-input behaviour.
+- **Declared boundary (unchanged):** copies already handed to an SDK or a remote service before the gate passed cannot be recalled. Reflection or private-state forgery stays out of scope.
+- **Research required before code:**
+  - Python 3.12 `asyncio.Task.cancel`, `Future.add_done_callback` and `concurrent.futures` cancel semantics: how and when a cancellation hook can run before draining.
+  - How each consumer (Images Edit sync and async, Gemini Interactions, Qwen sync, async, visual and identity) invokes its transport, so the gate sits immediately before that call. Reuse the attempt 6a and 6a-fix research tables; read installed source only for new questions.
+- **Configuration impact:** none expected. The clock, TTL, margin and worker lifecycle already exist. A new setting needs a stop-and-report.
+- **Acceptance:**
+  - Tracked regressions that fail on `9d362e0` for R2-F1 (real async Images Edit: cancellation, then `adapter.close()` inside dispatch; also `to_thread` and the ephemeral future) and R2-F2 (base64 and data-URL encoding crossing the deadline; real Gemini transport invocation; a Qwen consumer).
+  - A Hypothesis property: for any interleaving of cancellation, revocation, clock advance and scope exit with encoding or release, no automatic material is observed outside the gate after it should refuse.
+  - A structural test or inventory proving every automatic byte-return and transport path goes through the gate.
+  - F2/N1/N2 regressions, the 12 off-mode pins, ten off profiles, T3/T5 and the 6b frozen interfaces stay green.
+  - 3-10 targeted mutants; focused suites only; ruff, format, flake8 and mypy once on changed files; scratch removed; one-page handoff with the four labels.
+- **Next:** round-1 review of attempt 7 by a fresh Sol and Gemini (exhaustive, single pass); then 6b. Opus reviews once, on the final 6a+6b integration candidate.
