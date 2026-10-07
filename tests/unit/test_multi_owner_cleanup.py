@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Protocol, cast
 
 import pytest
@@ -16,10 +17,13 @@ import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
+import image_correction.sam3_service as sam_module
 import image_correction.wp8_live_runtime as runtime
 from image_correction.concurrency import ConcurrentBatchScheduler, raise_cleanup_failures
 from image_correction.gpu_lease import GpuLease
+from image_correction.sam3_adapter import Sam3AdapterError
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
+from image_correction.sam3_process import Sam3ProcessAdapter
 from image_correction.sam3_service import Sam3ManagedService, Sam3ServiceConfig
 from image_correction.wp8_contracts import ResourceSettings, ServeCommand
 from image_correction.wp8_live_io import (
@@ -1073,3 +1077,445 @@ def test_wp8_native_port_wait_floor_cannot_renew_exhausted_budget(
     session.stop()
     assert stops == [17.25, 0.0]
     assert probes == [0.0, 0.0] and now[0] == 17.25
+
+
+# Attempt 4: exception-graph interrupt precedence (A3-S2), stale-consumer removal
+# (A3-S1), failed Thread.start() ownership (O-P3-1) and nested causes (O-P3-2).
+
+
+@pytest.mark.parametrize("link", ["cause", "context"])
+@pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])
+def test_wrapped_interrupt_precedes_later_direct_interrupt_and_keeps_every_failure(
+    interrupt_type: type[BaseException], link: str
+) -> None:
+    wrapped = interrupt_type("wrapped first interrupt")
+    other_type = SystemExit if interrupt_type is KeyboardInterrupt else KeyboardInterrupt
+    later = other_type("later direct interrupt")
+    ordinary = OSError("independent owner failure")
+    wrapper = RuntimeError("leaf wrapper")
+    if link == "cause":
+        wrapper.__cause__ = wrapped
+    else:
+        wrapper.__context__ = wrapped
+    with pytest.raises(BaseException) as caught:
+        raise_cleanup_failures([ordinary, wrapper, later], RuntimeError("cleanup"))
+    assert caught.value is wrapped
+    graph = failure_graph(wrapped)
+    assert all(error in graph for error in (ordinary, wrapper, later))
+
+
+def test_suppressed_context_interrupt_is_still_an_interrupt() -> None:
+    # ``raise ... from None`` only hides the context in tracebacks; the interrupt happened.
+    interrupt = KeyboardInterrupt("hidden by display flag")
+    wrapper = RuntimeError("wrapper")
+    wrapper.__context__ = interrupt
+    wrapper.__suppress_context__ = True
+    with pytest.raises(BaseException) as caught:
+        raise_cleanup_failures([wrapper], RuntimeError("cleanup"))
+    assert caught.value is interrupt and wrapper in failure_graph(interrupt)
+
+
+def test_failure_inspection_is_cycle_safe() -> None:
+    first = OSError("first")
+    second = OSError("second")
+    interrupt = SystemExit("behind a chain cycle")
+    first.__cause__ = second
+    second.__cause__ = first
+    second.__context__ = interrupt
+    with pytest.raises(BaseException) as caught:
+        raise_cleanup_failures([first], RuntimeError("cleanup"))
+    assert caught.value is interrupt and first in failure_graph(interrupt)
+    # A cycle with no interrupt takes the ordinary path and terminates.
+    left = OSError("left")
+    right = OSError("right")
+    left.__cause__ = right
+    right.__context__ = left
+    with pytest.raises(RuntimeError) as ordinary:
+        raise_cleanup_failures([left], RuntimeError("cleanup"))
+    assert ordinary.value.__cause__ is left
+
+
+@given(
+    st.lists(
+        st.sampled_from(
+            [
+                "success",
+                "ordinary",
+                "keyboard",
+                "exit",
+                "wrapped_keyboard",
+                "wrapped_exit",
+                "context_keyboard",
+                "context_exit",
+            ]
+        ),
+        min_size=1,
+        max_size=6,
+    )
+)
+def test_ordered_wrapped_and_direct_outcomes_choose_the_first_owner_interrupt(
+    outcomes: list[str],
+) -> None:
+    errors: list[BaseException] = []
+    interrupts: list[BaseException] = []
+    expected: BaseException | None = None
+    for index, outcome in enumerate(outcomes):
+        if outcome == "success":
+            continue
+        if outcome == "ordinary":
+            errors.append(OSError(index))
+            continue
+        interrupt: BaseException = (
+            KeyboardInterrupt(index) if outcome.endswith("keyboard") else SystemExit(index)
+        )
+        interrupts.append(interrupt)
+        if outcome.startswith("wrapped"):
+            wrapper = RuntimeError(index)
+            wrapper.__cause__ = interrupt
+            errors.append(wrapper)
+        elif outcome.startswith("context"):
+            wrapper = RuntimeError(index)
+            wrapper.__context__ = interrupt
+            errors.append(wrapper)
+        else:
+            errors.append(interrupt)
+        if expected is None:
+            expected = interrupt
+    if not errors:
+        raise_cleanup_failures(errors, RuntimeError("cleanup"))
+        return
+    with pytest.raises(BaseException) as caught:
+        raise_cleanup_failures(errors, RuntimeError("cleanup"))
+    if expected is None:
+        assert isinstance(caught.value, RuntimeError)
+    else:
+        assert caught.value is expected
+    graph = failure_graph(caught.value)
+    assert all(error in graph for error in (*errors, *interrupts))
+
+
+@pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])
+def test_real_sam_leaf_wrapped_interrupt_keeps_precedence_over_sibling_failure(
+    interrupt_type: type[BaseException],
+) -> None:
+    original = interrupt_type("labelled native wait interruption")
+
+    class ExitedProcess:
+        """Labelled process double: already exited, its reap wait is interrupted."""
+
+        def poll(self) -> int | None:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            raise original
+
+    # No child, pipe or log exists: only the real adapter's stop state machine runs.
+    adapter = object.__new__(Sam3ProcessAdapter)
+    adapter.__dict__.update(
+        _state_lock=threading.RLock(),
+        _process=ExitedProcess(),
+        _cleanup_verified=False,
+        _healthy=True,
+        _closed=False,
+        config=SimpleNamespace(kill_seconds=0.1),
+    )
+    sibling = Adapter()
+    service = service_for({0: cast(Adapter, adapter), 1: sibling})
+    try:
+        with pytest.raises(BaseException) as caught:
+            service._unload_all(deadline=time.monotonic() + 2.0)
+        assert caught.value is original
+        assert any(isinstance(error, Sam3AdapterError) for error in failure_graph(original))
+        assert sibling.unloads == 1 and service._adapter_dirty == {0}
+    finally:
+        # Restore the double to a verified idle owner before final teardown.
+        adapter.__dict__.update(_process=None, _cleanup_verified=True)
+        service._unload_all(deadline=time.monotonic() + 2.0)
+        service._scheduler.close(timeout_seconds=2.0)
+    assert not service._adapter_cleanup
+
+
+def test_nested_cleanup_aggregates_keep_every_failure_across_two_levels() -> None:
+    inner_ordinary = OSError("inner ordinary failure")
+    inner_interrupt = KeyboardInterrupt("fresh first interrupt")
+    with pytest.raises(KeyboardInterrupt) as inner:
+        raise_cleanup_failures([inner_ordinary, inner_interrupt], RuntimeError("inner cleanup"))
+    assert inner.value is inner_interrupt
+    outer_ordinary = ValueError("outer ordinary failure")
+    with pytest.raises(KeyboardInterrupt) as outer:
+        raise_cleanup_failures([inner.value, outer_ordinary], RuntimeError("outer cleanup"))
+    assert outer.value is inner_interrupt
+    graph = failure_graph(outer.value)
+    assert inner_ordinary in graph and outer_ordinary in graph
+
+
+def test_public_close_consumer_cannot_remove_a_newer_retained_operation() -> None:
+    first_entered = threading.Event()
+    first_release = threading.Event()
+    second_entered = threading.Event()
+    second_release = threading.Event()
+    consumer_paused = threading.Event()
+    resume_consumer = threading.Event()
+    late = SystemExit("late failure of the newer close operation")
+
+    class ClosingAdapter(Adapter):
+        """Labelled adapter: call 1 blocks cleanly, call 2 blocks and then fails."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+            if self.close_calls == 1:
+                first_entered.set()
+                first_release.wait(timeout=5.0)
+            elif self.close_calls == 2:
+                second_entered.set()
+                second_release.wait(timeout=5.0)
+                raise late
+
+    adapter = ClosingAdapter()
+    service = service_for({0: adapter})
+    outcomes: dict[str, str] = {}
+    threads: list[threading.Thread] = []
+    newer: sam_module._AdapterCleanup | None = None
+
+    def close_in_thread(label: str, timeout: float) -> None:
+        try:
+            service.close(timeout_seconds=timeout)
+            outcomes[label] = "success"
+        except BaseException as error:
+            outcomes[label] = type(error).__name__
+
+    try:
+        with pytest.raises(RuntimeError):
+            service.close(timeout_seconds=0.0)
+        assert first_entered.wait(timeout=2.0)
+        older = service._adapter_cleanup[("close", 0)]
+        first_release.set()
+        assert older.done.wait(timeout=2.0)
+        older.thread.join(timeout=2.0)
+        real_join = older.thread.join
+
+        def join_then_pause(timeout: float | None = None) -> None:
+            # Labelled scheduling pause after the real join: the completed record has
+            # been observed by this consumer but not yet removed from the map.
+            real_join(timeout)
+            if threading.current_thread().name == "older-consumer":
+                consumer_paused.set()
+                resume_consumer.wait(timeout=5.0)
+
+        older.thread.join = join_then_pause  # type: ignore[method-assign]
+        consumer = threading.Thread(
+            target=close_in_thread, args=("older", 2.0), name="older-consumer"
+        )
+        late_closer = threading.Thread(target=close_in_thread, args=("newer", 0.2))
+        threads = [consumer, late_closer]
+        consumer.start()
+        assert consumer_paused.wait(timeout=2.0)
+        service.close(timeout_seconds=2.0)  # Another consumer removes the old record.
+        late_closer.start()
+        assert second_entered.wait(timeout=2.0)
+        newer = service._adapter_cleanup[("close", 0)]
+        assert newer is not older and not newer.done.is_set()
+        resume_consumer.set()
+        for thread in threads:
+            thread.join(timeout=3.0)
+            assert not thread.is_alive()
+        assert outcomes == {"older": "success", "newer": "RuntimeError"}
+        # The stale consumer must not delete the replacement owner.
+        assert service._adapter_cleanup.get(("close", 0)) is newer
+        second_release.set()
+        newer.thread.join(timeout=2.0)
+        assert newer.done.is_set() and newer.error is late
+        with pytest.raises(BaseException) as caught:
+            service.close(timeout_seconds=2.0)
+        assert caught.value is late
+        assert not service._adapter_cleanup
+        service.close(timeout_seconds=2.0)
+    finally:
+        first_release.set()
+        second_release.set()
+        resume_consumer.set()
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join(timeout=3.0)
+        if newer is not None:
+            newer.thread.join(timeout=3.0)
+        service.close(timeout_seconds=2.0)
+
+
+def test_release_adapter_keeps_a_lease_installed_after_the_one_it_released() -> None:
+    service = service_for({0: Adapter()})
+
+    class NewerLease:
+        """Labelled lease double that must survive the older release."""
+
+        def release(self) -> None:
+            raise AssertionError("the newer lease was never owned by this release")
+
+    newer = NewerLease()
+
+    class OlderLease:
+        """Labelled lease double whose release lets a newer owner install itself."""
+
+        def release(self) -> None:
+            service._slot_leases[0] = cast(GpuLease, newer)
+
+    service._slot_leases[0] = cast(GpuLease, OlderLease())
+    service._release_adapter(0)
+    assert service._slot_leases[0] is cast(GpuLease, newer)
+    assert 0 not in service._adapter_dirty
+    del service._slot_leases[0]  # The doubles hold no device or file resource.
+    service.close(timeout_seconds=2.0)
+
+
+class StartFaultThread(threading.Thread):
+    """Labelled thread double for the two start() failure shapes CPython can produce."""
+
+    def __init__(self, *, mode: str, error: BaseException, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self._mode = mode
+        self._error = error
+
+    def start(self) -> None:
+        if self._mode == "native":
+            # CPython leaves ident unset and the thread not started on this failure.
+            raise self._error
+        super().start()
+        raise self._error  # The wait for the started thread was interrupted.
+
+
+def faulted_cleanup_class(mode: str, error: BaseException) -> type[sam_module._AdapterCleanup]:
+    armed = [True]
+
+    class FaultedStart(sam_module._AdapterCleanup):
+        def __init__(self, operation: Callable[[], None]) -> None:
+            super().__init__(operation)
+            if armed:
+                armed.clear()
+                self.thread = StartFaultThread(
+                    mode=mode,
+                    error=error,
+                    target=self._run,
+                    args=(operation,),
+                    daemon=False,
+                )
+
+    return FaultedStart
+
+
+def test_sam_native_start_failure_drops_the_operation_so_cleanup_can_recover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = RuntimeError("can't start new thread")
+    service = service_for({0: Adapter(), 1: Adapter()})
+    with monkeypatch.context() as patch:
+        patch.setattr(sam_module, "_AdapterCleanup", faulted_cleanup_class("native", error))
+        with pytest.raises(RuntimeError) as caught:
+            service._unload_all()
+        assert error in failure_graph(caught.value)
+        assert not service._adapter_cleanup
+        assert len(service._adapter_dirty) == 1  # The other owner was still attempted.
+    service._unload_all()
+    assert not service._adapter_dirty and not service._adapter_cleanup
+    service.close(timeout_seconds=2.0)
+
+
+def test_sam_interrupt_while_start_waits_keeps_the_started_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = threading.Event()
+    interrupt = KeyboardInterrupt("interrupted start wait")
+
+    class BlockingAdapter(Adapter):
+        def unload(self) -> None:
+            release.wait(timeout=5.0)
+            super().unload()
+
+    service = service_for({0: BlockingAdapter()})
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                sam_module, "_AdapterCleanup", faulted_cleanup_class("after_start", interrupt)
+            )
+            with pytest.raises(BaseException) as caught:
+                service._unload_all(deadline=time.monotonic() + 0.03)
+        assert caught.value is interrupt
+        retained = service._adapter_cleanup[("unload", 0)]  # Still owned and running.
+        assert not retained.done.is_set() and service._adapter_dirty == {0}
+    finally:
+        release.set()
+    service._unload_all(deadline=time.monotonic() + 2.0)
+    assert not service._adapter_dirty and not service._adapter_cleanup
+    service.close(timeout_seconds=2.0)
+
+
+@pytest.mark.parametrize("failure", ["native", "interrupt"])
+def test_scheduler_start_failure_withdraws_the_request_and_recovers(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    real_start = threading.Thread.start
+    error: BaseException = (
+        RuntimeError("can't start new thread")
+        if failure == "native"
+        else KeyboardInterrupt("interrupted start wait")
+    )
+    armed = [True]
+
+    def start(self: threading.Thread) -> None:
+        if self.name.startswith("inference-batch") and armed:
+            armed.clear()
+            if failure == "native":
+                raise error  # CPython leaves a native failure's thread unstarted.
+            real_start(self)
+            raise error
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    scheduler = ConcurrentBatchScheduler[int, int, int](
+        lambda items: items, max_queue_size=2, max_batch_size=1, batch_window_seconds=0.0
+    )
+    try:
+        with pytest.raises(type(error)) as caught:
+            scheduler.submit(1, key=0, timeout_seconds=1.0)
+        assert caught.value is error
+        snapshot = scheduler.snapshot()
+        assert snapshot.queue_depth == 0 and snapshot.rejected == 1
+        if failure == "native":
+            assert snapshot.worker_count == 0  # No owner was recorded for the failed start.
+        assert scheduler.submit(2, key=0, timeout_seconds=2.0) == 2
+    finally:
+        scheduler.close(timeout_seconds=2.0)
+    assert scheduler.snapshot().worker_count == 0
+
+
+def test_scheduler_start_ownership_records_only_threads_that_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_start = threading.Thread.start
+    mode = ["native"]
+
+    def start(self: threading.Thread) -> None:
+        if self.name.startswith("inference-batch") and mode:
+            if mode.pop() == "native":
+                raise RuntimeError("can't start new thread")
+            real_start(self)
+            raise KeyboardInterrupt("interrupted start wait")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    scheduler = ConcurrentBatchScheduler[int, int, int](
+        lambda items: items, max_queue_size=2, max_batch_size=1, batch_window_seconds=0.0
+    )
+    with scheduler._condition:  # Hold the lock so a started worker cannot finish early.
+        with pytest.raises(RuntimeError):
+            scheduler._ensure_workers_locked()
+        assert not scheduler._workers and not scheduler._worker_done
+        mode.append("interrupt")
+        with pytest.raises(KeyboardInterrupt):
+            scheduler._ensure_workers_locked()
+        assert len(scheduler._workers) == 1 and len(scheduler._worker_done) == 1
+    scheduler.close(timeout_seconds=2.0)
+    assert scheduler.snapshot().worker_count == 0

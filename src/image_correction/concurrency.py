@@ -62,25 +62,44 @@ class ServiceBusyError(RuntimeError):
     """Raised when bounded service admission cannot accept another request."""
 
 
+def _first_interrupt(errors: Sequence[BaseException]) -> BaseException | None:
+    """Return the first KeyboardInterrupt or SystemExit, in owner order, in any failure graph.
+
+    The graph covers group members and both ``__cause__`` and ``__context__`` links, so a
+    leaf that wraps an interrupt is still an interrupt owner. ``__suppress_context__`` only
+    hides a link in tracebacks and never hides the interrupt here. Each exception object
+    is visited once, so chains that form a cycle terminate.
+    """
+
+    seen: set[int] = set()
+    for error in errors:
+        pending = [error]
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, (KeyboardInterrupt, SystemExit)):
+                return current
+            linked: list[BaseException] = []
+            if isinstance(current, BaseExceptionGroup):
+                linked.extend(current.exceptions)
+            if current.__cause__ is not None:
+                linked.append(current.__cause__)
+            if current.__context__ is not None:
+                linked.append(current.__context__)
+            # Reversed so the pre-order walk visits members, then cause, then context.
+            pending.extend(reversed(linked))
+    return None
+
+
 def raise_cleanup_failures(errors: Sequence[BaseException], failure: Exception) -> None:
     """Preserve every cleanup failure and the identity of the first interrupt."""
 
     if not errors:
         return
 
-    def first_interrupt(error: BaseException) -> BaseException | None:
-        if isinstance(error, (KeyboardInterrupt, SystemExit)):
-            return error
-        if isinstance(error, BaseExceptionGroup):
-            for nested in error.exceptions:
-                found = first_interrupt(nested)
-                if found is not None:
-                    return found
-        return None
-
-    interrupt = next(
-        (found for error in errors if (found := first_interrupt(error)) is not None), None
-    )
+    interrupt = _first_interrupt(errors)
     if interrupt is not None:
         # Keep a prior nested aggregate when an outer cleanup adds more failures.
         others: list[BaseException] = []
@@ -122,7 +141,8 @@ class WorkerStartupTimeoutError(ServiceDeadlineError):
 
 @dataclass(frozen=True, slots=True)
 class ConcurrencySnapshot:
-    """Scheduling evidence; rejected includes queue overflow and pre-execution expiry.
+    """Scheduling evidence; rejected includes queue overflow, pre-execution expiry and
+    admissions withdrawn because a worker failed to start.
 
     Every admitted request that expires before execution is rejected exactly once,
     including when its caller observes the deadline first. Running timeouts are not
@@ -226,7 +246,17 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
                 raise ServiceBusyError("service queue capacity is exhausted")
             self._pending.append(pending)
             self._admitted += 1
-            self._ensure_workers_locked()
+            try:
+                self._ensure_workers_locked()
+            except BaseException:
+                # The caller never waits for this request after the failure. Workers
+                # cannot take it while this lock is held, so withdraw it before any
+                # later worker could run it with nobody waiting.
+                if any(request is pending for request in self._pending):
+                    self._pending = [request for request in self._pending if request is not pending]
+                    pending.future.cancel()
+                    self._rejected += 1
+                raise
             self._condition.notify_all()
         remaining = max(0.0, deadline - self._clock())
         try:
@@ -345,7 +375,17 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             )
             self._workers.add(worker)
             self._worker_done[worker] = done
-            worker.start()
+            try:
+                worker.start()
+            except Exception:
+                # A native start failure leaves the thread unstarted (no ident): it owns
+                # no work, and keeping its record would block every later submit and
+                # close. Interrupts and a started thread keep the record until the
+                # worker signals completion itself.
+                if worker.ident is None:
+                    self._workers.discard(worker)
+                    del self._worker_done[worker]
+                raise
 
     def _prune_workers_locked(self) -> None:
         # Only the owned worker's final completion signal can release ownership.
@@ -370,9 +410,11 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
                 self._workers.discard(current)
                 self._unverified_workers.discard(current)
                 self._worker_done.pop(current, None)
-                if self._pending and not self._closed:
-                    self._ensure_workers_locked()
-                self._condition.notify_all()
+                try:
+                    if self._pending and not self._closed:
+                        self._ensure_workers_locked()
+                finally:
+                    self._condition.notify_all()
 
     def _worker(self) -> None:
         while True:

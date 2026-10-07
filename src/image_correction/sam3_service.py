@@ -95,7 +95,6 @@ class _AdapterCleanup:
     def __init__(self, operation: Callable[[], None]) -> None:
         self.done = threading.Event()
         self.error: BaseException | None = None
-        self.start_error: BaseException | None = None
         self.thread = threading.Thread(target=self._run, args=(operation,), daemon=False)
 
     def _run(self, operation: Callable[[], None]) -> None:
@@ -479,26 +478,39 @@ class Sam3ManagedService:
         deadline: float,
     ) -> list[BaseException]:
         errors: list[BaseException] = []
-        attempts = []
+        attempts: list[tuple[tuple[str, int], _AdapterCleanup, BaseException | None]] = []
         # Start every independent owner before waiting for any bounded completion.
         for slot, operation in operations:
             key = (phase, slot)
             try:
                 with self._lifecycle_lock:
                     attempt = self._adapter_cleanup.get(key)
+                    start_error: BaseException | None = None
                     if attempt is None:
                         attempt = _AdapterCleanup(operation)
                         self._adapter_cleanup[key] = attempt
                         try:
                             attempt.thread.start()
+                        except Exception as error:
+                            if attempt.thread.ident is None:
+                                # Native start failure: the operation never ran, so it
+                                # owns nothing. Drop the record so a later cleanup can
+                                # retry; the slot stays dirty and the error is reported.
+                                del self._adapter_cleanup[key]
+                                errors.append(error)
+                                continue
+                            start_error = error
                         except BaseException as error:
-                            attempt.start_error = error
-                attempts.append((key, attempt))
+                            # An interrupt may follow a real start: keep the record
+                            # until the operation proves completion itself.
+                            start_error = error
+                attempts.append((key, attempt, start_error))
             except BaseException as error:
                 errors.append(error)
-        for key, attempt in attempts:
-            if attempt.start_error is not None:
-                errors.append(attempt.start_error)
+        for key, attempt, start_error in attempts:
+            # Only the call that started the operation reports its start failure.
+            if start_error is not None:
+                errors.append(start_error)
             try:
                 attempt.done.wait(timeout=max(0.0, deadline - time.monotonic()))
             except BaseException as error:
@@ -516,7 +528,11 @@ class Sam3ManagedService:
                 errors.append(error)
             finally:
                 with self._lifecycle_lock:
-                    self._adapter_cleanup.pop(key, None)
+                    # Remove only the record this call consumed; a newer operation
+                    # admitted for the same key after another consumer removed this
+                    # one stays retained.
+                    if self._adapter_cleanup.get(key) is attempt:
+                        del self._adapter_cleanup[key]
         return errors
 
     def _unload_all(self, *, deadline: float | None = None) -> None:
@@ -555,7 +571,9 @@ class Sam3ManagedService:
                 lease.release()
             with self._lifecycle_lock:
                 self._adapter_dirty.discard(slot)
-                self._slot_leases.pop(slot, None)
+                # Drop only the lease this release returned, never a newer owner's.
+                if lease is not None and self._slot_leases.get(slot) is lease:
+                    del self._slot_leases[slot]
 
 
 def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
