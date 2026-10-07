@@ -4270,3 +4270,16 @@ Review 1 returned the attempt (RETURN) and review 2 failed it (FAIL). The files 
   - The Gemma profile gets a larger `max_request_bytes`.
 - **Question for the user (not blocking).** Do you acknowledge the Gemma Prohibited Use Policy (https://ai.google.dev/gemma/prohibited_use_policy) for this project's use of EmbeddingGemma 2?
 - **E2.** Implementation runs on Opus 5.5 (`opus-implementer-xhigh`, tier 3, attempt 1) under the brief `tasks/R3_E2_EMBEDDINGGEMMA2_TASK.md`. It covers the venv install, the pinned download, hash verification and CPU load checks; there is no GPU work.
+## User decision 162 (2026-10-07)
+
+The user returned briefly and answered:
+
+- **162a.** The user acknowledges the Gemma Prohibited Use Policy for this project's use of EmbeddingGemma 2. This closes the E1 license question.
+- **162b, A3 absent objects.** Implement and test automatic ADD synthesis for an `absent` keyword before deciding on it.
+  - A3 attempt 2 adds it behind a validated flag that every tracked profile keeps `false`. It uses the existing placement logic and caps at NEEDS_REVIEW when no approved host region exists.
+  - Present-wrong REPLACE or ATTRIBUTE synthesis gets its own flag.
+  - A5 or a live evaluation compares ADD synthesis on and off, and then the user decides.
+- **162c, A2 digest v2 now.** Reopen A2 for the threshold-set digest v2: the N060 section 7 fields (query and document prompt hashes, template id, family, dtype, max length, modality) and a version bump.
+  - E2 exposes these values in `/v1/service-info` and implements no A2 refusal.
+  - The A2 digest v2 task (high-risk, Opus tier 3, two reviewers) starts after the E2 handoff fixes the field names.
+  - A Gemma index still needs its own threshold calibration.
