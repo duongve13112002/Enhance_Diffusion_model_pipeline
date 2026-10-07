@@ -576,13 +576,16 @@ async def test_official_transports_forward_only_a_copy_of_the_role_header(
     for name in FORBIDDEN_AMBIENT_OPENAI_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     calls: list[tuple[str, dict[str, Any]]] = []
+    # Response headers are scripted independently of the request (review F1): the echo
+    # must come from the response, so the sync reply echoes a value the request never
+    # sent and the async reply carries no echo at all.
+    response_headers = iter(({EMBEDDING_INPUT_KIND_HEADER: "response-echo"}, {}))
 
     class RawResponse:
         """Test double of openai 3.13.0 ``LegacyAPIResponse``: headers plus ``parse()``."""
 
-        def __init__(self, kwargs: dict[str, Any]) -> None:
-            role = kwargs["extra_headers"][EMBEDDING_INPUT_KIND_HEADER]
-            self.headers = {EMBEDDING_INPUT_KIND_HEADER: role}
+        def __init__(self, _kwargs: dict[str, Any]) -> None:
+            self.headers = next(response_headers)
 
         def parse(self) -> object:
             return _response(1)
@@ -658,9 +661,9 @@ async def test_official_transports_forward_only_a_copy_of_the_role_header(
     ]
     assert calls[0][1]["extra_headers"] is not header
     assert all("extra_body" not in kwargs and "extra_query" not in kwargs for _, kwargs in calls)
-    # The role path returns the parsed body plus the echoed role; the plain path is bare.
-    for reply in (sync_role, async_role):
-        assert reply == EmbeddingRoleReply(_response(1), "document-v1")
+    # The role path returns the parsed body plus the response's echo; the plain path is bare.
+    assert sync_role == EmbeddingRoleReply(_response(1), "response-echo")
+    assert async_role == EmbeddingRoleReply(_response(1), None)
     assert sync_plain == async_plain == _response(1)
 
 

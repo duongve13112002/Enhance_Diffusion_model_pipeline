@@ -421,3 +421,11 @@ Checks (PM, Windows CPU, canonical `.venv`, origin asserted): `tests/unit/test_e
 Configuration audit: no setting added or changed; the snapshot reuses the configured `max_batch_size` bound (configurable, existing row).
 
 Next: one fresh Opus 5.5 review of the final candidate (high-risk evidence binding), then re-merge into `r3-a2-digest-v2`.
+
+## Final-candidate Opus review and PM follow-up (2026-10-07)
+
+- Fresh Opus 5.5 (`opus-qa-high`) reviewed `7cbafdd..2e79424`: **READY**. Recorded in `tasks/R3_E2_REVIEW_3_OPUS.md`. Agrees R-E2-1 is non-blocking.
+- F1 (P3, reproduced): the official-transport test double built its response header from the request, so a mutant that copies the echo from `extra_headers` survived (112 passed). PM fix (test-only): the raw-response double now scripts headers independently of the request (sync echoes `response-echo`, async has none). Mutant C now fails the test; source restored; `test_embedding_role_header.py` 50 passed; ruff clean.
+- Notes kept as residuals: N2 the `2_048` `observed_batch_size` bound duplicates the v2 constant (name a shared constant later); N4 a header-reflecting proxy in front of a nondeterministic role-ignoring backend could pass the distinct-vector check (theoretical).
+- Lesson for acceptance (N5): pytest's `pythonpath = ["src"]` ini overrides `PYTHONPATH`, so copied-source mutant runners must pass `-o pythonpath=<copy>/src` and assert the origin inside pytest; a "survived" from a runner without it is untrustworthy.
+- Next: one fresh Sol 6.1 cross-family review of the PM deltas (`98edf97..HEAD`: snapshot fix and F1 test), then re-merge into `r3-a2-digest-v2`.
