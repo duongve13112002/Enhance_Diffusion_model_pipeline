@@ -64,6 +64,16 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 Add new full entries here (newest first).
 
+### 2026-10-08 PM repeated two recorded tooling mistakes
+
+- **Symptom:** a Gemini review (`review-qcs-a3-g`) exited at once with `agy.exe: unexpected argument "triage"` because its prompt quoted section names in double quotes. In the same session the PM appended sections to tracked task files with `[IO.File]::WriteAllText`, which the digest forbids. Earlier the PM ran `codex-companion.mjs task --help`, which started a real Codex turn with `--help` as the prompt.
+- **Root cause:** all three rules were in the digest or memory, but nothing checked them at the point of use.
+- **Prevention:**
+  - Launch Gemini only through `.tmp/pm-scripts/gemini-launch.ps1`, which refuses a prompt containing double quotes or more than one line, or an existing result for the job id.
+  - Patch tracked files only with the Edit tool (read the tail, then anchor on the last line); never `WriteAllText` for tracked files.
+  - Never probe a wrapper CLI with `--help` unless its help path is documented; read its source instead.
+- **Evidence:** `.tmp/agy-work/_results/review-qcs-a3-g.stderr.txt` (removed after the rerun); session log 2026-10-08 01:00-02:10.
+
 ### 2026-10-07 PM left agents idle and missed a dead Codex job
 
 - **Symptom:** while the user was away, three Codex jobs finished and stayed unprocessed, and a Codex review sat in `running / finalizing` for an hour after its turn was interrupted; the user noticed the idle slots, the PM did not. In the same day a Gemini review returned an empty `response` with `status: SUCCESS`, and the agent count briefly exceeded the cap.
