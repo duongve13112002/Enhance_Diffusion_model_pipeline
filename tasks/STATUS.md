@@ -260,6 +260,7 @@ The user returned briefly and answered:
   - (b) Fixture cleanup accepted with its threat model, and test scratch must not leak.
   - (c) A3 stays in R3; if attempt 7 fix fails, Astra, Fable and the PM run a joint design research round.
   - (d) WeeLLM install and GPU requalification run after A3 is settled.
+- **Decision 171 (2026-10-08):** Haiku 5.5 joins tier 1, for implementation only. After the restart the PM verifies the exact model ID, then adds a `.claude/agents/` definition for it. Rules: [PM_POLICY](PM_POLICY.md).
 - **Resume point (PM restart requested 2026-10-08):** the user asked for no new agent launches until the restart. Still running at the request:
   - Fable attempt 7 fix in `r3-a3`, uncommitted. Next: PM commits by path, then a fresh Sol round 2 (final) plus a Gemini delta.
   - E3 live run 4 (`runs/r3-e3/<newest>`). Next: check the child and parent `failure.json`, cleanup and VRAM, then a Gemini or Sol review of the report, then merge E3 into `r3-integration`.
