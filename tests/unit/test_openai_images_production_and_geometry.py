@@ -444,7 +444,6 @@ def test_compact_flux_check_b_stops_before_route_network_call(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def overlong(executor: OpenAIImagesCorrectionRouteExecutor, route: Any) -> Any:
-        assert route.compiler is compile_flux_correction_edit_instruction
         payload = edit_request().model_dump(mode="python")
         payload["references"] = ()
         payload["edits"][0]["reference_ids"] = ()
@@ -454,6 +453,9 @@ def test_compact_flux_check_b_stops_before_route_network_call(
         payload["capabilities"] = executor._capabilities
         request = EditRequest.model_validate(payload)
         instruction = compile_flux_correction_edit_instruction(request)
+        # R3-A1: the route compiles through its configured projection, so identity is
+        # checked by output: the reference-free v1 route sends the compact projection.
+        assert route.compiler(request) == instruction
 
         async def forbidden(*_args: Any) -> Any:
             raise AssertionError("network adapter must not run")
@@ -560,8 +562,14 @@ def _png_bytes(width: int, height: int) -> bytes:
 def _with_reference(support: Any, reference: bytes) -> Any:
     """Bind one accepted reference of the given bytes to a placement support request."""
 
+    # R3-A1: the sent reference is named by the ENTITY it is bound to; a plan without
+    # one is refused before transport (reference_subject_missing).
     base = support_request(
-        kind="footprint", reference=True, capabilities=support.capabilities, editor_seed=11
+        kind="footprint",
+        reference=True,
+        capabilities=support.capabilities,
+        editor_seed=11,
+        reference_subject="target item",
     )
     assert base.evidence is not None
     binding = _reference_binding(BindingDecision.ACCEPTED).model_copy(
@@ -751,9 +759,10 @@ async def test_reference_above_the_route_cap_is_downscaled_before_transport(
     source_part, reference_part = received.image_parts()
     with Image.open(io.BytesIO(reference_part.data)) as sent:
         assert sent.size == (16, 16)
-    # The compact projection names the reference by its image number.
+    # The indexed projection names the reference by its bound noun and image number.
     (prompt,) = received.fields()["prompt"]
-    assert "Use images 2." in prompt and "Image 2 (" in prompt
+    assert "Image 2 shows the target item." in prompt
+    assert "Use the target item from image 2." in prompt
     (result,) = results
     (record,) = result.sent_references
     assert record.original_sha256 == hashlib.sha256(original).hexdigest()

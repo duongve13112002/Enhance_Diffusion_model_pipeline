@@ -732,7 +732,7 @@ def test_qwen_budget_programming_error_propagates_but_input_errors_refuse(failur
         raise error
 
     counter = SimpleNamespace(contract=SimpleNamespace(condition_resolution=512), check=check)
-    route = _QwenRouteBudget(counter, 16384, None, 32, 0)
+    route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
     size = ImageSize(width=256, height=256)
     if failure == "programming":
         with pytest.raises(AttributeError) as raised:
@@ -755,7 +755,7 @@ def test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence()
         contract=SimpleNamespace(condition_resolution=512),
         check=lambda _prompt, **kwargs: checked.append(kwargs),
     )
-    route = _QwenRouteBudget(counter, 16384, None, 32, 0)
+    route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
     # Registration and import pass the support request; without references it may carry
     # no evidence, which must not be read as a budget refusal.
     support_request = SimpleNamespace(evidence=None, max_image_pixels=1)
@@ -842,7 +842,8 @@ def _pre_review_budget_check(
         },
         "_load_route_capabilities": lambda *_args: SimpleNamespace(capability_id="qwen-capability"),
         "_openai_images_route_config": lambda *_args: SimpleNamespace(
-            prompt_projection="edit_instruction_v06",
+            prompt_projection="qwen_image_indexed_v1",
+            reference_tag_style="qwen_angle",
             model_variant="qwen-image-2.1",
             max_prompt_characters=16384,
             source_size_multiple=32,

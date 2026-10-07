@@ -86,6 +86,9 @@ class CompiledImageManifestEntry:
     order: int
     label: str
     descriptor: ImageDescriptor
+    # The exact text an interleaving adapter (Gemini) sends before this image, compiled
+    # with the final text (R3-A1); None when the image is sent without a caption.
+    caption: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +103,8 @@ class CompiledEditorInstruction:
     sha256: str
     utf8_bytes: int
     images: tuple[CompiledImageManifestEntry, ...]
+    # The Qwen route's configured image tag convention (R3-A1); None for other prompts.
+    reference_tag_style: str | None = None
 
 
 def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:

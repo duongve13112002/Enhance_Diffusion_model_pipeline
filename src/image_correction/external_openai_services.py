@@ -308,6 +308,7 @@ def openai_images_config_from_settings(
         prompt_projection=settings.prompt_projection,
         flux_prompt_contract=settings.flux_prompt_contract,
         qwen_prompt_contract=settings.qwen_prompt_contract,
+        reference_tag_style=settings.reference_tag_style,
         source_size_multiple=settings.source_size_multiple,
         production_qualification=settings.production_qualification,
         output_format=settings.output_format,

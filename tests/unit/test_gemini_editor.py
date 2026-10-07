@@ -66,6 +66,7 @@ from image_correction.gemini_editor import (
     gemini_adapter_settings_from_runtime,
     gemini_editor_capabilities_from_settings,
 )
+from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.secrets import LoadedSecret
 
@@ -151,6 +152,7 @@ def edit_request() -> EditorRequest:
         region_ids=("region-1",),
         allowed_transfers=("emblem geometry",),
         do_not_transfer=("face", "background", "camera angle"),
+        subject="approved emblem",
     )
     guide = RegionGuideBinding(
         image=image_payload("guide-image", ImageRole.REGION_GUIDE, color="white"),
@@ -380,8 +382,8 @@ async def test_settlement_failure_cannot_return_a_successful_candidate_or_retry(
     instance, _, _, _ = adapter(transport, ledger=ledger)
 
     with pytest.raises(RuntimeError, match="settlement failure"):
-        await instance.edit(request, compile_edit_instruction(request))
-    second = await instance.edit(request, compile_edit_instruction(request))
+        await instance.edit(request, compile_gemini_instruction(request))
+    second = await instance.edit(request, compile_gemini_instruction(request))
 
     assert second.status is EditorResultStatus.FAILED
     assert second.reason_codes == ("gemini_call_already_attempted",)
@@ -410,12 +412,12 @@ async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_s
 
     result = await instance.edit(
         request,
-        compile_edit_instruction(request),
+        compile_gemini_instruction(request),
         pre_dispatch_validate=validate_rights,
     )
     replay = await instance.edit(
         request,
-        compile_edit_instruction(request),
+        compile_gemini_instruction(request),
         pre_dispatch_validate=validate_rights,
     )
 
@@ -433,7 +435,7 @@ async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_s
 @pytest.mark.asyncio
 async def test_preflight_reports_local_refusals_without_key_ledger_or_dispatch() -> None:
     request = edit_request()
-    instruction = compile_edit_instruction(request)
+    instruction = compile_gemini_instruction(request)
     transport = FakeInteractions(interaction())
     valid, _, valid_loader, valid_ledger = adapter(transport)
     assert valid.preflight(request, instruction) is None
@@ -487,8 +489,8 @@ async def test_any_unverified_sdk_transport_close_retains_raw_but_fails_candidat
         client_factory=lambda **_kwargs: Client(),  # type: ignore[arg-type]
     )
 
-    result = await instance.edit(request, compile_edit_instruction(request))
-    replay = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
+    replay = await instance.edit(request, compile_gemini_instruction(request))
 
     assert result.status is EditorResultStatus.FAILED
     assert result.reason_codes == ("gemini_client_cleanup_unverified",)
@@ -527,7 +529,7 @@ async def test_cancellation_during_sdk_close_attempts_both_and_keeps_charge() ->
         ledger,
         client_factory=lambda **_kwargs: Client(),  # type: ignore[arg-type]
     )
-    task = asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
+    task = asyncio.create_task(instance.edit(request, compile_gemini_instruction(request)))
     await asyncio.wait_for(close_started.wait(), timeout=1)
     task.cancel()
     result = await asyncio.wait_for(task, timeout=2)
@@ -557,14 +559,14 @@ async def test_cancellation_waits_for_ledger_settlement_without_second_send() ->
     transport = FakeInteractions(interaction())
     ledger = SlowSettlementLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
     instance, _, _, _ = adapter(transport, ledger=ledger)
-    task = asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
+    task = asyncio.create_task(instance.edit(request, compile_gemini_instruction(request)))
     await asyncio.wait_for(ledger.started.wait(), timeout=1)
     task.cancel()
     assert not task.done()
     ledger.release.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=2)
-    replay = await instance.edit(request, compile_edit_instruction(request))
+    replay = await instance.edit(request, compile_gemini_instruction(request))
 
     assert replay.reason_codes == ("gemini_call_already_attempted",)
     assert len(transport.calls) == 1
@@ -637,7 +639,7 @@ async def test_nextgen_bridge_observes_exactly_one_transport_attempt() -> None:
 @pytest.mark.asyncio
 async def test_request_order_config_raw_output_and_client_cleanup() -> None:
     request = edit_request()
-    compiled = compile_edit_instruction(request)
+    compiled = compile_gemini_instruction(request)
     interactions_client = FakeInteractions(interaction())
     instance, factory, loader, ledger = adapter(interactions_client)
 
@@ -673,10 +675,17 @@ async def test_request_order_config_raw_output_and_client_cleanup() -> None:
         "image",
         "text",
     ]
-    assert "SOURCE" in blocks[0]["text"]
-    assert "REFERENCE:reference-1" in blocks[2]["text"]
-    assert "REGION_GUIDE" in blocks[4]["text"]
-    assert compiled.text in blocks[6]["text"]
+    # R3-A1: each image follows its compiled caption and the final text is the exact
+    # compiled instruction; no plan, request or asset identifier is sent.
+    assert blocks[0]["text"] == "IMAGE 1 OF 3: the image to edit."
+    assert blocks[2]["text"] == "IMAGE 2 OF 3: reference for the approved emblem."
+    assert blocks[4]["text"] == "IMAGE 3 OF 3: spatial guide for the areas to change."
+    assert blocks[6]["text"] == compiled.text
+    assert "Image 2 shows the approved emblem." in compiled.text
+    assert "Image 3 is a spatial guide in image 1's coordinates" in compiled.text
+    sent_text = "\n".join(block["text"] for block in blocks if block["type"] == "text")
+    for identifier in ("reference-1", "request-1", "plan-1", "region-1", "edit-1"):
+        assert identifier not in sent_text
     assert base64.b64decode(blocks[1]["data"]) == request.source.data
     assert base64.b64decode(blocks[3]["data"]) == request.references[0].image.data
     expected_guide = request.region_guide.image.data  # type: ignore[union-attr]
@@ -770,13 +779,18 @@ async def test_non_default_image_limits_reach_adapter_and_fail_before_provider(
         mask_transport=MaskTransport.VISUAL_HINT,
     )
     assert capabilities_without_references.reference_support is ReferenceSupport.NONE
-    rejected = await instance.edit(request, compile_edit_instruction(request))
+    rejected = await instance.edit(request, compile_gemini_instruction(request))
     assert rejected.reason_codes == ("gemini_reference_limit_exceeded",)
     assert loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
 
-    no_reference = request.model_copy(update={"references": ()})
-    rejected = await instance.edit(no_reference, compile_edit_instruction(no_reference))
+    # The copy also drops the edit's reference binding: the compiler refuses an edit
+    # that names a reference the request does not send.
+    no_reference_edits = tuple(
+        edit.model_copy(update={"reference_ids": ()}) for edit in request.edits
+    )
+    no_reference = request.model_copy(update={"references": (), "edits": no_reference_edits})
+    rejected = await instance.edit(no_reference, compile_gemini_instruction(no_reference))
     assert rejected.reason_codes == ("gemini_input_image_too_large",)
     assert loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
@@ -851,14 +865,14 @@ async def test_source_guide_and_references_share_the_input_image_limit() -> None
 
     # SOURCE + 13 references + the soft guide is 15 input images, one over the limit.
     over = _request_with_references(13)
-    rejected = await instance.edit(over, compile_edit_instruction(over))
+    rejected = await instance.edit(over, compile_gemini_instruction(over))
     assert rejected.reason_codes == ("gemini_input_image_limit_exceeded",)
     assert loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
 
     # SOURCE + 12 references + the guide is exactly 14 and passes this check.
     at_limit = _request_with_references(12)
-    result = await instance.edit(at_limit, compile_edit_instruction(at_limit))
+    result = await instance.edit(at_limit, compile_gemini_instruction(at_limit))
     assert "gemini_input_image_limit_exceeded" not in result.reason_codes
     assert "gemini_reference_limit_exceeded" not in result.reason_codes
 
@@ -898,16 +912,18 @@ async def test_instruction_only_profile_omits_guide_and_keeps_source_reference_o
     interactions_client = FakeInteractions(interaction())
     instance, _, _, ledger = adapter(interactions_client)
 
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
 
     assert result.status is EditorResultStatus.COMPLETED
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
     blocks = interactions_client.calls[0]["input"]
     assert [block["type"] for block in blocks] == ["text", "image", "text", "image", "text"]
-    assert "SOURCE" in blocks[0]["text"]
-    assert "REFERENCE:reference-1" in blocks[2]["text"]
-    assert "EDIT INSTRUCTION V06" in blocks[4]["text"]
-    assert not any(block.get("text", "").startswith("REGION_GUIDE") for block in blocks[:-1])
+    assert blocks[0]["text"] == "IMAGE 1 OF 2: the image to edit."
+    assert blocks[2]["text"] == "IMAGE 2 OF 2: reference for the approved emblem."
+    assert blocks[4]["text"] == compile_gemini_instruction(request).text
+    assert "spatial guide" not in "\n".join(
+        block["text"] for block in blocks if block["type"] == "text"
+    )
 
 
 def test_prelive_capability_factory_exposes_distinct_capacity_one_profiles(
@@ -944,7 +960,7 @@ async def test_high_thinking_is_sent_exactly_and_flash_image_cannot_be_selected(
         interactions_client,
         settings=GeminiEditorSettings(thinking_level="high"),
     )
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
     assert result.status is EditorResultStatus.COMPLETED
     assert interactions_client.calls[0]["generation_config"] == {"thinking_level": "high"}
 
@@ -964,7 +980,7 @@ async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> Non
     instance, factory, _, _ = adapter(interactions_client, ledger=shared_ledger)
 
     results = await asyncio.gather(
-        *(instance.edit(item, compile_edit_instruction(item)) for item in requests)
+        *(instance.edit(item, compile_gemini_instruction(item)) for item in requests)
     )
 
     assert [item.status for item in results].count(EditorResultStatus.COMPLETED) == 2
@@ -982,7 +998,7 @@ async def test_timeout_is_not_retried_consumes_budget_and_closes_client() -> Non
     interactions_client = FakeInteractions(interaction(), failure=TimeoutError(DUMMY_KEY))
     instance, factory, _, ledger = adapter(interactions_client)
 
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
 
     assert result.status is EditorResultStatus.TIMED_OUT
     assert result.reason_codes == ("gemini_timeout_ambiguous",)
@@ -999,7 +1015,7 @@ async def test_nextgen_timeout_and_connection_errors_are_redacted_and_bounded() 
     timeout = nextgen_errors.APITimeoutError(provider_request)
     timed, _, _, ledger = adapter(FakeInteractions(interaction(), failure=timeout))
 
-    timeout_result = await timed.edit(request, compile_edit_instruction(request))
+    timeout_result = await timed.edit(request, compile_gemini_instruction(request))
 
     connection = nextgen_errors.APIConnectionError(message=DUMMY_KEY, request=provider_request)
     connected_request = request.model_copy(update={"request_id": "connection-error-request"})
@@ -1009,7 +1025,7 @@ async def test_nextgen_timeout_and_connection_errors_are_redacted_and_bounded() 
     )
     connection_result = await connected.edit(
         connected_request,
-        compile_edit_instruction(connected_request),
+        compile_gemini_instruction(connected_request),
     )
 
     assert timeout_result.status is EditorResultStatus.TIMED_OUT
@@ -1034,7 +1050,7 @@ async def test_editor_retries_only_explicit_safe_status_and_counts_each_attempt(
         settings=GeminiEditorSettings(max_safe_transport_attempts=3),
     )
 
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
 
     assert result.status is EditorResultStatus.COMPLETED
@@ -1056,7 +1072,7 @@ async def test_editor_does_not_retry_ambiguous_timeout_with_three_attempt_budget
         settings=GeminiEditorSettings(max_safe_transport_attempts=3),
     )
 
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
 
     assert result.status is EditorResultStatus.TIMED_OUT
@@ -1077,7 +1093,7 @@ async def test_editor_does_not_retry_ambiguous_provider_5xx() -> None:
         settings=GeminiEditorSettings(max_safe_transport_attempts=3),
     )
 
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
 
     assert result.status is EditorResultStatus.FAILED
@@ -1127,7 +1143,7 @@ async def test_provider_api_errors_are_classified_without_response_details(
     interactions_client = FakeInteractions(interaction(), failure=failure)
     instance, factory, _, ledger = adapter(interactions_client)
 
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
 
     assert result.status is expected_status
     assert result.reason_codes == (reason,)
@@ -1163,7 +1179,7 @@ async def test_absent_multiple_wrong_mime_and_provider_block_are_explicit(
 ) -> None:
     request = edit_request()
     instance, _, _, _ = adapter(FakeInteractions(response))
-    result = await instance.edit(request, compile_edit_instruction(request))
+    result = await instance.edit(request, compile_gemini_instruction(request))
 
     assert result.status is not EditorResultStatus.COMPLETED
     assert result.candidate is None
@@ -1176,7 +1192,7 @@ async def test_oversized_or_corrupt_image_is_not_promoted() -> None:
     candidate = encoded_image("JPEG", color="red")
     too_small = GeminiEditorSettings(max_candidate_bytes=len(candidate) - 1)
     instance, _, _, _ = adapter(FakeInteractions(interaction()), settings=too_small)
-    oversized = await instance.edit(request, compile_edit_instruction(request))
+    oversized = await instance.edit(request, compile_gemini_instruction(request))
     assert oversized.reason_codes == ("gemini_image_size_invalid",)
 
     corrupt_response = interactions.Interaction.model_validate(
@@ -1198,14 +1214,14 @@ async def test_oversized_or_corrupt_image_is_not_promoted() -> None:
     )
     corrupt_request = request.model_copy(update={"request_id": "corrupt-response-request"})
     instance, _, _, _ = adapter(FakeInteractions(corrupt_response))
-    corrupt = await instance.edit(corrupt_request, compile_edit_instruction(corrupt_request))
+    corrupt = await instance.edit(corrupt_request, compile_gemini_instruction(corrupt_request))
     assert corrupt.reason_codes == ("gemini_image_decode_invalid",)
 
 
 @pytest.mark.asyncio
 async def test_invalid_instruction_and_secret_fail_without_exposing_secret() -> None:
     request = edit_request()
-    compiled = compile_edit_instruction(request)
+    compiled = compile_gemini_instruction(request)
     invalid = replace(compiled, text=compiled.text + " invented")
     interactions_client = FakeInteractions(interaction())
     instance, _, loader, ledger = adapter(interactions_client)
@@ -1214,6 +1230,10 @@ async def test_invalid_instruction_and_secret_fail_without_exposing_secret() -> 
     assert rejected.status is EditorResultStatus.FAILED
     assert not interactions_client.calls and loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+    # R3-A1: the earlier V06 instruction is no longer the Gemini prompt either.
+    v06 = await instance.edit(request, compile_edit_instruction(request))
+    assert v06.reason_codes == ("gemini_instruction_binding_invalid",)
+    assert not interactions_client.calls and loader.calls == 0
 
     failing_loader = FakeSecretLoader(fail=True)
     instance, _, _, ledger = adapter(interactions_client, loader=failing_loader)
@@ -1237,8 +1257,9 @@ async def test_provider_mask_and_pixel_exact_mismatches_stop_before_paid_work() 
     wrong_mask = request.model_copy(update={"selected_mask_transport": MaskTransport.NONE})
     pixel_exact = request.model_copy(update={"preservation_mode": PreservationMode.PIXEL_EXACT})
 
+    # The original request's instruction: wrong_mask has no compiled Gemini form.
     for invalid in (wrong_provider, wrong_mask, pixel_exact):
-        result = await instance.edit(invalid, compile_edit_instruction(invalid))
+        result = await instance.edit(invalid, compile_gemini_instruction(request))
         assert result.status is EditorResultStatus.UNSUPPORTED
     assert not interactions_client.calls and loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0

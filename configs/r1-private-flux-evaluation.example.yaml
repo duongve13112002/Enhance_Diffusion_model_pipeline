@@ -199,8 +199,9 @@ editor:
       mask_encoding: openai_alpha
       extension_fields: [seed]
       # R2 WP12-B2b decision 54: the compact ordered-reference text fits the pinned
-      # 512-token FLUX.2 Klein encoder with three references; V06 does not.
-      prompt_projection: flux_reference_compact_v1
+      # 512-token FLUX.2 Klein encoder with three references; V06 does not. R3-A1:
+      # v2 names each input as "image N" in positive wording.
+      prompt_projection: flux_reference_compact_v2
       flux_prompt_contract:
         max_tokens: 512
         repository: black-forest-labs/FLUX.2-klein-4B
@@ -335,6 +336,9 @@ editor:
     max_pixels_per_reference: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
+    # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
+    # none, so the pipeline keeps zero negative embeddings; off in every profile.
+    negative_prompt: null
     max_queue_depth: 16
     max_batch_size: 2
     max_concurrent_requests: 2
@@ -398,7 +402,8 @@ editor:
           tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
           vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
         chat_template_revision: transformers-5.17.0-flux-chat-v1
-      flux_prompt_projections: [flux_correction_compact_v1, flux_reference_compact_v1]
+      # R3-A1: the reference route above now sends flux_reference_compact_v2.
+      flux_prompt_projections: [flux_correction_compact_v1, flux_reference_compact_v2]
       model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
       model_family: flux2
       model_variant: flux2_klein_4b_distilled

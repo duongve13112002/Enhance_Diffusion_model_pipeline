@@ -8,6 +8,7 @@ import importlib
 import io
 import math
 import time
+import unicodedata
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,9 +17,9 @@ from typing import Any, Protocol
 
 from PIL import Image
 
-from .config import SDXL_INPAINT_REVISION
+from .config import SDXL_INPAINT_REVISION, SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
 from .contracts import ImageSize
-from .edit_compiler import compile_edit_instruction
+from .edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from .editor_contracts import (
     CanvasMode,
     EditorResult,
@@ -36,6 +37,11 @@ from .editor_contracts import (
 from .editor_progress import pipeline_step_total, report_denoise_step
 from .image_headers import require_single_frame_image
 from .paths import resolve_project_path, resolve_project_root
+from .reference_prompt_compiler import (
+    SDXL_CLIP_PROMPT_ID,
+    ReferencePromptError,
+    compiled_instruction_for_text,
+)
 from .runtime_pins import verify_pinned_diffusers
 
 SDXL_BACKEND_ID = "sdxl_inpaint"
@@ -190,6 +196,8 @@ class SdxlBackendConfig:
     enable_vae_tiling: bool
     enable_vae_slicing: bool
     max_prompt_characters: int = 16_384
+    # R3-A1: the listener's optional negative prompt; None sends no negative prompt.
+    negative_prompt: str | None = None
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
@@ -257,6 +265,14 @@ class SdxlBackendConfig:
             )
         ):
             raise ValueError("SDXL lifecycle settings must be boolean")
+        negative = self.negative_prompt
+        if negative is not None and (
+            not isinstance(negative, str)
+            or not negative.strip()
+            or len(negative) > SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
+            or any(unicodedata.category(char) == "Cc" for char in negative)
+        ):
+            raise ValueError("SDXL negative prompt must be bounded printable text")
 
 
 @dataclass(slots=True)
@@ -378,9 +394,17 @@ class SdxlDiffusersBackend:
             torch.Generator(device=self._generator_device()).manual_seed(item.seed)
             for item in items
         ]
+        # An unset negative prompt passes no argument: the pipeline then keeps zero
+        # negative embeddings, while an empty string would be encoded as text.
+        negative: dict[str, Any] = (
+            {}
+            if self.config.negative_prompt is None
+            else {"negative_prompt": [self.config.negative_prompt] * len(items)}
+        )
         try:
             output = pipeline(
                 prompt=[item.prompt for item in items],
+                **negative,
                 image=[item.source for item in items],
                 mask_image=[item.mask for item in items],
                 height=height,
@@ -432,6 +456,15 @@ class SdxlDiffusersBackend:
                 local_files_only=True,
                 use_safetensors=True,
             )
+            # Checked before any device placement: the pipeline truncates a long
+            # negative prompt silently, so an over-long one is a setup error.
+            if not _negative_prompt_fits(pipeline, self.config.negative_prompt):
+                del pipeline
+                self.unload()
+                raise LocalEditorError(
+                    "setup_required",
+                    "SDXL negative prompt exceeds the text encoder token limit.",
+                )
             if self.config.enable_model_cpu_offload:
                 pipeline.enable_model_cpu_offload(gpu_id=self.config.gpu_id, device="cuda")
             else:
@@ -612,6 +645,31 @@ def sdxl_native_prompt(request: EditRequest) -> str:
     return ". ".join(dict.fromkeys(part.rstrip(". ") for part in parts if part.strip())) + "."
 
 
+# Protocol-bound description of the ``sdxl_clip_v1`` projection hashed as its template.
+SDXL_CLIP_TEMPLATE_V1 = (
+    "SDXL_CLIP_V1\nwhitespace-collapsed repair requirement texts joined by ', ', then each "
+    "change instruction; unique parts joined by '. ' and ended with '.'"
+)
+
+
+def compile_sdxl_clip_instruction(request: EditRequest) -> CompiledEditorInstruction:
+    """Bind the exact ``sdxl_clip_v1`` text an SDXL route sends (R3-A1).
+
+    SDXL has no reference or region-guide input, so a request with either is refused.
+    """
+
+    if request.references or request.region_guide is not None:
+        raise ReferencePromptError(
+            "prompt_reference_form_unavailable", "the SDXL CLIP projection has no reference form"
+        )
+    return compiled_instruction_for_text(
+        request,
+        prompt_id=SDXL_CLIP_PROMPT_ID,
+        text=sdxl_native_prompt(request),
+        template_source=SDXL_CLIP_TEMPLATE_V1,
+    )
+
+
 def _require_prompt_within_encoder_limits(pipeline: Any, prompt: str) -> None:
     """Fail instead of letting a text encoder silently truncate the edit request."""
 
@@ -628,6 +686,18 @@ def _require_prompt_within_encoder_limits(pipeline: Any, prompt: str) -> None:
                 "prompt_too_long",
                 "SDXL prompt exceeds the text encoder token limit.",
             )
+
+
+def _negative_prompt_fits(pipeline: Any, negative_prompt: str | None) -> bool:
+    """Return whether the configured negative prompt fits every text encoder."""
+
+    if negative_prompt is None:
+        return True
+    try:
+        _require_prompt_within_encoder_limits(pipeline, negative_prompt)
+    except LocalEditorError:
+        return False
+    return True
 
 
 def _is_out_of_memory(error: BaseException, torch: ModuleType) -> bool:

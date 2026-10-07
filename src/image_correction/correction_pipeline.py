@@ -68,6 +68,7 @@ from image_correction.reference_downscale import (
     SentReferenceRecord,
     cap_request_references,
 )
+from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
 from image_correction.result_gate import (
     CandidateExecutionStatus,
     FinalResultDecision,
@@ -800,12 +801,17 @@ class CorrectionPipeline:
 
         try:
             compiled = self._compiler(edit_request)
-        except Exception:
+        except Exception as error:
+            # R3-A1: a prompt the compiler refuses (for example a reference without a
+            # truthful subject noun) keeps its fixed reason code beside the stage code.
+            reasons: tuple[RegistryId, ...] = ("instruction_compile_failed",)
+            if isinstance(error, ReferencePromptError):
+                reasons = (*reasons, error.code)
             return _result(
                 work,
                 PipelineStatus.FAILED,
                 PipelineStage.COMPILE,
-                ("instruction_compile_failed",),
+                reasons,
                 base_key,
                 disposition,
             )
@@ -1542,7 +1548,7 @@ def _compiled_instruction_problem(
         return "compiled_instruction_type_invalid"
     encoded = compiled.text.encode("utf-8")
     if (
-        compiled.prompt_id not in {"EDIT_INSTRUCTION_V06", "FLUX_CORRECTION_COMPACT_V1"}
+        compiled.prompt_id not in ROUTE_PROMPT_IDS
         or compiled.revision != request.prompt_revision
         or compiled.utf8_bytes != len(encoded)
         or compiled.sha256 != hashlib.sha256(encoded).hexdigest()

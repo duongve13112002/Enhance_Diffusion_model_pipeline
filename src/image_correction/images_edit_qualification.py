@@ -17,9 +17,11 @@ produces it only from observed behavior:
   ``reference_max_pixels`` a larger reference is downscaled first, and any reference whose
   sides are not size multiples is resized to them (``reference_downscale``, decision 55
   and WP12-B2e); the report records its original and sent size and digest;
-* the reference edit's prompt is the binding's projection (``flux_reference_compact_v1`` or
-  ``edit_instruction_v06``) of a test-owned request built from the operator prompt and the
-  ordered references, so the evidence names the projection it exercised (decision 54);
+* the reference edit's prompt is the binding's position-indexed projection
+  (``flux_reference_compact_v2``, or ``qwen_image_indexed_v1`` in the binding's
+  ``reference_tag_style``) of a test-owned request built from the operator prompt and the
+  ordered references, so the evidence names the projection it exercised (decision 54,
+  R3-A1);
 * it exercises the refusals (wrong model, a size other than the source's, one reference
   more than the listener serves, and either the empty-mask and mask-geometry refusals of a
   native-mask route or the mask refusal of an instruction-only route), the edits (full and
@@ -93,7 +95,6 @@ from .config import (
     validate_weellm_runtime_label,
 )
 from .contracts import ImageSize
-from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
     CancellationSupport,
     CanvasMode,
@@ -168,6 +169,7 @@ from .local_editor import LocalEditorError
 from .openai_images_editor import (
     OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
     OPENAI_SDK_REVISION,
+    QWEN_IMAGES_EDIT_EVIDENCE_REVISION,
     ExtensionField,
     ManagedListenerBudget,
     OpenAIImagesEditCapabilityEvidence,
@@ -186,6 +188,7 @@ from .reference_downscale import (
     planned_reference_size,
     require_uniform_reference_sizes,
 )
+from .reference_prompt_compiler import QWEN_IMAGE_INDEXED_V1, compile_qwen_indexed_instruction
 from .references import ReferenceRole
 from .runtime_pins import (
     DIFFUSERS_COMMIT,
@@ -290,7 +293,11 @@ _REFERENCE_CASE = "images-edit-reference-case"
 _REFERENCE_CASE_ALLOWED = ("color", "lighting", "material")
 _REFERENCE_CASE_FORBIDDEN = ("identity", "new objects", "source layout")
 _REFERENCE_CASE_KEEP = "Keep every part of the source outside the edited area unchanged."
-_V06_PROJECTION = "edit_instruction_v06"
+# Test-owned subject noun of every probe reference (R3-A1); the indexed prompt names each
+# reference by it, with ordinals because the probe references share it.
+_REFERENCE_CASE_SUBJECT = "reference object"
+# Position-indexed projections a reference case can exercise (R3-A1).
+_REFERENCE_PROJECTIONS = frozenset({FLUX_REFERENCE_PROMPT_PROJECTION, QWEN_IMAGE_INDEXED_V1})
 # Served ``capabilities.backend_id`` of each listener backend (protocol-bound names).
 _SERVED_BACKEND_IDS = {
     "sdxl_inpainting": "sdxl_inpaint",
@@ -334,6 +341,8 @@ class EndpointProbe:
     served_reference_limit: int = 0
     # The binding's projection of the reference edit's prompt; None without references.
     reference_prompt_projection: str | None = None
+    # The Qwen binding's image tag convention (R3-A1); None for any other binding.
+    reference_tag_style: str | None = None
     # A capped FLUX reference listener's per-reference cap and size multiple (decision
     # 59); None for any other listener. With them the exercise proves the listener's live
     # ``reference_too_large`` and ``reference_geometry_mismatch`` refusals (WP12-B2d)
@@ -639,7 +648,7 @@ def plan_images_edit_qualification(
             "listener concurrency mode is not the one this qualification exercises"
         )
     projection = binding.prompt_projection if binding.max_reference_images else None
-    if projection not in {None, FLUX_REFERENCE_PROMPT_PROJECTION, _V06_PROJECTION}:
+    if projection is not None and projection not in _REFERENCE_PROJECTIONS:
         raise ImagesEditQualificationError("the binding's reference projection is not exercised")
     paths = resolved.project_paths
     if type(concurrent_rounds) is not int or not 1 <= concurrent_rounds <= MAX_CONCURRENT_ROUNDS:
@@ -802,6 +811,7 @@ def plan_images_edit_qualification(
         references=tuple(reference_bytes),
         served_reference_limit=served_reference_limit(local),
         reference_prompt_projection=projection,
+        reference_tag_style=binding.reference_tag_style,
         listener_reference_cap=local.max_pixels_per_reference if capped_listener else None,
         listener_size_multiple=local.source_size_multiple if capped_listener else None,
     )
@@ -2425,6 +2435,7 @@ def reference_case_request(probe: EndpointProbe, capabilities: EditorCapabilitie
                 region_ids=(region,),
                 allowed_transfers=_REFERENCE_CASE_ALLOWED,
                 do_not_transfer=_REFERENCE_CASE_FORBIDDEN,
+                subject=_REFERENCE_CASE_SUBJECT,
             )
         )
     native_mask = None
@@ -2490,13 +2501,15 @@ def reference_case_prompt(probe: EndpointProbe, capabilities: EditorCapabilities
     """Project the reference case's request with the binding's prompt projection."""
 
     projection = probe.reference_prompt_projection
-    if projection not in {FLUX_REFERENCE_PROMPT_PROJECTION, _V06_PROJECTION}:
+    if projection not in _REFERENCE_PROJECTIONS:
         raise ImagesEditQualificationError("reference prompt projection is not exercised here")
     try:
         request = reference_case_request(probe, capabilities)
         if projection == FLUX_REFERENCE_PROMPT_PROJECTION:
             return compile_flux_reference_instruction(request)
-        return compile_edit_instruction(request).text
+        return compile_qwen_indexed_instruction(
+            request, reference_tag_style=probe.reference_tag_style
+        ).text
     except ValueError as error:
         raise ImagesEditQualificationError("reference case request cannot be projected") from error
 
@@ -2712,6 +2725,9 @@ def exercise_images_edit_endpoint(
             "projection": probe.reference_prompt_projection,
             "sha256": hashlib.sha256(reference_prompt.encode("utf-8")).hexdigest(),
             "characters": len(reference_prompt),
+            # R3-A1: the exact sent text and its image tag convention.
+            "text": reference_prompt,
+            "reference_tag_style": probe.reference_tag_style,
         }
     client = _openai_client(probe)
     try:
@@ -2932,7 +2948,8 @@ def build_capability_evidence(
         raise ImagesEditQualificationError("listener FLUX prompt capability differs")
     if plan_binding.model_variant == "qwen-image-2.1" and (
         capabilities.qwen_prompt_contract != plan_binding.qwen_prompt_contract
-        or plan_binding.prompt_projection != "edit_instruction_v06"
+        or plan_binding.prompt_projection != QWEN_IMAGE_INDEXED_V1
+        or plan_binding.reference_tag_style is None
     ):
         raise ImagesEditQualificationError("listener Qwen prompt capability differs")
     if projection != (plan_binding.prompt_projection if references else None):
@@ -2944,7 +2961,7 @@ def build_capability_evidence(
                 OPENAI_IMAGES_EDIT_EVIDENCE_REVISION
                 if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
                 else (
-                    "openai_images_edit_probe_v6"
+                    QWEN_IMAGES_EDIT_EVIDENCE_REVISION
                     if plan_binding.model_variant == "qwen-image-2.1"
                     else "openai_images_edit_probe_v4"
                 )
@@ -2996,6 +3013,7 @@ def build_capability_evidence(
             ),
             flux_prompt_contract=plan_binding.flux_prompt_contract,
             qwen_prompt_contract=plan_binding.qwen_prompt_contract,
+            reference_tag_style=plan_binding.reference_tag_style,
             managed_listener_budget=listener_budget,
         )
     except ValueError as error:

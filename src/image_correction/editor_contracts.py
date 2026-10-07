@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
 
@@ -36,6 +37,8 @@ MAX_CANDIDATE_IMAGE_BYTES = 64 * 1024 * 1024
 MAX_BINDINGS = 512
 MAX_REFERENCES = 64
 MAX_TEXT = 4_096
+# Protocol bound of one reference subject noun (R3-A1), as for a transfer entry.
+MAX_REFERENCE_SUBJECT = 256
 # Protocol bound of a prompt received verbatim over the served Images Edit endpoint; the
 # configured ``max_prompt_characters`` of the serving route is the operational bound.
 MAX_TRANSPORT_PROMPT = 65_536
@@ -189,6 +192,11 @@ class EditorReferenceBinding(EditorContractModel):
     region_ids: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_BINDINGS)] = ()
     allowed_transfers: Annotated[tuple[str, ...], Field(max_length=128)] = ()
     do_not_transfer: Annotated[tuple[str, ...], Field(min_length=1, max_length=128)]
+    # R3-A1: the truthful subject noun an editor prompt names this reference by. Support
+    # assembly binds it from the plan's ENTITY requirement text; it is never inferred from
+    # an asset name. An indexed prompt refuses a reference without it. Omitted from
+    # serialization while unset, so every earlier request dump and hash is unchanged.
+    subject: str | None = Field(default=None, min_length=1, max_length=MAX_REFERENCE_SUBJECT)
 
     @field_validator(
         "requirement_ids",
@@ -202,6 +210,22 @@ class EditorReferenceBinding(EditorContractModel):
         if len(value) != len(set(value)):
             raise ValueError("reference assignments and transfer entries must be unique")
         return value
+
+    @field_validator("subject")
+    @classmethod
+    def subject_is_printable_text(cls, value: str | None) -> str | None:
+        if value is not None and (
+            not value.strip() or any(unicodedata.category(char) == "Cc" for char in value)
+        ):
+            raise ValueError("reference subject must be non-blank printable text")
+        return value
+
+    @model_serializer(mode="wrap")
+    def omit_unset_subject(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and "subject" in data and data["subject"] is None:
+            del data["subject"]
+        return data
 
     @field_validator("role_description")
     @classmethod

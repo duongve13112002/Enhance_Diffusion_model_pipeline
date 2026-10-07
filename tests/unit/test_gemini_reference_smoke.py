@@ -43,7 +43,6 @@ from image_correction.correction_production import (
     CorrectionProductionError,
     _load_route_capabilities,
 )
-from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import MaskTransport, ReferenceSupport
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
@@ -67,6 +66,7 @@ from image_correction.gemini_reference_smoke import (
     provision_reference_ledger,
     run_reference_qualification,
 )
+from image_correction.reference_prompt_compiler import compile_gemini_instruction
 
 C06 = "configs/r1-c06-three-route-evaluation.example.yaml"
 TEST_NONCE = "0123456789abcdef0123456789abcdef"
@@ -283,13 +283,14 @@ def test_no_report_means_no_references_and_slots_are_separately_attributable(
     ]
     baseline = matrix[0]
     assert len(baseline.references) == 4
-    baseline_instruction = compile_edit_instruction(baseline).sha256
+    # R3-A1: Gemini sends the reference-aware compiled text, so that is the held text.
+    baseline_instruction = compile_gemini_instruction(baseline).sha256
     for slot, intervention in enumerate(matrix[1:], start=1):
         # Source, edits, requirements and instruction text are held fixed.
         assert intervention.source == baseline.source
         assert intervention.edits == baseline.edits
         assert intervention.requirements == baseline.requirements
-        assert compile_edit_instruction(intervention).sha256 == baseline_instruction
+        assert compile_gemini_instruction(intervention).sha256 == baseline_instruction
         differing = [
             index
             for index, (a, b) in enumerate(
@@ -2365,7 +2366,8 @@ async def test_preflight_admits_every_scheduled_request_and_not_only_the_first(
         module._new_ledger(tight),
         call_role=GeminiCallRole.REFERENCE_EVIDENCE,
     )
-    verdicts = [adapter.preflight(r, compile_edit_instruction(r)) for r in matrix]
+    # R3-A1: the adapter admits only the Gemini-compiled instruction it would send.
+    verdicts = [adapter.preflight(r, compile_gemini_instruction(r)) for r in matrix]
     assert verdicts[0] is None and "gemini_input_budget_exceeded" in verdicts[1:]
     interactions = PaletteFollowingDouble(interaction())
     with pytest.raises(GeminiReferenceError, match=r"preflight refused \(gemini_input_budget"):
@@ -3746,7 +3748,8 @@ def test_diagonal_fixture_is_preregistered_and_four_reference_bytes_are_unchange
     ]
     assert "top-right and bottom-left quadrants source gray" in diagonal[0].preservation[0].text
     assert (
-        compile_edit_instruction(diagonal[0]).sha256 == compile_edit_instruction(diagonal[1]).sha256
+        compile_gemini_instruction(diagonal[0]).sha256
+        == compile_gemini_instruction(diagonal[1]).sha256
     )
     assert [ref.image.data for ref in diagonal[0].references] == [
         ref.image.data for ref in original[0].references[:2]

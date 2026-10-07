@@ -22,7 +22,7 @@ from image_correction.config import (
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
 )
 from image_correction.contracts import ImageSize
-from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
+from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
     MAX_CANDIDATE_IMAGE_BYTES,
     CancellationSupport,
@@ -50,6 +50,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallRole,
 )
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 
@@ -241,7 +242,7 @@ class GeminiEditorPreflight:
         if request.preservation_mode is not PreservationMode.SEMANTIC:
             return "gemini_pixel_exact_unsupported"
         try:
-            expected_instruction = compile_edit_instruction(request)
+            expected_instruction = compile_gemini_instruction(request)
         except (TypeError, ValueError):
             return "gemini_instruction_binding_invalid"
         if instruction != expected_instruction:
@@ -503,45 +504,27 @@ def _input_blocks(
     request: EditRequest,
     instruction: CompiledEditorInstruction,
 ) -> list[dict[str, str]]:
-    blocks = [
-        {
-            "type": "text",
-            "text": (
-                f"IMAGE ROLE: SOURCE ({request.source.descriptor.image_id}). "
-                "This is the image to edit."
-            ),
-        },
-        _image_block(request.source),
-    ]
-    for reference in request.references:
-        blocks.extend(
-            (
-                {
-                    "type": "text",
-                    "text": (
-                        f"IMAGE ROLE: REFERENCE:{reference.reference_id}. "
-                        f"{reference.role_description} Applies only to requirements "
-                        f"{', '.join(reference.requirement_ids)} and edits "
-                        f"{', '.join(reference.edit_ids)}."
-                    ),
-                },
-                _image_block(reference.image),
-            )
-        )
+    """Interleave each compiled caption with its image, then the compiled final text.
+
+    R3-A1: every text block is compiled text (``compile_gemini_instruction``), bound by
+    the instruction the admission check recompiled; no plan or asset identifier is sent.
+    """
+
+    payloads = [request.source, *(reference.image for reference in request.references)]
     if request.region_guide is not None:
-        blocks.extend(
-            (
-                {
-                    "type": "text",
-                    "text": (
-                        "IMAGE ROLE: REGION_GUIDE. This is a soft spatial hint, not target "
-                        "content or a native hard mask."
-                    ),
-                },
-                _image_block(request.region_guide.image),
-            )
-        )
-    blocks.append({"type": "text", "text": f"EDIT INSTRUCTION V06\n{instruction.text}"})
+        payloads.append(request.region_guide.image)
+    entries = [entry for entry in instruction.images if entry.label != "NATIVE_MASK"]
+    if len(entries) != len(payloads) or any(
+        entry.descriptor != payload.descriptor
+        for entry, payload in zip(entries, payloads, strict=True)
+    ):
+        raise ValueError("compiled Gemini manifest differs from the request images")
+    blocks: list[dict[str, str]] = []
+    for entry, payload in zip(entries, payloads, strict=True):
+        if entry.caption is not None:
+            blocks.append({"type": "text", "text": entry.caption})
+        blocks.append(_image_block(payload))
+    blocks.append({"type": "text", "text": instruction.text})
     return blocks
 
 

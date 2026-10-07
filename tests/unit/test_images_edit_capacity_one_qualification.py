@@ -791,7 +791,8 @@ def test_runner_publishes_capacity_one_evidence_through_an_in_process_endpoint(
     evidence_path = root / summary["evidence"]
     assert hashlib.sha256(evidence_path.read_bytes()).hexdigest() == summary["evidence_sha256"]
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert evidence["evidence_revision"] == "openai_images_edit_probe_v6"
+    # R3-A1: Qwen evidence is v7 (it records the image tag style).
+    assert evidence["evidence_revision"] == "openai_images_edit_probe_v7"
     assert evidence["concurrency_mode"] == "capacity_one"
     assert evidence["observed_concurrent_requests"] == 1
     assert evidence["capacity_rejection_observed"] is True

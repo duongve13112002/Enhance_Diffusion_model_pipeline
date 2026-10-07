@@ -22,10 +22,10 @@ from test_openai_images_editor import (
     expected_reference_projection,
     image_payload,
     mask_payload,
+    route_instruction,
     route_projection,
 )
 
-from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     CanvasMode,
     EditorCapabilities,
@@ -48,6 +48,8 @@ from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VA
 from image_correction.qwen_prompt_contract import (
     QWEN_PROCESSOR_FILES_SHA256,
     QWEN_PROCESSOR_MANIFEST_SHA256,
+    QWEN_PROMPT_MODEL_ID,
+    QWEN_PROMPT_RUNTIME_REVISION,
     QwenPromptContract,
 )
 from tests.support.images_edit_mocks import (
@@ -139,9 +141,15 @@ def route_config(
     flux_cap = (
         1_000_000 if spec["model_variant"].startswith("flux2-klein-") and references else None
     )
+    # R3-A1: a Qwen route binds v7 evidence with the indexed projection and the SGLang
+    # cookbook's "Picture N" tag style; every other route has no tag style.
+    qwen = spec["model_variant"] == "qwen-image-2.1"
+    tag_style = "picture_n" if qwen else None
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
         {
-            "evidence_revision": "openai_images_edit_probe_v5",
+            "evidence_revision": (
+                "openai_images_edit_probe_v7" if qwen else "openai_images_edit_probe_v5"
+            ),
             "report_sha256": hashlib.sha256(runtime.encode()).hexdigest(),
             "protocol": "openai_images_edit",
             "protocol_revision": "openai-3.13.0",
@@ -182,15 +190,19 @@ def route_config(
                 spec["model_variant"], references
             ),
             "prompt_projection": (
-                "flux_reference_compact_v1"
+                "flux_reference_compact_v2"
                 if spec["model_variant"].startswith("flux2-klein-") and references
                 else "flux_correction_compact_v1"
                 if spec["model_variant"].startswith("flux2-klein-")
+                else "qwen_image_indexed_v1"
+                if qwen
                 else "edit_instruction_v06"
             ),
             "flux_prompt_contract": (
                 fake_contract() if spec["model_variant"].startswith("flux2-klein-") else None
             ),
+            "qwen_prompt_contract": QWEN_TEST_CONTRACT if qwen else None,
+            "reference_tag_style": tag_style,
             "managed_listener_budget": None,
         }
     )
@@ -230,6 +242,7 @@ def route_config(
             "qwen_prompt_contract": (
                 QWEN_TEST_CONTRACT if spec["model_variant"] == "qwen-image-2.1" else None
             ),
+            "reference_tag_style": tag_style,
             # QA P3-3 and decision 63: a FLUX.2 Klein reference route declares its cap and
             # raw ceiling (here the whole 1 MP input budget); every other route declares null.
             "reference_max_pixels": flux_cap,
@@ -280,7 +293,7 @@ async def run_edit(config: OpenAIImagesEditConfig, request: EditRequest) -> Any:
     async with AsyncOpenAIImagesEditorAdapter(
         config, lambda: DUMMY_KEY, prompt_token_counter=counter_for(config)
     ) as adapter:
-        return await adapter.edit(request, compile_edit_instruction(request))
+        return await adapter.edit(request, route_instruction(request, config))
 
 
 def only_request(mock: ImagesEditMockServer) -> Any:
@@ -514,7 +527,7 @@ async def test_wrong_key_and_model_mismatch_are_server_rejections() -> None:
         async with AsyncOpenAIImagesEditorAdapter(
             config, lambda: "wrong-key", prompt_token_counter=counter_for(config)
         ) as adapter:
-            unauthorized = await adapter.edit(request, compile_edit_instruction(request))
+            unauthorized = await adapter.edit(request, route_instruction(request, config))
 
     assert mismatch.reason_codes == ("openai_images_request_rejected",)
     assert unauthorized.reason_codes == ("openai_images_http_error",)
@@ -570,8 +583,8 @@ async def test_two_requests_overlap_on_one_mock() -> None:
             import asyncio
 
             results = await asyncio.gather(
-                adapter.edit(request, compile_edit_instruction(request)),
-                adapter.edit(request, compile_edit_instruction(request)),
+                adapter.edit(request, route_instruction(request, config)),
+                adapter.edit(request, route_instruction(request, config)),
             )
     assert [item.status for item in results] == [EditorResultStatus.COMPLETED] * 2
     assert mock.peak_in_flight == 2
@@ -613,3 +626,100 @@ async def test_source_geometry_rule_refuses_the_source_before_transport() -> Non
     assert result.status is EditorResultStatus.UNSUPPORTED
     assert result.reason_codes == ("openai_images_source_geometry_unsupported",)
     assert mock.requests == []
+
+
+def supported_qwen_route(tag_style: str) -> OpenAIImagesEditConfig:
+    """A no-reference Qwen route on the one supported WeeLLM prompt mapping.
+
+    The SGLang Qwen mapping is still refused (see the RUNTIMES note), so the route is
+    derived from the FLUX one with the Qwen identity, v7 evidence and a test listener
+    budget (a WeeLLM runtime label requires one).
+    """
+
+    flux = route_config("vllm_omni", "http://127.0.0.1:1/v1")
+    qwen_identity = {
+        "model": QWEN_PROMPT_MODEL_ID,
+        "model_variant": "qwen-image-2.1",
+        "runtime_id": "weellm",
+        "runtime_revision": QWEN_PROMPT_RUNTIME_REVISION,
+        "max_reference_images": 0,
+        "source_size_multiple": 32,
+        "prompt_projection": "qwen_image_indexed_v1",
+        "flux_prompt_contract": None,
+        "qwen_prompt_contract": QWEN_TEST_CONTRACT,
+        "reference_tag_style": tag_style,
+    }
+    evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
+        {
+            **flux.capability_evidence.model_dump(mode="python"),
+            **qwen_identity,
+            "evidence_revision": "openai_images_edit_probe_v7",
+            "backend_id": "qwen_image_2_1",
+            "reference_support": "none",
+            "observed_reference_images": 0,
+            "reference_prompt_projection": None,
+            "managed_listener_budget": {
+                "backend": "qwen_image_2_1",
+                "weellm_vram_budget_gb": 6.0,
+                "weellm_vram_reserve_gb": 1.0,
+                "weellm_ram_budget_gb": 24.0,
+                "weellm_prefetch": False,
+                "weellm_cache_to_ram": False,
+            },
+        }
+    )
+    return OpenAIImagesEditConfig.model_validate(
+        {
+            **flux.model_dump(mode="python"),
+            **qwen_identity,
+            "reference_max_pixels": None,
+            "max_raw_reference_pixels": None,
+            "capability_evidence": evidence,
+        }
+    )
+
+
+def test_qwen_evidence_binds_its_tag_style_only_in_v7() -> None:
+    """R3-A1: v7 is the only revision that names a tag style, and only for Qwen."""
+
+    config = supported_qwen_route("picture_n")
+    evidence = config.capability_evidence
+    assert evidence.evidence_revision == "openai_images_edit_probe_v7"
+    assert evidence.reference_tag_style == config.reference_tag_style == "picture_n"
+    assert supported_qwen_route("qwen_angle").reference_tag_style == "qwen_angle"
+    payload = evidence.model_dump(mode="json")
+    for change, message in (
+        ({"reference_tag_style": None}, "only v7 Images Edit evidence names a reference tag"),
+        (
+            {"evidence_revision": "openai_images_edit_probe_v6"},
+            "only v7 Images Edit evidence names a reference tag",
+        ),
+        ({"reference_tag_style": "image_n"}, "reference_tag_style"),
+        ({"prompt_projection": "edit_instruction_v06"}, "exact Qwen indexed prompt contract"),
+        ({"qwen_prompt_contract": None}, "exact Qwen indexed prompt contract"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            OpenAIImagesEditCapabilityEvidence.model_validate({**payload, **change})
+    # A FLUX evidence file cannot carry a tag style either.
+    flux = route_config("vllm_omni", "http://127.0.0.1:1/v1").capability_evidence
+    with pytest.raises(ValidationError, match="only v7 Images Edit evidence names a reference tag"):
+        OpenAIImagesEditCapabilityEvidence.model_validate(
+            {**flux.model_dump(mode="json"), "reference_tag_style": "qwen_angle"}
+        )
+    # The route's tag style must be the one its evidence exercised.
+    other = evidence.model_copy(update={"reference_tag_style": "qwen_angle"})
+    with pytest.raises(ValidationError, match="Qwen prompt contract differs"):
+        OpenAIImagesEditConfig.model_validate(
+            {**config.model_dump(mode="python"), "capability_evidence": other}
+        )
+
+
+def test_a_reference_route_config_requires_a_position_indexed_projection() -> None:
+    """R3-A1: V06 has no indexed reference form, so a V06 route cannot send references."""
+
+    config = route_config("openai_reference", "http://127.0.0.1:1/v1")
+    assert config.prompt_projection == "edit_instruction_v06"
+    with pytest.raises(ValidationError, match="position-indexed prompt projection"):
+        OpenAIImagesEditConfig.model_validate(
+            {**config.model_dump(mode="python"), "max_reference_images": 1}
+        )

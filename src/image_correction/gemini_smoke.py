@@ -27,7 +27,6 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     CapabilityEvidenceBinding,
     ConcurrencyEvidence,
@@ -53,6 +52,7 @@ from image_correction.gemini_editor import (
 from image_correction.image_headers import validate_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path
+from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.secrets import SecretLoader
 
 _REPORT_NAME = "gemini-flash-lite-live-qualification.json"
@@ -404,7 +404,7 @@ async def run_gemini_live_diagnostic(
     failure: BaseException | None = None
     result: EditorResult | None = None
     try:
-        result = await adapter.edit(case.request, compile_edit_instruction(case.request))
+        result = await adapter.edit(case.request, compile_gemini_instruction(case.request))
     except BaseException as error:
         failure = error
     finally:
@@ -500,7 +500,7 @@ async def run_gemini_live_qualification(
         try:
             results[case.case_id] = await adapter.edit(
                 case.request,
-                compile_edit_instruction(case.request),
+                compile_gemini_instruction(case.request),
             )
         finally:
             _ACTIVE_CASE.reset(token)
@@ -808,6 +808,7 @@ def _implementation_sha256() -> str:
         "gemini_editor.py",
         "gemini_smoke.py",
         "json_depth.py",
+        "reference_prompt_compiler.py",
     )
     material = bytearray()
     for name in names:

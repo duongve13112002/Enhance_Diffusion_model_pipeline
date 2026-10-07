@@ -126,7 +126,11 @@ def _reviewed_plan(
     selection: str = "one",
     recommendation: str = "edit",
     reference: bool = False,
+    reference_subject: str | None = None,
 ) -> ReviewedPlanReplay:
+    # R3-A1: the editor prompt compiler names a reference only by the ENTITY text it
+    # is bound to. A caller that sends the reference passes that noun; the default
+    # keeps the attribute requirement every other fixture already binds.
     status = "satisfied" if recommendation == "unchanged" else "violated"
     observation = "visible"
     regions: list[dict[str, object]] = []
@@ -229,8 +233,8 @@ def _reviewed_plan(
         "requirements": [
             {
                 "id": "q1",
-                "kind": "attribute",
-                "text": "Fix the target item.",
+                "kind": "attribute" if reference_subject is None else "entity",
+                "text": "Fix the target item." if reference_subject is None else reference_subject,
                 "source": {
                     "kind": "user_prompt",
                     "ref": "original_prompt",
@@ -327,6 +331,7 @@ def _request(
     evidence: SupportAssemblyEvidence | None = None,
     capabilities: EditorCapabilities | None = None,
     editor_seed: int | None = None,
+    reference_subject: str | None = None,
 ) -> SupportAssemblyRequest:
     approvals = {
         "approved_placement_region_ids": frozenset({"r-placement"})
@@ -335,7 +340,11 @@ def _request(
         "approved_global_region_ids": frozenset({"r-global"}) if kind == "global" else frozenset(),
     }
     replay = _reviewed_plan(
-        kind, selection=selection, recommendation=recommendation, reference=reference
+        kind,
+        selection=selection,
+        recommendation=recommendation,
+        reference=reference,
+        reference_subject=reference_subject,
     )
     policy = _policy(kind)
     active_evidence = evidence or SupportAssemblyEvidence(
