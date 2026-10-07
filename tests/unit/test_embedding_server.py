@@ -30,6 +30,7 @@ from image_correction.embedding_server import (
 from image_correction.gpu_lease import (
     GPU_LEASE_CONFLICT_CODE,
     GPU_LEASE_CONFLICT_STATUS,
+    GpuLease,
     GpuLeaseManager,
     GpuLeasePolicy,
     GpuLeaseStrandedError,
@@ -571,8 +572,32 @@ def test_dedicated_gpu_conflict_is_a_documented_503(project_root: Path, project_
     assert factory.healthy and factory.manager.snapshot()["held_gpu_ids"] == []
 
 
+@pytest.fixture
+def stranded_lease_owner(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Own leases deliberately retained by synthetic failed-unload tests."""
+
+    leases: list[GpuLease] = []
+    original_try = GpuLeaseManager._try
+
+    def capture(manager: GpuLeaseManager, ordered: tuple[int, ...]) -> GpuLease | None:
+        lease = original_try(manager, ordered)
+        if lease is not None:
+            leases.append(lease)
+        return lease
+
+    monkeypatch.setattr(GpuLeaseManager, "_try", capture)
+    try:
+        yield
+    finally:
+        # The synthetic backend owns no GPU allocation. Production must retain
+        # these descriptors after a real unload failure until process exit.
+        for lease in leases:
+            lease.release()
+            assert lease.released
+
+
 def test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy(
-    project_root: Path, project_tmp: Path
+    project_root: Path, project_tmp: Path, stranded_lease_owner: None
 ) -> None:
     """QA P3-13: after a failed close the process reports unhealthy and never self-waits."""
 
@@ -597,7 +622,9 @@ def test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy(
 
 
 @pytest.mark.asyncio
-async def test_stranded_factory_refuses_a_cuda_load_at_once(project_tmp: Path) -> None:
+async def test_stranded_factory_refuses_a_cuda_load_at_once(
+    project_tmp: Path, stranded_lease_owner: None
+) -> None:
     loads: list[str] = []
 
     async def inner(_settings: object, *, device_id: str) -> _ClosingBackend:

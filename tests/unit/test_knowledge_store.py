@@ -8,6 +8,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -276,7 +277,7 @@ def test_store_enables_wal_and_persists_append_only_versions_and_audit(
     assert tuple(event.action for event in events) == (AuditAction.CREATE, AuditAction.REVISE)
     assert all(event.idempotency_key_sha256 != "create-publisher" for event in events)
 
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             connection.execute(
                 "UPDATE knowledge_records SET record_kind = 'changed' WHERE version_id = ?",
@@ -613,10 +614,12 @@ def test_store_rejects_same_inode_same_instance_snapshot_rollback(
     )
     old_snapshot = project_tmp / "old-snapshot.sqlite3"
     with (
-        sqlite3.connect(store.database_path) as source,
-        sqlite3.connect(old_snapshot) as destination,
+        closing(sqlite3.connect(store.database_path)) as source_connection,
+        source_connection,
+        closing(sqlite3.connect(old_snapshot)) as destination_connection,
+        destination_connection,
     ):
-        source.backup(destination)
+        source_connection.backup(destination_connection)
     second = publisher_record("publisher-2", "publisher-2-v1")
     store.create_version(
         second,
@@ -625,12 +628,12 @@ def test_store_rejects_same_inode_same_instance_snapshot_rollback(
         expected_version_id=None,
     )
     before_overwrite = store.database_path.lstat()
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         live_identity = connection.execute(
             "SELECT store_instance_id, commit_generation "
             "FROM knowledge_store_identity WHERE singleton = 1"
         ).fetchone()
-    with sqlite3.connect(old_snapshot) as connection:
+    with closing(sqlite3.connect(old_snapshot)) as connection, connection:
         old_identity = connection.execute(
             "SELECT store_instance_id, commit_generation "
             "FROM knowledge_store_identity WHERE singleton = 1"
@@ -638,7 +641,7 @@ def test_store_rejects_same_inode_same_instance_snapshot_rollback(
     assert live_identity is not None and old_identity is not None
     assert live_identity[0] == old_identity[0]
     assert live_identity[1] > old_identity[1]
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
     with (
@@ -651,7 +654,7 @@ def test_store_rejects_same_inode_same_instance_snapshot_rollback(
         destination.flush()
         os.fsync(destination.fileno())
     assert os.path.samestat(before_overwrite, store.database_path.lstat())
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         rolled_back_identity = connection.execute(
             "SELECT store_instance_id, commit_generation "
             "FROM knowledge_store_identity WHERE singleton = 1"
@@ -776,7 +779,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
     project_tmp: Path,
 ) -> None:
     legacy_path = project_tmp / "legacy.sqlite3"
-    with sqlite3.connect(legacy_path) as connection:
+    with closing(sqlite3.connect(legacy_path)) as connection, connection:
         connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
         connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (1)")
     KnowledgeStore(
@@ -785,7 +788,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
         project_tmp / "legacy-blobs",
         store_limits(),
     )
-    with sqlite3.connect(legacy_path) as connection:
+    with closing(sqlite3.connect(legacy_path)) as connection, connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
             (4,)
         ]
@@ -798,7 +801,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
     assert identity_rows[0][1] == 0
 
     missing_identity_path = project_tmp / "missing-identity.sqlite3"
-    with sqlite3.connect(missing_identity_path) as connection:
+    with closing(sqlite3.connect(missing_identity_path)) as connection, connection:
         connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
         connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (2)")
     with pytest.raises(KnowledgeStoreError, match="persistent identity is unavailable"):
@@ -808,7 +811,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
             project_tmp / "missing-identity-blobs",
             store_limits(),
         )
-    with sqlite3.connect(missing_identity_path) as connection:
+    with closing(sqlite3.connect(missing_identity_path)) as connection, connection:
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE name = 'knowledge_store_identity'"
@@ -817,7 +820,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
         )
 
     newer_path = project_tmp / "newer.sqlite3"
-    with sqlite3.connect(newer_path) as connection:
+    with closing(sqlite3.connect(newer_path)) as connection, connection:
         connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
         connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (5)")
     with pytest.raises(KnowledgeStoreError, match="schema is incompatible"):
@@ -827,7 +830,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
             project_tmp / "newer-blobs",
             store_limits(),
         )
-    with sqlite3.connect(newer_path) as connection:
+    with closing(sqlite3.connect(newer_path)) as connection, connection:
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE name = 'knowledge_store_identity'"
@@ -857,7 +860,7 @@ def test_store_migrates_schema_two_additively_and_keeps_its_records(
         idempotency_key="schema-two-record",
         expected_version_id=None,
     )
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         _drop_knowledge_commit_tokens(connection)
         identity_before = connection.execute(
             "SELECT store_instance_id, commit_generation FROM knowledge_store_identity"
@@ -866,7 +869,7 @@ def test_store_migrates_schema_two_additively_and_keeps_its_records(
 
     migrated = make_store(project_root, project_tmp)
     assert migrated.list_current(10) == (first,)
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
             (4,)
         ]
@@ -900,7 +903,7 @@ def test_concurrent_openers_migrate_a_schema_two_store_exactly_once(
         idempotency_key="schema-two-race",
         expected_version_id=None,
     )
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         _drop_knowledge_commit_tokens(connection)
     connection.close()
 
@@ -948,7 +951,7 @@ def test_concurrent_openers_migrate_a_schema_two_store_exactly_once(
         assert not thread.is_alive()
 
     assert outcomes == ["opened", "opened"]
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
             (4,)
         ]
@@ -969,7 +972,7 @@ def test_older_build_write_without_a_token_is_named_by_generation(
     """QA P3-2: a build without tokens writing after the upgrade is reported precisely."""
 
     store = make_store(project_root, project_tmp)
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         # What a schema-2 process still running after the upgrade does on each commit.
         generation = connection.execute(
             "UPDATE knowledge_store_identity SET commit_generation = commit_generation + 1 "
@@ -989,13 +992,13 @@ def test_store_schema_three_without_its_token_table_fails_closed(
     project_tmp: Path,
 ) -> None:
     store = make_store(project_root, project_tmp)
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         _drop_knowledge_commit_tokens(connection)
         connection.execute("UPDATE knowledge_store_meta SET schema_version = 3")
 
     with pytest.raises(KnowledgeStoreError, match="commit token is missing"):
         make_store(project_root, project_tmp)
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE name = 'knowledge_commit_tokens'"
@@ -1009,12 +1012,12 @@ def test_store_pre_token_schema_with_a_token_row_is_not_rewritten(
     project_tmp: Path,
 ) -> None:
     store = make_store(project_root, project_tmp)
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         connection.execute("UPDATE knowledge_store_meta SET schema_version = 2")
 
     with pytest.raises(KnowledgeStoreError, match="conflict with its schema version"):
         make_store(project_root, project_tmp)
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
             (2,)
         ]
@@ -1022,7 +1025,7 @@ def test_store_pre_token_schema_with_a_token_row_is_not_rewritten(
 
 def test_store_commit_tokens_are_immutable(project_root: Path, project_tmp: Path) -> None:
     store = make_store(project_root, project_tmp)
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         for statement in (
             "UPDATE knowledge_commit_tokens SET token = token",
             "DELETE FROM knowledge_commit_tokens",
@@ -1032,12 +1035,11 @@ def test_store_commit_tokens_are_immutable(project_root: Path, project_tmp: Path
 
 
 def _copy_knowledge_database(source_path: Path, destination_path: Path) -> None:
-    connection_pair = (sqlite3.connect(source_path), sqlite3.connect(destination_path))
-    try:
-        connection_pair[0].backup(connection_pair[1])
-    finally:
-        for connection in connection_pair:
-            connection.close()
+    with (
+        closing(sqlite3.connect(source_path)) as source,
+        closing(sqlite3.connect(destination_path)) as destination,
+    ):
+        source.backup(destination)
 
 
 @pytest.mark.parametrize("lost_commits", [1, 2])
@@ -1288,7 +1290,7 @@ def test_schema_three_migration_preserves_legacy_golden_records_etags_audit_and_
     store.create_version(
         record, actor_id="curator-1", idempotency_key="legacy-golden", expected_version_id=None
     )
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         connection.execute("UPDATE knowledge_store_meta SET schema_version = 3")
         records_before = connection.execute("SELECT * FROM knowledge_records").fetchall()
         audit_before = connection.execute("SELECT * FROM knowledge_audit_events").fetchall()
@@ -1301,7 +1303,7 @@ def test_schema_three_migration_preserves_legacy_golden_records_etags_audit_and_
     stored = migrated.get_current(record.record_id)
     assert stored == record
     assert stored.etag == record.etag and stored.payload_sha256 == record.payload_sha256
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
             (4,)
         ]

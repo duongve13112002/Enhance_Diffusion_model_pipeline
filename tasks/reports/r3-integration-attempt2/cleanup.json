@@ -1,0 +1,12 @@
+{
+  "bytes_reclaimed": 55508385,
+  "removed": [
+    ".tmp/r3-int2",
+    ".tmp/tests/f382b1d635b7-782486ff",
+    ".tmp/tests/992ebf39822f-a8a3ac59",
+    ".tmp/tests/2dda4880405a-1078f49c"
+  ],
+  "remaining_owned_scratch": [".ruff_cache"],
+  "reparse_points_followed": false,
+  "cleanup_rejection": "Automatic approval review rejected the validated native PowerShell deletion of .ruff_cache: blocked by policy. No alternate deletion attempted."
+}

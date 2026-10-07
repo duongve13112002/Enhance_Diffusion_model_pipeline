@@ -1,0 +1,30 @@
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [ 37%]
+..............................s..............................s.......... [ 74%]
+....s............................................                        [100%]
+=================================== ERRORS ====================================
+___________ ERROR collecting tests/unit/test_r3_handle_ownership.py ___________
+ImportError while importing test module 'D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\tests\unit\test_r3_handle_ownership.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\importlib\__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\unit\test_r3_handle_ownership.py:10: in <module>
+    from conftest import _project_tmp_scope, _remove_project_tmp
+E   ModuleNotFoundError: No module named 'conftest'
+============================== warnings summary ===============================
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [1] tests\unit\test_knowledge_store.py:501: directory symlinks are unavailable on this host
+SKIPPED [1] tests\unit\test_knowledge_store.py:1166: directory symlink creation unavailable on this host: [WinError 1314] A required privilege is not held by the client: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\27327a58e751-020bb293\\blobs-replacement' -> 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\27327a58e751-020bb293\\blobs'
+SKIPPED [1] tests\unit\test_correction_jobs.py:169: directory links are unavailable on this test host
+ERROR tests/unit/test_r3_handle_ownership.py - ImportError while importing te...
+190 passed, 3 skipped, 2 warnings, 1 error in 13.23s

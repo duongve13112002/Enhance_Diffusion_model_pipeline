@@ -1,0 +1,68 @@
+"""Mutate copied test ownership sites, retaining the worktree's real source and teardown."""
+
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+
+from checks import FILES, REPORT, ROOT, SCRATCH, run
+
+tracked = [ROOT / p for p in FILES] + [ROOT / "tests/conftest.py"]
+before = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked}
+entry = SCRATCH / "mutant_entry.py"
+entry.write_text(
+    "import sys\nfrom pathlib import Path\n"
+    "root = Path(__file__).resolve().parents[2]\n"
+    "sys.path.insert(0, str(root))\n"
+    "sys.path.insert(0, str(root / 'tests/unit'))\n"
+    "sys.path.insert(0, str(root / 'tasks/reports/r3-integration'))\n"
+    "import pytest\nraise SystemExit(pytest.main(sys.argv[1:]))\n",
+    encoding="utf-8", newline="\n",
+)
+targets = (
+    ("M1-sqlite-store", "knowledge_store", "test_store_enables_wal_and_persists_append_only_versions_and_audit",
+     "with closing(sqlite3.connect(store.database_path)) as connection, connection:",
+     "with sqlite3.connect(store.database_path) as connection:"),
+    ("M2-stranded-lease", "embedding_server", "test_stranded_factory_refuses_a_cuda_load_at_once",
+     "            lease.release()\n            assert lease.released",
+     "            assert not lease.released"),
+    ("M3-sqlite-jobs", "correction_jobs", "test_wal_idempotency_etag_and_append_only_artifacts",
+     "        closing(sqlite3.connect(job_store.database_path)) as connection,\n        connection,",
+     "        sqlite3.connect(job_store.database_path) as connection,"),
+)
+records = []
+owned_residue = []
+fixture_root = ROOT / ".tmp/tests"
+for name, module, test, old, new in targets:
+    original = (ROOT / f"tests/unit/test_{module}.py").read_text(encoding="utf-8")
+    assert old in original, name
+    changed = original.replace(old, new, 1)
+    path = SCRATCH / "mutants" / name / f"test_{module}.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(changed, encoding="utf-8", newline="\n")
+    fixtures_before = set(fixture_root.iterdir()) if fixture_root.exists() else set()
+    code = run(name, [str(entry), "-p", "origin_guard", "-p", "tests.conftest", "-o",
+        f"pythonpath={(ROOT / 'src').as_posix()}", "-o", "cache_dir=.tmp/r3-int2/mutant-cache",
+        "-n", "2", f"--basetemp={(SCRATCH / name).as_posix()}", "-q", f"{path.as_posix()}::{test}"])
+    fixtures_after = set(fixture_root.iterdir()) if fixture_root.exists() else set()
+    owned_residue.extend(p.relative_to(ROOT).as_posix() for p in fixtures_after - fixtures_before)
+    log = (REPORT / f"{name}.log").read_text(encoding="utf-8")
+    killed = code == 1 and "ERROR at teardown" in log and "WinError 32" in log and "1 passed" in log
+    records.append({"mutant": name, "test": test, "before": old, "after": new,
+                    "exit_code": code, "killed_by_strict_teardown": killed})
+after = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked}
+assert before == after
+(REPORT / "mutants.json").write_text(json.dumps({"mutants": records, "unchanged_tree_sha256": after,
+    "owned_residue": owned_residue}, indent=2) + "\n", encoding="utf-8", newline="\n")
+assert all(r["killed_by_strict_teardown"] for r in records), records
+
+def diagnostics(name):
+    return Counter(re.sub(r":\d+: error:", ": error:", line) for line in
+        (REPORT / f"{name}.log").read_text(encoding="utf-8").splitlines() if ": error:" in line)
+
+baseline, current = diagnostics("mypy-baseline"), diagnostics("mypy-resolved")
+comparison = {"baseline_errors": sum(baseline.values()), "current_errors": sum(current.values()),
+              "added": list((current - baseline).elements()), "removed": list((baseline - current).elements())}
+(REPORT / "mypy-comparison.json").write_text(json.dumps(comparison, indent=2) + "\n", encoding="utf-8", newline="\n")
+print("mypy comparison", comparison, flush=True)

@@ -8,6 +8,7 @@ import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -146,7 +147,8 @@ def test_wal_idempotency_etag_and_append_only_artifacts(project_tmp) -> None:
         job_store.read_artifact(artifact.artifact_id)
 
     with (
-        sqlite3.connect(job_store.database_path) as connection,
+        closing(sqlite3.connect(job_store.database_path)) as connection,
+        connection,
         pytest.raises(sqlite3.IntegrityError, match="immutable"),
     ):
         connection.execute(
@@ -258,7 +260,7 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
 ) -> None:
     original = store(project_tmp, database_name="schema-migration.sqlite3")
     job = create_job(original, "migration-job")
-    with sqlite3.connect(original.database_path) as connection:
+    with closing(sqlite3.connect(original.database_path)) as connection, connection:
         # A schema 4 file predates the generation counter and the commit token table.
         connection.execute("DROP TRIGGER correction_commit_tokens_no_update")
         connection.execute("DROP TRIGGER correction_commit_tokens_no_delete")
@@ -270,7 +272,7 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
 
     migrated = store(project_tmp, database_name="schema-migration.sqlite3")
     assert migrated.get_job(job.job_id) is not None
-    with sqlite3.connect(migrated.database_path) as connection:
+    with closing(sqlite3.connect(migrated.database_path)) as connection, connection:
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation FROM correction_store_meta"
         ).fetchone()
@@ -287,7 +289,7 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
 def _downgrade_to_schema_five(database_path) -> tuple[int, int]:
     """Rebuild a pre-token (schema 5) database the way the previous release left it."""
 
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute("DROP TRIGGER correction_commit_tokens_no_update")
         connection.execute("DROP TRIGGER correction_commit_tokens_no_delete")
         connection.execute("DROP TABLE correction_commit_tokens")
@@ -315,7 +317,7 @@ def test_schema_five_store_migrates_additively_and_keeps_its_records(project_tmp
 
     assert migrated.get_job(job.job_id) == before
     assert migrated.read_artifact(artifact.artifact_id) == b"schema-five-source"
-    with sqlite3.connect(migrated.database_path) as connection:
+    with closing(sqlite3.connect(migrated.database_path)) as connection, connection:
         meta = connection.execute(
             "SELECT schema_version, commit_generation FROM correction_store_meta"
         ).fetchone()
@@ -333,7 +335,7 @@ def test_schema_five_store_migrates_additively_and_keeps_its_records(project_tmp
 def test_schema_six_store_without_its_current_token_fails_closed(project_tmp) -> None:
     original = store(project_tmp, database_name="token-missing.sqlite3")
     create_job(original, "token-missing-job")
-    with sqlite3.connect(original.database_path) as connection:
+    with closing(sqlite3.connect(original.database_path)) as connection, connection:
         connection.execute("DROP TRIGGER correction_commit_tokens_no_delete")
         connection.execute("DELETE FROM correction_commit_tokens")
 
@@ -356,7 +358,7 @@ def test_unknown_schema_is_refused_before_any_ddl(
     """QA P3-1: the autocommitting DDL never runs against a file it cannot open."""
 
     database_path = project_tmp / f"pre-ddl-{schema_version}.sqlite3"
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute(
             "CREATE TABLE correction_store_meta (schema_version INTEGER PRIMARY KEY, "
@@ -370,7 +372,7 @@ def test_unknown_schema_is_refused_before_any_ddl(
 
     with pytest.raises(CorrectionJobStoreError, match=message):
         store(project_tmp, database_name=database_path.name)
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection, connection:
         names = connection.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall()
     connection.close()
     assert names == [("correction_store_meta",)]
@@ -381,7 +383,7 @@ def test_older_build_write_without_a_token_is_named_by_generation(project_tmp) -
 
     job_store = store(project_tmp, database_name="older-writer.sqlite3")
     job = create_job(job_store, "older-writer-job")
-    with sqlite3.connect(job_store.database_path) as connection:
+    with closing(sqlite3.connect(job_store.database_path)) as connection, connection:
         # What a schema-5 process still running after the upgrade does on each commit.
         generation = connection.execute(
             "UPDATE correction_store_meta SET commit_generation = commit_generation + 1 "
@@ -399,7 +401,7 @@ def test_older_build_write_without_a_token_is_named_by_generation(project_tmp) -
 def test_commit_tokens_are_immutable(project_tmp) -> None:
     job_store = store(project_tmp, database_name="token-immutable.sqlite3")
     create_job(job_store, "token-immutable-job")
-    with sqlite3.connect(job_store.database_path) as connection:
+    with closing(sqlite3.connect(job_store.database_path)) as connection, connection:
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             connection.execute("UPDATE correction_commit_tokens SET token = ?", ("0" * 32,))
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
@@ -408,8 +410,10 @@ def test_commit_tokens_are_immutable(project_tmp) -> None:
 
 def _backup(source_path, destination_path) -> None:
     with (
-        sqlite3.connect(source_path) as source,
-        sqlite3.connect(destination_path) as destination,
+        closing(sqlite3.connect(source_path)) as source,
+        source,
+        closing(sqlite3.connect(destination_path)) as destination,
+        destination,
     ):
         source.backup(destination)
 
@@ -480,7 +484,8 @@ def test_database_instance_is_revalidated_after_each_use(project_tmp) -> None:
     with (
         pytest.raises(CorrectionJobStoreError, match="instance changed"),
         job_store._connection(),
-        sqlite3.connect(job_store.database_path) as external,
+        closing(sqlite3.connect(job_store.database_path)) as external,
+        external,
     ):
         external.execute(
             "UPDATE correction_store_meta SET store_instance_id = ?",
@@ -493,8 +498,10 @@ def test_same_inode_same_instance_snapshot_rollback_is_rejected(project_tmp) -> 
     job = create_job(job_store, "generation-job")
     snapshot = project_tmp / "generation-snapshot.sqlite3"
     with (
-        sqlite3.connect(job_store.database_path) as source,
-        sqlite3.connect(snapshot) as destination,
+        closing(sqlite3.connect(job_store.database_path)) as source,
+        source,
+        closing(sqlite3.connect(snapshot)) as destination,
+        destination,
     ):
         source.backup(destination)
     job_store.transition(
@@ -505,8 +512,10 @@ def test_same_inode_same_instance_snapshot_rollback_is_rejected(project_tmp) -> 
     identity_before = job_store.database_path.lstat()
 
     with (
-        sqlite3.connect(snapshot) as source,
-        sqlite3.connect(job_store.database_path) as destination,
+        closing(sqlite3.connect(snapshot)) as source,
+        source,
+        closing(sqlite3.connect(job_store.database_path)) as destination,
+        destination,
     ):
         source.backup(destination)
     identity_after = job_store.database_path.lstat()
@@ -819,7 +828,7 @@ def test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged(proje
             expected_etag=terminal.etag,
         )
     assert job_store.get_job(terminal.job_id) == terminal
-    with sqlite3.connect(job_store.database_path) as connection:
+    with closing(sqlite3.connect(job_store.database_path)) as connection, connection:
         events = connection.execute(
             "SELECT to_state, job_version FROM correction_events WHERE job_id = ? "
             "ORDER BY sequence_number",

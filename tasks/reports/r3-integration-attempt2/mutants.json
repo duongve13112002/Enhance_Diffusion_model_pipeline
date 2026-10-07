@@ -1,0 +1,41 @@
+{
+  "mutants": [
+    {
+      "mutant": "M1-sqlite-store",
+      "test": "test_store_enables_wal_and_persists_append_only_versions_and_audit",
+      "before": "with closing(sqlite3.connect(store.database_path)) as connection, connection:",
+      "after": "with sqlite3.connect(store.database_path) as connection:",
+      "exit_code": 1,
+      "killed_by_strict_teardown": true
+    },
+    {
+      "mutant": "M2-stranded-lease",
+      "test": "test_stranded_factory_refuses_a_cuda_load_at_once",
+      "before": "            lease.release()\n            assert lease.released",
+      "after": "            assert not lease.released",
+      "exit_code": 1,
+      "killed_by_strict_teardown": true
+    },
+    {
+      "mutant": "M3-sqlite-jobs",
+      "test": "test_wal_idempotency_etag_and_append_only_artifacts",
+      "before": "        closing(sqlite3.connect(job_store.database_path)) as connection,\n        connection,",
+      "after": "        sqlite3.connect(job_store.database_path) as connection,",
+      "exit_code": 1,
+      "killed_by_strict_teardown": true
+    }
+  ],
+  "unchanged_tree_sha256": {
+    "tests/unit/test_embedding_server.py": "c2ff3b8ac043225eedb3697846ee64921c8207c00288c3dd77e36fe234bbe8c6",
+    "tests/unit/test_knowledge_api.py": "03be4a44d6974d3b78391dafc247fdf737e958081cd1d833663fddadb497b798",
+    "tests/unit/test_knowledge_store.py": "ed9d955a7bbe3776ce4006840a963d23cb71cd19a18ffd44ed23ce30536b4ecd",
+    "tests/unit/test_correction_jobs.py": "efc90fc235f4d1d0f19ba1f995629e8318528e451c659327415e83a932d72374",
+    "tests/unit/test_r3_handle_ownership.py": "fc6e0c2221bc50733b0e5913e7b9c1faef26dd3687ced6fd0cf12e65fa3903a4",
+    "tests/conftest.py": "8ad9c5e00eac4e45973f338f2a74029778219a21b983045de03bde22cc45f6b8"
+  },
+  "owned_residue": [
+    ".tmp/tests/f382b1d635b7-782486ff",
+    ".tmp/tests/992ebf39822f-a8a3ac59",
+    ".tmp/tests/2dda4880405a-1078f49c"
+  ]
+}

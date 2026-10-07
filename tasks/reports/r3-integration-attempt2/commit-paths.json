@@ -1,0 +1,33 @@
+{
+  "single_followup_commit": [
+    "tasks/R3_INTEGRATION_TASK.md",
+    "tests/unit/test_embedding_server.py",
+    "tests/unit/test_knowledge_api.py",
+    "tests/unit/test_knowledge_store.py",
+    "tests/unit/test_correction_jobs.py",
+    "tests/unit/test_r3_handle_ownership.py",
+    "tasks/reports/r3-integration-attempt2/M1-sqlite-store.log",
+    "tasks/reports/r3-integration-attempt2/M2-stranded-lease.log",
+    "tasks/reports/r3-integration-attempt2/M3-sqlite-jobs.log",
+    "tasks/reports/r3-integration-attempt2/checks.py.txt",
+    "tasks/reports/r3-integration-attempt2/cleanup.json",
+    "tasks/reports/r3-integration-attempt2/commands.json",
+    "tasks/reports/r3-integration-attempt2/finalize.py.txt",
+    "tasks/reports/r3-integration-attempt2/flake8-final-delta.log",
+    "tasks/reports/r3-integration-attempt2/flake8.log",
+    "tasks/reports/r3-integration-attempt2/format-final-delta.log",
+    "tasks/reports/r3-integration-attempt2/format.log",
+    "tasks/reports/r3-integration-attempt2/mutants.json",
+    "tasks/reports/r3-integration-attempt2/mutants.py.txt",
+    "tasks/reports/r3-integration-attempt2/mypy-baseline.log",
+    "tasks/reports/r3-integration-attempt2/mypy-comparison.json",
+    "tasks/reports/r3-integration-attempt2/mypy-final.log",
+    "tasks/reports/r3-integration-attempt2/pytest-alias-delta.log",
+    "tasks/reports/r3-integration-attempt2/pytest-leak-delta.log",
+    "tasks/reports/r3-integration-attempt2/pytest.log",
+    "tasks/reports/r3-integration-attempt2/ruff-final-delta.log",
+    "tasks/reports/r3-integration-attempt2/ruff.log",
+    "tasks/reports/r3-integration-attempt2/summary.json",
+    "tasks/reports/r3-integration-attempt2/commit-paths.json"
+  ]
+}

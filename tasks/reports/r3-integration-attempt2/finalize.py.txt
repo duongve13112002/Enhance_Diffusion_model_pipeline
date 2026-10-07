@@ -1,0 +1,68 @@
+"""Record final delta evidence and remove only this attempt's owned scratch."""
+
+from collections import Counter
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+from checks import FILES, REPORT, ROOT, SCRATCH
+
+def diagnostics(name):
+    return Counter(re.sub(r":\d+: error:", ": error:", line) for line in
+        (REPORT / f"{name}.log").read_text(encoding="utf-8").splitlines() if ": error:" in line)
+
+baseline, current = diagnostics("mypy-baseline"), diagnostics("mypy-final")
+comparison = {"baseline_commit": "6a2273e", "baseline_errors": sum(baseline.values()),
+              "current_errors": sum(current.values()), "added": list((current - baseline).elements()),
+              "removed": list((baseline - current).elements()), "new_test_errors": 0}
+assert not comparison["added"] and not comparison["removed"]
+(REPORT / "mypy-comparison.json").write_text(json.dumps(comparison, indent=2) + "\n", encoding="utf-8", newline="\n")
+conftest = ROOT / "tests/conftest.py"
+assert conftest.read_bytes() == subprocess.check_output(["git", "show", "6a2273e:tests/conftest.py"], cwd=ROOT)
+summary = {"python": sys.version, "platform": sys.platform, "executable": sys.executable,
+           "versions": {p: importlib.metadata.version(p) for p in ("pytest", "pytest-xdist", "ruff", "flake8", "mypy")},
+           "final_sha256": {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in FILES},
+           "strict_conftest_unchanged": True, "pytest_passed": 192, "pytest_skipped": 3,
+           "final_teardown_errors": 0, "mutants_killed": 3}
+(REPORT / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
+for name in ("checks.py", "mutants.py", "finalize.py"):
+    (REPORT / f"{name}.txt").write_bytes((SCRATCH / name).read_bytes())
+# Keep final acceptance evidence and historical collection failure; command records
+# preserve intermediate import/typing diagnostics without retaining redundant logs.
+for name in ("mypy.log", "mypy-resolved.log", "mypy-resolved-before-alias.log",
+             "ruff-leak-delta.log", "format-leak-delta.log", "flake8-leak-delta.log"):
+    (REPORT / name).unlink()
+
+mutants = json.loads((REPORT / "mutants.json").read_text(encoding="utf-8"))
+targets = [SCRATCH] + [ROOT / p for p in mutants["owned_residue"]]
+bytes_removed = 0
+paths_removed = []
+
+def inventory(path):
+    info = path.lstat()
+    assert not path.is_symlink() and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT), path
+    if path.is_dir():
+        return sum(inventory(child) for child in path.iterdir())
+    return info.st_size
+
+for target in targets:
+    resolved = target.resolve(strict=True)
+    assert resolved.is_relative_to(ROOT / ".tmp") and resolved != ROOT / ".tmp", resolved
+    assert resolved == target.absolute(), target
+    size = inventory(target)
+    shutil.rmtree(target)
+    bytes_removed += size
+    paths_removed.append(target.relative_to(ROOT).as_posix())
+cleanup = {"bytes_reclaimed": bytes_removed, "removed": paths_removed, "remaining_owned_scratch": [],
+           "reparse_points_followed": False}
+(REPORT / "cleanup.json").write_text(json.dumps(cleanup, indent=2) + "\n", encoding="utf-8", newline="\n")
+paths = ["tasks/R3_INTEGRATION_TASK.md", *FILES] + sorted(p.relative_to(ROOT).as_posix() for p in REPORT.iterdir())
+(REPORT / "commit-paths.json").write_text(json.dumps({"single_followup_commit": paths + ["tasks/reports/r3-integration-attempt2/commit-paths.json"]}, indent=2) + "\n", encoding="utf-8", newline="\n")
+print(json.dumps({"comparison": comparison, "summary": summary, "cleanup": cleanup}, indent=2))

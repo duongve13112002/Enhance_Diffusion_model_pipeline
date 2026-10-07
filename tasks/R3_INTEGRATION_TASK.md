@@ -230,3 +230,138 @@ Invoke-R3Mutant M5-candidate-mask @($candidate)
 - **Cleanup:** owned scratch and the 22 completed-run fixture trees removed without traversing links; guard/entry provenance and small cited reports retained under `tasks/reports/r3-integration/`. Protected model/venv/credential/runs trees, outside dry-run evidence and Git metadata remain untouched.
 - **What the next agent must do:** triage the out-of-scope cleanup and owned-venv blockers; fresh Sol/Gemini review of this delta and final Opus review per PM policy; stage the ten merge-resolution paths while preserving other incoming staged content, commit the merge, then the 19 follow-up paths plus cited reports. Exact per-commit lists: [commit-paths.json](reports/r3-integration/commit-paths.json). Do not restage `qwen21_qualification.py` before the merge: its incoming scope delta is staged, its parser edits are for the follow-up. Requalify all affected scopes from [source-hash-scopes.json](reports/r3-integration/source-hash-scopes.json); no evidence rebinding.
 - **What must not be repeated:** unchanged-byte checks/old mutants, full suite in this worktree, Git writes by this implementer, installing/changing the canonical venv, excluded A3/R3-P/fixture-cleanup integration, pins/refusals/default weakening, secrets inspection or live calls. Only new/fixed bytes and unresolved blockers justify new checks.
+
+## Attempt 2: Windows handle ownership
+
+- **Task / role:** R3-INT attempt 2; integration developer, GPT-6.1 Sol, high effort; no skills required.
+- **Objective / scope:** repair test-owned SQLite connections and intentionally stranded synthetic leases in the four PM-named test modules; preserve strict R3-RESID deletion and production fail-closed lease retention. Baseline commits: `594149a`, `6a2273e`.
+- **Acceptance / constraints:** only those four modules and new leak regressions; Windows, canonical venv read-only, source-origin guard, at most two workers, worktree-local scratch, changed-file static checks and three focused mutants. No Git writes, installs, network, GPU, models, providers or secrets access; excluded fixture-cleanup branch stays excluded.
+- **Configuration impact:** None: test resource ownership only. No production close path, setting, schema, profile, lease policy, deadline, deployment path or material default changes. Existing transaction commit/rollback semantics are retained alongside explicit connection closure.
+- **Plan:** close every sibling raw connection at its test owner; release captured synthetic stranded leases in an opt-in fixture after assertions; prove real open handles still fail strict removal; run the requested checks, record all results, remove owned scratch.
+
+### Research evidence (before code)
+
+| Question | Primary source and version | Read | Finding | Class |
+|---|---|---|---|---|
+| Does SQLite's context manager close its connection? | Installed CPython 3.12.10, SQLite 3.49.1: `sqlite3.Connection.__exit__.__doc__` | Raw | Transaction commit/rollback only; it does not provide connection closure. Preserve the transaction context inside an outer closing context. | documented |
+| Does `closing` release on errors without suppression? | Installed CPython 3.12.10 `contextlib.closing`, `inspect.getsource` | Raw | `__exit__` calls `thing.close()` directly; no retry, GC or error suppression. | source-verified |
+| Do production stores own a leaked connection? | `knowledge_store.py::_connection/_connect`, `correction_jobs.py::_connection` at `6a2273e` | Raw | Both close in `finally`, including validation/open failures. The PM-listed SQLite handles originate in raw test connections. | source-verified |
+| Why do the lease tests retain descriptors? | `gpu_lease.py::_LeasedBackend.aclose`, `GpuLease.release`, `GpuLeaseManager._try`; `test_embedding_server.py` at `6a2273e` | Raw | Synthetic unload failure intentionally strands a lease. Capture successful test acquisitions and explicitly release only in the opted-in test fixture's teardown, after fail-closed assertions. | source-verified |
+| Must deletion failures remain visible? | `tests/conftest.py::_remove_project_tmp/_project_tmp_scope`, R3-RESID strict teardown, PM attempt-2 triage | Raw | `shutil.rmtree` errors propagate. Keep these bytes unchanged; deliberately held SQLite/lease handles must still fail Windows deletion. | source-verified |
+
+### Completion report
+
+- **Work completed:** close 45 raw SQLite context sites (2 API, 25 knowledge-store, 18 correction-job sites) with `closing` outside the original transaction context. Also make `_copy_knowledge_database` close the first connection if opening the second fails. An opt-in `stranded_lease_owner` fixture captures actual synthetic-test acquisitions and releases them after service shutdown and assertions; its `project_tmp` dependency guarantees release precedes strict deletion.
+- **Result:** Windows teardown blocker fixed: 192 unique tests passed, 3 symlink-privilege skips, zero unexpected teardown errors. Two new leak cases prove SQLite and GPU lock handles still make strict teardown raise WinError 32. No production or `tests/conftest.py` changes (byte comparison with `6a2273e` verified); no GC, added sleep, retry or suppression.
+- **Problems / remaining:** strict mypy on these historically untyped tests remains red: exactly 130 baseline diagnostics, zero additions or removals. Source resolution was corrected with worktree `MYPYPATH`; a newly inferred SQLite/file alias collision was fixed. PM must triage that existing typing debt rather than treat mypy as green. I3 remains a requalification prerequisite; the 18 owned-venv cases are `not_run` here per PM triage.
+- **Self-review:** checked transaction exit order, failure/partial-open closure, fixture teardown order, synthetic-only lease ownership, fail-closed production policy, all raw-connect siblings, unchanged strict deletion, Windows/Linux portability (new leak cases skip on Linux), configuration/literals, source binding, targeted mutant evidence, docs and owned cleanup. No independent review or live quality/performance acceptance claimed.
+
+### Per-test root causes (22 original teardown errors)
+
+Module names below refer to `tests/unit/test_<module>.py`. All SQLite rows were live test-owned connections: their original transaction contexts did not close them. The fix is closure at the stated owner, including exceptional exits; all rows passed with clean teardown in this attempt.
+
+| Module | Exact test node | Handle still open / owner |
+|---|---|---|
+| embedding_server | `test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy` | `gpu-leases/gpu-0.lock`: service wrapper's intentionally stranded synthetic lease; opt-in fixture releases it after shutdown. |
+| embedding_server | `test_stranded_factory_refuses_a_cuda_load_at_once` | `leases/gpu-1.lock`: returned wrapper's intentionally stranded lease; same fixture releases after assertions. |
+| knowledge_api | `test_jsonl_deep_last_record_has_no_partial_store_write` | `knowledge-api.sqlite3`: test's record-count connection. |
+| knowledge_api | `test_conflict_mid_transaction_failure_rolls_back_every_head_and_audit` | `knowledge-api.sqlite3`: test's rollback-count connection; production transaction closes already. |
+| knowledge_store | `test_store_enables_wal_and_persists_append_only_versions_and_audit` | `knowledge.sqlite3`: test's immutable-record/audit probe connection. |
+| knowledge_store | `test_store_rejects_same_inode_same_instance_snapshot_rollback` | Live database and old snapshot: test-owned backup/identity/checkpoint connections; raw file overwrite streams already close. |
+| knowledge_store | `test_store_migrates_v1_identity_once_and_rejects_newer_schema` | Legacy, missing-identity and newer-schema databases: test's setup and verification connections. |
+| knowledge_store | `test_store_migrates_schema_two_additively_and_keeps_its_records` | Database: test's downgrade and migration-verification connections. |
+| knowledge_store | `test_store_schema_three_without_its_token_table_fails_closed` | Database: test's token-table removal and refusal-verification connections. |
+| knowledge_store | `test_store_pre_token_schema_with_a_token_row_is_not_rewritten` | Database: test's schema downgrade and unchanged-schema probe connections. |
+| knowledge_store | `test_store_commit_tokens_are_immutable` | Database: test's expected failing UPDATE/DELETE connection. |
+| knowledge_store | `test_schema_three_migration_preserves_legacy_golden_records_etags_audit_and_tokens` | Database: test's pre/post migration golden-state connections. |
+| correction_jobs | `test_wal_idempotency_etag_and_append_only_artifacts` | `jobs.sqlite3`: test's expected immutable-artifact UPDATE failure connection. |
+| correction_jobs | `test_database_schema_four_migrates_identity_and_newer_schema_is_rejected` | `schema-migration.sqlite3`: test's schema downgrade/identity verification connections. |
+| correction_jobs | `test_schema_five_store_migrates_additively_and_keeps_its_records` | `schema-five.sqlite3`: `_downgrade_to_schema_five` and test's migration probe connections. |
+| correction_jobs | `test_schema_six_store_without_its_current_token_fails_closed` | `token-missing.sqlite3`: test's token removal connection. |
+| correction_jobs | `test_commit_tokens_are_immutable` | `token-immutable.sqlite3`: test's expected failing token UPDATE/DELETE connection. |
+| correction_jobs | `test_restored_generation_reached_again_by_another_instance_is_detected[1]` | `aba-1.sqlite3` / snapshot: `_backup` source and destination connections. |
+| correction_jobs | `test_restored_generation_reached_again_by_another_instance_is_detected[2]` | `aba-2.sqlite3` / snapshot: same backup owner; parameter sibling covered. |
+| correction_jobs | `test_database_instance_is_revalidated_after_each_use` | `at-use-identity.sqlite3`: test's `external` tamper connection; store-owned connection already closes on rejection. |
+| correction_jobs | `test_same_inode_same_instance_snapshot_rollback_is_rejected` | `generation-live.sqlite3` / snapshot: test's backup and restore connections. |
+| correction_jobs | `test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged` | `jobs.sqlite3`: test's unchanged-journal verification connection. |
+
+### Checks and mutation evidence
+
+| Check | Actual result | Evidence under `tasks/reports/r3-integration-attempt2/` |
+|---|---|---|
+| Four affected modules, Windows, 2 workers | 190 passed, 3 symlink skips; zero teardown errors. First run also collected the new module, which had an import error; corrected to `tests.conftest`. | `pytest.log` |
+| New deliberately leaked SQLite / lease regressions | 2 passed; exact WinError 32 asserted and each deliberate handle explicitly released afterward. | `pytest-leak-delta.log` |
+| SQLite/file alias correction delta | 1 passed (already counted among the 190); unchanged tests not repeated. | `pytest-alias-delta.log` |
+| Ruff / format / flake8, five changed modules | Pass; after new import and alias edits, only those two files rechecked. | `ruff.log`, `format.log`, `flake8.log`, corresponding `*-final-delta.log` |
+| Strict mypy, changed modules, worktree source resolved | FAIL, 130 errors in four legacy modules; exact diagnostic multiset equals `6a2273e`. New file and new fixture have no diagnostics. | `mypy-final.log`, `mypy-baseline.log`, `mypy-comparison.json` |
+| M1 remove knowledge-store connection closure | Killed: body passes, strict teardown raises WinError 32. | `M1-sqlite-store.log` |
+| M2 remove intentional stranded-lease release | Killed: body passes, strict teardown raises WinError 32. | `M2-stranded-lease.log` |
+| M3 remove correction-job connection closure | Killed: body passes, strict teardown raises WinError 32. | `M3-sqlite-jobs.log` |
+| Hash/origin/environment / cleanup | Mutants use copied tests and real worktree source; controller and workers assert origin inside pytest. Original files unchanged by mutations; strict conftest equals baseline. 55,508,385 bytes reclaimed; only small reports and policy-blocked `.ruff_cache` retained. | `mutants.json`, `summary.json`, `commands.json`, `cleanup.json` |
+| I3 / 18 owned-venv cases / full suite / Linux / live calls | `not_run`: PM assigned I3 to requalification and owned-venv checks to canonical code freeze; remaining checks outside this Windows delta authorization. | PM triage, this brief |
+
+### Configuration audit
+
+No operational setting or material default changed. All new literals and identifiers are `test-only`; existing production schema, limits, profiles and lease retention remain unchanged.
+
+| Changed behavior/value | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| SQLite test connection closure | None; test-owner lifecycle | `closing` encloses original transaction context, including failing writes | N/A: no runtime profile delta | All 20 original SQLite teardown cases and M1/M3 | test-only |
+| Backup partial-open closure | None; test helper lifecycle | Nested acquisition closes first connection on later failure | N/A | Existing restore/migration tests; source review of nested contexts | test-only |
+| Synthetic stranded lease release | None; opt-in fixture | Capture successful acquisitions; release in `finally` after shutdown; explicit dependency on `project_tmp` | N/A | Both failed-unload tests retain leases during assertions; M2 kills missing release | test-only |
+| Leak regression: SQLite/lease labels, proof table/count, GPU index 0, WinError 32 | None; labelled CPU-only fixtures | Handle remains demonstrably live when strict removal fails, then owner closes it | N/A | Both parametrized new regression cases | test-only |
+| Verification source/temp/cache paths and 2 workers | Check environment, not runtime configuration | Absolute worktree containment; origin assertions; read-only canonical venv; mutation hashes | Full commands below | All selected pytest runs; `commands.json`, `summary.json`, `cleanup.json` | test-only |
+
+### Full commands and exact commit paths
+
+Run records with complete argv, allowlisted environment and exit codes are in [commands.json](reports/r3-integration-attempt2/commands.json). Archived `checks.py.txt`, `mutants.py.txt`, `finalize.py.txt` retain runner/mutation/cleanup provenance after scratch removal. Common environment and the acceptance command forms actually used:
+
+```powershell
+$w = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration'
+$py = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$env:PYTHONNOUSERSITE = '1'; $env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$w/src"; $env:R3_EXPECTED_SRC = "$w/src"
+$env:TEMP = "$w/.tmp/r3-int2/temp"; $env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = "$w/.tmp/r3-int2/hypothesis"
+$env:XDG_CACHE_HOME = "$w/.tmp/r3-int2/cache"
+$env:MYPY_CACHE_DIR = "$w/.tmp/r3-int2/mypy-cache"
+$env:RUFF_CACHE_DIR = "$w/.tmp/r3-int2/ruff-cache"
+$env:MYPYPATH = "$w/src;$w;$w/tests/unit"
+$files = @('tests/unit/test_embedding_server.py', 'tests/unit/test_knowledge_api.py',
+  'tests/unit/test_knowledge_store.py', 'tests/unit/test_correction_jobs.py',
+  'tests/unit/test_r3_handle_ownership.py')
+$entry = 'tasks/reports/r3-integration/pytest_entry.py'
+& $py $entry -p origin_guard -o "pythonpath=$w/src" -o cache_dir=.tmp/r3-int2/pytest-cache -n 2 --basetemp="$w/.tmp/r3-int2/basetemp" -q @files
+& $py $entry -p origin_guard -o "pythonpath=$w/src" -o cache_dir=.tmp/r3-int2/pytest-cache -n 2 --basetemp="$w/.tmp/r3-int2/leak-basetemp" -q tests/unit/test_r3_handle_ownership.py
+& $py $entry -p origin_guard -o "pythonpath=$w/src" -o cache_dir=.tmp/r3-int2/pytest-cache -n 2 --basetemp="$w/.tmp/r3-int2/alias-basetemp" -q tests/unit/test_knowledge_store.py::test_store_rejects_same_inode_same_instance_snapshot_rollback
+& $py -m ruff check @files
+& $py -m ruff format --check @files
+& $py -m flake8 @files
+$delta = @($files[2], $files[4])
+& $py -m ruff check @delta
+& $py -m ruff format --check @delta
+& $py -m flake8 @delta
+& $py -m mypy --platform win32 --follow-imports=silent @files
+# Baseline: same strict check and imports, four Git-read-only snapshots substituted.
+& $py -m mypy --platform win32 --follow-imports=silent @files --shadow-file $files[0] "$w/.tmp/r3-int2/baseline/test_embedding_server.py" --shadow-file $files[1] "$w/.tmp/r3-int2/baseline/test_knowledge_api.py" --shadow-file $files[2] "$w/.tmp/r3-int2/baseline/test_knowledge_store.py" --shadow-file $files[3] "$w/.tmp/r3-int2/baseline/test_correction_jobs.py"
+# The archived runners generated the three copied tests and used this exact template:
+$targets = @(
+ @('M1-sqlite-store', 'test_knowledge_store.py', 'test_store_enables_wal_and_persists_append_only_versions_and_audit'),
+ @('M2-stranded-lease', 'test_embedding_server.py', 'test_stranded_factory_refuses_a_cuda_load_at_once'),
+ @('M3-sqlite-jobs', 'test_correction_jobs.py', 'test_wal_idempotency_etag_and_append_only_artifacts'))
+foreach ($t in $targets) {
+  $node = "$w/.tmp/r3-int2/mutants/$($t[0])/$($t[1])::$($t[2])"
+  & $py "$w/.tmp/r3-int2/mutant_entry.py" -p origin_guard -p tests.conftest -o "pythonpath=$w/src" -o cache_dir=.tmp/r3-int2/mutant-cache -n 2 --basetemp="$w/.tmp/r3-int2/$($t[0])" -q $node
+}
+```
+
+One PM follow-up commit only: `tasks/R3_INTEGRATION_TASK.md`, `tests/unit/test_embedding_server.py`, `tests/unit/test_knowledge_api.py`, `tests/unit/test_knowledge_store.py`, `tests/unit/test_correction_jobs.py`, `tests/unit/test_r3_handle_ownership.py`, and the 23 exact report paths enumerated in [commit-paths.json](reports/r3-integration-attempt2/commit-paths.json). No runtime source, conftest, index or branch operations belong to this commit.
+
+### Handoff
+
+- **Current status:** REVIEWING; Windows teardown defect class fixed, scoped acceptance evidence complete. Strict mypy retains 130 proven baseline diagnostics pending PM triage; independent acceptance remains PM-owned.
+- **What was already done:** per-owner SQLite closure and sibling sweep, opt-in synthetic lease teardown, two strict leak regressions, requested Windows/static checks, three killed mutants, baseline type comparison, self-review and cleanup. Evidence and exact commit paths above.
+- **What the next agent must do:** review this test-only delta, triage existing test typing debt, create the single follow-up commit by exact paths, and retain I3/owned-venv checks in their PM-assigned batches. Remove `.ruff_cache` only through a permitted PM action. No environment change needed for this fix.
+- **What must not be repeated:** unchanged checks or mutants, full suite in this worktree, excluded fixture-cleanup integration, releasing real stranded production leases, GC/retry/sleep masking, Git writes or live/network/GPU/provider calls by this implementer. Preserve secrets and canonical venv boundaries.
+
+Automatic approval review rejected deletion of the attempt-owned `.ruff_cache` directory as **blocked by policy**. All other owned scratch was removed; no alternative deletion was attempted.

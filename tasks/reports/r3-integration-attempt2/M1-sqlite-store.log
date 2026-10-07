@@ -1,0 +1,57 @@
+bringing up nodes...
+bringing up nodes...
+
+.E                                                                       [100%]
+=================================== ERRORS ====================================
+_ ERROR at teardown of test_store_enables_wal_and_persists_append_only_versions_and_audit _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+request = <SubRequest 'project_tmp' for <Function test_store_enables_wal_and_persists_append_only_versions_and_audit>>
+
+    @pytest.fixture
+    def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
+        """Create a per-test directory below the ignored project-local temporary root."""
+    
+>       with _project_tmp_scope(project_root, request.node.nodeid) as path:
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\conftest.py:214: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/f382b1d635b7-782486ff')
+onexc = <function rmtree.<locals>.onexc at 0x000001A25E1E32E0>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\f382b1d635b7-782486ff\\knowledge.sqlite3'
+
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: PermissionError
+=========================== short test summary info ===========================
+ERROR .tmp/r3-int2/mutants/M1-sqlite-store/test_knowledge_store.py::test_store_enables_wal_and_persists_append_only_versions_and_audit
+1 passed, 1 error in 1.53s

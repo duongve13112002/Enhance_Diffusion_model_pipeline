@@ -1,0 +1,592 @@
+[
+  {
+    "name": "ruff",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "ruff",
+      "check",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "format",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "ruff",
+      "format",
+      "--check",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "flake8",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "flake8",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "mypy",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "mypy",
+      "--platform",
+      "win32",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "pytest",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "tasks/reports/r3-integration/pytest_entry.py",
+      "-p",
+      "origin_guard",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "-o",
+      "cache_dir=.tmp/r3-int2/pytest-cache",
+      "-n",
+      "2",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/basetemp",
+      "-q",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "mypy-resolved",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "mypy",
+      "--platform",
+      "win32",
+      "--follow-imports=silent",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "pytest-leak-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "tasks/reports/r3-integration/pytest_entry.py",
+      "-p",
+      "origin_guard",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "-o",
+      "cache_dir=.tmp/r3-int2/pytest-cache",
+      "-n",
+      "2",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/leak-basetemp",
+      "-q",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "ruff-leak-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "ruff",
+      "check",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "format-leak-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "ruff",
+      "format",
+      "--check",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "flake8-leak-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "flake8",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "mypy-baseline",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "mypy",
+      "--platform",
+      "win32",
+      "--follow-imports=silent",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py",
+      "--shadow-file",
+      "tests/unit/test_embedding_server.py",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int2\\baseline\\test_embedding_server.py",
+      "--shadow-file",
+      "tests/unit/test_knowledge_api.py",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int2\\baseline\\test_knowledge_api.py",
+      "--shadow-file",
+      "tests/unit/test_knowledge_store.py",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int2\\baseline\\test_knowledge_store.py",
+      "--shadow-file",
+      "tests/unit/test_correction_jobs.py",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int2\\baseline\\test_correction_jobs.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "mypy-resolved",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "mypy",
+      "--platform",
+      "win32",
+      "--follow-imports=silent",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "M1-sqlite-store",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int2\\mutant_entry.py",
+      "-p",
+      "origin_guard",
+      "-p",
+      "tests.conftest",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "-o",
+      "cache_dir=.tmp/r3-int2/mutant-cache",
+      "-n",
+      "2",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/M1-sqlite-store",
+      "-q",
+      "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mutants/M1-sqlite-store/test_knowledge_store.py::test_store_enables_wal_and_persists_append_only_versions_and_audit"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "M2-stranded-lease",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int2\\mutant_entry.py",
+      "-p",
+      "origin_guard",
+      "-p",
+      "tests.conftest",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "-o",
+      "cache_dir=.tmp/r3-int2/mutant-cache",
+      "-n",
+      "2",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/M2-stranded-lease",
+      "-q",
+      "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mutants/M2-stranded-lease/test_embedding_server.py::test_stranded_factory_refuses_a_cuda_load_at_once"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "M3-sqlite-jobs",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int2\\mutant_entry.py",
+      "-p",
+      "origin_guard",
+      "-p",
+      "tests.conftest",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "-o",
+      "cache_dir=.tmp/r3-int2/mutant-cache",
+      "-n",
+      "2",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/M3-sqlite-jobs",
+      "-q",
+      "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mutants/M3-sqlite-jobs/test_correction_jobs.py::test_wal_idempotency_etag_and_append_only_artifacts"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  },
+  {
+    "name": "pytest-alias-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "tasks/reports/r3-integration/pytest_entry.py",
+      "-p",
+      "origin_guard",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "-o",
+      "cache_dir=.tmp/r3-int2/pytest-cache",
+      "-n",
+      "2",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/alias-basetemp",
+      "-q",
+      "tests/unit/test_knowledge_store.py::test_store_rejects_same_inode_same_instance_snapshot_rollback"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "ruff-final-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "ruff",
+      "check",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "format-final-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "ruff",
+      "format",
+      "--check",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "flake8-final-delta",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "flake8",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 0
+  },
+  {
+    "name": "mypy-final",
+    "argv": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-m",
+      "mypy",
+      "--platform",
+      "win32",
+      "--follow-imports=silent",
+      "tests/unit/test_embedding_server.py",
+      "tests/unit/test_knowledge_api.py",
+      "tests/unit/test_knowledge_store.py",
+      "tests/unit/test_correction_jobs.py",
+      "tests/unit/test_r3_handle_ownership.py"
+    ],
+    "environment": {
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+      "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/temp",
+      "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/hypothesis",
+      "XDG_CACHE_HOME": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/cache",
+      "MYPY_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/mypy-cache",
+      "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration;D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/tests/unit",
+      "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int2/ruff-cache"
+    },
+    "exit_code": 1
+  }
+]

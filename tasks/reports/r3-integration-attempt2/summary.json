@@ -1,0 +1,24 @@
+{
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "platform": "win32",
+  "executable": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+  "versions": {
+    "pytest": "9.1.1",
+    "pytest-xdist": "3.8.0",
+    "ruff": "0.16.7",
+    "flake8": "7.3.0",
+    "mypy": "2.3.1"
+  },
+  "final_sha256": {
+    "tests/unit/test_embedding_server.py": "c2ff3b8ac043225eedb3697846ee64921c8207c00288c3dd77e36fe234bbe8c6",
+    "tests/unit/test_knowledge_api.py": "03be4a44d6974d3b78391dafc247fdf737e958081cd1d833663fddadb497b798",
+    "tests/unit/test_knowledge_store.py": "db60727c84091cbd7d99c7eafd4331151d43dd022720e13369aaba4c0d6a33af",
+    "tests/unit/test_correction_jobs.py": "efc90fc235f4d1d0f19ba1f995629e8318528e451c659327415e83a932d72374",
+    "tests/unit/test_r3_handle_ownership.py": "fc6e0c2221bc50733b0e5913e7b9c1faef26dd3687ced6fd0cf12e65fa3903a4"
+  },
+  "strict_conftest_unchanged": true,
+  "pytest_passed": 192,
+  "pytest_skipped": 3,
+  "final_teardown_errors": 0,
+  "mutants_killed": 3
+}

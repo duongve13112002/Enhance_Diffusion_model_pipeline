@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -321,7 +322,7 @@ def test_jsonl_deep_last_record_has_no_partial_store_write(
             headers={"Idempotency-Key": "r3-last-deep"},
         )
     assert response.status_code == 422
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         assert connection.execute("SELECT COUNT(*) FROM knowledge_records").fetchone()[0] == 0
 
 
@@ -1832,7 +1833,7 @@ def test_conflict_mid_transaction_failure_rolls_back_every_head_and_audit(
     assert calls == 2
     assert store.list_current(17) == before
     assert store.list_audit_events(17) == audits
-    with sqlite3.connect(store.database_path) as connection:
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
         assert connection.execute("SELECT COUNT(*) FROM knowledge_records").fetchone()[0] == len(
             before
         )

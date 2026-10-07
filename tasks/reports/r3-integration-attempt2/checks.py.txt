@@ -1,0 +1,79 @@
+"""Reproducible scoped checks; only allowlisted environment values are recorded."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRATCH = ROOT / ".tmp/r3-int2"
+REPORT = ROOT / "tasks/reports/r3-integration-attempt2"
+REPORT.mkdir(parents=True, exist_ok=True)
+FILES = [f"tests/unit/test_{name}.py" for name in (
+    "embedding_server", "knowledge_api", "knowledge_store", "correction_jobs", "r3_handle_ownership"
+)]
+env = os.environ.copy()
+configured = {
+    "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": (ROOT / "src").as_posix(),
+    "R3_EXPECTED_SRC": (ROOT / "src").as_posix(),
+    "TEMP": (SCRATCH / "temp").as_posix(), "TMP": (SCRATCH / "temp").as_posix(),
+    "HYPOTHESIS_STORAGE_DIRECTORY": (SCRATCH / "hypothesis").as_posix(),
+    "XDG_CACHE_HOME": (SCRATCH / "cache").as_posix(),
+    "MYPY_CACHE_DIR": (SCRATCH / "mypy-cache").as_posix(),
+    "MYPYPATH": os.pathsep.join((ROOT / p).as_posix() for p in ("src", ".", "tests/unit")),
+    "RUFF_CACHE_DIR": (SCRATCH / "ruff-cache").as_posix(),
+}
+env.update(configured)
+Path(configured["TEMP"]).mkdir(parents=True, exist_ok=True)
+
+def run(name, args):
+    command = [sys.executable, *args]
+    with (REPORT / f"{name}.log").open("w", encoding="utf-8", newline="\n") as log:
+        result = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+    records_path = REPORT / "commands.json"
+    records = json.loads(records_path.read_text()) if records_path.exists() else []
+    records.append({"name": name, "argv": command, "environment": configured, "exit_code": result.returncode})
+    records_path.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(name, result.returncode, flush=True)
+    return result.returncode
+
+mode = sys.argv[1] if __name__ == "__main__" else None
+if mode == "static":
+    run("ruff", ["-m", "ruff", "check", *FILES])
+    run("format", ["-m", "ruff", "format", "--check", *FILES])
+    run("flake8", ["-m", "flake8", *FILES])
+    run("mypy", ["-m", "mypy", "--platform", "win32", *FILES])
+elif mode == "pytest":
+    run("pytest", ["tasks/reports/r3-integration/pytest_entry.py", "-p", "origin_guard", "-o",
+        f"pythonpath={(ROOT / 'src').as_posix()}", "-o", "cache_dir=.tmp/r3-int2/pytest-cache", "-n", "2",
+        f"--basetemp={(SCRATCH / 'basetemp').as_posix()}", "-q", *FILES])
+elif mode == "mypy":
+    run("mypy-resolved", ["-m", "mypy", "--platform", "win32", "--follow-imports=silent", *FILES])
+elif mode == "delta":
+    run("pytest-leak-delta", ["tasks/reports/r3-integration/pytest_entry.py", "-p", "origin_guard", "-o",
+        f"pythonpath={(ROOT / 'src').as_posix()}", "-o", "cache_dir=.tmp/r3-int2/pytest-cache", "-n", "2",
+        f"--basetemp={(SCRATCH / 'leak-basetemp').as_posix()}", "-q", FILES[-1]])
+    run("ruff-leak-delta", ["-m", "ruff", "check", FILES[-1]])
+    run("format-leak-delta", ["-m", "ruff", "format", "--check", FILES[-1]])
+    run("flake8-leak-delta", ["-m", "flake8", FILES[-1]])
+elif mode == "mypy-baseline":
+    args = ["-m", "mypy", "--platform", "win32", "--follow-imports=silent", *FILES]
+    for file in FILES[:-1]:
+        target = SCRATCH / "baseline" / Path(file).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(subprocess.check_output(["git", "show", f"6a2273e:{file}"], cwd=ROOT))
+        args += ["--shadow-file", file, str(target)]
+    run("mypy-baseline", args)
+elif mode == "final-delta":
+    run("pytest-alias-delta", ["tasks/reports/r3-integration/pytest_entry.py", "-p", "origin_guard", "-o",
+        f"pythonpath={(ROOT / 'src').as_posix()}", "-o", "cache_dir=.tmp/r3-int2/pytest-cache", "-n", "2",
+        f"--basetemp={(SCRATCH / 'alias-basetemp').as_posix()}", "-q",
+        FILES[2] + "::test_store_rejects_same_inode_same_instance_snapshot_rollback"])
+    selected = [FILES[2], FILES[-1]]
+    run("ruff-final-delta", ["-m", "ruff", "check", *selected])
+    run("format-final-delta", ["-m", "ruff", "format", "--check", *selected])
+    run("flake8-final-delta", ["-m", "flake8", *selected])
+    (REPORT / "mypy-resolved-before-alias.log").write_bytes((REPORT / "mypy-resolved.log").read_bytes())
+    run("mypy-final", ["-m", "mypy", "--platform", "win32", "--follow-imports=silent", *FILES])
