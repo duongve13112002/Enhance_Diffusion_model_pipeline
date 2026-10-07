@@ -1234,3 +1234,110 @@ The executable/environment are the canonical ones recorded above. The final pack
 - The user returned the v3 preservation labels: `.tmp/r3p-labels-v3/returned/labels-filled-preservation-v3-20261007.csv` (sha256 `5e1a54e3ec6a0e8ff8a30f76b50d960993cbeccd0ef12035dce361e714fa8bba`, 36 rows, package_id equals the labels.csv digest `56689ea2...`). Result: 32 good, 4 bad (flux C10, flux xml-umbrella, sdxl global relight), 0 unsure, 0 blank. User notes: the sdxl_native rows looked identical to sdxl_composite (expected: same raw candidate, before vs after composite; the page did not label the role clearly, P3), and Qwen-Image 2.1 edits look very good.
 - Gemini pre-mortem: tasks/R3_N3_INGESTION_PREMORTEM.md. PM rulings on its flaws: F1 non-label columns are `item_id` through `split` (compared exactly with labels.csv); `package_id` is checked separately against the manifest; `label` and `note` are the user fields. F2 the verified asset set is source, output, raw and edit_request_evidence, plus mask when not global; global rows must have empty mask fields. F3 any blank label fails ingestion closed. F4 scoring is per route; a route below the pre-registered sample floor is reported `insufficient_sample` and stays review-only; no route blocks another. F5 report schema `bounded-drift-scoring-report-v1`, written create-only under `.tmp/calibration/`.
 - Next: Sol implements N3 ingestion and per-route scoring (high-risk: evidence binding), turns the pre-mortem attacks into tracked tests, runs ingestion and scoring once on the returned CSV (CPU only), and reports. No threshold adoption or profile change without the user.
+
+## N3 implementation brief (2026-10-07)
+
+- **Task name / responsible role / model:** R3-P N3 implementer, GPT-6.1 Sol, high effort (evidence binding).
+- **Preloaded skills:** None; source and official Python documentation suffice.
+- **Objective / expected output:** Strict returned-CSV ingestion and per-route pre-registered scoring; immutable JSON report, tracked attack/property tests, CPU real run.
+- **Current status:** IMPLEMENTING.
+- **What was already done:** Read worktree rules and canonical release 0.22, entrypoint documents, lessons, N3 catalogue, N057, pre-registration and existing measurement/CLI code. Canonical Python 3.12.10, pip 25.0.1 and worktree import origin verified.
+- **Scope and affected files:** New bounded_drift_scoring library and unit tests, existing realdata CLI, this task only. Existing implementation-notes modification is user-owned and untouched.
+- **Acceptance criteria:** All 33 catalogue attacks tracked; CSV tampering/permutation properties; 3-10 changed-line mutants; affected tests and four static tools; one real run; no profile adoption.
+- **Constraints and security cautions:** CPU/read-only package and canonical venv; no secrets, installation, GPU/provider calls, commits or shared PM document edits. Scratch stays worktree-local and is removed.
+- **What must not be repeated:** Earlier v2 quality labels, held-out split reassignment, run-3 threshold reuse, synthetic regeneration or real scoring retries.
+
+### Configuration impact
+
+New required ingest-labels CLI/library inputs: project_root, package_dir, returned_csv, expected_package_id, returned_sha256, synthetic_report; output report path and max_image_pixels/max_candidate_bytes resource bounds. Paths are root-contained, link/reparse-free and secret-free; reports are create-only in a project-contained .tmp/calibration directory (worktree-owned here). Artifact identities bind run-3 synthetic metrics and the registered geometry; geometry and profiles remain unchanged. No model/provider/device/concurrency/inference/timeout/lifecycle settings change: offline synchronous CPU tool only.
+
+### Research required before code and plan
+
+Task lines 915-935 define unsure exclusion, calibration-only split, per-route real-plus-synthetic derivation, 1.5 headroom, >=5 real goods and >=3 real OR scope-decisive synthetic bads, complete own-scope resubstitution, SDXL composite/FLUX native roles and deferred Qwen/global/native-SDXL. N057 lines 310-314 confirms these; catalogue SCORE-04 wording requiring real bads is superseded by the exact pre-registration. Python 3.12 csv documentation (https://docs.python.org/3.12/library/csv.html) specifies string fields, strict=True errors, CR/LF recognition and newline='' for quoted embedded newlines. Codec documentation (https://docs.python.org/3.12/library/codecs.html#encodings.utf_8_sig) specifies leading BOM removal. Use utf-8-sig + StringIO(newline=''), exact schemas/record widths and no token normalization.
+
+Implementation sequence: validate pinned package/manifest/canonical/returned CSV identities and row scope before assets; preflight all five asset kinds before metrics; reuse derive_thresholds with pinned run-3 decisive metric replay and verified real candidates; require own-scope separation and report withheld thresholds on failure. Add attack/property/configuration/CLI tests, run bounded checks and targeted copied-source mutants, score once and append completion. Failure writes no report; route insufficiency/deferral never blocks another route. Free notes stay inert JSON strings.
+
+## N3 handoff (2026-10-07)
+
+**Result:** N3 implemented; READY for independent review, NOT READY for threshold adoption. `ingest_labels` and `score_labels` in `src/image_correction/bounded_drift_scoring.py` enforce externally pinned package/return digests, strict CSV/manifest/row/question/split binding and all asset digests before metrics. The `ingest-labels` CLI passes lexical paths to the guard; no link resolution precedes inspection. The verifier receives guarded bytes. Reports are create-only; profiles stay `pixel_exact`.
+
+| Delivery group | Real good / bad / unsure | Resubstitution | Outcome |
+|---|---:|---|---|
+| SDXL composite | 9 / 0 / 0 | 9/9 goods pass; 4/50 synthetic bads missed | resubstitution_failed |
+| FLUX native | 8 / 2 / 0 | 3/8 goods pass; 2/2 real bads refused; 9/32 synthetic bads missed | resubstitution_failed |
+| Qwen native | 5 / 0 / 0 | not_run: matched-canvas decision/rerun pending | deferred |
+| Global relight | 2 / 1 / 0 | not_run: fewer than five real goods | insufficient_sample / review-only |
+| SDXL native | 9 / 0 / 0 | not_run: pre-registration requires a separate user request | not_requested |
+
+The exact returned digest matches the supplied `5e1a54e3...fa8bba`. It has **33 good, 3 bad, 0 unsure, 0 blank**, correcting the earlier brief's 32/4 summary. All 36 items and 96 distinct assets validated. No route received qualified thresholds; failed proposals remain explicitly recorded only for audit. Report: `.tmp/calibration/r3p-n3-scoring-report-20261007.json`, SHA-256 `b36eb7f1e6d0fdb4da9b5a7b43b4ca8b44f3cc2f8a83b4ee6980f1c092e088dd`; mutant report: `.tmp/calibration/n3-mutants.json`, SHA-256 `816c027aa9cc180b52766e0fda965101f67fbfba5a9f0fc20eecf0aa9384a13c`.
+
+| Checks | Result / evidence class |
+|---|---|
+| Affected scoring, realdata and calibration tests; `pytest -n 2 --basetemp=.tmp/n3-scratch/pytest-final3` | 177 passed, 1 skipped; CPU unit/contract, scalar doubles and real tiny-image verifier |
+| Final CLI root-guard delta plus existing realdata tests | 48 passed; CPU unit/contract |
+| Hypothesis CSV metadata tampering, row permutations, note roundtrip | Passed, default derandomized ci profile |
+| Changed-line mutants M1 digest, M2 metadata, M3 question, M4 quote grammar, M5 floor, M6 resubstitution, M7 create-only, M8 reparse | 8/8 killed; eight focused controls passed; copied-source origin asserted; one worker |
+| ruff check; ruff format --check; flake8; mypy; git diff --check | Passed; static (mypy only reports existing unused override sections) |
+| Real ingestion/scoring | Once, exit 0; CPU measurement plus frozen synthetic metric replay |
+| Cleanup | Removed own basetemps, copied source, mutant trees, Hypothesis/mypy caches, pytest cache and newly created ruff entries; reclaimed 136,985,338 bytes. Kept the two cited reports and pre-existing evidence/cache metadata; no owned processes remain. |
+
+### Attack-to-test table
+
+All names are in `tests/unit/test_bounded_drift_scoring.py`; each is `test_atk_<class>_<two-digit ID>_<suffix>` below (suffixes listed in ID order).
+
+| Catalogue attacks | Tracked test suffixes, in numeric order |
+|---|---|
+| ATK-ID-01 through 10 | package_id_mismatch; non_label_metadata; question_scope; old_question; image_tampering; authorization_tampering; v2_csv; duplicate_rows; row_reordering; shared_raw_identity |
+| ATK-CSV-01 through 08 | bom; crlf; unquoted_commas; embedded_newlines; spreadsheet_booleans; scientific_hash; formula_inert; label_taint |
+| ATK-PLAT-01 through 05 | path_traversal; symlink (plus windows_junction); posix_paths; missing_file; global_null_mask |
+| ATK-SCORE-01 through 06 | held_out_split; global_isolation; unsure_exclusion; sample_floor; one_sided; resubstitution_disagreement |
+| ATK-FAIL-01 through 04 | partial_csv; blank_labels; extra_columns; empty_csv |
+
+Additional siblings cover strict unquoted quotes, UTF-8/NUL, pinned synthetic/returned evidence, manifest registry fields, own-scope bad detection, non-finite/unavailable replay, lexical CLI roots, resource effectiveness and secret-path refusal. Windows symlink creation is skipped for lack of privilege; the real Windows junction and labelled reparse-gate tests pass.
+
+### Research evidence
+
+| Source / version | Raw or summary | Finding / evidence class |
+|---|---|---|
+| Task lines 915-935, especially 922-932; N057 lines 310-314 | Raw repository text | >=5 **real goods**, >=3 real OR synthetic decisive scope bads; same 1.5 headroom/midpoint rule; complete own-scope resubstitution; SDXL composite and FLUX native; Qwen/global/native-SDXL exceptions. Specification; catalogue's real-bads-only floor is superseded by the exact pre-registration. |
+| Python 3.12 [csv documentation](https://docs.python.org/3.12/library/csv.html), reader/dialect and newline footnote; [utf-8-sig codec](https://docs.python.org/3.12/library/codecs.html#encodings.utf_8_sig) | Official documentation | CSV returns strings; newline='' preserves quoted CRLF/newlines; strict=True rejects malformed records but accepts unquoted interior quotes, so N3 adds a quote-state guard; utf-8-sig strips only the leading BOM. Documentation plus tracked Python 3.12.10 experiments. |
+| Existing derive_thresholds / THRESHOLD_FIELDS, technical verifier request and verify_raw_candidate; run-3 artifact task line 609 | Raw source / digest-verified JSON | Reused contracts, geometry and safety clipping; synthetic scalar resubstitution is labelled replay, never live inference. Code inspection and CPU measurement. |
+
+### Configuration audit
+
+Schema/source: required argparse options in `scripts/bounded_drift_realdata.py` and keyword arguments/validation in `bounded_drift_scoring.py`. Example: exact run below; no profile changes or operational defaults added.
+
+| Value / CLI option | Validation | Override or failure test | Literal class |
+|---|---|---|---|
+| project_root / --project-root | Existing directory, lexical containment; every component link/reparse/secret-free | cli_options_origin_and_dispatch; reparse_gate_before_read; PLAT-02 | configurable |
+| package_dir / --package-dir | Root-contained regular manifest/CSV; exact pinned schema and identities | configuration_failures; manifest_binding_fields; ID-01,07 | configurable |
+| returned_csv / --returned-csv | Root-contained regular file; pinned bytes, exact header/rows/metadata | configuration_failures; returned_digest_mismatch; ID-02,08,09 | configurable |
+| expected_package_id / --expected-package-id | Lowercase 64-hex; manifest ID = canonical CSV digest | ID-01; external_digests_and_manifest_binding; manifest_binding_fields | configurable (supplied identity artifact-bound) |
+| returned_sha256 / --returned-sha256 | Lowercase 64-hex; exact returned-byte digest | returned_digest_mismatch; CLI dispatch | configurable (supplied identity artifact-bound) |
+| synthetic_report / --synthetic-report | Root-contained; frozen RUN3_SHA256 and schema | configuration_failures; pinned_synthetic_refused; real run | configurable (run-3 digest artifact-bound) |
+| output / --output | Project-contained .tmp/calibration; outside package; exclusive creation | output_configuration_create_only; configuration_failures; M7 | configurable; create-only safety-bound |
+| max_image_pixels / --max-image-pixels | Required strict positive int; verifier canvas/protocol bounds | output_configuration_create_only; resource_validation_with_scoring_double; real_resource_bounds_are_effective | configurable |
+| max_candidate_bytes / --max-candidate-bytes | Required strict positive int; verifier byte/protocol bounds | Same resource/override tests; CLI dispatch | configurable |
+| 36 items, group/role registry, question/header/label enums, floors 5/3, schema IDs, replay metric names | Fixed pre-registration and wire contracts | 33 attacks, scalar replay tests, properties, real run | protocol-bound |
+| No links/reparse/secrets, regular files, digest checks, no output overwrite; native output = raw | Evidence/security invariants | ID/PLAT/configuration tests, M1/M7/M8 | safety-bound |
+| Test textures, labels, doubles and resource overrides | Test fixtures only | Affected suite | test-only |
+
+No model/provider/device/topology/workers/concurrency/inference/retry/deadline/cache/lifecycle configuration changes: synchronous offline CPU scoring only. Retained paths supplied by the CLI are configurable; run-3 identity is artifact-bound; parser delimiters, quote states, hashing format and stdlib file flags are protocol/security constants. No unclassified literal or hidden material default identified.
+
+**Commands / environment:** canonical `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe` (3.12.10, pip 25.0.1), read-only; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src`, TMP/TEMP/HYPOTHESIS_STORAGE_DIRECTORY under `<worktree>/.tmp/n3-scratch`. No installation. Static commands target only the new module, CLI and scoring tests; mypy targets module and CLI with project-local cache. The final CLI delta used `pytest tests/unit/test_bounded_drift_scoring.py::test_cli_options_origin_and_dispatch tests/unit/test_bounded_drift_realdata.py -n 2 --basetemp=.tmp/n3-scratch/pytest-cli-delta`.
+
+```text
+python -m pytest tests/unit/test_bounded_drift_scoring.py tests/unit/test_bounded_drift_realdata.py tests/unit/test_bounded_drift_calibration.py -n 2 --basetemp=.tmp/n3-scratch/pytest-final3
+python -m ruff check --no-cache src/image_correction/bounded_drift_scoring.py scripts/bounded_drift_realdata.py tests/unit/test_bounded_drift_scoring.py
+python -m ruff format --check src/image_correction/bounded_drift_scoring.py scripts/bounded_drift_realdata.py tests/unit/test_bounded_drift_scoring.py
+python -m flake8 src/image_correction/bounded_drift_scoring.py scripts/bounded_drift_realdata.py tests/unit/test_bounded_drift_scoring.py
+python -m mypy --cache-dir .tmp/n3-scratch/mypy src/image_correction/bounded_drift_scoring.py scripts/bounded_drift_realdata.py
+python scripts/bounded_drift_realdata.py ingest-labels --project-root D:/Project_github/Enhance_Diffusion_model_pipeline --package-dir .tmp/r3p-labels-v3 --returned-csv .tmp/r3p-labels-v3/returned/labels-filled-preservation-v3-20261007.csv --expected-package-id 56689ea2f4c045cab516249e70cfb723a9b1ed4c4f465b019220d26259210592 --returned-sha256 5e1a54e3ec6a0e8ff8a30f76b50d960993cbeccd0ef12035dce361e714fa8bba --synthetic-report .tmp/worktrees/r3-bounded-drift/.tmp/calibration/synthetic-3.json --output .tmp/worktrees/r3-bounded-drift/.tmp/calibration/r3p-n3-scoring-report-20261007.json --max-image-pixels 16777216 --max-candidate-bytes 67108864
+```
+
+**not_run:** GPU/cloud/provider calls, fresh test split, visual/quality/performance qualification, Linux/CI, threshold adoption/profile edits, independent reviews and commit/push (sandbox blocked; left uncommitted). Old synthetic generation/mutants were not replayed. Initial test-authoring failures (manifest-error regex and pixel-budget expectation) were corrected; final runs above pass. Self-review covered CSV/identity/scope siblings, configuration effectiveness, API use, filesystem/secrets, failure paths, report creation, lifecycle and Git scope.
+
+- **Current status:** REVIEWING; implementer work complete, calibration adoption NOT READY. Branch `r3-bounded-drift-20261006`; changed CLI, new scoring module/tests, task file only; pre-existing `implementation-notes.md` modification untouched.
+- **What was already done:** Implementation, all 33 tracked attack mappings, properties, eight mutants, affected/static checks, one real run, scratch cleanup and this report.
+- **What the next agent must do:** Independent high-risk review of this diff/report; PM/user decide new data or method changes. Neither SDXL composite nor FLUX separates these sets under the registered rule.
+- **What must not be repeated:** Real scoring or retuning on this same evidence, v2 label reuse, synthetic substitution for fresh test failures, calibration-to-test migration, profile adoption, secrets/package/evidence edits, shared PM-document updates or sandbox commit attempts.

@@ -13,6 +13,9 @@ Commands:
   or more runs. Evidence images are linked by path and bound by SHA-256; outline and
   absolute-difference PNG previews are embedded in the page. Items
   the ``--held-out-report`` measured are flagged and kept out of any future test split.
+* ``ingest-labels`` validates the v3 package, returned CSV and all bound assets before
+  pre-registered per-route scoring. It creates a report under ``.tmp/calibration``;
+  proposed thresholds never change a profile. Resource bounds are required explicitly.
 
 Inputs are read only; outputs are created (never overwritten) under the project's
 ``.tmp`` directory. Each command prints one JSON summary line. Exit 0 is success, 1 a
@@ -28,6 +31,11 @@ Usage:
       --run runs/<run> [--run ...] --held-out-report .tmp/<held-out>.json
       --group NAME=ROUTE:ROLE [--group ...] --output-dir .tmp/<dir>
       [--max-image-pixels N]
+  python scripts/bounded_drift_realdata.py ingest-labels --project-root <root>
+      --package-dir .tmp/<package> --returned-csv .tmp/<package>/returned/<file>.csv
+      --expected-package-id <labels.csv sha256> --returned-sha256 <returned CSV sha256>
+      --synthetic-report <run-3 report> --output .tmp/calibration/<new report>.json
+      --max-image-pixels N --max-candidate-bytes N
 """
 
 from __future__ import annotations
@@ -58,6 +66,7 @@ from image_correction.bounded_drift_realdata import (
     labels_csv,
     seen_identities,
 )
+from image_correction.bounded_drift_scoring import score_labels
 from image_correction.paths import (
     ProjectPathError,
     resolve_project_path,
@@ -121,6 +130,19 @@ def _parser() -> _Parser:
     labels.add_argument("--output-dir", required=True)
     labels.add_argument("--max-per-group", type=int, default=DEFAULT_MAX_PER_GROUP)
     labels.add_argument("--max-image-pixels", type=int, default=DEFAULT_MAX_IMAGE_PIXELS)
+    scoring = commands.add_parser("ingest-labels")
+    for option in (
+        "project-root",
+        "package-dir",
+        "returned-csv",
+        "expected-package-id",
+        "returned-sha256",
+        "synthetic-report",
+        "output",
+    ):
+        scoring.add_argument("--" + option, required=True)
+    scoring.add_argument("--max-image-pixels", type=int, required=True)
+    scoring.add_argument("--max-candidate-bytes", type=int, required=True)
     return parser
 
 
@@ -318,6 +340,24 @@ def _label_package(root: Path, arguments: argparse.Namespace) -> dict[str, Any]:
 def run(argv: Sequence[str] | None, *, checkout: Path) -> dict[str, Any]:
     _require_origin(checkout)
     arguments = _parser().parse_args(argv)
+    if arguments.command == "ingest-labels":
+        report = score_labels(
+            # N3 must inspect lexical root components before resolving any links.
+            project_root=Path(arguments.project_root),
+            package_dir=Path(arguments.package_dir),
+            returned_csv=Path(arguments.returned_csv),
+            expected_package_id=arguments.expected_package_id,
+            returned_sha256=arguments.returned_sha256,
+            synthetic_report=Path(arguments.synthetic_report),
+            output=Path(arguments.output),
+            max_image_pixels=arguments.max_image_pixels,
+            max_candidate_bytes=arguments.max_candidate_bytes,
+        )
+        return {
+            "schema_version": report["schema_version"],
+            "adopted": False,
+            "routes": {name: row["status"] for name, row in report["routes"].items()},
+        }
     try:
         root = resolve_project_root(arguments.project_root)
     except (OSError, ProjectPathError) as error:
