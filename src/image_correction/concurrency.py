@@ -208,6 +208,7 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         self._unverified_workers: set[threading.Thread] = set()
         self._worker_done: dict[threading.Thread, threading.Event] = {}
         self._closed = False
+        self._restart_required = False
         self._admitted = 0
         self._completed = 0
         self._rejected = 0
@@ -241,6 +242,8 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             self._discard_unrunnable_locked(admitted_at)
             if self._closed:
                 raise ServiceBusyError("service scheduler is closed")
+            if self._restart_required:
+                raise ServiceBusyError("service scheduler requires a process restart")
             if len(self._pending) >= self._max_queue_size:
                 self._rejected += 1
                 raise ServiceBusyError("service queue capacity is exhausted")
@@ -290,6 +293,16 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
                 "service request exceeded its deadline",
                 work_continues=not cancelled,
             ) from error
+
+    @property
+    def restart_required(self) -> bool:
+        """True after a worker failed to start: the scheduler refuses work until restart.
+
+        Read without the condition so service health snapshots taken under their own
+        lifecycle locks add no lock-order edge; the flag only ever goes from False to True.
+        """
+
+        return self._restart_required
 
     def snapshot(self) -> ConcurrencySnapshot:
         """Return current and high-water scheduling counters."""
@@ -378,7 +391,26 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             # A start() failure of any type keeps the record: a missing ident does not
             # prove that no native thread was launched. Only the worker's own completion
             # signal releases it, so close fails closed after an unproven start.
-            worker.start()
+            try:
+                worker.start()
+            except Exception:
+                # A start failure that is not an interrupt leaves a record no worker will
+                # ever release, so capacity is no longer provable: refuse queued and new
+                # work at once instead of letting each request wait out its deadline
+                # (decision 168). An interrupt during the start wait is left to propagate:
+                # its launched worker releases its own record and the scheduler recovers.
+                self._restart_required = True
+                self._refuse_pending_locked()
+                raise
+
+    def _refuse_pending_locked(self) -> None:
+        refused, self._pending = self._pending, []
+        for request in refused:
+            if not request.future.done():
+                request.future.set_exception(
+                    ServiceBusyError("service scheduler requires a process restart")
+                )
+                self._rejected += 1
 
     def _prune_workers_locked(self) -> None:
         # Only the owned worker's final completion signal can release ownership.

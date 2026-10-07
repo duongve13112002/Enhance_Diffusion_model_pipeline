@@ -252,7 +252,10 @@ class Sam3ManagedService:
             return {
                 "ownership": "project_managed",
                 "process_backed": process_backed,
-                "healthy": not self._unhealthy and all(worker["healthy"] for worker in workers),
+                # A scheduler that could not start a worker refuses work until restart.
+                "healthy": not self._unhealthy
+                and not self._scheduler.restart_required
+                and all(worker["healthy"] for worker in workers),
                 "cleanup_verified": process_backed
                 and all(
                     worker["cleanup_verified"]

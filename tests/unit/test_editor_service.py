@@ -365,6 +365,37 @@ def test_multi_device_dynamic_workers_overlap_uneven_jobs(worker_count: int) -> 
     managed.close()
 
 
+def test_health_reports_a_scheduler_that_needs_a_restart(monkeypatch) -> None:
+    # A native worker start failure keeps an unreleasable record; the editor service
+    # must stop reporting healthy and refuse work until the process restarts.
+    managed = service(1, tracker())
+    scheduler = managed._scheduler
+    assert managed.lifecycle_snapshot()["healthy"] is True
+    real_start = threading.Thread.start
+    failure = RuntimeError("can't start new thread")
+
+    def start(self: threading.Thread) -> None:
+        if self.name.startswith("inference-batch"):
+            raise failure  # CPython leaves a native failure's thread unstarted.
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            scheduler.submit(object(), key="editor", timeout_seconds=2.0)  # type: ignore[arg-type]
+        assert caught.value is failure
+        assert managed.lifecycle_snapshot()["healthy"] is False
+        with pytest.raises(ServiceBusyError, match="restart"):
+            scheduler.submit(object(), key="editor", timeout_seconds=30.0)  # type: ignore[arg-type]
+    finally:
+        # Test-owned teardown of the never-started double record.
+        with scheduler._condition:
+            scheduler._workers.clear()
+            scheduler._unverified_workers.clear()
+            scheduler._worker_done.clear()
+        managed.close()
+
+
 def test_one_device_failure_isolated_and_every_worker_unloads() -> None:
     state = tracker()
     managed = service(2, state, batch_size=1)

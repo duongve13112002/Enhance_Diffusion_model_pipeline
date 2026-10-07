@@ -22,7 +22,7 @@ import image_correction.sam3_service as sam_module
 import image_correction.wp8_live_runtime as runtime
 from image_correction.concurrency import (
     ConcurrentBatchScheduler,
-    ServiceDeadlineError,
+    ServiceBusyError,
     _Pending,
     raise_cleanup_failures,
 )
@@ -1570,15 +1570,21 @@ def test_scheduler_start_failure_withdraws_the_request_and_keeps_the_worker_reco
         assert snapshot.queue_depth == 0 and snapshot.rejected == 1
         if failure == "native":
             assert snapshot.worker_count == 1  # An unproven start keeps its record.
-            # The retained record refuses work: nothing can ever run a later request.
-            with pytest.raises(ServiceDeadlineError):
-                scheduler.submit(2, key=0, timeout_seconds=0.1)
+            # Nothing can ever run a later request, so it is refused at once instead of
+            # waiting out its deadline (Opus final review F1).
+            assert scheduler.restart_required
+            started = time.monotonic()
+            with pytest.raises(ServiceBusyError, match="restart"):
+                scheduler.submit(2, key=0, timeout_seconds=30.0)
+            assert time.monotonic() - started < 5.0
+            assert scheduler.snapshot().admitted == 1
             with pytest.raises(RuntimeError):
                 scheduler.close(timeout_seconds=0.1)
             assert scheduler.snapshot().worker_count == 1
             assert processed == []
         else:
             # The started worker proves completion itself, then the scheduler recovers.
+            assert not scheduler.restart_required
             assert scheduler.submit(2, key=0, timeout_seconds=2.0) == 2
     finally:
         if failure == "native":
@@ -1589,6 +1595,118 @@ def test_scheduler_start_failure_withdraws_the_request_and_keeps_the_worker_reco
                 scheduler._worker_done.clear()
         scheduler.close(timeout_seconds=2.0)
     assert scheduler.snapshot().worker_count == 0
+
+
+def clear_never_started_workers(scheduler: ConcurrentBatchScheduler[Any, Any, Any]) -> None:
+    """Test-owned teardown of never-started double records (production never drops them)."""
+
+    with scheduler._condition:
+        for worker in tuple(scheduler._workers | scheduler._unverified_workers):
+            if worker.ident is None:
+                scheduler._workers.discard(worker)
+                scheduler._unverified_workers.discard(worker)
+                scheduler._worker_done.pop(worker, None)
+
+
+def native_start_failure_on(monkeypatch: pytest.MonkeyPatch, *, nth: int) -> list[RuntimeError]:
+    """Fail the nth scheduler worker start natively (CPython leaves it unstarted)."""
+
+    real_start = threading.Thread.start
+    seen = [0]
+    raised: list[RuntimeError] = []
+
+    def start(self: threading.Thread) -> None:
+        if self.name.startswith("inference-batch"):
+            index = seen[0]
+            seen[0] += 1
+            if index == nth:
+                raised.append(RuntimeError("can't start new thread"))
+                raise raised[-1]
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    return raised
+
+
+def test_scheduler_with_a_live_worker_still_refuses_work_after_a_failed_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two workers: the first starts, the second fails. Serving on at silently reduced
+    # capacity would hide the restart-required state, so every later request is refused.
+    raised = native_start_failure_on(monkeypatch, nth=1)
+    scheduler = ConcurrentBatchScheduler[int, int, int](
+        lambda items: items,
+        max_queue_size=4,
+        max_batch_size=1,
+        batch_window_seconds=0.0,
+        worker_count=2,
+    )
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            scheduler.submit(1, key=0, timeout_seconds=2.0)
+        assert caught.value is raised[0]
+        assert scheduler.restart_required
+        snapshot = scheduler.snapshot()
+        assert snapshot.queue_depth == 0 and snapshot.rejected == 1
+        for item in (2, 3):
+            with pytest.raises(ServiceBusyError, match="restart"):
+                scheduler.submit(item, key=0, timeout_seconds=30.0)
+        assert scheduler.snapshot().admitted == 1
+    finally:
+        clear_never_started_workers(scheduler)
+        scheduler.close(timeout_seconds=2.0)
+    assert scheduler.snapshot().worker_count == 0
+
+
+def test_scheduler_start_failure_refuses_every_queued_request_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A request already queued when a later start fails gets the refusal, not a wait
+    # until its own deadline. Queue it while no worker can take it, then fail the start.
+    scheduler = ConcurrentBatchScheduler[int, int, int](
+        lambda items: items,
+        max_queue_size=4,
+        max_batch_size=1,
+        batch_window_seconds=0.0,
+    )
+    queued: Future[int] = Future()
+    with scheduler._condition:
+        scheduler._pending.append(_Pending(7, 0, 0.0, time.monotonic() + 30.0, queued))
+        scheduler._admitted += 1
+    raised = native_start_failure_on(monkeypatch, nth=0)
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            scheduler.submit(8, key=0, timeout_seconds=30.0)
+        assert caught.value is raised[0]
+        error = queued.exception(timeout=0)
+        assert isinstance(error, ServiceBusyError) and "restart" in str(error)
+        snapshot = scheduler.snapshot()
+        assert snapshot.queue_depth == 0 and snapshot.rejected == 2
+    finally:
+        clear_never_started_workers(scheduler)
+        scheduler.close(timeout_seconds=2.0)
+
+
+def test_sam_health_reports_a_scheduler_that_needs_a_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = service_for({0: Adapter()})
+    assert service.lifecycle_snapshot()["healthy"] is True
+    raised = native_start_failure_on(monkeypatch, nth=0)
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            service._scheduler.submit(
+                cast(SamWorkItem, object()), key="sam3-transformers-v0.1", timeout_seconds=2.0
+            )
+        assert caught.value is raised[0]
+        assert service.lifecycle_snapshot()["healthy"] is False
+        with pytest.raises(ServiceBusyError, match="restart"):
+            service._scheduler.submit(
+                cast(SamWorkItem, object()), key="sam3-transformers-v0.1", timeout_seconds=30.0
+            )
+    finally:
+        clear_never_started_workers(service._scheduler)
+        service.close(timeout_seconds=2.0)
 
 
 def test_scheduler_start_ownership_keeps_every_record_until_its_own_completion(
