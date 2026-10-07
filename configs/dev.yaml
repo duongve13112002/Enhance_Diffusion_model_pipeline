@@ -1387,7 +1387,7 @@ execution:
   gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
-  max_edit_rounds: 2
+  max_edit_rounds: 3
   max_extra_vlm_calls: 1
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
@@ -1432,11 +1432,11 @@ correction:
     request_timeout_seconds: 120.0
     max_concurrent_jobs: 2
     max_queue_jobs: 16
-    job_timeout_seconds: 2400.0
+    job_timeout_seconds: 4500.0
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
-    candidate_timeout_seconds: 900.0
+    candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
   store:
     database_path: ./data/correction/jobs.sqlite3
@@ -1451,7 +1451,7 @@ correction:
     mode: policy_selectable
   candidate_policy:
     mode: ordered
-    ordered_service_ids: [flux2-klein-images-edit, sdxl-images-edit]
+    ordered_service_ids: [qwen-image-images-edit, flux2-klein-images-edit, sdxl-images-edit]
   technical_verification:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432

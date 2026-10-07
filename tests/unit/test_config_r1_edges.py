@@ -456,18 +456,18 @@ def test_disabled_correction_service_rejects_durable_runtime_composition() -> No
 
 def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
     payload = _profile_payload("configs/dev.yaml")
-    # R2 WP4 QA (PM decision, pending user confirmation): Qwen stays defined but out
-    # of the dev production order until WP11, so dev needs two edit rounds.
+    # Three ordered routes require three rounds; acceptance may end the job sooner.
     assert list(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == [
+        "qwen-image-images-edit",
         "flux2-klein-images-edit",
         "sdxl-images-edit",
     ]
-    assert payload["execution"]["max_edit_rounds"] == 2
+    assert payload["execution"]["max_edit_rounds"] == 3
     RuntimeSettings.model_validate(payload)
     payload["execution"]["max_edit_rounds"] = 1
     with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
         RuntimeSettings.model_validate(payload)
-    payload["execution"]["max_edit_rounds"] = 2
+    payload["execution"]["max_edit_rounds"] = 3
     del payload["correction"]["technical_verification"]["flux2-klein-images-edit"]
     del payload["correction"]["preservation"]["flux2-klein-images-edit"]
     with pytest.raises(ValueError, match="lacks technical verification settings"):
@@ -556,3 +556,60 @@ def test_openai_images_editor_rejects_unsafe_external_identity_or_geometry(
     editor.update(overrides)
     with pytest.raises(ValueError, match=error):
         OpenAIImagesEditorSettings.model_validate(editor)
+
+
+@pytest.mark.parametrize("element", [None, 7, True, "../qwen-image-images-edit"])
+def test_dev_candidate_order_rejects_invalid_element(element: object) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    ordered = list(payload["correction"]["candidate_policy"]["ordered_service_ids"])
+    ordered[0] = element
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ordered
+    with pytest.raises(ValueError, match=r"string_type|service ID is invalid"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("route_id", "error"),
+    [
+        ("sdxl-images-edit", "must be unique"),
+        ("unknown-images-edit", "unknown editor service"),
+    ],
+)
+def test_dev_candidate_order_rejects_duplicate_or_unknown_id(route_id: str, error: str) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    ordered = list(payload["correction"]["candidate_policy"]["ordered_service_ids"])
+    ordered[0] = route_id
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ordered
+    with pytest.raises(ValueError, match=error):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("rounds", "error"),
+    [
+        (0, "greater_than_equal"),
+        (-1, "greater_than_equal"),
+        (3.0, "int_type"),
+        (3.5, "int_type"),
+        ("3", "int_type"),
+        (True, "int_type"),
+        (1, "edit-round limit cannot cover candidate policy"),
+        (2, "edit-round limit cannot cover candidate policy"),
+    ],
+)
+def test_dev_edit_rounds_refuse_invalid_or_insufficient_values(rounds: object, error: str) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["execution"]["max_edit_rounds"] = rounds
+    with pytest.raises(ValueError, match=error):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_dev_non_default_rounds_and_route_order_are_preserved() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    ordered = ("sdxl-images-edit", "qwen-image-images-edit", "flux2-klein-images-edit")
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ordered
+    payload["execution"]["max_edit_rounds"] = 4
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    assert settings.correction.candidate_policy.ordered_service_ids == ordered
+    assert settings.execution.max_edit_rounds == 4

@@ -1438,6 +1438,13 @@ def test_correction_request_timeout_is_explicit_and_bounded() -> None:
 
     payload = _profile_payload("configs/dev.yaml")
     service = payload["correction"]["service"]
+    # Isolate the request/job comparison below the request's 3600 s field ceiling.
+    # The three-route dev job floor is higher, so use an explicit two-route override.
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = (
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    )
+    service["job_timeout_seconds"] = 3200.0
     service["request_timeout_seconds"] = service["job_timeout_seconds"]
     with pytest.raises(ValueError, match="smaller than the job deadline"):
         RuntimeSettings.model_validate(payload)
@@ -1683,7 +1690,14 @@ def test_correction_job_timeout_ceiling_property(seconds: float) -> None:
     service = correction["service"]
     assert isinstance(service, dict)
     service["job_timeout_seconds"] = seconds
-    if seconds <= 86400.0:
+    floor = service["planning_timeout_seconds"] + (
+        len(correction["candidate_policy"]["ordered_service_ids"])
+        * service["candidate_timeout_seconds"]
+    )
+    if seconds < floor:
+        with pytest.raises(ValueError, match="job budget must cover planning plus every ordered"):
+            RuntimeSettings.model_validate(payload)
+    elif seconds <= 86400.0:
         validated = RuntimeSettings.model_validate(payload)
         assert validated.correction is not None
         assert validated.correction.service.job_timeout_seconds == seconds

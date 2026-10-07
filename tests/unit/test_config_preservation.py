@@ -148,13 +148,22 @@ def test_a_route_can_be_switched_back_to_native_only_by_configuration() -> None:
     assert strategy.name is PreservationStrategyName.NATIVE_ONLY
 
 
-def test_ordered_routes_must_share_one_strategy() -> None:
+@pytest.mark.parametrize(
+    "route_id", ["qwen-image-images-edit", "flux2-klein-images-edit", "sdxl-images-edit"]
+)
+def test_ordered_routes_must_share_one_strategy(route_id: str) -> None:
     payload = _payload()
-    _preservation(payload)["sdxl-images-edit"] = dict(NATIVE_ENTRY)
+    _preservation(payload)[route_id] = dict(NATIVE_ENTRY)
     with pytest.raises(ValueError, match="share one preservation strategy"):
         RuntimeSettings.model_validate(payload)
-    # A route outside the ordered policy may still differ (qwen-image is not ordered).
+
+
+def test_unordered_route_may_use_a_different_preservation_strategy() -> None:
     payload = _payload()
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    ]
     _preservation(payload)["qwen-image-images-edit"] = dict(NATIVE_ENTRY)
     RuntimeSettings.model_validate(payload)
 
