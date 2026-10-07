@@ -211,7 +211,7 @@ Source: `tasks/STATUS.md` and the PM memory index. Rows 101 to 146 are as first 
 | Local full suite at freeze | 13067 passed, 49 skipped, 3 failed (2 stale expectations fixed test-only, 1 timing-sensitive double), 88.66% coverage. |
 | CI on Windows and Ubuntu (updated 10-07) | See the CI runs table below. |
 | P8 audit (updated 10-07) | `PENDING (Fable 5.1 P8 audit, decision 152)`. |
-| Gemini calls in R2 (cap 50) | 3 live calls recorded, all D2 (1 on 2026-10-02, 2 in the final batch; "D2 used 3 of 6"), from `tasks/STATUS.md`. WP13 was replay only (0 calls); WP8 used no Gemini call. The `tasks/STATUS.md` entries from 2026-10-06 and 2026-10-07 record no further Gemini call. The ledger itself was not reread. |
+| Gemini calls in R2 (cap 50) | (corrected 10-07, P8 audit F3) 28 live calls: 25 WP9 diagnostic-arm calls plus 3 D2 calls (1 on 2026-10-02, 2 in the final batch; "D2 used 3 of 6"), within the cap of 50. The earlier draft counted only D2 because it read `tasks/STATUS.md`, not the run records. WP13 was replay only (0 calls); WP8 used no Gemini call. |
 | GiB reclaimed and cleanup leftovers | PENDING: PM cleanup after CI is green and the R3 merge. Known leftovers: ACL-locked scratch directories (section 4), the R3 worktrees (section 9), the archived or ignored `.tmp` reports cited above. |
 
 ### CI runs on `origin/main` (updated 10-07)
