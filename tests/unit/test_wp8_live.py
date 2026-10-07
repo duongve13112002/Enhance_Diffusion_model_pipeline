@@ -9,6 +9,7 @@ record goes through a real frozen run in a project-local copy of ``configs/`` an
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import inspect
@@ -20,7 +21,9 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
+import httpx
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
@@ -104,7 +107,11 @@ from image_correction.wp8_evaluation import (
 from image_correction.wp8_live import (
     CANDIDATE_REJECTED_BY_REVIEW,
     CANDIDATE_ROUTES_EXHAUSTED,
+    EDITOR_INPUT_REFUSAL_CODES,
+    EDITOR_INPUT_REFUSAL_REASONS,
+    EDITOR_INPUT_REFUSED,
     PHASE_STOP,
+    REVIEW_REFUSED_REASON,
     WATCHDOG_TRIGGERED,
     FixtureSources,
     LiveContext,
@@ -112,6 +119,8 @@ from image_correction.wp8_live import (
     RouteFacts,
     _candidate_outcome,
     _Dispatch,
+    _dispatch_and_watch,
+    _editor_input_refusal,
     _review_outcome,
     advance_rows,
     grounding_file_path,
@@ -985,6 +994,337 @@ def test_fork_phase_stops_on_an_unresolved_operator_result(wp8_root: Path) -> No
 # Execute phase.
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "openai_images_server_code_prompt_too_long",
+        "openai_images_server_code_reference_too_large",
+        "openai_images_server_code_reference_size_not_multiple",
+        "openai_images_server_code_reference_geometry_mismatch",
+    ],
+)
+@pytest.mark.parametrize("frozen", [False, True])
+@pytest.mark.parametrize("final_telemetry", ["advanced", "unavailable", "completed"])
+def test_editor_input_refusal_outranks_final_telemetry_and_resumes_once(
+    wp8_root: Path,  # noqa: F811
+    code: str,
+    frozen: bool,
+    final_telemetry: str,
+) -> None:
+    """CPU reconstruction of vi-mug: listener counter advanced before zero-step refusal."""
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    if frozen:
+        import_sdxl_baseline(env)
+    env.sim.dispatch = [("failed", code)]
+    env.sim.candidate_artifacts = []
+    final = {
+        "advanced": snap(idle(0, 1)),
+        "unavailable": 503,
+        "completed": calibrating_telemetry()[-1],
+    }[final_telemetry]
+    env.sim.telemetry = [snap(idle()), final]
+    assert run_live_phase(env.run, "execute", env.ctx, env.inputs)["executed"] == {C03: "failed"}
+    row = receipts(env.run, C03)[-1]
+    assert row.reason_code == f"{EDITOR_INPUT_REFUSED}:{code}"
+    assert row.outcome is Outcome.FAILED and row.generation_calls == 1
+    assert row.watchdog is not None and not row.watchdog.triggered
+    assert row.release is not None and not row.release.cancel_requested
+    assert row.artifacts == ()
+    assert f"POST /v1/correction/jobs/{fork.child_job_id}/cancel" not in env.sim.calls
+    status = load_baseline(env.run, *sdxl_identity(env))
+    assert status.state == ("frozen" if frozen else "unusable")
+    calls = list(env.sim.calls)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {}
+    assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {}
+    assert env.sim.calls == calls
+
+
+@pytest.mark.parametrize("code", ["openai_images_server_code_unsupported", "unknown_code"])
+@pytest.mark.parametrize("completed", [False, True])
+def test_unknown_terminal_code_keeps_inconsistent_telemetry_stop(
+    wp8_root: Path,  # noqa: F811
+    code: str,
+    completed: bool,
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.dispatch = [("failed", code)]
+    env.sim.telemetry = [
+        snap(idle()),
+        calibrating_telemetry()[-1] if completed else snap(idle(0, 1)),
+    ]
+    env.sim.candidate_artifacts = []
+    if completed:
+        assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03: "failed"}
+        assert receipts(env.run, C03)[-1].reason_code == code
+    else:
+        with pytest.raises(InfrastructureStopError, match=WATCHDOG_TRIGGERED):
+            run_execute_phase(env.run, env.ctx, env.inputs)
+        assert receipts(env.run, C03)[-1].reason_code == WATCHDOG_TRIGGERED
+    calls = list(env.sim.calls)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {}
+    assert env.sim.calls == calls
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["missing", "sibling", "unreadable", "persistent-unreadable", "nonterminal", "unknown"],
+)
+def test_api_refusal_requires_own_durable_terminal_evidence(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    stored: str,
+) -> None:
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    code = "openai_images_server_code_prompt_too_long"
+    env.sim.dispatch = [("failed", code)]
+    env.sim.telemetry = [snap(idle()), snap(idle(0, 1))]
+    original = env.sim.get_job
+
+    def read(job_id: str) -> DurableCorrectionJob | None:
+        job = original(job_id)
+        if job is not None and job.state is CorrectionJobState.FAILED:
+            if stored != "persistent-unreadable":
+                monkeypatch.setattr(env.sim, "get_job", original)
+            if stored in {"unreadable", "persistent-unreadable"}:
+                raise OSError("test-owned store read failure")
+            if stored == "missing":
+                return None
+            return dataclasses.replace(
+                job,
+                job_id="sibling" if stored == "sibling" else job_id,
+                state=CorrectionJobState.CANDIDATE_RUNNING
+                if stored == "nonterminal"
+                else job.state,
+                reason_code="unknown_code" if stored == "unknown" else job.reason_code,
+            )
+        return job
+
+    monkeypatch.setattr(env.sim, "get_job", read)
+    expected = (
+        JOB_STATUS_UNAVAILABLE
+        if stored in {"missing", "sibling", "unreadable", "persistent-unreadable"}
+        else WATCHDOG_TRIGGERED
+    )
+    with pytest.raises(InfrastructureStopError, match=expected):
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert fork.child_job_id in env.sim.jobs
+    row = receipts(env.run, C03)[-1]
+    assert row.stage == "execute" and row.outcome is Outcome.FAILED
+    calls = list(env.sim.calls)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {}
+    assert env.sim.calls == calls
+
+
+_NEAR_MISS_CODES = tuple(
+    variant
+    for code in sorted(EDITOR_INPUT_REFUSAL_CODES)
+    for variant in (
+        code.upper(),
+        code.capitalize(),
+        "openai_images_server_code_",
+        code + "_suffix",
+        code.replace("o", "\u043e"),
+        " " + code,
+        code + "\n",
+    )
+)
+
+
+@pytest.mark.parametrize("code", [None, "unknown_code", "openai_images_server_error"])
+def test_failed_job_preserves_legacy_stored_reason(code: str | None) -> None:
+    job = Sim()._durable(SimJob("own-job", "failed", code))
+    assert _candidate_outcome(_Dispatch(), job) == (Outcome.FAILED, code)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("candidate_rejected_by_gate", Outcome.REJECTED),
+        ("evaluation_candidate_not_production_eligible", Outcome.REJECTED),
+        ("candidate_rejected_by_review", Outcome.REJECTED),
+        ("job_deadline_exceeded", Outcome.TIMED_OUT),
+        ("candidate_deadline_exceeded", Outcome.TIMED_OUT),
+        # A debited generation is never a zero-call outcome; the reason is kept.
+        ("candidate_route_unsupported", Outcome.FAILED),
+    ],
+)
+def test_failed_job_keeps_contract_reason_mapping(code: str, expected: Outcome) -> None:
+    # Review R1 (attempt 2): a blanket failed-state branch must not bypass the contract map.
+    job = Sim()._durable(SimJob("own-job", "failed", code))
+    assert _candidate_outcome(_Dispatch(debited=True), job) == (expected, code)
+    assert _review_outcome("accept", job) == (expected, code)
+
+
+@given(
+    code=st.one_of(st.sampled_from(_NEAR_MISS_CODES), st.text()).filter(
+        lambda code: code not in EDITOR_INPUT_REFUSAL_CODES
+    )
+)
+@example(code="openai_images_server_code_runtime_failed")
+@example(code="editor_input_refused:openai_images_server_code_prompt_too_long")
+def test_outside_allowlist_never_classifies_as_editor_input_refusal(code: str) -> None:
+    sim = Sim()
+    for terminal in TERMINAL_STATES:
+        job = sim._durable(SimJob("own-job", terminal, code))
+        assert _editor_input_refusal(job) is None
+        outcome, reason = _candidate_outcome(_Dispatch(), job)
+        assert reason not in EDITOR_INPUT_REFUSAL_REASONS
+        assert (outcome, reason) != (Outcome.FAILED, f"{EDITOR_INPUT_REFUSED}:{code}")
+    _assert_near_miss_dispatch(code)
+
+
+def _assert_near_miss_dispatch(code: str) -> None:
+    """Tiny labelled context drives the real dispatch loop without frozen-run I/O."""
+    sim = Sim()
+    job = sim._durable(SimJob("own-job", "failed", code))
+    receipt = SimpleNamespace(state="awaiting_plan_review", etag=job.etag)
+    resources = SimpleNamespace(local_http_timeout_seconds=1.0, progress_poll_interval_seconds=1.0)
+    run = SimpleNamespace(
+        settings=SimpleNamespace(
+            resources=resources,
+            generation=SimpleNamespace(
+                generation_timeout_seconds=600.0,
+                step_slowdown_factor=2.0,
+            ),
+        )
+    )
+    clock = FakeClock()
+    ctx = SimpleNamespace(
+        clock=clock.clock, open_store=lambda _: SimpleNamespace(get_job=lambda _: job)
+    )
+    state = _Dispatch()
+    final_telemetry = snap(idle(0, 1))
+    with (
+        patch(
+            "image_correction.wp8_live._jobs",
+            return_value=SimpleNamespace(plan_review=lambda *a, **k: None),
+        ),
+        patch("image_correction.wp8_live._editor_origin", return_value="test-only"),
+        patch("image_correction.wp8_live._status", return_value=receipt),
+        patch(
+            "image_correction.wp8_live._try_status", return_value=SimpleNamespace(state="failed")
+        ),
+        patch("image_correction.wp8_live._telemetry", side_effect=[snap(idle()), final_telemetry]),
+        patch("image_correction.wp8_live.load_comparison"),
+        patch("image_correction.wp8_live.persist_debit"),
+    ):
+        _dispatch_and_watch(
+            run,
+            ctx,
+            SimpleNamespace(alive=lambda: True),
+            slot=SimpleNamespace(generation_phase=None, key=SimpleNamespace(slug="test-row")),
+            route=None,
+            fork=SimpleNamespace(child_job_id=job.job_id, child_etag=job.etag),
+            decision=SimpleNamespace(authorization_id="test-authorization"),
+            profile=SimpleNamespace(profile_id="test-profile"),
+            facts=SimpleNamespace(
+                dispatch_timeout_seconds=1.0,
+                cleanup_timeout_seconds=1.0,
+                candidate_timeout_seconds=1.0,
+            ),
+            baseline=None,
+            calibration=None,
+            state=state,
+        )
+    assert state.debited and not state.editor_input_refused
+    assert state.trigger == "telemetry_unavailable"
+
+
+@pytest.mark.parametrize("code", _NEAR_MISS_CODES)
+def test_near_miss_codes_take_dispatch_finalization(code: str) -> None:
+    _assert_near_miss_dispatch(code)
+
+
+@pytest.mark.parametrize("state", ["candidate_running", "awaiting_candidate_review"])
+def test_allowlisted_code_on_open_job_never_proves_refusal(state: str) -> None:
+    for code in EDITOR_INPUT_REFUSAL_CODES:
+        job = Sim()._durable(SimJob("own-job", state, code))
+        assert _editor_input_refusal(job) is None
+
+
+def test_editor_refusal_continues_to_next_independent_row(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = live(wp8_root)
+    first = fork_row(env, C03)
+    next_row = slug("C06", SDXL)
+    fork_row(env, next_row)
+    import_sdxl_baseline(env)
+    original = env.sim._plan_review
+
+    def dispatch(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        if job.job_id == first.child_job_id:
+            env.sim.dispatch = [("failed", "openai_images_server_code_prompt_too_long")]
+            env.sim.candidate_artifacts = []
+            env.sim.telemetry = [snap(idle(0, 1))]
+        else:
+            env.sim.dispatch = [("candidate_running", None), ("awaiting_candidate_review", None)]
+            env.sim.telemetry = calibrating_telemetry(2)[1:]
+        return original(job, payload)
+
+    monkeypatch.setattr(env.sim, "_plan_review", dispatch)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        C03: "failed",
+        next_row: "candidate_pending_review",
+    }
+
+
+def test_editor_refusal_never_calibrates_or_recovers_completed_telemetry(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    from image_correction import wp8_live
+
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.dispatch = [
+        ("candidate_running", None),
+        ("failed", "openai_images_server_code_prompt_too_long"),
+    ]
+    # Even complete history seen before the refusal cannot calibrate a refused row.
+    env.sim.telemetry = [snap(idle()), calibrating_telemetry()[-1]]
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03: "failed"}
+    row = receipts(env.run, C03)[-1]
+    assert row.watchdog is not None and row.watchdog.steps_completed == 4
+    assert not row.watchdog.triggered
+    assert load_baseline(env.run, *sdxl_identity(env)).state == "unusable"
+    route = env.run.settings.route(SDXL)
+    facts = env.ctx.facts(env.run.profile(SDXL_PROFILE))
+    assert wp8_live._baseline_plan(env.run, env.run.slot(C03), route, facts, now=NOW) == (
+        None,
+        None,
+        False,
+    )
+    assert load_baseline(env.run, *sdxl_identity(env)).state == "unusable"
+
+
+def test_editor_refusal_confirmed_after_teardown_still_prevents_calibration(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.dispatch = [("failed", "openai_images_server_code_prompt_too_long")]
+    env.sim.telemetry = [snap(idle()), calibrating_telemetry()[-1]]
+    original = env.sim.get_job
+
+    def read(job_id: str) -> DurableCorrectionJob | None:
+        job = original(job_id)
+        if job is not None and job.state is CorrectionJobState.FAILED:
+            monkeypatch.setattr(env.sim, "get_job", original)
+            return dataclasses.replace(job, reason_code="unknown_code")
+        return job
+
+    monkeypatch.setattr(env.sim, "get_job", read)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03: "failed"}
+    row = receipts(env.run, C03)[-1]
+    assert row.reason_code == "editor_input_refused:openai_images_server_code_prompt_too_long"
+    assert load_baseline(env.run, *sdxl_identity(env)).state == "unusable"
+
+
 @pytest.mark.parametrize("frozen", [False, True])
 @pytest.mark.parametrize("terminal", ["needs_review", "failed", "cancelled", "timed_out"])
 def test_support_stop_without_generation_keeps_reason_debit_and_calibration(
@@ -1404,9 +1744,10 @@ def test_unacknowledged_cancel_escalates(wp8_root: Path) -> None:  # noqa: F811
     ("response", "reason", "cancelled"),
     [
         (409, PLAN_REVIEW_DISPATCH_REFUSED, False),
+        (503, PLAN_REVIEW_DISPATCH_REFUSED, False),
         (LoopbackTransportError("ReadTimeout"), PLAN_REVIEW_DISPATCH_AMBIGUOUS, True),
     ],
-    ids=["refused", "ambiguous"],
+    ids=["unknown-conflict", "server-error", "ambiguous"],
 )
 def test_a_debited_dispatch_that_did_not_start_is_a_failed_generation(
     wp8_root: Path,  # noqa: F811
@@ -1417,7 +1758,8 @@ def test_a_debited_dispatch_that_did_not_start_is_a_failed_generation(
     env = live(wp8_root)
     fork = fork_row(env, C03)
     env.sim.plan_review_response = response
-    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {C03: "failed"}
+    with pytest.raises(InfrastructureStopError, match=reason):
+        run_execute_phase(env.run, env.ctx, env.inputs)
     row = receipts(env.run, C03)[-1]
     assert row.outcome is Outcome.FAILED and row.reason_code == reason
     assert row.generation_calls == 1 and debit_for_row(env.run, C03) is not None
@@ -1439,6 +1781,60 @@ def test_an_owned_service_exit_fails_the_generation_and_stops(wp8_root: Path) ->
     assert stopped.value.reason_code == OWNED_SERVICE_EXITED
     row = receipts(env.run, C03)[-1]
     assert row.outcome is Outcome.FAILED and row.reason_code == OWNED_SERVICE_EXITED
+
+
+def test_transport_ambiguous_dispatch_that_landed_cancels_receipts_and_skips(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    original = env.sim._plan_review
+
+    def landed(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        original(job, payload)
+        assert job.state == "candidate_queued"
+        raise LoopbackTransportError("test-owned reply lost after dispatch")
+
+    monkeypatch.setattr(env.sim, "_plan_review", landed)
+    with pytest.raises(InfrastructureStopError, match=PLAN_REVIEW_DISPATCH_AMBIGUOUS):
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    row = receipts(env.run, C03)[-1]
+    assert row.stage == "execute" and row.reason_code == PLAN_REVIEW_DISPATCH_AMBIGUOUS
+    assert row.release is not None and row.release.cancel_requested
+    assert row.release.terminal_state == "cancelled"
+    assert env.sim.jobs[fork.child_job_id].cancel
+    calls = list(env.sim.calls)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {}
+    assert env.sim.calls == calls
+
+
+def test_real_watchdog_retains_label_and_secondary_refusal(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.sim.dispatch = [("candidate_running", None)] * 20
+    env.sim.candidate_artifacts = []
+    env.sim.telemetry = [snap(idle()), 503]
+    code = sorted(EDITOR_INPUT_REFUSAL_CODES)[0]
+
+    def cancel_to_refusal(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        job.script.clear()
+        job.cancel = True
+        job.move("failed", code)
+        return env.sim._receipt(job, 200)
+
+    monkeypatch.setattr(env.sim, "_cancel", cancel_to_refusal)
+    with pytest.raises(InfrastructureStopError, match=WATCHDOG_TRIGGERED):
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    row = receipts(env.run, C03)[-1]
+    assert row.reason_code == WATCHDOG_TRIGGERED and row.watchdog.triggered
+    proof, _ = env.run.store.read_json(row.artifacts[-1].relative_path)
+    assert proof["stored_reason_code"] == code and proof["state"] == "failed"
+    assert proof["service_code"] == code
+    assert load_baseline(env.run, *sdxl_identity(env)).state == "unusable"
 
 
 def test_cleanup_failure_after_the_debit_records_a_failure_without_copies(
@@ -1988,6 +2384,86 @@ def test_execute_family_filter_and_phase_arguments(wp8_root: Path) -> None:  # n
 # Candidate review.
 
 
+@pytest.mark.parametrize("problem", ["unreadable", "identity", "unsupported"])
+def test_debit_recovery_settles_store_failure_and_unknown_code_once(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+) -> None:
+    env = live(wp8_root)
+    fork = fork_row(env, C03)
+    persist_debit(
+        env.run,
+        slot=env.run.slot(C03),
+        job_id=fork.child_job_id,
+        authorization_id="test-authorization",
+        profile_id=SDXL_PROFILE,
+        now=NOW,
+    )
+    env.sim.jobs[fork.child_job_id].move("failed", "openai_images_server_code_unsupported")
+    original = env.sim.get_job
+
+    def read(job_id: str) -> DurableCorrectionJob:
+        if problem == "unreadable":
+            raise OSError("test-owned recovery read failure")
+        job = original(job_id)
+        assert job is not None
+        return dataclasses.replace(job, job_id="sibling") if problem == "identity" else job
+
+    monkeypatch.setattr(env.sim, "get_job", read)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["recovered"] == {C03: "failed"}
+    row = receipts(env.run, C03)[-1]
+    expected = (
+        "openai_images_server_code_unsupported"
+        if problem == "unsupported"
+        else DISPATCH_INTERRUPTED
+    )
+    assert row.reason_code == expected
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["recovered"] == {}
+    assert not any("plan-review" in call for call in env.sim.calls)
+
+
+@pytest.mark.parametrize("problem", ["final-store", "release-probe"])
+def test_post_debit_probe_stop_writes_receipt_before_raise(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    env.log.clear()
+    original = env.sim.get_job
+
+    def read(job_id: str) -> DurableCorrectionJob | None:
+        if env.log and env.log[-1].startswith("stop:"):
+            raise OSError("test-owned final store read failure")
+        return original(job_id)
+
+    samples = 0
+
+    def resource_sample() -> Any:
+        nonlocal samples
+        samples += 1
+        if samples > 1:
+            raise OSError("test-owned release probe failure")
+        return sample(64)
+
+    if problem == "final-store":
+        monkeypatch.setattr(env.sim, "get_job", read)
+    else:
+        env.ctx = dataclasses.replace(env.ctx, resources=SimpleNamespace(sample=resource_sample))
+    env.sim.telemetry = calibrating_telemetry()
+    expected = JOB_STATUS_UNAVAILABLE if problem == "final-store" else RESOURCE_ADMISSION
+    with pytest.raises(InfrastructureStopError, match=expected):
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    row = receipts(env.run, C03)[-1]
+    assert row.stage == "execute" and row.reason_code == expected
+    assert row.outcome is Outcome.FAILED and row.generation_calls == 1
+    calls = list(env.sim.calls)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {}
+    assert env.sim.calls == calls
+
+
 def pending_candidate(env: Live) -> Any:
     fork = fork_row(env, C03)
     env.sim.telemetry = calibrating_telemetry()
@@ -1999,12 +2475,12 @@ def pending_candidate(env: Live) -> Any:
     return fork
 
 
-def write_candidate_review(env: Live, decision: str, **changes: object) -> None:
-    request = load_review_request(env.run, C03, "candidate")
+def write_candidate_review(env: Live, decision: str, *, row: str = C03, **changes: object) -> None:
+    request = load_review_request(env.run, row, "candidate")
     body = {
         "schema_version": "r2-wp8-candidate-review-v1",
         "run_id": env.run.run_id,
-        "row_slug": C03,
+        "row_slug": row,
         "job_id": request["job_id"],
         "expected_etag": request["expected_etag"],
         "decision": decision,
@@ -2013,7 +2489,7 @@ def write_candidate_review(env: Live, decision: str, **changes: object) -> None:
         "rationale": "test-owned review",
         **changes,
     }
-    env.run.store.create_bytes(reviewer_file_path(C03, "candidate"), json.dumps(body).encode())
+    env.run.store.create_bytes(reviewer_file_path(row, "candidate"), json.dumps(body).encode())
 
 
 def test_candidate_accept_runs_only_correction_serve_and_records_once(
@@ -2037,6 +2513,198 @@ def test_candidate_accept_runs_only_correction_serve_and_records_once(
     env.sim.calls.clear()
     assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {}
     assert env.sim.calls == []
+
+
+@pytest.mark.parametrize("cause", ["coordinator-refusal", "stale-etag", "changed-job"])
+def test_real_candidate_review_api_distinguishes_refusal_from_conflict(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+) -> None:
+    """Real ASGI route, dispatcher and coordinator, with labelled in-memory storage."""
+    from test_correction_jobs_api import api_limits
+    from test_correction_runtime import composed_runtime
+
+    from image_correction.correction_jobs_api import create_correction_jobs_app
+
+    env = live(wp8_root)
+    fork = pending_candidate(env)
+    write_candidate_review(env, "accept")
+    before_job = env.sim.get_job(fork.child_job_id)
+    before_rows = receipts(env.run, C03)
+    wire: list[tuple[int, dict[str, object]]] = []
+
+    def coordinator_review(job_id: str, **kwargs: Any) -> DurableCorrectionJob:
+        if cause == "stale-etag":
+            env.sim.jobs[job_id].version += 1
+        coordinator = SimpleNamespace(
+            _store=SimpleNamespace(
+                get_job=env.sim.get_job,
+                candidates_for_job=lambda _: (),
+            )
+        )
+        try:
+            return candidate_coordinator.CandidateCoordinator.review_candidate(
+                coordinator,
+                job_id,
+                **kwargs,
+            )
+        except candidate_coordinator.CandidateCoordinatorError:
+            if cause == "changed-job":
+                env.sim.jobs[job_id].move("needs_review", "changed_during_review")
+            raise
+
+    runtime = composed_runtime(wp8_root.parent)
+    monkeypatch.setattr(runtime, "_store", env.sim)
+    monkeypatch.setattr(runtime, "review_candidate", coordinator_review)
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(),
+        planning_factory=lambda *_: None,
+        review_resolver=lambda *_: None,
+        review_importer=lambda *_: ("unused", False),
+        authorize_request=lambda _: "test-actor",
+    )
+
+    def refusal(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        async def post() -> HttpResponse:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.post(
+                    f"/v1/correction/jobs/{job.job_id}/candidate-review",
+                    json=payload,
+                )
+                wire.append((response.status_code, response.json()))
+                return env.sim._json(response.status_code, response.json())
+
+        return asyncio.run(post())
+
+    monkeypatch.setattr(env.sim, "_candidate_review", refusal)
+    if cause == "coordinator-refusal":
+        assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {
+            C03: "failed"
+        }
+        row = receipts(env.run, C03)[-1]
+        assert row.stage == "review" and row.reason_code == REVIEW_REFUSED_REASON
+        proof, _ = env.run.store.read_json(row.artifacts[-1].relative_path)
+        assert proof == {
+            "job_id": fork.child_job_id,
+            "state": "awaiting_candidate_review",
+            "etag": before_job.etag,
+            "stored_reason_code": before_job.reason_code,
+            "service_code": "candidate_review_invalid",
+        }
+        assert env.sim.get_job(fork.child_job_id) == before_job
+        calls = list(env.sim.calls)
+        assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {}
+        assert env.sim.calls == calls
+    else:
+        with pytest.raises(InfrastructureStopError, match=JOB_STATUS_UNAVAILABLE):
+            run_candidate_review_phase(env.run, env.ctx, env.inputs)
+        assert receipts(env.run, C03) == before_rows
+    expected = (
+        (409, "candidate_review_conflict")
+        if cause == "stale-etag"
+        else (422, "candidate_review_invalid")
+    )
+    assert wire == [(expected[0], {"error": expected[1]})]
+
+
+@pytest.mark.parametrize(
+    "change", ["missing", "identity", "state", "etag", "unreadable", "after-teardown"]
+)
+def test_review_422_requires_unchanged_durable_proof(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    env = live(wp8_root)
+    fork = pending_candidate(env)
+    write_candidate_review(env, "accept")
+    original = env.sim.get_job
+    reads = 0
+
+    def refusal(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        def read(job_id: str) -> DurableCorrectionJob | None:
+            nonlocal reads
+            reads += 1
+            job = original(job_id)
+            if change == "after-teardown" and reads == 1:
+                return job
+            if change == "missing":
+                return None
+            if change == "unreadable":
+                raise OSError("test-owned read failure")
+            assert job is not None
+            return dataclasses.replace(
+                job,
+                job_id="sibling" if change == "identity" else job.job_id,
+                state=CorrectionJobState.NEEDS_REVIEW if change == "state" else job.state,
+                etag="f" * 64 if change in {"etag", "after-teardown"} else job.etag,
+            )
+
+        monkeypatch.setattr(env.sim, "get_job", read)
+        return env.sim._json(422, {"error": "candidate_review_invalid"})
+
+    monkeypatch.setattr(env.sim, "_candidate_review", refusal)
+    with pytest.raises(InfrastructureStopError, match=JOB_STATUS_UNAVAILABLE):
+        run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert receipts(env.run, C03)[-1].stage == "execute"
+    assert original(fork.child_job_id).state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+
+
+def test_review_refusal_continues_to_next_row(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = live(wp8_root)
+    first = pending_candidate(env)
+    next_row = slug("C06", SDXL)
+    fork_row(env, next_row)
+    env.sim.telemetry = calibrating_telemetry(2)
+    assert run_execute_phase(env.run, env.ctx, env.inputs)["executed"] == {
+        next_row: "candidate_pending_review",
+    }
+    write_candidate_review(env, "accept")
+    write_candidate_review(env, "accept", row=next_row)
+    original = env.sim._candidate_review
+
+    def review(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        if job.job_id == first.child_job_id:
+            return env.sim._json(422, {"error": "candidate_review_invalid"})
+        return original(job, payload)
+
+    monkeypatch.setattr(env.sim, "_candidate_review", review)
+    assert run_candidate_review_phase(env.run, env.ctx, env.inputs)["reviewed"] == {
+        C03: "failed",
+        next_row: "review",
+    }
+    assert receipts(env.run, C03)[-1].reason_code == REVIEW_REFUSED_REASON
+
+
+@pytest.mark.parametrize("response", [503, 500, 422, 409, "transport"])
+def test_candidate_review_unknown_protocol_and_transport_failures_stop(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    response: int | str,
+) -> None:
+    env = live(wp8_root)
+    fork = pending_candidate(env)
+    write_candidate_review(env, "accept")
+    before = env.sim.get_job(fork.child_job_id)
+
+    def refusal(job: SimJob, payload: dict[str, Any]) -> HttpResponse:
+        if response == "transport":
+            raise LoopbackTransportError("test-owned timeout")
+        assert isinstance(response, int)
+        return env.sim._json(response, {"error": "unknown_code"})
+
+    monkeypatch.setattr(env.sim, "_candidate_review", refusal)
+    with pytest.raises(InfrastructureStopError, match=JOB_STATUS_UNAVAILABLE):
+        run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert env.sim.get_job(fork.child_job_id) == before
+    assert receipts(env.run, C03)[-1].stage == "execute"
 
 
 def test_candidate_reject_settles_without_generating(wp8_root: Path) -> None:  # noqa: F811
