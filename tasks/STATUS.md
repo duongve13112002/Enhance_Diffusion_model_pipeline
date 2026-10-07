@@ -4323,3 +4323,14 @@ The user returned briefly and answered:
   - Ingesting the labels must first check the `package_id`, the non-label columns and the image digests (N3).
   - The P3 residuals R2, N1, N2 and N4 are recorded in the task file.
 - **R2 close-out docs** run in worktree `r2-closeout-docs-20261007` (Sonnet 5.5, `sonnet-implementer-high`). They finish the report draft and apply the release-claim inventory to the README and docs. P8 (Fable 5.1) follows after Ubuntu CI run 37556172005.
+
+## CI run 37556172005 (push `4dda173`): Ubuntu failed on a second, different intermittent test (2026-10-07)
+
+- **Main pass:** 1 failed, 12753 passed, 181 skipped. Because the main pass failed, the serial_lifecycle step did not run, so CI fix 4 is not yet proven on Linux.
+- **Failing test:** `test_support_preview_operator.py::test_failure_publishes_no_manifest_and_concurrent_seal_is_singleton` raised `CorrectionJobStoreError` (`artifact integrity validation failed`) at `correction_jobs.py:1263`.
+- **Root cause (PM, reasoned from the code).** `CorrectionJobStore.add_artifact` checks `target.exists()` and then calls `os.replace(staging, target)`, which is not atomic as a pair. Two concurrent writers of the same content-addressed blob can both see it as absent and both replace it. The first writer's post-publish read then finds the second writer's inode, the `samestat` check fails, and the call raises.
+  - It fails closed: no wrong bytes are accepted. But the concurrent singleton contract fails intermittently.
+  - This is a real defect, not a test bug. It passed in the three earlier Ubuntu runs.
+- **PM decision pending user review.** `correction_jobs.py` is in the evidence hash scopes, and changing it in R2 would invalidate the bound R2 evidence.
+  - The fix (a no-clobber publish via `os.link`, or accepting an identical-digest winner as existing) goes into R3 as task **R3-STORE-1**. It is requalified with the R3 batch, which already reruns the affected scopes.
+  - The failed Ubuntu job is rerun once (attempt 2) to confirm the rest of the suite, including CI fix 4's serial_lifecycle tests. This test is not weakened.
