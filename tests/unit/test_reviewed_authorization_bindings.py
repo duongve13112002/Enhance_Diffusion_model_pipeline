@@ -722,6 +722,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "plural_candidates",
         "preview_artifact_id",
         "preview_sha256",
+        # N055: bound by the v3 authorization codec and recomputed from the stored
+        # preview, ledger and plan on every resolution (tests/unit/test_relation_envelope.py).
+        "relation_envelopes",
     }
     assert set(ReferenceBinding.model_fields) == set(_REFERENCE_FIELDS)
     assert set(ReviewedVisualContext.model_fields) == {

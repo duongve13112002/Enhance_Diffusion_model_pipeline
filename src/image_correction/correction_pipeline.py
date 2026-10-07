@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import time
@@ -50,7 +51,9 @@ from image_correction.editor_contracts import (
     ImageMediaType,
     ImagePayload,
     ImageRole,
+    NativeMaskBinding,
     PreservationMode,
+    RegionGuideBinding,
     RegionSupportKind,
     editor_support_issues,
     reference_input_manifest,
@@ -72,7 +75,7 @@ from image_correction.result_gate import (
     ResultGateInput,
     apply_result_gate,
 )
-from image_correction.support_preview import EnvelopeSupportEvidence
+from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
 from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
@@ -150,6 +153,10 @@ class CorrectionPipelineInput(PipelineModel):
     deadline_monotonic: StrictFloat | None = None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     support_preview_sha256: Sha256Digest | None = None
+    # N055: versioned reviewed relation envelopes; omitted from dumps when empty.
+    relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
+        default=(), max_length=1, exclude_if=lambda value: not value
+    )
 
     @field_validator("deadline_monotonic")
     @classmethod
@@ -202,6 +209,9 @@ class PipelineReplayKey(PipelineModel):
     capability_id: RegistryId | None
     compiler_template_sha256: Sha256Digest | None
     support_preview_sha256: Sha256Digest | None = None
+    # C07 attempt 2 (Sol F1): the support that authorized the edit. Required, so a key
+    # built without it can never equal a current key and a replay cannot borrow support.
+    support_identity_sha256: Sha256Digest
 
 
 class CompositeRecord(PipelineModel):
@@ -267,6 +277,9 @@ class CorrectionPipelineResult(PipelineModel):
     replay_disposition: ReplayDisposition
     preservation_strategy: PreservationStrategyName
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+    relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
+        default=(), max_length=1, exclude_if=lambda value: not value
+    )
     compiled_instruction: SkipValidation[CompiledEditorInstruction] | None = None
     editor_result: EditorResult | None = None
     # Under ``deterministic_composite`` this describes the composite final, never the raw.
@@ -1593,7 +1606,59 @@ def _replay_key(
         capability_id=None if request is None else request.capabilities.capability_id,
         compiler_template_sha256=(None if compiled is None else compiled.template_sha256),
         support_preview_sha256=work.support_preview_sha256,
+        support_identity_sha256=_support_identity_sha256(work),
     )
+
+
+# Protocol-bound domain separator of the replay support identity digest.
+_SUPPORT_IDENTITY_DOMAIN = b"correction-replay-support-identity-v1\0"
+
+
+def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
+    """Digest every reviewed support fact that decides which pixels may change.
+
+    Inputs swept (C07 attempt 3, Opus R2-1): the transported native mask and region
+    guide (actual bytes, not only descriptors), the diagnostic support mask that the
+    composite and the technical verifier use on every transport (the only support on
+    ``none``), the region bindings, canvas and preservation modes the composite and
+    result gate read, and the envelope records naming the approvals. Dilated or
+    downscaled sent masks derive from these plus the bound config. Any change misses
+    the replay rather than reusing an old final.
+    """
+    request = work.edit_request
+
+    def digest(data: bytes | None) -> str | None:
+        return None if data is None else hashlib.sha256(data).hexdigest()
+
+    def binding(value: NativeMaskBinding | RegionGuideBinding | None) -> object:
+        if value is None:
+            return None
+        return {
+            "image_sha256": value.image.descriptor.sha256,
+            "data_sha256": digest(value.image.data),
+            "region_ids": list(value.region_ids),
+            "edit_ids": list(value.edit_ids),
+        }
+
+    document = {
+        "support_status": work.support_status.value,
+        "support_reason_code": work.support_reason_code,
+        "support_envelopes": [item.model_dump(mode="json") for item in work.support_envelopes],
+        "relation_envelopes": [item.model_dump(mode="json") for item in work.relation_envelopes],
+        "diagnostic_support_sha256": digest(work.diagnostic_support_mask_png),
+        "requested_preservation_mode": work.requested_preservation_mode,
+        "preservation_strategy": work.preservation_strategy.value,
+        "regions": (
+            None if request is None else [item.model_dump(mode="json") for item in request.regions]
+        ),
+        "mask_transport": None if request is None else request.selected_mask_transport.value,
+        "native_mask": None if request is None else binding(request.native_mask),
+        "region_guide": None if request is None else binding(request.region_guide),
+        "canvas": None if request is None else request.canvas.model_dump(mode="json"),
+        "preservation_mode": None if request is None else request.preservation_mode.value,
+    }
+    encoded = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(_SUPPORT_IDENTITY_DOMAIN + encoded.encode("utf-8")).hexdigest()
 
 
 def _replay_hit(
@@ -1630,6 +1695,7 @@ def _result(
         replay_disposition=disposition,
         preservation_strategy=work.preservation_strategy,
         support_envelopes=work.support_envelopes,
+        relation_envelopes=work.relation_envelopes,
         compiled_instruction=compiled,
         editor_result=editor_result,
         technical_report=technical,

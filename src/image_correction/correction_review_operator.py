@@ -83,6 +83,7 @@ from image_correction.evaluation_replay import (
     canonical_plan_sha256,
 )
 from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
+from image_correction.masking import combine_masks, intersect_masks
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
@@ -105,6 +106,7 @@ from image_correction.reviewed_ledger import (
     ReviewedLedgerProposal,
     construct_reviewed_ledger,
     request_prompt_envelopes,
+    require_affirmative_relation_group,
     require_qwen_failure_proof,
     require_reviewed_negative_operations,
 )
@@ -131,16 +133,24 @@ from image_correction.support_assembly import (
     SupportAssemblyEvidence,
     SupportAssemblyRequest,
     _preflight,
+    _resolve_regions,
+    _source_payload,
     assemble_correction_pipeline_input,
     policy_sha256,
+    relation_exclusion_masks,
+    relation_geometry,
+    relation_selection_preflight,
 )
 from image_correction.support_preview import (
     PREVIEW_MEDIA_TYPE,
     PluralCandidateApproval,
     PreviewModel,
+    RelationEnvelopeApproval,
+    RelationEnvelopeSelection,
     SupportPreviewError,
     create_support_preview,
     load_stored_preview,
+    relation_review_overlay,
     validate_frozen_preview,
 )
 from image_correction.visual_composition import ReviewedVisualContext
@@ -367,6 +377,9 @@ class _SupportDecisionFile(_OperatorFileModel):
         default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
     )
     preview_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    # v4 only. Protocol-bound parser ceiling; assembly allows one group (decision 148)
+    # and refuses more with its own reason code.
+    relation_envelopes: tuple[RelationEnvelopeApproval, ...] = Field(default=(), max_length=8)
 
     @model_validator(mode="after")
     def require_plural_region_ownership(self) -> Self:
@@ -394,10 +407,13 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
     """Strict local review document; it grants no authority without durable rechecks.
 
     Version 2 adds ``reference_images``: locators for the rights-reviewed reference
-    bytes of a reviewed child job. Version 1 files keep their exact meaning.
+    bytes of a reviewed child job. Version 3 adds frozen-preview plural approvals.
+    Version 4 adds ``support_evidence.relation_envelopes`` (N055 relation
+    certificates) and requires at least one. Earlier files keep their exact meaning
+    and refuse the newer field, even when it is empty.
     """
 
-    schema_version: str = Field(pattern=r"^correction-operator-review-v[123]$")
+    schema_version: str = Field(pattern=r"^correction-operator-review-v[1234]$")
     reviewed_plan_confirmed: StrictBool
     support_scope_confirmed: StrictBool
     rights_confirmed: StrictBool
@@ -419,11 +435,19 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
 
     @model_validator(mode="after")
     def require_versioned_reference_images(self) -> Self:
-        if self.schema_version != "correction-operator-review-v3" and (
+        if self.schema_version not in {
+            "correction-operator-review-v3",
+            "correction-operator-review-v4",
+        } and (
             {"plural_candidates", "preview_artifact_id", "preview_sha256"}
             & self.support_evidence.model_fields_set
         ):
             raise ValueError("plural candidate approval requires v3 operator review schema")
+        if self.schema_version != "correction-operator-review-v4":
+            if "relation_envelopes" in self.support_evidence.model_fields_set:
+                raise ValueError("relation envelope approval requires the v4 review schema")
+        elif not self.support_evidence.relation_envelopes:
+            raise ValueError("a v4 review must carry a relation envelope decision")
         if (
             self.schema_version == "correction-operator-review-v1"
             and "reference_images" in self.model_fields_set
@@ -436,38 +460,7 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
             self.reviewed_plan_confirmed and self.support_scope_confirmed and self.rights_confirmed
         ):
             raise OperatorReviewError("operator has not confirmed the complete review scope")
-        support = self.support_evidence
-        if support.protected_masks:
-            raise OperatorReviewError(
-                "protected masks require an independently verified operator integration"
-            )
-        evidence = SupportAssemblyEvidence(
-            evidence_id=support.evidence_id,
-            plan_sha256=support.plan_sha256,
-            source_image_id=support.source_image_id,
-            source_sha256=support.source_sha256,
-            config_sha256=support.config_sha256,
-            policy_sha256=support.policy_sha256,
-            reviewed_by=support.reviewed_by,
-            reviewed=support.reviewed,
-            frozen=support.frozen,
-            accepted_candidates={
-                key: CandidateApproval(
-                    candidate_id=value.candidate_id,
-                    sam_response_sha256=value.sam_response_sha256,
-                )
-                for key, value in support.accepted_candidates.items()
-            },
-            plural_candidates=support.plural_candidates,
-            preview_artifact_id=support.preview_artifact_id,
-            preview_sha256=support.preview_sha256,
-            approved_placement_region_ids=frozenset(support.approved_placement_region_ids),
-            approved_global_region_ids=frozenset(support.approved_global_region_ids),
-            protected_masks=(),
-            protected_evidence_complete=support.protected_evidence_complete,
-            reference_bindings=(),
-            reference_images={},
-        )
+        evidence = _support_evidence_from_file(self.support_evidence)
         return HumanPlanReview(
             job_id=self.job_id,
             actor_id=self.actor_id,
@@ -492,6 +485,348 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
                 for item in self.reference_images
             ),
         )
+
+
+def _require_affirmative_relation_groups(
+    bundle: CorrectionReviewBundle,
+    request: CorrectionRequest | CorrectionRequestV06,
+    planner: object,
+    selections: tuple[RelationEnvelopeSelection, ...],
+) -> None:
+    """Repeat the mechanical negative gates at this authority boundary (N055 gate 2)."""
+    from image_correction.config import RequirementPlannerSettings
+
+    if not selections:
+        return
+    if not isinstance(planner, RequirementPlannerSettings) or not planner.enabled:
+        raise OperatorReviewError("relation negative-scope settings are unavailable")
+    try:
+        original, _ = request_prompt_envelopes(request)
+        for selection in selections:
+            require_affirmative_relation_group(
+                bundle.ledger,
+                bundle.audit_plan,
+                selection.group_requirement_ids(),
+                original=original,
+                settings=planner,
+            )
+    except ReviewedLedgerError as error:
+        raise OperatorReviewError(f"relation envelope refused: {error}") from error
+    except ValueError as error:
+        # Stored prompt evidence that no longer verifies is a refusal, not a crash.
+        raise OperatorReviewError("relation envelope refused: prompt evidence invalid") from error
+
+
+def _support_evidence_from_file(support: _SupportDecisionFile) -> SupportAssemblyEvidence:
+    if support.protected_masks:
+        raise OperatorReviewError(
+            "protected masks require an independently verified operator integration"
+        )
+    return SupportAssemblyEvidence(
+        evidence_id=support.evidence_id,
+        plan_sha256=support.plan_sha256,
+        source_image_id=support.source_image_id,
+        source_sha256=support.source_sha256,
+        config_sha256=support.config_sha256,
+        policy_sha256=support.policy_sha256,
+        reviewed_by=support.reviewed_by,
+        reviewed=support.reviewed,
+        frozen=support.frozen,
+        accepted_candidates={
+            key: CandidateApproval(
+                candidate_id=value.candidate_id,
+                sam_response_sha256=value.sam_response_sha256,
+            )
+            for key, value in support.accepted_candidates.items()
+        },
+        plural_candidates=support.plural_candidates,
+        preview_artifact_id=support.preview_artifact_id,
+        preview_sha256=support.preview_sha256,
+        approved_placement_region_ids=frozenset(support.approved_placement_region_ids),
+        approved_global_region_ids=frozenset(support.approved_global_region_ids),
+        protected_masks=(),
+        protected_evidence_complete=support.protected_evidence_complete,
+        reference_bindings=(),
+        reference_images={},
+        relation_envelopes=tuple(support.relation_envelopes),
+    )
+
+
+class RelationProposalRefusedError(OperatorReviewError):
+    """A fixed-code refusal of a relation envelope proposal; nothing was written."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(f"relation envelope proposal refused: {code}")
+
+
+class RelationEnvelopeProposalRequestFile(PreviewModel):
+    """Operator request for one non-authoritative relation hull proposal (N055 gate 6).
+
+    ``support_evidence`` carries the operator's candidate selection in the v3 shape
+    (no relation approval yet); ``selection`` names the relation group. The proposal
+    only recomputes geometry from the job's frozen preview; it grants no authority.
+    """
+
+    schema_version: Literal["correction-relation-envelope-proposal-request-v1"]
+    job_id: RegistryId
+    actor_id: RegistryId
+    expected_job_etag: Sha256Digest
+    expected_bundle_sha256: Sha256Digest
+    support_evidence: _SupportDecisionFile
+    selection: RelationEnvelopeSelection
+
+    @model_validator(mode="after")
+    def require_unapproved_selection(self) -> Self:
+        if "relation_envelopes" in self.support_evidence.model_fields_set:
+            raise ValueError("a proposal request cannot carry relation approvals")
+        if self.support_evidence.preview_artifact_id is None:
+            raise ValueError("a relation proposal requires the frozen support preview")
+        return self
+
+
+def parse_relation_proposal_request(
+    payload: bytes, *, max_bytes: int
+) -> RelationEnvelopeProposalRequestFile:
+    from .support_preview import canonical_json
+
+    if not payload or len(payload) > max_bytes:
+        raise OperatorReviewError("relation proposal packet exceeds the configured bound")
+    return RelationEnvelopeProposalRequestFile.model_validate_json(
+        canonical_json(_strict_json(payload)), strict=True
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RelationEnvelopeProposal:
+    """Non-authoritative review material: a JSON report and native-resolution PNGs."""
+
+    report: dict[str, object]
+    images: dict[str, bytes]
+
+
+def propose_relation_envelope(
+    composition: CorrectionProductionComposition,
+    packet: RelationEnvelopeProposalRequestFile,
+    *,
+    evaluated_at: datetime,
+) -> RelationEnvelopeProposal:
+    """Recompute the hull, exclusions and overlaps from frozen evidence; no SAM call.
+
+    Every mechanical gate that approval later repeats runs here too, so a refused
+    proposal never reaches a reviewer as approvable. The job, store and ETag are not
+    changed, and the report is review material only.
+    """
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
+        raise OperatorReviewError("relation proposal configuration is unavailable")
+    correction = resolved.settings.correction
+    if correction.support_preview.relation_envelope_mode != "reviewed_hull":
+        raise RelationProposalRefusedError("relation_envelope_mode_disabled")
+    job = composition.runtime.store.get_job(packet.job_id)
+    if evaluated_at.tzinfo is None or (
+        job is None
+        or job.actor_id != packet.actor_id
+        or job.etag != packet.expected_job_etag
+        or job.state
+        not in {
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        }
+        or job.cancel_requested
+        or job.deadline_at <= evaluated_at
+    ):
+        raise OperatorReviewError("job is not at the reviewable state and ETag")
+    assets = composition.runtime.load_request_assets(
+        packet.job_id, cloud_editor=False, evaluated_at=evaluated_at
+    )
+    request = assets.references.correction_request
+    context = _reference_context(request, assets.references)
+    _, bundle = _durable_review_bundle(
+        composition, packet.job_id, packet.expected_bundle_sha256, context
+    )
+    composition.registry.resolve_review_bundle(
+        packet.job_id,
+        actor_id=packet.actor_id,
+        expected_bundle_sha256=packet.expected_bundle_sha256,
+        audit_context=context,
+    )
+    config_digest = runtime_config_sha256(resolved)
+    evidence = _support_evidence_from_file(packet.support_evidence)
+    if (
+        bundle.source_sha256 != request.source_sha256
+        or bundle.policy_sha256 != policy_sha256(request.policy)
+        or bundle.source_image_id != request.source_image_id
+        or evidence.plan_sha256 != bundle.audit_plan_sha256
+        or evidence.source_image_id != request.source_image_id
+        or evidence.source_sha256 != bundle.source_sha256
+        or evidence.config_sha256 != config_digest
+        or evidence.policy_sha256 != bundle.policy_sha256
+    ):
+        raise OperatorReviewError("relation proposal differs from the durable request")
+    settings = resolved.settings
+    _require_affirmative_relation_groups(
+        bundle, request, settings.requirement_planner, (packet.selection,)
+    )
+    # Same planner identity derivation as the support preview; the replay is local
+    # review data and is never stored or registered.
+    evidence_source = PlannerEvidenceSource.QWEN_LIVE
+    provider: str = settings.require_vision().provider
+    model = settings.require_vision().model_alias
+    lineage_record = _lineage_record(composition, packet.job_id)
+    if lineage_record is not None:
+        lineage = decode_lineage(
+            composition.runtime.store.read_artifact(lineage_record.artifact_id)
+        )
+        evidence_source = lineage.plan_source.evidence_source
+        provider, model = lineage.planner_provider_id, lineage.planner_model_id
+    replay = ReviewedPlanReplay(
+        plan=bundle.audit_plan,
+        provenance=ReviewedPlanProvenance(
+            replay_id="relation-" + bundle.audit_plan_sha256[:24],
+            plan_id="plan-" + bundle.audit_plan_sha256[:24],
+            evidence_source=evidence_source,
+            planner_provider_id=provider,
+            planner_model_id=model,
+            prompt_revision="V06",
+            prompt_sha256=bundle.original_prompt_sha256,
+            source_sha256=bundle.source_sha256,
+            config_sha256=config_digest,
+            plan_sha256=bundle.audit_plan_sha256,
+            reviewed=True,
+            frozen=True,
+            reviewed_by=evidence.reviewed_by,
+        ),
+    )
+    support = SupportAssemblyRequest(
+        job_id=packet.job_id,
+        source_image_id=request.source_image_id,
+        source_bytes=assets.source_bytes,
+        reviewed_plan=replay,
+        capabilities=None,
+        policy=request.policy,
+        evidence=evidence,
+        expected_sam_provenance=_preview_sam_provenance(
+            settings.require_segmentation(), correction.support_preview
+        ),
+        max_image_pixels=correction.service.max_image_pixels,
+        sam_timeout_seconds=correction.service.support_timeout_seconds,
+        deadline_monotonic=None,
+        support_preview_settings=correction.support_preview,
+    )
+    support = replace(
+        support, frozen_support_preview=load_stored_preview(composition.runtime.store, support)
+    )
+    problem = relation_selection_preflight(support, packet.selection, None)
+    if problem is not None:
+        raise RelationProposalRefusedError(problem.reason)
+    source = _source_payload(support)
+    resolved_support = _resolve_regions(
+        support,
+        source,
+        None,
+        cancel_requested=lambda: False,
+        monotonic=lambda: 0.0,
+        min_host_contact_fraction=(
+            None
+            if settings.placement_planning is None
+            else settings.placement_planning.min_host_contact_fraction
+        ),
+    )
+    if not isinstance(resolved_support, tuple):
+        raise RelationProposalRefusedError(resolved_support.reason)
+    masks, response = resolved_support
+    if response is None:
+        raise RelationProposalRefusedError("sam_frozen_preview_missing")
+    try:
+        geometry = relation_geometry(
+            bundle.audit_plan, packet.selection, response, masks, correction.support_preview
+        )
+    except SupportPreviewError as error:
+        raise RelationProposalRefusedError(error.code) from None
+    size = source.descriptor.size
+    exclusion_masks = tuple(
+        data
+        for _, data in relation_exclusion_masks(
+            bundle.audit_plan, packet.selection, response, masks
+        )
+    )
+    envelope = geometry.envelope
+    footprint_inside: bool | None = None
+    if packet.selection.future_footprint_region_id is not None:
+        footprint = masks[packet.selection.future_footprint_region_id]
+        inside = intersect_masks(
+            (footprint.png, envelope.png), width=size.width, height=size.height
+        )
+        footprint_inside = inside is not None and inside.area_pixels == footprint.area_pixels
+    images: dict[str, bytes] = {
+        "union.png": geometry.union.png,
+        "envelope.png": envelope.png,
+        "review-overlay.png": relation_review_overlay(
+            assets.source_bytes, geometry, exclusion_masks
+        ),
+    }
+    if exclusion_masks:
+        exclusion_union = combine_masks(exclusion_masks, width=size.width, height=size.height)
+        images["exclusions.png"] = exclusion_union.png
+        overlap = intersect_masks(
+            (envelope.png, exclusion_union.png), width=size.width, height=size.height
+        )
+        if overlap is not None:
+            images["overlap.png"] = overlap.png
+    # The configured cap was already enforced by ``interaction_envelope``; overlap and
+    # footprint containment are the remaining proposal-time refusals, in gate order.
+    reason_code: str | None = None
+    if geometry.overlapping:
+        reason_code = "relation_envelope_exclusion_overlap"
+    elif footprint_inside is False:
+        reason_code = "relation_footprint_outside_envelope"
+    report: dict[str, object] = {
+        "schema_version": "correction-relation-envelope-proposal-v1",
+        "status": "proposed" if reason_code is None else "refused",
+        "reason_code": reason_code,
+        "authority": "none",
+        "editor_invoked": False,
+        "job_id": packet.job_id,
+        "plan_sha256": bundle.audit_plan_sha256,
+        "config_sha256": config_digest,
+        "policy_sha256": bundle.policy_sha256,
+        "source_sha256": bundle.source_sha256,
+        "preview_artifact_id": evidence.preview_artifact_id,
+        "preview_sha256": evidence.preview_sha256,
+        "canvas": {"width": size.width, "height": size.height},
+        "selection": packet.selection.model_dump(mode="json"),
+        "method_parameters": {
+            "envelope_dilation_px": correction.support_preview.envelope_dilation_px,
+            "max_envelope_fraction": correction.support_preview.max_envelope_fraction,
+        },
+        "union_sha256": geometry.union.sha256,
+        "union_area_pixels": geometry.union.area_pixels,
+        "envelope_sha256": envelope.sha256,
+        "envelope_area_pixels": envelope.area_pixels,
+        "envelope_area_fraction": envelope.area_pixels / (size.width * size.height),
+        "added_area_pixels": geometry.added_area_pixels,
+        "envelope_box_xyxy": [envelope.box.x0, envelope.box.y0, envelope.box.x1, envelope.box.y1],
+        "exclusion_set_sha256": geometry.exclusion_set_sha256,
+        "exclusions": [
+            {
+                "exclusion_id": item.exclusion_id,
+                "mask_sha256": item.mask_sha256,
+                "area_pixels": item.area_pixels,
+                "overlap_pixels": item.overlap_pixels,
+            }
+            for item in geometry.exclusions
+        ],
+        "overlap_count": len(geometry.overlapping),
+        "future_footprint_inside_envelope": footprint_inside,
+        "images": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(images.items())},
+        "review_obligations": [
+            "inspect every image at native resolution, including unqueried objects",
+            "certify manual_hold meaning and directed roles in a v4 decision",
+            "a decline refuses the job; no other envelope is substituted",
+        ],
+    }
+    return RelationEnvelopeProposal(report=report, images=images)
 
 
 @dataclass(frozen=True, slots=True)
@@ -729,6 +1064,9 @@ def register_human_reviewed_plan(
     config_sha256 = runtime_config_sha256(resolved)
     if evidence.config_sha256 != config_sha256:
         raise OperatorReviewError("support evidence is stale for current configuration")
+    _require_affirmative_relation_groups(
+        bundle, request, settings.requirement_planner, evidence.relation_envelopes
+    )
     provenance = ReviewedPlanProvenance(
         replay_id=decision.authorization_id,
         plan_id=f"plan-{bundle.audit_plan_sha256[:24]}",

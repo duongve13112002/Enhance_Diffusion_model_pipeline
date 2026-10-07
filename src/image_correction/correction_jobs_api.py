@@ -16,7 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import Response
 
-from image_correction.candidate_coordinator import CandidateReviewDecision
+from image_correction.candidate_coordinator import (
+    CandidateReviewDecision,
+    RelationCandidateAttestation,
+)
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
 from image_correction.correction_gate import CorrectionGateInvocation
@@ -59,6 +62,8 @@ class CorrectionPlanReviewRequest(CorrectionJobsApiModel):
 class CorrectionCandidateReviewRequest(CorrectionJobsApiModel):
     decision: CandidateReviewDecision
     expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # Required only to accept a reviewed relation envelope candidate (N055).
+    relation_attestation: RelationCandidateAttestation | None = None
 
 
 class CorrectionCancelRequest(CorrectionJobsApiModel):
@@ -327,6 +332,7 @@ class DurableCorrectionDispatcher:
         decision: CandidateReviewDecision,
         expected_etag: str,
         actor_id: str,
+        relation_attestation: RelationCandidateAttestation | None = None,
     ) -> DurableCorrectionJob:
         async with self._lock:
             if decision is CandidateReviewDecision.REJECT:
@@ -337,6 +343,7 @@ class DurableCorrectionDispatcher:
                 job_id,
                 decision=decision,
                 expected_etag=expected_etag,
+                relation_attestation=relation_attestation,
             )
             if decision is CandidateReviewDecision.REJECT:
                 self._start_candidates_locked(job)
@@ -814,6 +821,8 @@ def create_correction_jobs_app(
             if content_type not in {
                 "application/vnd.image-correction.reviewed-authorization+json;version=1",
                 "application/vnd.image-correction.reviewed-authorization+json;version=2",
+                # N055 relation approvals; the payload's own schema version decides.
+                "application/vnd.image-correction.reviewed-authorization+json;version=3",
             }:
                 raise ValueError("reviewed authorization media type is invalid")
             idempotency_key = request.headers.get("idempotency-key", "")
@@ -878,6 +887,7 @@ def create_correction_jobs_app(
                     decision=payload.decision,
                     expected_etag=payload.expected_etag,
                     actor_id=actor_id,
+                    relation_attestation=payload.relation_attestation,
                 ),
                 deadline_monotonic=deadline,
             )

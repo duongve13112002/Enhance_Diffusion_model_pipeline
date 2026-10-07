@@ -2731,6 +2731,21 @@ def validate_plan_decision(decision: HumanPlanReview, expectation: Mapping[str, 
         or decision.support_evidence.preview_sha256 != preview.get("preview_sha256")
     ):
         raise WP8EvaluationError("plan decision binds another frozen support preview")
+    relations = decision.support_evidence.relation_envelopes
+    if relations:
+        # A relation certificate is reviewable only against this row's frozen preview.
+        regions = preview.get("regions") if isinstance(preview, Mapping) else None
+        if not isinstance(regions, list):
+            raise WP8EvaluationError("relation approval requires the row's frozen preview")
+        response_by_region = {
+            item.get("region_id"): item.get("sam_response_sha256")
+            for item in regions
+            if isinstance(item, Mapping)
+        }
+        for approval in relations:
+            for region_id in (approval.holder_region_id, approval.held_object_region_id):
+                if response_by_region.get(region_id) != approval.sam_response_sha256:
+                    raise WP8EvaluationError("relation approval binds another frozen response")
     names = [item.reference_asset_id for item in decision.reference_images]
     expected = expectation.get("reference_asset_ids")
     if len(names) != len(set(names)) or names != expected:
@@ -2773,6 +2788,22 @@ def comparison_identity(
     # Same application-owned identity as support_assembly._preservation_bindings.
     goals = sorted({f"preserve-{_sha256_bytes(text.encode())[:24]}" for text in preservation})
     support = decision.support_evidence
+    relation_identity: dict[str, Any] = {}
+    if support.relation_envelopes:
+        # A reviewed relation envelope is a distinct support condition (N055): its
+        # semantic group, selection and geometry digests join the matched identity.
+        # The certifier and review confirmations are review facts, not support.
+        relation_identity["relation_envelopes"] = [
+            item.model_dump(
+                mode="json",
+                exclude={
+                    "certifier_id",
+                    "native_resolution_reviewed",
+                    "unqueried_objects_absent_confirmed",
+                },
+            )
+            for item in sorted(support.relation_envelopes, key=lambda value: value.group_id)
+        ]
     return {
         "source_image_id": support.source_image_id,
         "source_sha256": support.source_sha256,
@@ -2805,6 +2836,7 @@ def comparison_identity(
                 if decision.expected_sam_provenance is None
                 else decision.expected_sam_provenance.model_dump(mode="json")
             ),
+            **relation_identity,
         },
         "ordered_references": list(references),
         "reference_assignments": assignments,

@@ -45,7 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 from image_correction.contracts import Sha256Digest
 from image_correction.evaluation_cases import EvaluationCase
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.support_preview import EnvelopeSupportEvidence
+from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
 from image_correction.wp8_contracts import (
     REPORT_SCHEMA,
     SUITE_ID,
@@ -614,6 +614,7 @@ class _RowView:
     images: tuple[_ImageView, ...]
     mask: _Asset | None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+    relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = ()
 
     @property
     def pipeline_accept(self) -> bool:
@@ -963,6 +964,7 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
                 (item for item in record.artifacts if item.kind == "support_mask"), None
             )
         support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+        relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = ()
         final_report = artifacts.get("final_report")
         if final_report is not None:
             summary_bytes = run.store.read_bytes(
@@ -979,6 +981,14 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
                     EnvelopeSupportEvidence.model_validate_json(json.dumps(item), strict=True)
                     for item in summary["support_envelopes"]
                 )
+            if isinstance(summary, dict) and "relation_envelopes" in summary:
+                relation_envelopes = tuple(
+                    RelationEnvelopeEvidence.model_validate_json(json.dumps(item), strict=True)
+                    for item in summary["relation_envelopes"]
+                )
+                if not relation_envelopes:
+                    # The key is written only for a reviewed relation; empty is forged.
+                    raise WP8EvaluationError("support report relation envelopes are invalid")
         rows[slug] = _RowView(
             slot,
             Outcome(str(entry["final_outcome"])),
@@ -988,6 +998,7 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
             tuple(views),
             None if mask_ref is None else assets.artifact(mask_ref),
             support_envelopes,
+            relation_envelopes,
         )
     sources: dict[str, _Asset | None] = {}
     references: dict[str, tuple[tuple[str, _Asset | None], ...]] = {}
@@ -1251,6 +1262,16 @@ def _row_details(row: _RowView) -> str:
                     "interaction envelopes",
                     json.dumps(
                         [item.model_dump(mode="json") for item in row.support_envelopes],
+                        sort_keys=True,
+                    ),
+                )
+            )
+        if row.relation_envelopes:
+            items.append(
+                (
+                    "reviewed relation envelopes",
+                    json.dumps(
+                        [item.model_dump(mode="json") for item in row.relation_envelopes],
                         sort_keys=True,
                     ),
                 )
