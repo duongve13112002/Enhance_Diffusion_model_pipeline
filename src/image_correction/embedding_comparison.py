@@ -144,6 +144,12 @@ class ComparisonConfig(EvaluationModel):
             paths[backend.family + "_profile"] = resolve_project_path(
                 root, backend.profile, require_exists=True
             )
+            profile = paths[backend.family + "_profile"]
+            if not any(
+                profile.is_relative_to(directory)
+                for directory in (root.resolve() / "configs", paths["source_root"] / "configs")
+            ):
+                raise ValueError("base profile must be inside canonical or selected source configs")
             paths[backend.family + "_interpreter"] = resolve_project_path(
                 root, backend.interpreter, require_exists=True
             )

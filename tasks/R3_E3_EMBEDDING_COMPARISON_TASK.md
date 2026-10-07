@@ -273,3 +273,108 @@ Additional lesson for the PM: validate both the profile string schema and `resol
 - **What was already done:** complete safe local work, source-backed research, tracked synthetic text data, explicit configuration/audit, bounded CPU/static checks and 10 killed mutants; live and Git failures preserved truthfully.
 - **What the next agent must do:** use a context with canonical evidence/index write permission, review the code/data, commit the intended delta, run the comparison with the documented gates, and update the measured report. Coordinate cleanup of this owned scratch in a context that permits deletion.
 - **What must not be repeated:** no live retry, Git retry or cleanup bypass in this restricted session; no E1/E2 repetition, package install, image rendering, real-credential access, default/index change or push.
+
+## E3 fix: canonical configuration admission (2026-10-08)
+
+### Brief and plan
+
+PM observed `ConfigurationError` caused by `ProjectPathError` before model loading in canonical `runs/r3-e3/20261007T204758.079736Z`; the PM reports clean teardown and returned VRAM. This is PM evidence, not a live observation by this fix agent. Fix all harness service-profile consumers, preserve byte-identical evidence and SHA-256, remove the ignored configuration copy after the owned child stops, and expose only the controlled configuration message and cause class. Add real-loader regression coverage, run focused CPU checks and three targeted mutants. No live/model/network/GPU calls or commit/push are authorized in this fix.
+
+### Research evidence (before code)
+
+| Question | Source and version | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| Which file paths may the production loader consume? | `config.py:6005-6028` at `682278a` | Raw | `load_runtime_settings` requires an existing file under root/configs; it reads YAML but neither credential. Path errors become controlled `ConfigurationError("configuration could not be loaded")` with a chained cause. Validation errors also have a controlled message; never print the cause payload. | source-verified |
+| Which harness consumers need one admitted profile? | `scripts/r3_e3_compare_embeddings.py:477-479,685-710`; `embedding_comparison.py:135-150` at `682278a` | Raw | Parent loader, doctor, child loader and embedding-bootstrap all need the same canonical configs file. Existing base-profile resolution lacked the approved-directory check. Comparison configuration itself is parsed separately and may remain a worktree input. | source-verified |
+| Is the proposed live file ignored? | canonical `.gitignore:17`; read-only `git -c safe.directory=D:/Project_github/Enhance_Diffusion_model_pipeline -C D:/Project_github/Enhance_Diffusion_model_pipeline check-ignore --no-index configs/evaluation/r3-e3-test.local.yaml` | Raw / command | The command returns that ignored path (exit 0). A command-local safe.directory override avoids changing Git configuration. | source-verified / experiment |
+| How to serialize exact bytes and guarantee scoped cleanup? | installed PyYAML 6.0.3 `yaml/__init__.py:263-269`; Python 3.12.10 `pathlib.py:1033-1051,1336`, `contextlib.py:125,272`; project `b3_cluster_smoke.py:729-753` | Raw | safe_dump returns text; explicitly encode UTF-8 and write both files in exclusive binary mode, avoiding Windows newline conversion. Context-manager exit runs after child context exit on success and failure. Existing no_links and file identity checks support containment and owned-file deletion. | source-verified |
+| Why did prior coverage miss it? | `tests/unit/test_embedding_comparison.py:594,728-785` at `682278a` | Raw | Lifecycle test replaced the production loader; schema test called model validation/resolution directly. Neither exercised configuration-file admission. Metrics and N060/E2 research are reused unchanged. | source-verified |
+
+### Configuration impact (completed before runtime edits)
+
+Schema: existing `BackendConfig.profile` / `ComparisonConfig.resolve_paths` in `embedding_comparison.py`, production `RuntimeSettings` / `load_runtime_settings` in `config.py` (unchanged). Example `configs/evaluation/r3-e3.example.yaml` must name canonical `configs/services` profiles. Temporary derived profiles use `configs/evaluation/r3-e3-<run-id>-<variant>.local.yaml`, an ignored protocol filename; evidence remains `<run>/<variant>/profile.yaml` plus `profile-sha256.json`. Canonical containment, approved directory, no links and exclusive creation are safety invariants; exact filenames and digest schema are protocol-bound. Profile removal occurs after child teardown on every exit. Controlled error diagnostics are protocol-bound. No new configurable scalar/default or model/provider/device/dtype/resource/concurrency/inference/timeout/retry/cache setting; those existing profiles and evaluation fields remain unchanged. Images/geometry/rendering remain not applicable. Test roots, doubles and synthetic values are test-only. Central task/docs files stay untouched by explicit assignment.
+
+Implementation sequence: strengthen base-profile path admission and example paths; create a scoped ignored overlay shared by all consumers with immutable evidence bytes/hash; replace generic configuration refusal with safe diagnostics; cover real admission, consumer routing, teardown, early failure and diagnostics; run focused verification and three mutants; append audit, command and handoff below.
+
+Pre-final implementation sweep found that the canonical Qwen example exists but the canonical Gemma example does not (`Test-Path` on those two explicitly named configs files only). Therefore use the PM's expressly allowed **copy base profiles the same way** option: select the worktree profiles explicitly in E; permit base inputs only within canonical configs or the selected source's configs; stage their exact bytes in ignored canonical configs/evaluation files before overlay reads. Preserve base evidence under `<variant>/base/` and remove both staged files after child teardown. This supersedes the earlier plan to depend on both canonical example files. There is no missing-file fallback and no copy into tracked canonical services/configs. Model/default/provider settings remain unchanged.
+
+### Completion report and consumer sweep
+
+Changed `embedding_comparison.py`, `r3_e3_compare_embeddings.py`, E and the focused test module. Base profile inputs are validated inside canonical or selected-source configs and copied explicitly to ignored canonical configs/evaluation files. The overlay is written there too. Both files are exclusively created, retain exact binary evidence and SHA-256, and are removed by the outer ExitStack after the child reaper and resource/scratch cleanup, including early failures. A changed file identity is retained with a failure rather than deleting another owner's file. No production config loader or service implementation was changed.
+
+Final sweep of `scripts/r3_e3_compare_embeddings.py`: `run_variant` stages base bytes at lines 748-756, passes that canonical file to `overlay`, stages the overlay at line 758, and passes that one path to `load_runtime_settings` (759), doctor (761), and the child's `--profile`. Child `load_runtime_settings` (536) and embedding-bootstrap (539) consume that same argument. No other harness runtime-loader/doctor/bootstrap call exists. The run-level evaluation YAML parser remains a separate worktree input and never goes to `load_runtime_settings`. Both base and overlay evidence copies under runs are evidence only. The tracked real-loader test asserts canonical parent directory, identical doctor/child arguments and both files surviving until teardown.
+
+`failure_reason` now supplies the controlled ConfigurationError message and cause **class** in variant `failure.json`, run `result.json` and CLI output. Real path, YAML and Pydantic validation failures are covered; cause messages, tracebacks and raw payloads are excluded from this diagnostic. Existing non-configuration refusal behavior is retained.
+
+Expanded changed-file mypy exposed 15 pre-existing script/test typing errors outside the earlier configured src scope. Added explicit collection annotations and schema-supported listener casts; composition requires the enabled embedding API (`embedding_server.py:520-525`, `ManagedEmbeddingApiSettings` in `config.py:3754-3838`). No listener setting/default changed. One explicit `import-untyped` exception covers the installed untyped psutil module; no stub package was installed and no other mypy error is ignored. A device tuple assertion and a TLS test narrowing check reflect already validated service contracts. The identity-change test's initial mock patched the module after the helper had imported its function; corrected it to patch before entry with mutable labelled identity state. This was a test defect, not live evidence.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override/failure or effect test | Literal class |
+|---|---|---|---|---|---|
+| Base backend profile inputs | `BackendConfig.profile`, `ComparisonConfig.resolve_paths` | required existing, resolved containment; canonical configs or selected source/configs only | E explicitly selects both worktree service profiles | `test_paths_reject_escapes_and_wrong_output`: custom canonical and selected-source paths accepted; other contained paths and escapes rejected | configurable |
+| Base/overlay staging directory policy | canonical `configs/evaluation` | canonical approved configs; no links/junctions; exclusive creation; canonical ignore rule checked read-only | ignored copies of the selected profiles; no tracked canonical profile edit | `test_live_variant_request_failure_reaps_and_preserves_evidence`: canonical-shaped root and actual loader; `test_variant_profile_collision_preserves_existing_file` | safety-bound |
+| Base/overlay staging filenames | derived `r3-e3-<run>-<variant>[-base].local.yaml` | run/variant identity produces unique ignored filenames; canonical path recorded in each manifest | ignored canonical configs/evaluation copies | lifecycle and exact-byte tests verify generated paths/manifests and both file lifetimes | protocol-bound |
+| Exact byte evidence and SHA-256 | `<variant>/base/profile.yaml`, `<variant>/profile.yaml`, sibling `profile-sha256.json` | exclusive binary writes; base bytes unchanged, overlay serialized once; manifest records canonical config path and digest | run evidence schema only | `test_variant_profile_exact_bytes_and_cleanup`; lifecycle test compares base bytes/digest and overlay digest; no CRLF conversion | protocol-bound |
+| Teardown/removal ownership | staged profiles scoped by outer ExitStack | delete after owned child reap and scratch cleanup, also on doctor/config/request/child-exit failure; identity/link check before unlink | existing shutdown/sampling bounds retained | lifecycle test has success plus four failure modes; `test_variant_profile_evidence_failure_removes_config`; `test_variant_profile_changed_identity_is_retained`; M2 | safety-bound |
+| All runtime-loader, doctor and child profile arguments | canonical staged overlay path | one common path; production loader is exercised without mocking; byte evidence is never passed as a config | existing CLI protocol and profile schema | lifecycle test validates doctor and child command paths with the actual loader; historical regression and M1 | safety-bound |
+| Controlled configuration failure diagnostics | `reason_type`, `reason`, `cause_type` in CLI/variant/run reports | actual ConfigurationError message; class-only cause, None when absent; no raw cause payload | failure report schema only | `test_configuration_error_cli_reports_controlled_reason_and_cause` path/YAML/schema cases; lifecycle configuration failure; M3 | protocol-bound |
+| Existing listener/device and evaluation values | existing `ManagedEmbeddingApiSettings`, embedding device tuple and `ComparisonConfig` | annotation/narrowing only; existing required fields/bounds/defaults untouched | unchanged service/evaluation values | `test_overlay_overrides_reach_validated_service_schema`, `test_latency_consumes_config_with_labelled_request_double`, allocator double | configurable (reused; no new value) |
+
+Every runtime literal added here is covered by the rows: config containment, exclusive binary modes, no-links/identity checks and teardown are safety-bound; YAML encoding, SHA-256, base/evidence filenames and diagnostic keys/messages are protocol-bound; paths remain configurable through explicit profile/source/output inputs with no fallback. No artifact-bound identity was changed. All fixture names, dummy process/HTTP/VRAM values and replacement identities are test-only. No known unclassified literal, ignored field, hidden deployment default or remaining CPU defect; live acceptance remains not_run.
+
+### Verification evidence
+
+All commands below use read-only `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, and forward-slash `PYTHONPATH=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src`. TEMP/TMP are `<worktree>/.tmp/e3fix/temp`; ruff/mypy caches are under `.tmp/e3fix`. Every pytest worker checks package and comparison-module origins during collection, with `test_source_origin` included. Results are **unit / mock_contract**, never model inference.
+
+```powershell
+# Run from this worktree; environment as described above.
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m pytest tests/unit/test_embedding_comparison.py -k 'source_origin or paths_reject or live_variant or variant_profile or configuration_error_cli or overlay_overrides or allocator_stats or latency or confirmation_is_never' -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src -n 2 --basetemp=.tmp/e3fix/p4 -q
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m ruff check scripts/r3_e3_compare_embeddings.py src/image_correction/embedding_comparison.py tests/unit/test_embedding_comparison.py
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m ruff format --check scripts/r3_e3_compare_embeddings.py src/image_correction/embedding_comparison.py tests/unit/test_embedding_comparison.py
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m mypy --cache-dir .tmp/e3fix/mypy scripts/r3_e3_compare_embeddings.py src/image_correction/embedding_comparison.py tests/unit/test_embedding_comparison.py
+```
+
+Final results: **25 passed** in 4.30 s; ruff **All checks passed**; format **3 files already formatted**; mypy **Success: no issues found in 3 source files**. Logs: `.tmp/e3fix/reports/pytest-final.txt`, `ruff.txt`, `format.txt`, `mypy-final.txt`. Earlier lint/type/test failures were corrected; only the final results establish readiness. The configured full-src mypy scope and unrelated tests are not_run for this fix because the request specifies changed files and focused tests.
+
+| Targeted mutant / regression | Changed behavior | Killing test and final result |
+|---|---|---|
+| Historical `6caec10` regression (separate from mutant count) | exact old comparison script selected through E3_RUNNER_PATH; current tracked test retained | real-loader lifecycle `[request]` fails with `ConfigurationError: configuration could not be loaded`, source-origin case passes |
+| M1-routing | hand run evidence path to loader instead of canonical overlay | real-loader lifecycle `[request]`: killed |
+| M2-cleanup | omit unlink of owned profile | exact byte/cleanup `[False]`: killed |
+| M3-diagnostic | mask controlled config message as evaluation refused | CLI controlled reason/cause `[path]`: killed |
+
+Exactly three distinct targeted mutants; final reports `.tmp/e3fix/reports/M1-routing-final.txt`, `M2-cleanup-final.txt`, `M3-diagnostic-final.txt`, `regression-6caec10-final.txt`, and `mutants.json`. Each ran only its named case plus `test_source_origin`, `-n 0`, the same forward-slash `-o pythonpath`, and an isolated basetemp under `.tmp/e3fix/<id>-final/p`; each returns 1 with **1 failed, 1 passed**. The initial three instances were repeated only because base staging and regression assertions changed after discovering the absent canonical Gemma profile. No extra distinct mutant or prior metric mutant was run. GPU/CPU model live, doctor/bootstrap live, providers, network, Linux/H200 and performance/quality are **not_run**. No server or model child was started in this fix.
+
+### Exact next live command for the PM (not executed by this fix)
+
+Run only in the PM's canonical-write context after reviewing this delta. The same invocation consumes the worktree E; base files are now staged explicitly under canonical configs. The harness asserts worktree import origins, creates fresh UTC evidence, uses each backend's read-only venv, generated loopback credentials, fail-stop ownership and the configured 300-second cooldown. Preserve the previous failed run; do not reuse its directory. This command does not authorize a default switch.
+
+```powershell
+Set-Location D:/Project_github/Enhance_Diffusion_model_pipeline
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$env:TEMP = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/e3-operator/temp'
+$env:TMP = $env:TEMP
+$env:PIP_CACHE_DIR = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.cache/pip'
+New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+### Handoff
+
+- **Current status:** REVIEWING; CPU fix checks pass, live comparison and backend/default recommendation remain unmeasured.
+- **What was already done:** root/configs admission corrected for base and overlay profiles; exact evidence/hash and post-child cleanup; safe diagnostics; real-loader regression against 6caec10; 25 focused CPU cases and three killed mutants; lint/format/changed-file typing clean. Branch remains `r3-a2-digest-v2-20261007`, HEAD `682278a`; five intended files modified, unstaged. No commit or push attempted.
+- **What the next agent must do:** review this delta (the earlier Gemini READY review predates it), run the exact command above from a canonical-write context, inspect both base/overlay profile evidence and hashes, config-file deletion plus child/port/VRAM closure, and update measured results only with actual evidence. Stop at a failure and retain it; the user decides any switch.
+- **What must not be repeated:** no live/model/GPU/network call in this restricted fix session; no E1/E2 research or metric-mutant replays, model/venv change, image render, credential inspection, modification of the PM's failed run or central docs, commit or push.
+- **Lessons learned:** validate the actual loader's file admission as well as the profile schema. A mock replacing that boundary conceals deployment refusal. Canonical artifact roots and selected worktree profile sources are distinct; explicitly stage the selected config instead of assuming canonical copies exist. PM may add this lesson centrally; this agent did not edit central documents.
+
+### Final fix cleanup and Git outcome
+
+Automatic approval review rejected the native PowerShell removal of this fix's own `.tmp/e3fix` scratch as **blocked by policy**, with no detailed reason. No alternate deletion method or escalation was attempted. Read-only enumeration verified containment, refused links/junctions and would refuse a credential tree without opening it. **0 bytes reclaimed; 181,952,973 bytes left in 391 files**, including **85,728 bytes of small reports**. The retained trees are mypy/ruff caches, pytest fixture roots, copied historical/mutant scripts and test-only generated profiles; no live credentials or service processes were created. The previous task's `.tmp/e3` scratch was not touched. An authorized operator can keep `reports/` and remove only this fix's remaining owned trees after checking links/containment; never remove canonical runs evidence.
+
+Final `git diff --check` passed. Exactly the five scoped files above are modified and unstaged; branch/HEAD unchanged, no commit or push. No canonical configs/runs write was attempted, and no model/venv, real credential, existing run or central document was modified. All pytest/type/lint subprocesses completed. **Current status:** REVIEWING, CPU fix ready; **What was already done:** final source/consumer sweep and checks recorded; **What the next agent must do:** PM delta review and canonical live command above; **What must not be repeated:** cleanup retry/bypass or live execution in this restricted session.

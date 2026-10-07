@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -249,7 +250,12 @@ def test_backend_and_calibration_failures(config: ComparisonConfig) -> None:
 
 
 def test_paths_reject_escapes_and_wrong_output(config: ComparisonConfig, tmp_path: Path) -> None:
-    for folder in ("code/src/image_correction", ".venv/Scripts", ".venv-gemma/Scripts"):
+    for folder in (
+        "code/src/image_correction",
+        ".venv/Scripts",
+        ".venv-gemma/Scripts",
+        "configs/custom",
+    ):
         (tmp_path / folder).mkdir(parents=True)
     for name in (
         "code/src/image_correction/__init__.py",
@@ -258,8 +264,8 @@ def test_paths_reject_escapes_and_wrong_output(config: ComparisonConfig, tmp_pat
         "dataset",
         "manifest",
         "sanity",
-        "qwen.yaml",
-        "gemma.yaml",
+        "configs/custom/qwen.yaml",
+        "configs/custom/gemma.yaml",
     ):
         (tmp_path / name).write_text("test-only")
     raw = config.model_dump() | {
@@ -268,10 +274,33 @@ def test_paths_reject_escapes_and_wrong_output(config: ComparisonConfig, tmp_pat
         "dataset_manifest": "manifest",
         "sanity_dataset": "sanity",
     }
-    raw["backends"][0].update(profile="qwen.yaml", interpreter=".venv/Scripts/python.exe")
-    raw["backends"][1].update(profile="gemma.yaml", interpreter=".venv-gemma/Scripts/python.exe")
+    raw["backends"][0].update(
+        profile="configs/custom/qwen.yaml", interpreter=".venv/Scripts/python.exe"
+    )
+    raw["backends"][1].update(
+        profile="configs/custom/gemma.yaml", interpreter=".venv-gemma/Scripts/python.exe"
+    )
     valid = ComparisonConfig.model_validate(raw)
     assert valid.resolve_paths(tmp_path)["source_root"] == tmp_path / "code"
+    assert (
+        valid.resolve_paths(tmp_path)["qwen3_embedding_profile"]
+        == tmp_path / "configs/custom/qwen.yaml"
+    )
+    selected_profile = tmp_path / "code/configs/qwen.yaml"
+    selected_profile.parent.mkdir(parents=True)
+    selected_profile.write_text("selected source profile")
+    raw["backends"][0]["profile"] = "code/configs/qwen.yaml"
+    assert (
+        ComparisonConfig.model_validate(raw).resolve_paths(tmp_path)["qwen3_embedding_profile"]
+        == selected_profile
+    )
+    misplaced = tmp_path / "code/not-configs/qwen.yaml"
+    misplaced.parent.mkdir(parents=True)
+    misplaced.write_text("test-only")
+    raw["backends"][0]["profile"] = "code/not-configs/qwen.yaml"
+    with pytest.raises(ValueError, match="selected source configs"):
+        ComparisonConfig.model_validate(raw).resolve_paths(tmp_path)
+    raw["backends"][0]["profile"] = "configs/custom/qwen.yaml"
     for name, value in [
         ("output_parent", "runs/other"),
         ("temp_parent", "../outside"),
@@ -347,7 +376,7 @@ def test_confirmation_is_never_used_to_fit_and_near_misses_excluded(
         rows.append(
             {"query": query(f"n{i}", [], label="no_match").model_dump(), "s_true": None, "s1": 0.2}
         )
-    held = [
+    held: list[dict[str, Any]] = [
         {"query": query("hp", ["a"], split="confirmation").model_dump(), "s_true": 0.1, "s1": 0.1},
         {
             "query": query("hn", [], label="no_match", split="confirmation").model_dump(),
@@ -575,7 +604,9 @@ def test_latency_consumes_config_with_labelled_request_double(
     assert "not_run" in raw["warm_latency"]
 
 
-@pytest.mark.parametrize("failure_mode", ["request", "child_exit"])
+@pytest.mark.parametrize(
+    "failure_mode", ["request", "child_exit", "doctor", "configuration", "success"]
+)
 def test_live_variant_request_failure_reaps_and_preserves_evidence(
     runner: Any,
     config: ComparisonConfig,
@@ -591,12 +622,25 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     sample = {"boards": [{"index": 0, "used_mib": 10}], "compute_processes_csv": ""}
     monkeypatch.setattr(runner, "gpu_sample", lambda seconds: sample)
     monkeypatch.setattr(runner, "port_free", lambda port: True)
-    monkeypatch.setattr(runtime_config, "load_runtime_settings", lambda *args: None)
-    monkeypatch.setattr(cli, "main", lambda args: 0)
+    admitted: list[Path] = []
+
+    def doctor_double(args: list[str]) -> int:
+        assert args[0] == "doctor"
+        profile = Path(args[args.index("--config") + 1])
+        # Real production admission, with a canonical-shaped root; no model/credential I/O.
+        resolved = runtime_config.load_runtime_settings(profile, tmp_path)
+        assert resolved.config_path == profile
+        assert profile.parent == tmp_path / "configs/evaluation"
+        assert len(list(profile.parent.glob("*.local.yaml"))) == 2
+        admitted.append(profile)
+        events.append("doctor")
+        return 1 if failure_mode == "doctor" else 0
+
+    monkeypatch.setattr(cli, "main", doctor_double)
 
     class ScratchDouble:
         root = tmp_path
-        run = tmp_path / ".tmp/test-owned"
+        run = tmp_path / ".tmp/b3-20261008t000000-0000000000000000"
         tokens: ClassVar[dict[str, str]] = {
             "embedding": "generated-dummy-token-for-labelled-double"
         }
@@ -605,6 +649,9 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
             path.mkdir(parents=True)
 
         def remove(self) -> int:
+            # The profile must survive until all owned teardown has completed.
+            if admitted:
+                assert all(profile.is_file() for profile in admitted)
             events.append("scratch-remove")
             return 123
 
@@ -612,7 +659,15 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     owned.run.mkdir(parents=True)
     monkeypatch.setattr(b3.OwnedScratch, "create", lambda root: owned)
     monkeypatch.setattr(b3, "generate_material", lambda *args: None)
-    monkeypatch.setattr(runner, "overlay", lambda *args: {"knowledge": {"index": {}}})
+    if failure_mode == "configuration":
+        real_overlay = runner.overlay
+
+        def invalid_overlay(*args: Any) -> dict[str, Any]:
+            raw: dict[str, Any] = real_overlay(*args)
+            del raw["service_profile"]
+            return raw
+
+        monkeypatch.setattr(runner, "overlay", invalid_overlay)
     monkeypatch.setattr(runner.ssl, "create_default_context", lambda **kwargs: None)
     identity = {"family": "qwen3_embedding", "model": "labelled-double", "dimensions": 2}
     monkeypatch.setattr(
@@ -627,12 +682,22 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         def poll(self) -> None:
             return None
 
-    monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: PopenDouble())
+    def popen_double(command: list[str], **kwargs: Any) -> PopenDouble:
+        child_profile = Path(command[command.index("--profile") + 1])
+        assert child_profile == admitted[0]
+        assert (
+            runtime_config.load_runtime_settings(child_profile, tmp_path).config_path
+            == child_profile
+        )
+        return PopenDouble()
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen_double)
 
     def reap(process: Any, seconds: float) -> dict[str, Any]:
         assert (owned.run / "stop").is_file()
+        assert admitted[0].is_file()
         events.append("reap")
-        if failure_mode == "child_exit":
+        if failure_mode in {"child_exit", "success"}:
             # A healthy-looking final snapshot must not override a failed process exit.
             target = tmp_path / "runs/qwen3_embedding-baseline-current-gpu/child-lifecycle.json"
             target.write_text(
@@ -645,7 +710,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
                     }
                 )
             )
-        return {"forced": False, "exit_code": 0 if failure_mode == "request" else 2}
+        return {"forced": False, "exit_code": 2 if failure_mode == "child_exit" else 0}
 
     monkeypatch.setattr(runner, "reap_tree", reap)
 
@@ -670,23 +735,175 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     monkeypatch.setattr(runner, "evaluate", lambda *args: [])
     run_dir = tmp_path / "runs"
     run_dir.mkdir()
+    base_profile = tmp_path / ".tmp/worktrees/selected/configs/services/custom-qwen.yaml"
+    base_profile.parent.mkdir(parents=True)
+    base_profile.write_bytes(
+        (ROOT / "configs/services/embedding-b3-single-gpu.example.yaml").read_bytes()
+    )
     paths = {
-        "qwen3_embedding_profile": tmp_path / "profile",
+        "qwen3_embedding_profile": base_profile,
         "qwen3_embedding_interpreter": tmp_path / "python",
         "temp_parent": tmp_path / ".tmp/e3",
         "cache_parent": tmp_path / ".cache/e3",
         "dataset": DATA / "synthetic-v1.jsonl",
         "sanity_dataset": DATA / "sanity-v1.jsonl",
     }
-    reason = "labelled inference failure" if failure_mode == "request" else "lifecycle gate failed"
-    with pytest.raises(RuntimeError, match=reason):
+    reasons = {
+        "request": "labelled inference failure",
+        "child_exit": "lifecycle gate failed",
+        "doctor": "doctor failed",
+        "configuration": "must declare service_profile",
+    }
+    expected_error = (
+        runtime_config.ConfigurationError if failure_mode == "configuration" else RuntimeError
+    )
+    with (
+        nullcontext()
+        if failure_mode == "success"
+        else pytest.raises(expected_error, match=reasons[failure_mode])
+    ):
         runner.run_variant(
             tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
         )
     directory = run_dir / "qwen3_embedding-baseline-current-gpu"
-    assert (directory / "failure.json").is_file() == (failure_mode == "request")
+    assert (directory / "failure.json").is_file() == (failure_mode not in {"child_exit", "success"})
+    if failure_mode == "configuration":
+        failure = json.loads((directory / "failure.json").read_text())
+        assert failure["reason"] == "configuration must declare service_profile explicitly"
+        assert failure["cause_type"] is None
     assert json.loads((directory / "cleanup.json").read_text())["vram_returned"] is True
-    assert events == ["http-close", "reap", "scratch-remove"]
+    assert not list((tmp_path / "configs/evaluation").glob("*.local.yaml"))
+    encoded = (directory / "profile.yaml").read_bytes()
+    assert (directory / "base/profile.yaml").read_bytes() == base_profile.read_bytes()
+    base_manifest = json.loads((directory / "base/profile-sha256.json").read_text())
+    assert base_manifest["sha256"] == hashlib.sha256(base_profile.read_bytes()).hexdigest()
+    manifest = json.loads((directory / "profile-sha256.json").read_text())
+    assert manifest["sha256"] == hashlib.sha256(encoded).hexdigest()
+    assert manifest["config_path"].startswith("configs/evaluation/r3-e3-runs-")
+    if failure_mode == "configuration":
+        assert events == ["scratch-remove"]
+    elif failure_mode == "doctor":
+        assert events == ["doctor", "scratch-remove"]
+    else:
+        assert events == ["doctor", "http-close", "reap", "scratch-remove"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_variant_profile_exact_bytes_and_cleanup(runner: Any, tmp_path: Path, fail: bool) -> None:
+    output = tmp_path / "runs/custom-run/custom-arm"
+    output.mkdir(parents=True)
+    with (
+        pytest.raises(RuntimeError, match="labelled body failure") if fail else nullcontext(),
+        runner.variant_profile(
+            tmp_path, output.parent, output, "custom-arm", {"text": "mẫu\nnext"}
+        ) as profile,
+    ):
+        assert profile.parent == tmp_path / "configs/evaluation"
+        assert profile.read_bytes() == (output / "profile.yaml").read_bytes()
+        assert b"\r\n" not in profile.read_bytes()
+        if fail:
+            raise RuntimeError("labelled body failure")
+    assert not profile.exists()
+    assert (output / "profile.yaml").is_file()
+
+
+def test_variant_profile_collision_preserves_existing_file(runner: Any, tmp_path: Path) -> None:
+    output = tmp_path / "runs/custom-run/custom-arm"
+    output.mkdir(parents=True)
+    profile = tmp_path / "configs/evaluation/r3-e3-custom-run-custom-arm.local.yaml"
+    profile.parent.mkdir(parents=True)
+    profile.write_bytes(b"existing test-owned profile")
+    with (
+        pytest.raises(FileExistsError),
+        runner.variant_profile(tmp_path, output.parent, output, "custom-arm", {}),
+    ):
+        pytest.fail("must refuse occupied profile")
+    assert profile.read_bytes() == b"existing test-owned profile"
+
+
+def test_variant_profile_evidence_failure_removes_config(runner: Any, tmp_path: Path) -> None:
+    output = tmp_path / "runs/custom-run/custom-arm"
+    output.mkdir(parents=True)
+    (output / "profile.yaml").write_bytes(b"existing evidence")
+    with (
+        pytest.raises(FileExistsError),
+        runner.variant_profile(tmp_path, output.parent, output, "custom-arm", {}),
+    ):
+        pytest.fail("must refuse occupied evidence")
+    assert not list((tmp_path / "configs/evaluation").glob("*.local.yaml"))
+    assert (output / "profile.yaml").read_bytes() == b"existing evidence"
+
+
+def test_variant_profile_changed_identity_is_retained(
+    runner: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.b3_cluster_smoke as b3
+
+    output = tmp_path / "runs/custom-run/custom-arm"
+    output.mkdir(parents=True)
+    replaced = False
+    real_identity = b3.directory_identity
+    monkeypatch.setattr(
+        b3, "directory_identity", lambda path: (-1, -1) if replaced else real_identity(path)
+    )
+    with (
+        pytest.raises(RuntimeError, match="identity changed; retained"),
+        runner.variant_profile(tmp_path, output.parent, output, "custom-arm", {}) as profile,
+    ):
+        replaced = True
+    assert profile.is_file()
+
+
+@pytest.mark.parametrize("mode", ["path", "yaml", "schema"])
+def test_configuration_error_cli_reports_controlled_reason_and_cause(
+    runner: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    from image_correction.config import ConfigurationError, load_runtime_settings
+
+    invalid = tmp_path / ("runs/profile.yaml" if mode == "path" else "configs/profile.yaml")
+    invalid.parent.mkdir()
+    invalid.write_text(
+        "service_profile: embedding\nvlm_diagnostic: null\nprivate-payload-marker: true"
+        if mode == "schema"
+        else "private-payload-marker: ["
+    )
+
+    def refused(args: Any) -> None:
+        load_runtime_settings(invalid, tmp_path)
+
+    monkeypatch.setattr(runner, "run", refused)
+    monkeypatch.setattr(runner.sys, "argv", ["e3", "--root", str(tmp_path)])
+    assert runner.main() == 2
+    detail = json.loads(capsys.readouterr().out)
+    assert detail == {
+        "status": "failed",
+        "reason_type": "ConfigurationError",
+        "reason": (
+            "configuration did not pass validation"
+            if mode == "schema"
+            else "configuration could not be loaded"
+        ),
+        "cause_type": {
+            "path": "ProjectPathError",
+            "yaml": "ParserError",
+            "schema": "ValidationError",
+        }[mode],
+    }
+    assert "private-payload-marker" not in json.dumps(detail)
+    try:
+        raise ValueError("private-validation-payload-marker")
+    except ValueError as cause:
+        error = ConfigurationError("configuration did not pass validation")
+        error.__cause__ = cause
+    assert runner.failure_reason(error) == {
+        "reason_type": "ConfigurationError",
+        "reason": "configuration did not pass validation",
+        "cause_type": "ValueError",
+    }
 
 
 def test_manifest_corruption_is_refused(tmp_path: Path) -> None:
@@ -697,7 +914,7 @@ def test_manifest_corruption_is_refused(tmp_path: Path) -> None:
 
 
 def test_allocator_stats_are_device_bound_and_cpu_refuses_cuda(runner: Any) -> None:
-    events = []
+    events: list[str | int] = []
 
     class CudaDouble:
         available = False
@@ -764,6 +981,7 @@ def test_overlay_overrides_reach_validated_service_schema(
     api = settings.knowledge.embedding_service
     assert api.bind_host == "127.0.0.1"
     assert api.port == 18093 + position
+    assert api.tls is not None
     assert api.tls.mode == "service"
     assert api.allow_remote_bind is False
     assert settings.model_setup is not None

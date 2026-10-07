@@ -21,17 +21,18 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
-import psutil
+import psutil  # type: ignore[import-untyped]  # Read-only environment has no psutil stubs.
 import yaml
 
 import image_correction
+from image_correction.config import ConfigurationError
 from image_correction.embedding_comparison import (
     ComparisonConfig,
     Record,
@@ -59,6 +60,64 @@ def assert_origin(source: Path) -> None:
 def write_json(path: Path, value: Any) -> None:
     with path.open("xb") as stream:
         stream.write(canonical_bytes(value) + b"\n")
+
+
+def failure_reason(error: BaseException) -> dict[str, str | None]:
+    """Expose controlled configuration messages, never chained validation payloads."""
+    detail: dict[str, str | None] = {"reason_type": type(error).__name__}
+    if isinstance(error, ConfigurationError):
+        detail.update(
+            reason=str(error),
+            cause_type=type(error.__cause__).__name__ if error.__cause__ else None,
+        )
+    else:
+        detail["reason"] = (
+            str(error)
+            if isinstance(error, (PermissionError, RuntimeError))
+            else "evaluation refused"
+        )
+    return detail
+
+
+@contextmanager
+def variant_profile(
+    root: Path, run: Path, output: Path, name: str, raw: dict[str, Any] | bytes
+) -> Iterator[Path]:
+    """Keep the admitted file until child teardown; retain byte-identical evidence."""
+    from image_correction.b3_cluster_smoke import directory_identity, no_links
+
+    # Protocol filename; configs admission and exclusive creation are safety invariants.
+    relative = Path("configs/evaluation") / f"r3-e3-{run.name}-{name}.local.yaml"
+    no_links(root / relative, root)
+    profile = resolve_project_path(root, relative, approved_directories={"configs"})
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    encoded = (
+        raw if isinstance(raw, bytes) else yaml.safe_dump(raw, sort_keys=False).encode("utf-8")
+    )
+    digest = hashlib.sha256(encoded).hexdigest()
+    with profile.open("xb") as stream:
+        identity = directory_identity(profile)
+        try:
+            stream.write(encoded)
+        except BaseException:
+            # Close the handle before Windows deletion, even on a partial write.
+            stream.close()
+            if directory_identity(profile) == identity:
+                profile.unlink()
+            raise
+    try:
+        with (output / "profile.yaml").open("xb") as evidence:
+            evidence.write(encoded)
+        write_json(
+            output / "profile-sha256.json",
+            {"config_path": relative.as_posix(), "sha256": digest},
+        )
+        yield profile
+    finally:
+        no_links(profile, root)
+        if directory_identity(profile) != identity:
+            raise RuntimeError("owned evaluation profile identity changed; retained")
+        profile.unlink()
 
 
 def source_hashes(source: Path) -> dict[str, str]:
@@ -402,7 +461,7 @@ def latency(
         request_embeddings(
             client, identity["family"], identity, texts[:1], "query", cfg.unit_norm_tolerance
         )
-    trials = []
+    trials: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=cfg.concurrency) as pool:
         for batch_size in cfg.latency_batch_sizes:
             for mode in ("single", "concurrent"):
@@ -484,6 +543,7 @@ async def child(args: argparse.Namespace) -> None:
     import torch
 
     assert resolved.settings.knowledge is not None
+    assert resolved.settings.knowledge.embedding.device_ids is not None
     device = resolved.settings.knowledge.embedding.device_ids[0]
     gpu_index = prepare_allocator_stats(torch, device)
     prompt_loader = None
@@ -502,12 +562,12 @@ async def child(args: argparse.Namespace) -> None:
     runtime = uvicorn.Server(
         uvicorn.Config(
             composition.app,
-            host=api.bind_host,
-            port=api.port,
+            host=cast(str, api.bind_host),
+            port=cast(int, api.port),
             workers=api.server_workers,
-            backlog=api.server_backlog,
-            limit_concurrency=api.max_concurrent_requests + 1,
-            timeout_keep_alive=api.keep_alive_timeout_seconds,
+            backlog=cast(int, api.server_backlog),
+            limit_concurrency=cast(int, api.max_concurrent_requests) + 1,
+            timeout_keep_alive=cast(int, api.keep_alive_timeout_seconds),
             timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
             access_log=False,
             proxy_headers=False,
@@ -565,7 +625,7 @@ def overlay(
     candidate: bool,
     cpu: bool,
 ) -> dict[str, Any]:
-    raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
+    raw: dict[str, Any] = yaml.safe_load(profile.read_text(encoding="utf-8"))
     if raw["knowledge"]["embedding"]["family"] != backend.family:
         raise RuntimeError("profile family mismatch")
     raw["loopback_test_security"] = {
@@ -655,7 +715,7 @@ def run_variant(
     if not port_free(backend.port):
         raise RuntimeError("embedding port already owned")
     owned = OwnedScratch.create(root)
-    results = {}
+    results: dict[str, list[dict[str, Any]]] = {}
     samples = []
     sampling_errors = []
     stop_sampling = threading.Event()
@@ -679,212 +739,225 @@ def run_variant(
 
     sampler = threading.Thread(target=sample, name="e3-board-sampler")
     sampler_started = False
-    try:
-        owned.add_tree(paths["cache_parent"] / owned.run.name)
-        generate_material(owned, "127.0.0.1")
-        raw = overlay(paths[backend.family + "_profile"], root, owned, cfg, backend, candidate, cpu)
-        profile = output / "profile.yaml"
-        profile.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
-        load_runtime_settings(profile, root)
-        # doctor is intentionally canonical-.venv-only; parent owns that preflight.
-        if project_main(["doctor", "--project-root", str(root), "--config", str(profile)]):
-            raise RuntimeError("doctor failed")
-        owned.add_tree(paths["temp_parent"] / name.replace("_", "-"))
-        temp = paths["temp_parent"] / name.replace("_", "-")
-        env = environment(root, source, temp)
-        if cpu:
-            env["CUDA_VISIBLE_DEVICES"] = "-1"
-        sentinel = owned.run / "stop"
-        command = [
-            str(paths[backend.family + "_interpreter"]),
-            str(Path(__file__).resolve()),
-            "--child",
-            "--root",
-            str(root),
-            "--source",
-            str(source),
-            "--run",
-            str(run),
-            "--output",
-            str(output),
-            "--profile",
-            str(profile),
-            "--arm",
-            arm,
-            "--stop",
-            str(sentinel),
-            "--poll",
-            str(cfg.poll_seconds),
-        ]
-        write_json(output / "command.json", command)
-        sampler.start()
-        sampler_started = True
-
-        def reap(process: Any) -> None:
-            cleanup.update(reap_tree(process, cfg.shutdown_seconds))
-
-        start = time.perf_counter()
-        with (
-            (output / "server.log").open("xb") as log,
-            owned_process(
-                lambda: subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=log),
-                lambda: sentinel.touch(exist_ok=False),
-                reap,
-            ) as process,
-        ):
-            pid = process.pid
-            tls = ssl.create_default_context(cafile=str(owned.run / "ca.pem"))
-            with httpx.Client(
-                base_url=f"https://127.0.0.1:{backend.port}",
-                verify=tls,
-                trust_env=False,
-                follow_redirects=False,
-                timeout=cfg.request_seconds,
-                headers={"Authorization": "Bearer " + owned.tokens["embedding"]},
-            ) as client:
-                deadline = time.monotonic() + cfg.startup_seconds
-                while True:
-                    if process.poll() is not None:
-                        raise RuntimeError("child exited before ready")
-                    try:
-                        info = client.get("/v1/service-info", timeout=cfg.poll_seconds)
-                        info.raise_for_status()
-                        break
-                    except httpx.TransportError:
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError("service readiness timeout") from None
-                        time.sleep(cfg.poll_seconds)
-                identity = EmbeddingRunIdentity.from_service_info(info.json()).model_dump(
-                    mode="json"
+    with ExitStack() as profile_stack:
+        try:
+            owned.add_tree(paths["cache_parent"] / owned.run.name)
+            generate_material(owned, "127.0.0.1")
+            base_output = output / "base"
+            base_output.mkdir(exist_ok=False)
+            base_profile = profile_stack.enter_context(
+                variant_profile(
+                    root,
+                    run,
+                    base_output,
+                    name + "-base",
+                    paths[backend.family + "_profile"].read_bytes(),
                 )
-                if identity["family"] != backend.family:
-                    raise RuntimeError("served family mismatch")
-                write_json(output / "service-info.json", info.json())
-                startup = time.perf_counter() - start
-                _, first_request = request_embeddings(
-                    client,
-                    backend.family,
-                    identity,
-                    ["startup probe"],
-                    "query",
-                    cfg.unit_norm_tolerance,
-                )
-                write_json(
-                    output / "startup.json",
-                    {
-                        "http_ready_seconds": startup,
-                        "first_embedding_request_seconds": first_request,
-                        "total_first_embedding_seconds": time.perf_counter() - start,
-                        "model_loading": "lazy; first embedding includes model startup and request",
-                    },
-                )
-                records, queries = load_dataset(paths["dataset"])
-                if cfg.query_limit < len(queries):
-                    raise RuntimeError("full N059 evaluation needs all 296 queries")
-                for form in cfg.text_forms:
-                    directory = output / form
-                    directory.mkdir(exist_ok=False)
-                    results[form] = evaluate(
-                        client,
-                        cfg,
-                        identity,
-                        records,
-                        queries,
-                        form,
-                        arm,
-                        directory,
-                        raw["knowledge"]["index"],
-                    )
-                if arm == "baseline":
-                    smoke_records, smoke_queries = load_dataset(paths["sanity_dataset"])
-                    smoke_docs = embed_all(
-                        client,
-                        cfg,
-                        identity,
-                        [r.description for r in smoke_records],
-                        "document",
-                        output / "smoke-documents.jsonl",
-                    )
-                    smoke_vectors = embed_all(
-                        client,
-                        cfg,
-                        identity,
-                        [q.text for q in smoke_queries],
-                        "query",
-                        output / "smoke-queries.jsonl",
-                    )
-                    smoke = score_rows(
-                        smoke_records, smoke_queries, smoke_docs, smoke_vectors, cfg.k_values
-                    )
-                    write_json(
-                        output / "sanity.json",
-                        {
-                            "scope": "verbatim four-case pilot, baseline Document prefix",
-                            "rows": smoke,
-                            "ranking": ranking_metrics(smoke, cfg.k_values),
-                            "paired_positive_above_negative": [
-                                r["s_true"] > r["s_near"] for r in smoke
-                            ],
-                        },
-                    )
-                else:
-                    write_json(
-                        output / "sanity.json",
-                        {
-                            "status": "not_run: smoke has no titles; see baseline pilot",
-                        },
-                    )
-                latency(client, cfg, identity, [q.text for q in queries], output)
-    except BaseException as error:
-        write_json(
-            output / "failure.json",
-            {
-                "status": "failed",
-                "reason_type": type(error).__name__,
-                "retry": "not_run: stop after first failure",
-            },
-        )
-        raise
-    finally:
-        stop_sampling.set()
-        if sampler_started:
-            sampler.join(timeout=2 * cfg.resource_probe_seconds + cfg.sample_seconds)
-            if sampler.is_alive():
-                raise RuntimeError("resource sampler did not stop")
-        deadline = time.monotonic() + cfg.shutdown_seconds
-        while True:
-            after = gpu_sample(cfg.resource_probe_seconds)
-            returned = all(
-                b["used_mib"] <= old["used_mib"] + cfg.return_tolerance_mib
-                for b, old in zip(after["boards"], baseline["boards"], strict=True)
             )
-            free = port_free(backend.port)
-            if (returned and free) or time.monotonic() >= deadline:
-                break
-            time.sleep(cfg.poll_seconds)
-        write_json(output / "after.json", after)
-        cleanup.update(
-            port_free=free,
-            vram_returned=returned,
-            sampled_peak_mib={
-                str(b["index"]): max(
-                    [b["used_mib"], *[s["boards"][i]["used_mib"] for s in samples]]
+            raw = overlay(base_profile, root, owned, cfg, backend, candidate, cpu)
+            profile = profile_stack.enter_context(variant_profile(root, run, output, name, raw))
+            load_runtime_settings(profile, root)
+            # doctor is intentionally canonical-.venv-only; parent owns that preflight.
+            if project_main(["doctor", "--project-root", str(root), "--config", str(profile)]):
+                raise RuntimeError("doctor failed")
+            owned.add_tree(paths["temp_parent"] / name.replace("_", "-"))
+            temp = paths["temp_parent"] / name.replace("_", "-")
+            env = environment(root, source, temp)
+            if cpu:
+                env["CUDA_VISIBLE_DEVICES"] = "-1"
+            sentinel = owned.run / "stop"
+            command = [
+                str(paths[backend.family + "_interpreter"]),
+                str(Path(__file__).resolve()),
+                "--child",
+                "--root",
+                str(root),
+                "--source",
+                str(source),
+                "--run",
+                str(run),
+                "--output",
+                str(output),
+                "--profile",
+                str(profile),
+                "--arm",
+                arm,
+                "--stop",
+                str(sentinel),
+                "--poll",
+                str(cfg.poll_seconds),
+            ]
+            write_json(output / "command.json", command)
+            sampler.start()
+            sampler_started = True
+
+            def reap(process: Any) -> None:
+                cleanup.update(reap_tree(process, cfg.shutdown_seconds))
+
+            start = time.perf_counter()
+            with (
+                (output / "server.log").open("xb") as log,
+                owned_process(
+                    lambda: subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=log),
+                    lambda: sentinel.touch(exist_ok=False),
+                    reap,
+                ) as process,
+            ):
+                pid = process.pid
+                tls = ssl.create_default_context(cafile=str(owned.run / "ca.pem"))
+                with httpx.Client(
+                    base_url=f"https://127.0.0.1:{backend.port}",
+                    verify=tls,
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=cfg.request_seconds,
+                    headers={"Authorization": "Bearer " + owned.tokens["embedding"]},
+                ) as client:
+                    deadline = time.monotonic() + cfg.startup_seconds
+                    while True:
+                        if process.poll() is not None:
+                            raise RuntimeError("child exited before ready")
+                        try:
+                            info = client.get("/v1/service-info", timeout=cfg.poll_seconds)
+                            info.raise_for_status()
+                            break
+                        except httpx.TransportError:
+                            if time.monotonic() >= deadline:
+                                raise RuntimeError("service readiness timeout") from None
+                            time.sleep(cfg.poll_seconds)
+                    identity = EmbeddingRunIdentity.from_service_info(info.json()).model_dump(
+                        mode="json"
+                    )
+                    if identity["family"] != backend.family:
+                        raise RuntimeError("served family mismatch")
+                    write_json(output / "service-info.json", info.json())
+                    startup = time.perf_counter() - start
+                    _, first_request = request_embeddings(
+                        client,
+                        backend.family,
+                        identity,
+                        ["startup probe"],
+                        "query",
+                        cfg.unit_norm_tolerance,
+                    )
+                    write_json(
+                        output / "startup.json",
+                        {
+                            "http_ready_seconds": startup,
+                            "first_embedding_request_seconds": first_request,
+                            "total_first_embedding_seconds": time.perf_counter() - start,
+                            "model_loading": (
+                                "lazy; first embedding includes model startup and request"
+                            ),
+                        },
+                    )
+                    records, queries = load_dataset(paths["dataset"])
+                    if cfg.query_limit < len(queries):
+                        raise RuntimeError("full N059 evaluation needs all 296 queries")
+                    for form in cfg.text_forms:
+                        directory = output / form
+                        directory.mkdir(exist_ok=False)
+                        results[form] = evaluate(
+                            client,
+                            cfg,
+                            identity,
+                            records,
+                            queries,
+                            form,
+                            arm,
+                            directory,
+                            raw["knowledge"]["index"],
+                        )
+                    if arm == "baseline":
+                        smoke_records, smoke_queries = load_dataset(paths["sanity_dataset"])
+                        smoke_docs = embed_all(
+                            client,
+                            cfg,
+                            identity,
+                            [r.description for r in smoke_records],
+                            "document",
+                            output / "smoke-documents.jsonl",
+                        )
+                        smoke_vectors = embed_all(
+                            client,
+                            cfg,
+                            identity,
+                            [q.text for q in smoke_queries],
+                            "query",
+                            output / "smoke-queries.jsonl",
+                        )
+                        smoke = score_rows(
+                            smoke_records, smoke_queries, smoke_docs, smoke_vectors, cfg.k_values
+                        )
+                        write_json(
+                            output / "sanity.json",
+                            {
+                                "scope": "verbatim four-case pilot, baseline Document prefix",
+                                "rows": smoke,
+                                "ranking": ranking_metrics(smoke, cfg.k_values),
+                                "paired_positive_above_negative": [
+                                    r["s_true"] > r["s_near"] for r in smoke
+                                ],
+                            },
+                        )
+                    else:
+                        write_json(
+                            output / "sanity.json",
+                            {
+                                "status": "not_run: smoke has no titles; see baseline pilot",
+                            },
+                        )
+                    latency(client, cfg, identity, [q.text for q in queries], output)
+        except BaseException as error:
+            write_json(
+                output / "failure.json",
+                {
+                    "status": "failed",
+                    **failure_reason(error),
+                    "retry": "not_run: stop after first failure",
+                },
+            )
+            raise
+        finally:
+            stop_sampling.set()
+            if sampler_started:
+                sampler.join(timeout=2 * cfg.resource_probe_seconds + cfg.sample_seconds)
+                if sampler.is_alive():
+                    raise RuntimeError("resource sampler did not stop")
+            deadline = time.monotonic() + cfg.shutdown_seconds
+            while True:
+                after = gpu_sample(cfg.resource_probe_seconds)
+                returned = all(
+                    b["used_mib"] <= old["used_mib"] + cfg.return_tolerance_mib
+                    for b, old in zip(after["boards"], baseline["boards"], strict=True)
                 )
-                for i, b in enumerate(baseline["boards"])
-            },
-            sampler_errors=sampling_errors,
-            scratch_removed_bytes=owned.remove(),
-        )
-        write_json(output / "cleanup.json", cleanup)
-        if (
-            not returned
-            or not free
-            or sampling_errors
-            or cleanup.get("forced")
-            or cleanup.get("exit_code", 0) != 0
-            or (sampler_started and not samples)
-        ):
-            raise RuntimeError("resource-return or graceful-lifecycle gate failed")
+                free = port_free(backend.port)
+                if (returned and free) or time.monotonic() >= deadline:
+                    break
+                time.sleep(cfg.poll_seconds)
+            write_json(output / "after.json", after)
+            cleanup.update(
+                port_free=free,
+                vram_returned=returned,
+                sampled_peak_mib={
+                    str(b["index"]): max(
+                        [b["used_mib"], *[s["boards"][i]["used_mib"] for s in samples]]
+                    )
+                    for i, b in enumerate(baseline["boards"])
+                },
+                sampler_errors=sampling_errors,
+                scratch_removed_bytes=owned.remove(),
+            )
+            write_json(output / "cleanup.json", cleanup)
+            if (
+                not returned
+                or not free
+                or sampling_errors
+                or cleanup.get("forced")
+                or cleanup.get("exit_code", 0) != 0
+                or (sampler_started and not samples)
+            ):
+                raise RuntimeError("resource-return or graceful-lifecycle gate failed")
     lifecycle = json.loads((output / "child-lifecycle.json").read_text(encoding="utf-8"))
     if not lifecycle["closed"] or lifecycle["worker_count"] or lifecycle["cleanup_error_code"]:
         raise RuntimeError("child lifecycle closure not proven")
@@ -987,7 +1060,7 @@ def run(args: argparse.Namespace) -> Path:
             run_dir / "result.json",
             {
                 "status": "failed",
-                "reason_type": type(error).__name__,
+                **failure_reason(error),
                 "remaining": "not_run",
                 "retry": "not_run",
             },
@@ -1030,10 +1103,7 @@ def main() -> int:
             json.dumps(
                 {
                     "status": "failed",
-                    "reason_type": type(error).__name__,
-                    "reason": str(error)
-                    if isinstance(error, (PermissionError, RuntimeError))
-                    else "evaluation refused",
+                    **failure_reason(error),
                 }
             )
         )
