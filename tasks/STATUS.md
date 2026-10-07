@@ -195,3 +195,8 @@ The user returned briefly and answered:
   - **R2 CI is closed:** Windows green in run 37551919831, and Ubuntu green in run 37556172005 attempt 2. The intermittent `add_artifact` race is tracked as R3-STORE-1 (Opus tier 3, attempt 1, worktree `r3-store-publish-race-20261007`).
 - **Next:** push the docs-only merge, then the P8 audit by Fable 5.1 (decision 152) at the pushed head.
 
+
+## User decision 166 (2026-10-07 21:10, user back)
+
+- Approved: P-164a..d (QCS; P-164b clarified after the Gemini pre-mortem: default keeps request and prompt bytes, evidence requalifies at the R3 batch merge), R3 code pushed once at the R3 batch merge (CLAUDE.md section 13), P-163a and P-163b. The user relabels R3-P at `.tmp/r3p-labels-v3/index.html` later and sends the CSV; the PM continues meanwhile. The user runs `.tmp/pm-scripts/takeown-locked.ps1` elevated (1,240 sandbox-locked scratch roots); the PM deletes afterwards.
+- Since 20:10: docs condense merged and pushed (`3b2122e`); label page v3 accepted (Sol + Gemini); DV2 accepted (Sol + Gemini); A1 integration fixes `2bd53bf` (review pending); A3 attempt 3 `9c4a19b` (Sol review running); P8FIX attempt 2 FAIL in round 2 -> attempt 3 redesign (Sol running); E2 attempt 2 Opus running (launched about 20:57, a few minutes before the Claude reset); fixture cleanup Gemini attempts 1-2 FAIL (P1 junction deletion) -> Sol tier 2 queued; QCS pre-mortem (Gemini) `e2bf1c4`: 2 P1 design flaws (unbounded reference condition geometry under A; P-164b vs hash scopes) and 2 P2 go into the phase 2 brief.
