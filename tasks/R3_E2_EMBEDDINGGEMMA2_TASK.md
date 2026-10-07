@@ -299,3 +299,8 @@ The manifest schema has no notes field, so the acknowledgement is recorded in th
   - **E3:** run the GPU comparison from `.venv-embedding-gemma2`, with `PYTHONPATH` at this branch's `src` until the merge.
   - **PM:** at the R3 merge, update the docs, requalify the listed hash scopes, patch the 120 local evaluation profiles, and wire the 162c fields into the A2 digest v2.
 - **What must not be repeated:** E1 research, the snapshot download (it is verified in place), the CPU live and parity runs on unchanged backend bytes, the passing mutants, and the venv creation.
+
+## Attempt 1 reviews and PM triage (2026-10-07)
+
+- Gemini READY (tasks/R3_E2_REVIEW_1_GEMINI.md). Sol FAIL (tasks/R3_E2_REVIEW_1_SOL.md): P2 role-header capability is not bound to external probe evidence (reproduced); P3 the direct app builder incompletely validates the supplied service identity (reproduced).
+- Fix list for attempt 2 (Opus 5.5, tier 3; attempt 1 was Opus): both findings at class level. Note: branch r3-a2-digest-v2-20261007 merged attempt 1 (95d2961); the PM re-merges attempt 2 there afterwards.
