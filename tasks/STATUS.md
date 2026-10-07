@@ -4283,3 +4283,23 @@ The user returned briefly and answered:
   - E2 exposes these values in `/v1/service-info` and implements no A2 refusal.
   - The A2 digest v2 task (high-risk, Opus tier 3, two reviewers) starts after the E2 handoff fixes the field names.
   - A Gemma index still needs its own threshold calibration.
+
+## R3-P attempt 3 done (2026-10-07)
+
+- **Commit.** `409492c` on `r3-bounded-drift-20261006`. It contains:
+  - the CPU diagnosis of the Qwen displacement;
+  - the NumPy pin, moved into `requirements.txt` (decision 159c);
+  - a labelling package of 36 items with its pre-registration.
+- **One fresh opus-qa-high reviewer** is reviewing the delta.
+- **For the user: labelling (decision 161a).**
+  - Open `.tmp/r3p-labels/index.html`. Mark each item good, bad or unsure, judging only the preservation outside the white mask; for the 3 global items, ignore the lighting change.
+  - Export `labels-filled.csv` and give it to the PM.
+  - All 36 items are calibration-only. There are only 5 Qwen items and 3 global items, so a balanced test split needs a new GPU batch.
+- **Qwen displacement.**
+  - The raws shift left by 0.4-3.3 px and are scaled by 0.998-0.999. FLUX and SDXL raws show no shift.
+  - Removing the shift lowers the far-field change by only about 30%, so Qwen also regenerates texture away from the edit.
+  - The only cause on the adapter side is that the condition size (1248x832) differs from the output size (1536x1024).
+- **Questions for the user (not blocking; PM decision pending user review):**
+  - (a) Should the Qwen condition size match the output size, or should a mismatch be refused? This means about 1.5 times the condition tokens at 1536x1024 and 4 times at 2048 px. It changes the evidence-hashed `qwen21_editor.py` and needs a GPU requalification. **PM default:** no change until the user decides.
+  - (b) Is the pre-registered test bar right: at least 7 of 10 labelled-good items pass per route? **PM default:** pending.
+  - (c) `requirements.lock` is a historical snapshot, so it is not hand-edited. **PM default:** leave it unchanged.
