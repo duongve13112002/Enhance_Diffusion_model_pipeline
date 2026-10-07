@@ -29,6 +29,11 @@ OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
 OPENAI_EMBEDDINGS_ROUTE: Literal["/embeddings"] = "/embeddings"
 EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v2"] = "openai_embeddings_probe_v2"
+# Protocol-bound: the evidence revision that qualifies the ``input_kind_header_v1`` role
+# contract. Plain ``openai_embeddings_probe_v2`` evidence never qualifies it (R3-E2 A2).
+EMBEDDING_ROLE_PROBE_REVISION: Literal["openai_embeddings_role_probe_v1"] = (
+    "openai_embeddings_role_probe_v1"
+)
 MAX_EMBEDDING_DIMENSIONS = 65_536
 
 
@@ -59,7 +64,10 @@ class OpenAIEmbeddingConfig(BaseModel):
     max_input_characters: StrictInt
     max_response_bytes: StrictInt
     transport_retries: StrictInt
-    backend_extension_policy: Literal["forbid"]
+    # ``forbid`` sends the plain OpenAI request. ``input_kind_header_v1`` adds only the
+    # project role header for this project's own embed-serve, which then owns the prompts
+    # (R3-E2 PM decision 1); no other extension is ever sent.
+    backend_extension_policy: Literal["forbid", "input_kind_header_v1"]
     # Resolved, preflighted CA bundle of the binding (``tls_ca_bundle_file``); None
     # keeps the default trust store.
     tls_ca_bundle: Path | None = None
@@ -162,8 +170,112 @@ class EmbeddingProbeEvidence(BaseModel):
         return self
 
 
+# Protocol-bound: the project role header and its values (embedding_server.py). The
+# server echoes the role it applied in the same response header.
+EMBEDDING_INPUT_KIND_HEADER: Literal["X-Image-Correction-Input-Kind"] = (
+    "X-Image-Correction-Input-Kind"
+)
+_INPUT_KIND_VALUES = {"query": "query-v1", "document": "document-v1"}
+# Both text roles, in the order a role probe exercises them.
+_PROBED_ROLES: tuple[Literal["query", "document"], ...] = ("query", "document")
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingRoleReply:
+    """A role-header response plus the role value the endpoint echoed (None if absent).
+
+    Under ``input_kind_header_v1`` a transport returns this instead of the bare response,
+    so the client can refuse an endpoint that did not acknowledge the requested role.
+    """
+
+    response: Any
+    acknowledged_input_kind: str | None
+
+
+class EmbeddingRoleObservation(BaseModel):
+    """One exercised text role: the header sent, the echo observed and the output hashes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    input_kind: Literal["query", "document"]
+    header_value: Literal["query-v1", "document-v1"]
+    acknowledged_value: Literal["query-v1", "document-v1"]
+    response_sha256: str
+    vectors_sha256: str
+
+    @field_validator("response_sha256", "vectors_sha256")
+    @classmethod
+    def validate_digest(cls, value: str) -> str:
+        return _require_sha256(value)
+
+    @model_validator(mode="after")
+    def validate_acknowledgement(self) -> EmbeddingRoleObservation:
+        if self.header_value != _INPUT_KIND_VALUES[self.input_kind]:
+            raise ValueError("header_value does not encode input_kind")
+        if self.acknowledged_value != self.header_value:
+            raise ValueError("the endpoint did not acknowledge the requested role")
+        return self
+
+
+class EmbeddingRoleProbeEvidence(BaseModel):
+    """Hash-bound qualification of the ``input_kind_header_v1`` role contract.
+
+    It is valid only when both text roles were exercised with the same inputs, the
+    endpoint echoed each requested role, and the two roles produced different vectors,
+    which shows the endpoint applied the role rather than ignoring the header.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    probe_revision: Literal["openai_embeddings_role_probe_v1"]
+    protocol: Literal["openai_embeddings"]
+    protocol_revision: Literal["openai-3.13.0"]
+    endpoint_route: Literal["/embeddings"]
+    base_url: str
+    model: str
+    backend_revision: str
+    dimensions: StrictInt
+    encoding_format: Literal["float"]
+    backend_extension_policy: Literal["input_kind_header_v1"]
+    observed_batch_size: StrictInt
+    roles: tuple[EmbeddingRoleObservation, ...]
+
+    @field_validator("base_url")
+    @classmethod
+    def normalize_base_url(cls, value: str) -> str:
+        return validate_base_url(value, allow_remote_endpoint=True)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        return validate_openai_model_identifier(value)
+
+    @field_validator("backend_revision")
+    @classmethod
+    def validate_backend_revision(cls, value: str) -> str:
+        return _require_backend_revision(value)
+
+    @model_validator(mode="after")
+    def validate_observation(self) -> EmbeddingRoleProbeEvidence:
+        if not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
+            raise ValueError("dimensions is outside its finite supported range")
+        if not 1 <= self.observed_batch_size <= 2_048:
+            raise ValueError("observed_batch_size is outside its finite supported range")
+        if tuple(role.input_kind for role in self.roles) != _PROBED_ROLES:
+            raise ValueError("a role probe exercises exactly the query and document roles")
+        if self.roles[0].vectors_sha256 == self.roles[1].vectors_sha256:
+            raise ValueError("the endpoint returned the same vectors for both roles")
+        return self
+
+
 class AsyncEmbeddingTransport(Protocol):
-    """Injectable seam matching the supported OpenAI async request shape."""
+    """Injectable seam matching the supported OpenAI async request shape.
+
+    Under ``input_kind_header_v1`` the client also passes ``extra_headers`` (a mapping
+    with the role header only), so a transport used with that policy must accept it and
+    return an ``EmbeddingRoleReply`` carrying the echoed role, as the official transports
+    do; anything else fails the request closed. The ``forbid`` call shape is unchanged.
+    """
 
     async def create_embeddings(
         self,
@@ -179,7 +291,10 @@ class AsyncEmbeddingTransport(Protocol):
 
 
 class EmbeddingTransport(Protocol):
-    """Injectable seam matching the supported OpenAI synchronous request shape."""
+    """Injectable seam matching the supported OpenAI synchronous request shape.
+
+    The ``extra_headers`` contract of ``AsyncEmbeddingTransport`` applies here too.
+    """
 
     def create_embeddings(
         self,
@@ -192,6 +307,28 @@ class EmbeddingTransport(Protocol):
     ) -> Any: ...
 
     def close(self) -> None: ...
+
+
+def embedding_extension_headers(
+    config: OpenAIEmbeddingConfig,
+    input_kind: str | None,
+) -> dict[str, str] | None:
+    """Return the only extension header the configured policy permits, or fail closed."""
+
+    if config.backend_extension_policy == "forbid":
+        if input_kind is not None:
+            raise OpenAIEmbeddingError(
+                "embedding_extension_forbidden",
+                "Embedding role extensions are forbidden by the configured policy.",
+            )
+        return None
+    value = _INPUT_KIND_VALUES.get(input_kind) if isinstance(input_kind, str) else None
+    if value is None:
+        raise OpenAIEmbeddingError(
+            "embedding_input_kind_required",
+            "Embedding requests under the role-header policy need a query or document role.",
+        )
+    return {EMBEDDING_INPUT_KIND_HEADER: value}
 
 
 class _OfficialEmbeddingTransport:
@@ -235,6 +372,7 @@ class _OfficialEmbeddingTransport:
         dimensions: int | None,
         encoding_format: Literal["float"],
         timeout_seconds: float,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {
             "input": list(input_texts),
@@ -244,7 +382,16 @@ class _OfficialEmbeddingTransport:
         }
         if dimensions is not None:
             kwargs["dimensions"] = dimensions
-        return self._client.embeddings.create(**kwargs)
+        if extra_headers is None:
+            return self._client.embeddings.create(**kwargs)
+        # The role contract needs the response header, so this path reads the raw
+        # response (openai 3.13.0 ``with_raw_response``) and parses the same body.
+        kwargs["extra_headers"] = dict(extra_headers)
+        raw = self._client.embeddings.with_raw_response.create(**kwargs)
+        return EmbeddingRoleReply(
+            response=raw.parse(),
+            acknowledged_input_kind=raw.headers.get(EMBEDDING_INPUT_KIND_HEADER),
+        )
 
     def close(self) -> None:
         self._client.close()
@@ -291,6 +438,7 @@ class _OfficialAsyncEmbeddingTransport:
         dimensions: int | None,
         encoding_format: Literal["float"],
         timeout_seconds: float,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {
             "input": list(input_texts),
@@ -300,7 +448,15 @@ class _OfficialAsyncEmbeddingTransport:
         }
         if dimensions is not None:
             kwargs["dimensions"] = dimensions
-        return await self._client.embeddings.create(**kwargs)
+        if extra_headers is None:
+            return await self._client.embeddings.create(**kwargs)
+        # As in the synchronous transport; the legacy raw response parses synchronously.
+        kwargs["extra_headers"] = dict(extra_headers)
+        raw = await self._client.embeddings.with_raw_response.create(**kwargs)
+        return EmbeddingRoleReply(
+            response=raw.parse(),
+            acknowledged_input_kind=raw.headers.get(EMBEDDING_INPUT_KIND_HEADER),
+        )
 
     async def close(self) -> None:
         await self._client.close()
@@ -386,14 +542,34 @@ class AsyncOpenAIEmbeddingClient:
     async def __aexit__(self, *_: object) -> None:
         await self.close()
 
-    async def embed(self, input_texts: Sequence[str]) -> EmbeddingBatchResult:
-        """Embed one explicitly bounded batch without retry or order repair."""
+    async def embed(
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: Literal["query", "document"] | None = None,
+    ) -> EmbeddingBatchResult:
+        """Embed one explicitly bounded batch without retry or order repair.
 
+        ``input_kind`` is required under ``input_kind_header_v1`` and refused under
+        ``forbid``; it only selects the role header, never the request body. Under the
+        role policy the endpoint must echo the requested role, or the request fails.
+        """
+
+        result, _acknowledged = await self._embed(input_texts, input_kind=input_kind)
+        return result
+
+    async def _embed(
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: Literal["query", "document"] | None,
+    ) -> tuple[EmbeddingBatchResult, str | None]:
         if self._closed:
             raise OpenAIEmbeddingError(
                 "embedding_client_closed",
                 "Embedding client is closed.",
             )
+        extension_headers = embedding_extension_headers(self._config, input_kind)
         if self._active_requests >= self._config.max_concurrent_requests:
             raise OpenAIEmbeddingError(
                 "embedding_overloaded",
@@ -411,15 +587,18 @@ class AsyncOpenAIEmbeddingClient:
                 release_here = False
                 self._detach_operation(input_future, cancel=False)
                 raise
-            transport_task = asyncio.create_task(
-                self._transport.create_embeddings(
-                    input_texts=texts,
-                    model=self._config.model,
-                    dimensions=self._config.dimensions,
-                    encoding_format=self._config.encoding_format,
-                    timeout_seconds=self._config.request_timeout_seconds,
+            try:
+                operation = self._transport.create_embeddings(
+                    **_transport_arguments(self._config, texts, extension_headers)
                 )
-            )
+            except TypeError:
+                # A transport without the ``extra_headers`` seam cannot carry the role
+                # header; fail with the documented code, as the synchronous client does.
+                raise OpenAIEmbeddingError(
+                    "embedding_request_failed",
+                    "Embedding request failed.",
+                ) from None
+            transport_task = asyncio.create_task(operation)
             try:
                 done, _ = await asyncio.wait(
                     (transport_task,),
@@ -456,14 +635,15 @@ class AsyncOpenAIEmbeddingClient:
                     "embedding_request_failed",
                     "Embedding request failed.",
                 ) from None
+            body, acknowledged = _acknowledged_response(extension_headers, response)
             response_future = submit_ephemeral_cpu_work(
                 _validate_embedding_response_safely,
                 self._config,
-                response,
+                body,
                 expected_count=len(texts),
             )
             try:
-                return await asyncio.shield(response_future)
+                return await asyncio.shield(response_future), acknowledged
             except asyncio.CancelledError:
                 release_here = False
                 self._detach_operation(response_future, cancel=False)
@@ -478,12 +658,42 @@ class AsyncOpenAIEmbeddingClient:
         *,
         backend_revision: str,
     ) -> EmbeddingProbeEvidence:
-        """Exercise the configured route and retain only non-secret identity evidence."""
+        """Exercise the plain ``forbid`` route and retain non-secret identity evidence.
 
+        Plain evidence never qualifies the role contract, so this refuses the
+        ``input_kind_header_v1`` policy; ``probe_roles`` qualifies that policy.
+        """
+
+        _require_probe_policy(self._config, "forbid")
         result = await self.embed(input_texts)
         return _embedding_probe_evidence(
             self._config,
             result,
+            backend_revision=backend_revision,
+        )
+
+    async def probe_roles(
+        self,
+        input_texts: Sequence[str],
+        *,
+        backend_revision: str,
+    ) -> EmbeddingRoleProbeEvidence:
+        """Qualify ``input_kind_header_v1``: embed the same inputs under both text roles.
+
+        Each request must be acknowledged with its role, and the roles must yield
+        different vectors; otherwise the endpoint ignores the header and this fails.
+        """
+
+        _require_probe_policy(self._config, "input_kind_header_v1")
+        # One bounded immutable snapshot for both roles: re-reading a mutable caller
+        # sequence per request could pass changed text off as role processing.
+        texts = self._validate_inputs(input_texts)
+        observations = [
+            (kind, *await self._embed(texts, input_kind=kind)) for kind in _PROBED_ROLES
+        ]
+        return _embedding_role_probe_evidence(
+            self._config,
+            observations,
             backend_revision=backend_revision,
         )
 
@@ -567,9 +777,24 @@ class OpenAIEmbeddingClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def embed(self, input_texts: Sequence[str]) -> EmbeddingBatchResult:
+    def embed(
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: Literal["query", "document"] | None = None,
+    ) -> EmbeddingBatchResult:
         """Embed one bounded batch while permitting independent caller threads."""
 
+        result, _acknowledged = self._embed(input_texts, input_kind=input_kind)
+        return result
+
+    def _embed(
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: Literal["query", "document"] | None,
+    ) -> tuple[EmbeddingBatchResult, str | None]:
+        extension_headers = embedding_extension_headers(self._config, input_kind)
         with self._condition:
             if self._closed:
                 raise OpenAIEmbeddingError(
@@ -586,11 +811,7 @@ class OpenAIEmbeddingClient:
             texts = _validate_embedding_inputs(self._config, input_texts)
             try:
                 response = self._transport.create_embeddings(
-                    input_texts=texts,
-                    model=self._config.model,
-                    dimensions=self._config.dimensions,
-                    encoding_format=self._config.encoding_format,
-                    timeout_seconds=self._config.request_timeout_seconds,
+                    **_transport_arguments(self._config, texts, extension_headers)
                 )
             except Exception as error:
                 if isinstance(error, OpenAIEmbeddingError):
@@ -604,10 +825,14 @@ class OpenAIEmbeddingClient:
                     "embedding_request_failed",
                     "Embedding request failed.",
                 ) from None
-            return _validate_embedding_response_safely(
-                self._config,
-                response,
-                expected_count=len(texts),
+            body, acknowledged = _acknowledged_response(extension_headers, response)
+            return (
+                _validate_embedding_response_safely(
+                    self._config,
+                    body,
+                    expected_count=len(texts),
+                ),
+                acknowledged,
             )
         finally:
             with self._condition:
@@ -621,14 +846,51 @@ class OpenAIEmbeddingClient:
         *,
         backend_revision: str,
     ) -> EmbeddingProbeEvidence:
-        """Exercise the synchronous route and retain non-secret identity evidence."""
+        """Exercise the plain synchronous route; it refuses the role policy (see async)."""
 
+        _require_probe_policy(self._config, "forbid")
         result = self.embed(input_texts)
         return _embedding_probe_evidence(
             self._config,
             result,
             backend_revision=backend_revision,
         )
+
+    def probe_roles(
+        self,
+        input_texts: Sequence[str],
+        *,
+        backend_revision: str,
+    ) -> EmbeddingRoleProbeEvidence:
+        """Qualify ``input_kind_header_v1`` synchronously (see the async client)."""
+
+        _require_probe_policy(self._config, "input_kind_header_v1")
+        texts = _validate_embedding_inputs(self._config, input_texts)  # one snapshot, both roles
+        observations = [(kind, *self._embed(texts, input_kind=kind)) for kind in _PROBED_ROLES]
+        return _embedding_role_probe_evidence(
+            self._config,
+            observations,
+            backend_revision=backend_revision,
+        )
+
+
+def _transport_arguments(
+    config: OpenAIEmbeddingConfig,
+    texts: tuple[str, ...],
+    extension_headers: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Build one transport call; ``forbid`` keeps the pre-R3-E2 keyword set exactly."""
+
+    arguments: dict[str, Any] = {
+        "input_texts": texts,
+        "model": config.model,
+        "dimensions": config.dimensions,
+        "encoding_format": config.encoding_format,
+        "timeout_seconds": config.request_timeout_seconds,
+    }
+    if extension_headers is not None:
+        arguments["extra_headers"] = extension_headers
+    return arguments
 
 
 def _validate_embedding_inputs(
@@ -795,6 +1057,101 @@ def _embedding_probe_evidence(
         encoding_format=config.encoding_format,
         observed_batch_size=len(result.vectors),
         response_sha256=result.response_sha256,
+    )
+
+
+def _require_sha256(value: str) -> str:
+    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+        raise ValueError("digest must be a lowercase SHA-256 value")
+    return value
+
+
+def _require_backend_revision(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value):
+        raise ValueError("backend_revision must be explicit and bounded")
+    return value
+
+
+def _acknowledged_response(
+    extension_headers: Mapping[str, str] | None,
+    reply: Any,
+) -> tuple[Any, str | None]:
+    """Return the response body, refusing a role request the endpoint did not echo."""
+
+    if extension_headers is None:
+        return reply, None
+    expected = extension_headers[EMBEDDING_INPUT_KIND_HEADER]
+    if not isinstance(reply, EmbeddingRoleReply) or reply.acknowledged_input_kind != expected:
+        raise OpenAIEmbeddingError(
+            "embedding_role_not_acknowledged",
+            "Embedding endpoint did not acknowledge the requested role.",
+        )
+    return reply.response, reply.acknowledged_input_kind
+
+
+def _require_probe_policy(
+    config: OpenAIEmbeddingConfig,
+    policy: Literal["forbid", "input_kind_header_v1"],
+) -> None:
+    if config.backend_extension_policy != policy:
+        raise OpenAIEmbeddingError(
+            "embedding_probe_policy_mismatch",
+            "This embedding probe does not qualify the configured extension policy.",
+        )
+
+
+def _vectors_sha256(vectors: tuple[tuple[float, ...], ...]) -> str:
+    # Validated finite floats; ``repr`` round-trips each value exactly.
+    encoded = json.dumps(
+        [list(vector) for vector in vectors],
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _embedding_role_probe_evidence(
+    config: OpenAIEmbeddingConfig,
+    observations: Sequence[tuple[Literal["query", "document"], EmbeddingBatchResult, str | None]],
+    *,
+    backend_revision: str,
+) -> EmbeddingRoleProbeEvidence:
+    results = [result for _, result, _ in observations]
+    if len({(result.model, result.dimensions, len(result.vectors)) for result in results}) != 1:
+        raise OpenAIEmbeddingError(
+            "embedding_role_not_processed",
+            "Embedding roles returned inconsistent results.",
+        )
+    if len({result.vectors for result in results}) != len(results):
+        raise OpenAIEmbeddingError(
+            "embedding_role_not_processed",
+            "Embedding endpoint returned the same vectors for different roles.",
+        )
+    return EmbeddingRoleProbeEvidence(
+        probe_revision=EMBEDDING_ROLE_PROBE_REVISION,
+        protocol=config.protocol,
+        protocol_revision=config.protocol_revision,
+        endpoint_route=config.endpoint_route,
+        base_url=config.base_url,
+        model=results[0].model,
+        backend_revision=backend_revision,
+        dimensions=results[0].dimensions,
+        encoding_format=config.encoding_format,
+        backend_extension_policy="input_kind_header_v1",
+        observed_batch_size=len(results[0].vectors),
+        roles=tuple(
+            # Validated, so an unacknowledged or mislabelled role cannot be recorded.
+            EmbeddingRoleObservation.model_validate(
+                {
+                    "input_kind": kind,
+                    "header_value": _INPUT_KIND_VALUES[kind],
+                    "acknowledged_value": acknowledged,
+                    "response_sha256": result.response_sha256,
+                    "vectors_sha256": _vectors_sha256(result.vectors),
+                }
+            )
+            for kind, result, acknowledged in observations
+        ),
     )
 
 

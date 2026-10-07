@@ -1,5 +1,7 @@
 .venv/
 venv/
+# R3-E2 (decision 160a): the separate EmbeddingGemma 2 environment.
+.venv-embedding-gemma2/
 .env
 .env.*
 !.env.example

@@ -1,0 +1,10 @@
+-r requirements-embedding-gemma2.txt
+
+# Dev-only parity oracle for .venv-embedding-gemma2 (N060 sections 4 and 12.7). The model's
+# config_sentence_transformers.json requires sentence-transformers>=6.1.0. It is never a
+# runtime dependency: the backend pools on plain transformers.
+sentence-transformers==6.1.0
+# Test runner for the new-venv-only checks; same pins as requirements-dev.txt.
+pytest==9.1.1
+pytest-asyncio==1.4.0
+hypothesis==6.168.3

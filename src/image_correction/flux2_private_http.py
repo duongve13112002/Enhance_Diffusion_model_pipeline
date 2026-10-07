@@ -288,6 +288,11 @@ IMPLEMENTATION_FILES = (
     "correction_review_operator.py",
     "embedding_live_smoke.py",
     "embedding_server.py",
+    # R3-E2: the embedding family modules that embedding_server imports.
+    "embedding_families.py",
+    "embedding_gemma2_artifacts.py",
+    "embedding_gemma2_backend.py",
+    "embedding_inputs.py",
     "gemini_correction_route.py",
     "gemini_editor.py",
     "gemini_reference_smoke.py",

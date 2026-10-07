@@ -55,6 +55,10 @@ from .editor_concurrency_smoke import (
 )
 from .editor_service import qwen21_bundle_from_settings
 from .editor_smoke import EditorLiveSmokeError, run_sdxl_editor_live_smoke
+from .embedding_gemma2_artifacts import (
+    EmbeddingGemma2ArtifactError,
+    bootstrap_embeddinggemma2_snapshot,
+)
 from .embedding_live_smoke import (
     EmbeddingLiveSmokeError,
     run_managed_embedding_live_smoke,
@@ -590,6 +594,36 @@ def _require_project_environment(resolved: ResolvedRuntimeSettings) -> None:
         raise ConfigurationError("command must run from the project virtual environment")
 
 
+# Each embedding family runs from its own project-local environment (decision 160a):
+# embeddinggemma2 needs transformers 5.19.0, which the qualified Qwen .venv cannot host.
+# Environments are named by their prefix directory, so no OS-specific executable path
+# appears here; ``sys.prefix`` is the same on Windows and Linux.
+_EMBEDDING_FAMILY_ENVIRONMENTS: dict[str, str] = {
+    "qwen3_embedding": ".venv",
+    "embeddinggemma2": ".venv-embedding-gemma2",
+}
+
+
+def _require_embedding_environment(resolved: ResolvedRuntimeSettings) -> None:
+    """Require the environment of the configured embedding family."""
+
+    knowledge = resolved.settings.knowledge
+    if knowledge is None:
+        _require_project_environment(resolved)
+        return
+    directory = _EMBEDDING_FAMILY_ENVIRONMENTS.get(knowledge.embedding.family)
+    if directory is None:
+        raise ConfigurationError("embedding family has no approved environment")
+    if directory == ".venv":
+        _require_project_environment(resolved)
+        return
+    expected = resolved.project_paths.resolve(
+        directory, approved_directories={directory}, require_exists=True
+    )
+    if Path(sys.prefix).resolve() != expected:
+        raise ConfigurationError("command must run from the embedding family environment")
+
+
 def _target_platform(resolved: ResolvedRuntimeSettings) -> ArtifactPlatform:
     vision = resolved.settings.require_vision()
     if (
@@ -867,7 +901,7 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
-        _require_project_environment(resolved)
+        _require_embedding_environment(resolved)
         setup = resolved.settings.require_model_setup() if args.download else None
         knowledge = assemble_knowledge_runtime_settings(resolved)
         managed = knowledge.managed_embedding
@@ -886,7 +920,13 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
             authentication=authentication,
             token_path=(setup.hf_token_file if setup is not None and args.use_hf_token else None),
         )
-        verified = bootstrap_qwen3_embedding_snapshot(
+        # The family selects its own pinned manifest; nothing falls back across families.
+        bootstrap = (
+            bootstrap_embeddinggemma2_snapshot
+            if managed.family == "embeddinggemma2"
+            else bootstrap_qwen3_embedding_snapshot
+        )
+        verified = bootstrap(
             managed,
             policy=policy,
             secret_loader=(SecretLoader(resolved.project_paths) if args.use_hf_token else None),
@@ -897,6 +937,7 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
         )
     except (
         ConfigurationError,
+        EmbeddingGemma2ArtifactError,
         KnowledgeRuntimeConfigurationError,
         QwenEmbeddingArtifactError,
         SecretLoadError,
@@ -1614,7 +1655,7 @@ def _knowledge_serve(args: argparse.Namespace) -> int:
 def _embedding_serve(args: argparse.Namespace) -> int:
     try:
         resolved = load_service_settings(args.config, args.project_root, "embedding")
-        _require_project_environment(resolved)
+        _require_embedding_environment(resolved)
         serve_managed_embedding_service(resolved)
     except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError):
         print(json.dumps({"status": "failed", "reason": "embedding_service_setup"}))

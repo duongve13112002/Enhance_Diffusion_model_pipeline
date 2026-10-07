@@ -35,6 +35,9 @@ from .deterministic_composite import (
     MAX_ROUTE_RESOLUTION,
     MIN_ROUTE_RESOLUTION,
 )
+from .embedding_families import approved_identity as approved_embedding_identity
+from .embedding_families import validate_embedding_family_contract
+from .embedding_inputs import base64_encoded_length
 from .flux_prompt_contract import FluxPromptContract
 from .knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
@@ -127,6 +130,9 @@ def _validate_explicit_origins(
 KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
     {"application/json", "image/jpeg", "image/png", "image/webp", "text/plain"}
 )
+# Protocol-bound: the JSON envelope of one ``messages`` image request (model, role,
+# part type, data-URI header, encoding and dimensions) around its base64 payload.
+EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES = 4_096
 WORKER_BATCH_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_BYTES_PER_QUERY = 512
@@ -3580,9 +3586,26 @@ class KnowledgeStoreSettings(FrozenConfigModel):
 
 class KnowledgeEmbeddingSettings(FrozenConfigModel):
     provider: Literal["managed_local", "openai_embeddings"]
+    # R3-E2 (decision 160): the approved family; every shipped profile says qwen3_embedding.
+    family: Literal["qwen3_embedding", "embeddinggemma2"]
     model: str
     dimensions: StrictInt = Field(ge=1, le=65_536)
-    instruction: str = Field(min_length=1, max_length=4_096)
+    # Qwen query instruction; null for embeddinggemma2 and for server-owned prompts.
+    instruction: str | None = Field(min_length=1, max_length=4_096)
+    # embeddinggemma2 prompt names from closed sets; the strings are read from the
+    # verified snapshot (artifact-bound). Null for qwen3_embedding and external services.
+    query_prompt_name: str | None = Field(max_length=64)
+    document_prompt_name: str | None = Field(max_length=64)
+    # Served input modalities: text, plus image for a managed embeddinggemma2 service.
+    modalities: tuple[str, ...] = Field(min_length=1, max_length=4)
+    image_max_soft_tokens: StrictInt | None
+    max_images_per_input: StrictInt | None
+    max_image_bytes: StrictInt | None
+    max_image_pixels: StrictInt | None
+    allowed_image_media_types: tuple[str, ...] = Field(max_length=8)
+    # External only: who applies the prompts, the client (Qwen envelope, third-party
+    # server) or the server (our embed-serve, by the input-kind header). Null when managed.
+    prompt_owner: Literal["client", "server"] | None
     max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
     max_queue_requests: StrictInt = Field(ge=2, le=4_096)
@@ -3621,7 +3644,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     encoding_format: Literal["float"] | None
     max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
     transport_retries: Literal[0] | None
-    backend_extension_policy: Literal["forbid"] | None
+    # ``input_kind_header_v1`` sends raw text plus the role header to this project's own
+    # embed-serve, which applies the prompts (R3-E2 PM decision 1).
+    backend_extension_policy: Literal["forbid", "input_kind_header_v1"] | None
     # R2 WP12-A1: required for managed CUDA devices, null for CPU or external embedding.
     gpu_sharing: GpuSharingSettings | None
 
@@ -3686,6 +3711,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             self.max_response_bytes,
             self.transport_retries,
             self.backend_extension_policy,
+            self.prompt_owner,
         )
         for name in (
             "request_timeout_seconds",
@@ -3701,9 +3727,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         if self.max_total_characters < self.max_input_characters:
             raise ValueError("embedding total character budget cannot be smaller than one input")
         if self.provider == "managed_local":
-            if self.model != "Qwen/Qwen3-Embedding-0.6B" or self.revision != (
-                "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
-            ):
+            if (self.model, self.revision) != approved_embedding_identity(self.family):
                 raise ValueError("managed embedding identity must match the approved artifact")
             if any(value is None for value in managed):
                 raise ValueError("managed embedding requires every local setting")
@@ -3726,6 +3750,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 deadline_seconds=self.request_timeout_seconds,
                 label="managed embedding",
             )
+            self._validate_family(managed=True)
             return self
         from image_correction.qwen_client import validate_base_url
 
@@ -3744,7 +3769,30 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         assert self.capability_evidence_sha256 is not None
         if not re.fullmatch(r"[0-9a-f]{64}", self.capability_evidence_sha256):
             raise ValueError("embedding capability evidence SHA-256 is invalid")
+        self._validate_family(managed=False)
         return self
+
+    def _validate_family(self, *, managed: bool) -> None:
+        validate_embedding_family_contract(
+            family=self.family,
+            model=self.model,
+            revision=self.revision,
+            managed=managed,
+            instruction=self.instruction,
+            query_prompt_name=self.query_prompt_name,
+            document_prompt_name=self.document_prompt_name,
+            dimensions=self.dimensions,
+            dtype=self.dtype,
+            max_length_tokens=self.max_length_tokens,
+            modalities=self.modalities,
+            image_max_soft_tokens=self.image_max_soft_tokens,
+            max_images_per_input=self.max_images_per_input,
+            max_image_bytes=self.max_image_bytes,
+            max_image_pixels=self.max_image_pixels,
+            allowed_image_media_types=self.allowed_image_media_types,
+            prompt_owner=self.prompt_owner,
+            backend_extension_policy=self.backend_extension_policy,
+        )
 
 
 class KnowledgeIndexSettings(FrozenConfigModel):
@@ -4017,9 +4065,36 @@ class KnowledgeSettings(FrozenConfigModel):
                 raise ValueError("embedding HTTP deadline cannot undercut inference deadline")
             if service.bind_host == self.api.bind_host and service.port == self.api.port:
                 raise ValueError("embedding and curator services cannot share one bind address")
+            self._validate_embedding_image_limits()
         elif service.enabled:
             raise ValueError("external embedding provider cannot enable the managed HTTP service")
         return self
+
+    def _validate_embedding_image_limits(self) -> None:
+        """Tie the image bounds to the HTTP body limit and the knowledge import limits."""
+
+        embedding = self.embedding
+        if "image" not in embedding.modalities:
+            return
+        assert embedding.max_image_bytes is not None
+        assert embedding.max_image_pixels is not None
+        max_request_bytes = self.embedding_service.max_request_bytes
+        assert max_request_bytes is not None
+        # PM decision 8: one base64 image at the byte bound, plus its JSON envelope,
+        # must fit in one request body.
+        required = (
+            base64_encoded_length(embedding.max_image_bytes)
+            + EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES
+        )
+        if max_request_bytes < required:
+            raise ValueError("embedding max_request_bytes cannot carry one maximum-size image")
+        limits = self.import_limits
+        if embedding.max_image_bytes > limits.max_asset_bytes:
+            raise ValueError("embedding max_image_bytes exceeds the knowledge asset limit")
+        if embedding.max_image_pixels > limits.max_image_pixels:
+            raise ValueError("embedding max_image_pixels exceeds the knowledge image limit")
+        if not set(embedding.allowed_image_media_types).issubset(limits.allowed_media_types):
+            raise ValueError("embedding image media types exceed the knowledge import types")
 
 
 class RetrievalSettings(FrozenConfigModel):

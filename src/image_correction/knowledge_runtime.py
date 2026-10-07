@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, cast
 
 from image_correction.config import (
     KnowledgeApiSettings,
@@ -15,8 +16,16 @@ from image_correction.config import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStoreLimits
-from image_correction.managed_embeddings import ManagedEmbeddingSettings
-from image_correction.openai_embeddings import EmbeddingProbeEvidence, OpenAIEmbeddingConfig
+from image_correction.managed_embeddings import (
+    ManagedEmbeddingModel,
+    ManagedEmbeddingRevision,
+    ManagedEmbeddingSettings,
+)
+from image_correction.openai_embeddings import (
+    EmbeddingProbeEvidence,
+    EmbeddingRoleProbeEvidence,
+    OpenAIEmbeddingConfig,
+)
 from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.reference_bundles import ReferenceBundleSettings
 from image_correction.reference_retrieval import HybridRetrievalSettings
@@ -27,6 +36,14 @@ from image_correction.safe_artifact_io import (
 
 MAX_EMBEDDING_EVIDENCE_BYTES = 1_048_576
 
+ExternalEmbeddingEvidence = EmbeddingProbeEvidence | EmbeddingRoleProbeEvidence
+# The only evidence schema that qualifies each extension policy (allowlist). Plain v2
+# evidence proves the plain call; only role evidence proves the role-header contract.
+_EVIDENCE_BY_POLICY: dict[str, type[EmbeddingProbeEvidence] | type[EmbeddingRoleProbeEvidence]] = {
+    "forbid": EmbeddingProbeEvidence,
+    "input_kind_header_v1": EmbeddingRoleProbeEvidence,
+}
+
 
 class KnowledgeRuntimeConfigurationError(ValueError):
     """A validated profile cannot be assembled without changing its meaning."""
@@ -36,7 +53,9 @@ class KnowledgeRuntimeConfigurationError(ValueError):
 class ExternalEmbeddingRuntime:
     config: OpenAIEmbeddingConfig
     project_root: Path
-    instruction: str
+    # The Qwen query instruction when the client owns the prompts; None when the server
+    # applies them by role (``prompt_owner == "server"``, R3-E2 PM decision 1).
+    instruction: str | None
     credential_configured_path: str
     capability_evidence_path: Path
     capability_evidence_sha256: str
@@ -44,6 +63,34 @@ class ExternalEmbeddingRuntime:
     close_timeout_seconds: float
     max_queue_requests: int
     max_total_characters: int
+    # Defaults keep this injected record constructible by the pre-R3-E2 Qwen callers; the
+    # profile schema has no defaults and the assembler passes both explicitly.
+    family: Literal["qwen3_embedding", "embeddinggemma2"] = "qwen3_embedding"
+    prompt_owner: Literal["client", "server"] = "client"
+
+    def __post_init__(self) -> None:
+        # One owner per path (PM decision 1): the client formats only Qwen queries with
+        # its instruction; the server owns every prompt under the role header.
+        if self.prompt_owner == "client":
+            if self.family != "qwen3_embedding" or self.instruction is None:
+                raise KnowledgeRuntimeConfigurationError(
+                    "client-owned embedding prompts need qwen3_embedding and an instruction"
+                )
+            if self.config.backend_extension_policy != "forbid":
+                raise KnowledgeRuntimeConfigurationError(
+                    "client-owned embedding prompts require the forbid extension policy"
+                )
+        elif self.prompt_owner == "server":
+            if self.instruction is not None:
+                raise KnowledgeRuntimeConfigurationError(
+                    "server-owned embedding prompts take no client instruction"
+                )
+            if self.config.backend_extension_policy != "input_kind_header_v1":
+                raise KnowledgeRuntimeConfigurationError(
+                    "server-owned embedding prompts require the input_kind_header_v1 policy"
+                )
+        else:
+            raise KnowledgeRuntimeConfigurationError("embedding prompt owner is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,15 +140,27 @@ def assemble_knowledge_runtime_settings(
         device_ids = embedding.device_ids
         if device_ids is None:
             raise KnowledgeRuntimeConfigurationError("managed embedding devices are unavailable")
+        # The profile validated (family, model, revision) against the approved identity;
+        # ManagedEmbeddingSettings re-validates the same contract, so the casts only
+        # narrow the static type.
         managed = ManagedEmbeddingSettings(
             provider="managed_local",
-            model="Qwen/Qwen3-Embedding-0.6B",
-            revision="97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+            family=embedding.family,
+            model=cast(ManagedEmbeddingModel, embedding.model),
+            revision=cast(ManagedEmbeddingRevision, embedding.revision),
             project_root=resolved.project_paths.root,
             snapshot_path=components["knowledge_embedding_snapshot"],
             allow_download=False,
             dimensions=embedding.dimensions,
             instruction=embedding.instruction,
+            query_prompt_name=embedding.query_prompt_name,
+            document_prompt_name=embedding.document_prompt_name,
+            modalities=embedding.modalities,
+            image_max_soft_tokens=embedding.image_max_soft_tokens,
+            max_images_per_input=embedding.max_images_per_input,
+            max_image_bytes=embedding.max_image_bytes,
+            max_image_pixels=embedding.max_image_pixels,
+            allowed_image_media_types=embedding.allowed_image_media_types,
             device_ids=device_ids,
             dtype=_required(embedding.dtype, "managed embedding dtype"),
             attention_implementation=_required(
@@ -194,7 +253,9 @@ def assemble_knowledge_runtime_settings(
                 tls_ca_bundle=_external_ca_bundle(resolved, embedding.tls_ca_bundle_file),
             ),
             project_root=resolved.project_paths.root,
+            family=embedding.family,
             instruction=embedding.instruction,
+            prompt_owner=_required(embedding.prompt_owner, "external embedding prompt owner"),
             credential_configured_path=_required(
                 embedding.service_api_key_file,
                 "external embedding credential configuration",
@@ -248,9 +309,18 @@ def assemble_knowledge_runtime_settings(
 
 def load_external_embedding_capability_evidence(
     runtime: ExternalEmbeddingRuntime,
-) -> EmbeddingProbeEvidence:
-    """Load one bounded hash-bound probe without exposing its credential."""
+) -> ExternalEmbeddingEvidence:
+    """Load one bounded hash-bound probe without exposing its credential.
 
+    The configured extension policy selects the only schema that may qualify it, and the
+    evidence must name the exact configured service identity.
+    """
+
+    evidence_type = _EVIDENCE_BY_POLICY.get(runtime.config.backend_extension_policy)
+    if evidence_type is None:
+        raise KnowledgeRuntimeConfigurationError(
+            "external embedding extension policy has no qualifying evidence schema"
+        )
     try:
         encoded = read_bounded_project_file(
             runtime.capability_evidence_path,
@@ -271,13 +341,35 @@ def load_external_embedding_capability_evidence(
         )
     try:
         evidence = validate_json_bounded(
-            EmbeddingProbeEvidence, encoded, max_depth=MAX_STORED_JSON_DEPTH
+            evidence_type, encoded, max_depth=MAX_STORED_JSON_DEPTH
         )
     except ValueError as error:
         raise KnowledgeRuntimeConfigurationError(
-            "external embedding capability evidence is invalid"
+            "external embedding capability evidence is invalid for the configured extension policy"
         ) from error
+    verify_external_embedding_capability_evidence(runtime, evidence)
+    return evidence
+
+
+def verify_external_embedding_capability_evidence(
+    runtime: ExternalEmbeddingRuntime,
+    evidence: ExternalEmbeddingEvidence,
+) -> None:
+    """Refuse evidence that does not qualify exactly this policy and service identity.
+
+    Role-header use (server-owned prompts) is admitted only from role evidence; plain
+    evidence admits only the plain client-owned call.
+    """
+
     config = runtime.config
+    # ``ExternalEmbeddingRuntime`` already ties the prompt owner to the policy, so the
+    # policy's evidence type also fixes who owns the prompts.
+    expected_type = _EVIDENCE_BY_POLICY.get(config.backend_extension_policy)
+    if expected_type is None or type(evidence) is not expected_type:
+        raise KnowledgeRuntimeConfigurationError(
+            "external embedding capability evidence does not qualify the configured "
+            "extension policy"
+        )
     if (
         evidence.protocol != config.protocol
         or evidence.protocol_revision != config.protocol_revision
@@ -287,11 +379,14 @@ def load_external_embedding_capability_evidence(
         or evidence.backend_revision != runtime.backend_revision
         or evidence.dimensions != config.dimensions
         or evidence.encoding_format != config.encoding_format
+        or (
+            isinstance(evidence, EmbeddingRoleProbeEvidence)
+            and evidence.backend_extension_policy != config.backend_extension_policy
+        )
     ):
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence does not match configuration"
         )
-    return evidence
 
 
 def _required[T](value: T | None, label: str) -> T:
@@ -316,9 +411,11 @@ def _external_ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | Non
 
 
 __all__ = [
+    "ExternalEmbeddingEvidence",
     "ExternalEmbeddingRuntime",
     "KnowledgeRuntimeConfigurationError",
     "KnowledgeRuntimeSettings",
     "assemble_knowledge_runtime_settings",
     "load_external_embedding_capability_evidence",
+    "verify_external_embedding_capability_evidence",
 ]

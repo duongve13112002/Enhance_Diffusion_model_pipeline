@@ -33,6 +33,7 @@ from .qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
 EMBEDDING_LIVE_SMOKE_SCHEMA: Literal["embedding-live-smoke-v3"] = "embedding-live-smoke-v3"
 _EVIDENCE_FILENAME = "embedding-live-smoke-v3.json"
 _IMPLEMENTATION_FILES = (
+    "embedding_families.py",
     "embedding_live_smoke.py",
     "knowledge_runtime.py",
     "managed_embeddings.py",
@@ -179,6 +180,10 @@ async def run_managed_embedding_live_smoke(
     managed = runtime.managed_embedding
     if managed is None:
         raise EmbeddingLiveSmokeError("managed embedding is not configured")
+    if managed.family != "qwen3_embedding":
+        # This smoke's semantic cases, evidence schema and implementation hash are the
+        # Qwen ones; the embeddinggemma2 GPU comparison is R3-E3, not this smoke.
+        raise EmbeddingLiveSmokeError("the embedding live smoke supports only qwen3_embedding")
     try:
         snapshot = Path(artifact_verifier(managed)).resolve(strict=True)
     except Exception:

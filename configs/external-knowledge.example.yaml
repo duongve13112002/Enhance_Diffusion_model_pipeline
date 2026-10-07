@@ -59,9 +59,19 @@ knowledge:
       - image/webp
   embedding:
     provider: openai_embeddings
+    family: qwen3_embedding
     model: Qwen/Qwen3-Embedding-0.6B
     dimensions: 1024
     instruction: Given an image-correction requirement, retrieve applicable authoritative reference evidence.
+    query_prompt_name: null
+    document_prompt_name: null
+    modalities:
+    - text
+    image_max_soft_tokens: null
+    max_images_per_input: null
+    max_image_bytes: null
+    max_image_pixels: null
+    allowed_image_media_types: []
     max_batch_inputs: 32
     max_concurrent_requests: 8
     max_queue_requests: 128
@@ -100,6 +110,7 @@ knowledge:
     max_response_bytes: 67108864
     transport_retries: 0
     backend_extension_policy: forbid
+    prompt_owner: client
     gpu_sharing: null
   embedding_service:
     enabled: false
