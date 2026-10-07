@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -37,6 +38,7 @@ from image_correction.paths import ProjectPathError, resolve_project_path, resol
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_LOGGER = logging.getLogger(__name__)
 
 
 class CorrectionJobStoreError(RuntimeError):
@@ -49,6 +51,14 @@ class CorrectionJobConflictError(CorrectionJobStoreError):
 
 class CorrectionJobLimitError(CorrectionJobStoreError):
     """A configured store concurrency or transaction bound was reached."""
+
+
+class AutoReferencePurgeError(CorrectionJobStoreError):
+    """An automatic reference image purge did not complete (R3-A3 T11).
+
+    The started marker stays durable and the job stays a purge target until a later
+    purge completes; the material reload already fails closed.
+    """
 
 
 def _missing_commit_token(generation: int) -> CorrectionJobStoreError:
@@ -122,6 +132,35 @@ class CorrectionArtifactKind(StrEnum):
     # member image, stored at planning so every route attempt rereads them.
     AUTO_REFERENCE_BUNDLE = "auto_reference_bundle"
     AUTO_REFERENCE_IMAGE = "auto_reference_image"
+    # R3-A3 T9: every received automatic-reference Qwen reply (audit, placement,
+    # identity), stored before the evidence that names its digest.
+    AUTO_REFERENCE_REPLY = "auto_reference_reply"
+    # R3-A3 T11: the durable started and completed markers of an image purge.
+    AUTO_REFERENCE_PURGE = "auto_reference_purge"
+
+
+# Protocol-bound purge marker identities (R3-A3 T11, decision 161e).
+AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE = (
+    "application/vnd.image-correction.auto-reference-purge-started+json"
+)
+AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE = (
+    "application/vnd.image-correction.auto-reference-purge-completed+json"
+)
+_AUTO_REFERENCE_PURGE_VERSION = "auto-reference-purge-v1"
+AUTO_REFERENCE_PURGE_REASONS = frozenset(
+    {"job_ended", "rights_expired", "rights_revoked", "rights_unverifiable"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AutoReferencePurgeResult:
+    """What one purge did; ``already_complete`` means an earlier purge finished it."""
+
+    job_id: str
+    reason: str
+    removed: int
+    already_absent: int
+    already_complete: bool
 
 
 class CorrectionStoreLimits(BaseModel):
@@ -1094,7 +1133,12 @@ class CorrectionJobStore:
                 occurred_at=now,
                 version=version,
             )
-            return self._load_job(connection, job_id)
+            updated = self._load_job(connection, job_id)
+        if to_state.is_terminal:
+            # T11: the job ended, so its automatic reference images go now. The
+            # committed transition stands whatever the purge outcome.
+            self._purge_auto_references_at_job_end(job_id)
+        return updated
 
     def request_cancel(
         self,
@@ -1278,7 +1322,17 @@ class CorrectionJobStore:
                 self._unlink_artifact_if_owned(staging, staging_identity)
         created_at = datetime.now(UTC)
         with self._write_transaction() as connection:
-            self._load_job(connection, job_id)
+            owner = self._load_job(connection, job_id)
+            if kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE and (
+                owner.state.is_terminal or self._auto_reference_purge_marked(connection, job_id)
+            ):
+                # T11: once the job ended or its purge started, the purged image set is
+                # final; a late write is removed again and refused.
+                if target_created and staging_identity is not None:
+                    self._unlink_artifact_if_owned(target, staging_identity)
+                raise CorrectionJobConflictError(
+                    "automatic reference images are purged or their job has ended"
+                )
             if kind is CorrectionArtifactKind.SUPPORT_PREVIEW:
                 sealed = connection.execute(
                     "SELECT artifact_id FROM correction_artifacts WHERE job_id = ? AND kind = ?",
@@ -1372,6 +1426,11 @@ class CorrectionJobStore:
         if row is None:
             raise CorrectionJobConflictError("correction artifact does not exist")
         record = _artifact_from_row(row)
+        if (
+            record.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
+            and self.auto_reference_purge_state(record.job_id) != "none"
+        ):
+            raise CorrectionJobStoreError("automatic reference images were purged")
         self._validate_artifact_root()
         try:
             path = resolve_project_path(
@@ -1418,6 +1477,198 @@ class CorrectionJobStore:
             raise CorrectionJobStoreError(
                 "correction artifact path changed outside the project"
             ) from error
+
+    def auto_reference_purge_state(self, job_id: str) -> Literal["none", "started", "completed"]:
+        """Whether a purge of the job's automatic images never ran, started or completed."""
+
+        _validate_identifier(job_id, "job_id")
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT media_type FROM correction_artifacts "
+                "WHERE job_id = ? AND kind = ?",
+                (job_id, CorrectionArtifactKind.AUTO_REFERENCE_PURGE.value),
+            ).fetchall()
+        media = {str(row[0]) for row in rows}
+        if not media <= {
+            AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
+            AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE,
+        }:
+            raise CorrectionJobStoreError("automatic reference purge marker is invalid")
+        if AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE in media:
+            return "completed"
+        return "started" if media else "none"
+
+    def auto_reference_purge_targets(self, *, after_job_id: str = "") -> tuple[str, ...]:
+        """Jobs holding automatic images without a completed purge, oldest first.
+
+        Keyset pagination prevents active, unexpired jobs from starving later jobs.
+        Each page is bounded by ``max_recovery_jobs``.
+        """
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT image.job_id FROM correction_artifacts AS image
+                WHERE image.kind = ? AND image.job_id > ? AND NOT EXISTS (
+                    SELECT 1 FROM correction_artifacts AS marker
+                    WHERE marker.job_id = image.job_id AND marker.kind = ?
+                      AND marker.media_type = ?
+                )
+                GROUP BY image.job_id ORDER BY image.job_id
+                LIMIT ?
+                """,
+                (
+                    CorrectionArtifactKind.AUTO_REFERENCE_IMAGE.value,
+                    after_job_id,
+                    CorrectionArtifactKind.AUTO_REFERENCE_PURGE.value,
+                    AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE,
+                    self._limits.max_recovery_jobs,
+                ),
+            ).fetchall()
+        return tuple(str(row[0]) for row in rows)
+
+    def purge_auto_reference_images(self, job_id: str, *, reason: str) -> AutoReferencePurgeResult:
+        """Unlink every automatic reference image file of one job (T11, decision 161e).
+
+        Every artifact row (digest, size and media type), the bundle bytes and every
+        other artifact stay. The started marker commits before any unlink, and from
+        then on ``add_artifact`` refuses a new automatic image for the job, so the
+        purged set is final. A target must be a regular file at its content-addressed
+        path; a link, a junction or a changed file is never followed or removed and
+        leaves the purge incomplete. An incomplete purge raises
+        ``AutoReferencePurgeError`` and writes no completed marker.
+        """
+
+        _validate_identifier(job_id, "job_id")
+        if reason not in AUTO_REFERENCE_PURGE_REASONS:
+            raise ValueError("automatic reference purge reason is invalid")
+        if self.auto_reference_purge_state(job_id) == "completed":
+            return AutoReferencePurgeResult(
+                job_id=job_id, reason=reason, removed=0, already_absent=0, already_complete=True
+            )
+        self.add_artifact(
+            job_id,
+            CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
+            AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
+            _purge_marker(job_id, reason, "started", ()),
+        )
+        images = tuple(
+            item
+            for item in self.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
+        )
+        try:
+            directory = self._validated_artifact_directory(job_id, create=False)
+        except CorrectionJobStoreError as error:
+            raise AutoReferencePurgeError(
+                "automatic reference purge cannot validate the job directory"
+            ) from error
+        removed = absent = failed = 0
+        for record in images:
+            name = f"{record.kind.value}-{record.sha256}.blob"
+            if record.relative_path != f"{job_id}/{name}":
+                failed += 1
+                continue
+            path = directory / name
+            try:
+                current = path.lstat()
+            except FileNotFoundError:
+                absent += 1
+                continue
+            except OSError:
+                failed += 1
+                continue
+            if not stat.S_ISREG(current.st_mode) or current.st_size != record.size_bytes:
+                failed += 1
+                continue
+            try:
+                data = self._read_stable_artifact(
+                    path, expected_size=record.size_bytes, expected_identity=current
+                )
+                if hashlib.sha256(data).hexdigest() != record.sha256:
+                    failed += 1
+                    continue
+                self._validated_artifact_directory(job_id, create=False)
+                self._validate_owned_artifact_path(
+                    path, expected_identity=current, expected_size=record.size_bytes, label="purge"
+                )
+                path.unlink()
+            except FileNotFoundError:
+                absent += 1
+                continue
+            except (OSError, CorrectionJobStoreError):
+                failed += 1
+                continue
+            removed += 1
+        if failed:
+            raise AutoReferencePurgeError(
+                f"automatic reference purge left {failed} image file(s) in place"
+            )
+        self.add_artifact(
+            job_id,
+            CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
+            AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE,
+            _purge_marker(
+                job_id, reason, "completed", tuple(sorted(item.sha256 for item in images))
+            ),
+        )
+        return AutoReferencePurgeResult(
+            job_id=job_id,
+            reason=reason,
+            removed=removed,
+            already_absent=absent,
+            already_complete=False,
+        )
+
+    @staticmethod
+    def _auto_reference_purge_marked(connection: sqlite3.Connection, job_id: str) -> bool:
+        return (
+            connection.execute(
+                "SELECT 1 FROM correction_artifacts WHERE job_id = ? AND kind = ? LIMIT 1",
+                (job_id, CorrectionArtifactKind.AUTO_REFERENCE_PURGE.value),
+            ).fetchone()
+            is not None
+        )
+
+    def _purge_auto_references_at_job_end(self, job_id: str) -> None:
+        """Purge after a committed terminal transition; report, never swallow, a failure.
+
+        The transition already stands, so a failure is logged at error level instead of
+        raised to a caller that would treat the transition as failed. The started marker
+        stays durable, the material reload fails closed, and the job stays in
+        ``auto_reference_purge_targets`` until a later purge (the recovery sweep)
+        completes.
+        """
+
+        try:
+            with self._connection() as connection:
+                pending = connection.execute(
+                    """
+                    SELECT 1 FROM correction_artifacts AS image
+                    WHERE image.job_id = ? AND image.kind = ? AND NOT EXISTS (
+                        SELECT 1 FROM correction_artifacts AS marker
+                        WHERE marker.job_id = image.job_id AND marker.kind = ?
+                          AND marker.media_type = ?
+                    ) LIMIT 1
+                    """,
+                    (
+                        job_id,
+                        CorrectionArtifactKind.AUTO_REFERENCE_IMAGE.value,
+                        CorrectionArtifactKind.AUTO_REFERENCE_PURGE.value,
+                        AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE,
+                    ),
+                ).fetchone()
+            if pending is not None:
+                self.purge_auto_reference_images(job_id, reason="job_ended")
+        except CorrectionJobStoreError as error:
+            _LOGGER.error(
+                "auto_reference_purge_incomplete",
+                extra={
+                    "job_id": job_id,
+                    "purge_reason": "job_ended",
+                    "error_type": type(error).__name__,
+                },
+            )
 
     def _composite_link(self, record: CandidateAttemptRecord) -> _CompositeLink | None:
         """Read the composite binding named by the hash-bound final report, if any."""
@@ -2836,6 +3087,22 @@ def _job_etag(
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def _purge_marker(job_id: str, reason: str, phase: str, image_sha256s: tuple[str, ...]) -> bytes:
+    # Canonical marker bytes; the instant keeps two purges of one job distinct.
+    return json.dumps(
+        {
+            "schema_version": _AUTO_REFERENCE_PURGE_VERSION,
+            "job_id": job_id,
+            "reason": reason,
+            "phase": phase,
+            "at": datetime.now(UTC).isoformat(),
+            "image_sha256s": list(image_sha256s),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
 
 
 def _validate_identifier(value: str, label: str) -> None:

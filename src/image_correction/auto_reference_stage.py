@@ -3,21 +3,29 @@
 One run per correction job, after the trusted ledger and the reviewed-to-be audit plan
 exist and before the review bundle is frozen:
 
-1. extract the affirmative ENTITY keywords from the ledger (invariant I2);
-2. retrieve one frozen local bundle over the knowledge-v1 HTTP contract;
-3. audit the keywords the trigger selects with Qwen, against the source image;
-4. decide every keyword (decision D13) and record the evidence.
+1. extract the affirmative ENTITY keywords, their stated attributes and A2 facets from
+   the ledger (invariant I2, T2, T4);
+2. retrieve one frozen local bundle over the knowledge-v1 HTTP contract, sending the
+   stated facets;
+3. audit every matched keyword with Qwen against the source image, in both triggers:
+   the audit also judges whether the reference agrees with the keyword and its stated
+   attributes (T2), so a contradicting reference is dropped before any edit;
+4. decide every keyword, synthesize the missing edit when its flag allows it, and
+   compose every reference-carrying instruction (``auto_reference_synthesis``: T1,
+   decision 162b, T3);
+5. return the evidence, the final plan and every received Qwen reply.
 
 Every failure is recorded and fails closed: a retrieval failure makes every requested
 keyword text-only with ``retrieval_unavailable`` (capped at NEEDS_REVIEW), an audit
-failure makes the keyword ``unsupported``, and an unreadable source image means no
-audit call. The stage never edits the plan and never raises for a model or service
-failure; only a programming or validation error escapes, and the gate turns it into a
-blocked outcome.
+failure makes the keyword ``unsupported``, a refused synthesis or placement caps the job
+with its reason, and an unreadable source image means no audit call. The stage never
+raises for a model or service failure; only a programming or validation error escapes,
+and the gate turns it into a blocked outcome.
 
 Explicit references (decision D17, PM decision pending user review): a request that
-already names explicit references keeps its explicit-reference path unchanged; the
-stage records ``explicit_references_present`` and retrieves nothing.
+already names explicit references, or carries a curator ``reference_bundle``, keeps its
+explicit-reference path unchanged; the stage records ``explicit_references_present``
+and retrieves nothing.
 """
 
 from __future__ import annotations
@@ -29,7 +37,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 
-from image_correction.audit_plan import AuditPlan
+from image_correction.audit_plan import (
+    AuditPlan,
+    AuditPlanValidationContext,
+    EditOperationKind,
+)
+from image_correction.auto_reference_artifacts import StoredReply
 from image_correction.auto_reference_audit import (
     JudgeCallable,
     run_reference_audit,
@@ -43,23 +56,34 @@ from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_VERSION,
     AuditVerdict,
     AutoReferenceEvidence,
+    ReferenceConsistency,
     cap_reasons_for,
 )
 from image_correction.auto_reference_keywords import (
     KeywordCandidate,
     extract_reference_keywords,
 )
-from image_correction.auto_references import (
-    ALWAYS_REFERENCE_OPERATIONS,
+from image_correction.auto_reference_synthesis import (
+    PlacementSupport,
+    PlacementTransport,
     PlannedKeyword,
+    SynthesisSettings,
+    plan_reference_edits,
+)
+from image_correction.auto_references import (
+    aggregate_reference_audit,
     audit_items,
-    covering_edit_ids,
-    decide_keywords,
+    editor_entries,
 )
 from image_correction.config import CorrectionReferenceSettings, RequirementPlannerSettings
 from image_correction.contracts import CorrectionRequest
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.knowledge_auto_bundles import AutoBundleKeyword, AutoBundleRequest
+from image_correction.knowledge_auto_bundles import (
+    AutoBundleFacet,
+    AutoBundleKeyword,
+    AutoBundleRequest,
+)
+from image_correction.observation_audit import PlacementLimits
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import (
@@ -78,16 +102,23 @@ _RETRIEVAL_FAILED = "retrieval_failed"
 
 @dataclass(frozen=True, slots=True)
 class AutoReferenceStageResult:
-    """The evidence plus the exact bundle bytes and member blobs to persist."""
+    """The evidence, the plan to freeze, and the exact bytes and replies to persist.
+
+    ``plan`` is the audited plan, or the synthesized plan that the evidence's
+    ``plan_synthesis`` record reverses to it; ``replies`` holds every received audit and
+    placement reply (T9), stored as job artifacts before the evidence that names them.
+    """
 
     evidence: AutoReferenceEvidence
+    plan: AuditPlan
     bundle_bytes: bytes | None = None
     # blob_id -> (media type, bytes); persisted as content-addressed job artifacts.
     blobs: Mapping[str, tuple[str, bytes]] = field(default_factory=lambda: MappingProxyType({}))
+    replies: tuple[StoredReply, ...] = ()
 
 
 class AutoReferenceStage:
-    """Run keyword extraction, retrieval, audit and decision for one job."""
+    """Run keyword extraction, retrieval, audit, decision and synthesis for one job."""
 
     def __init__(
         self,
@@ -98,18 +129,34 @@ class AutoReferenceStage:
         judge: JudgeCallable,
         project_root: Path,
         max_source_bytes: int,
+        placement_limits: PlacementLimits | None = None,
+        placement_transport: PlacementTransport | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if not isinstance(settings, CorrectionReferenceSettings) or settings.mode != "auto":
             raise ValueError("the automatic reference stage needs references mode auto")
         if type(max_source_bytes) is not int or max_source_bytes < 1:
             raise ValueError("the automatic reference source bound must be positive")
+        if (placement_limits is None) != (placement_transport is None):
+            raise ValueError("placement limits and transport are supplied together")
+        if settings.synthesize_absent_add and placement_limits is None:
+            # Configuration already refuses this; the stage never runs ADD synthesis
+            # without the placement path it reuses.
+            raise ValueError("absent-object ADD synthesis needs the placement path")
         self._settings = settings
+        self._synthesis = SynthesisSettings(
+            trigger=settings.trigger,
+            synthesize_mismatch_edits=settings.synthesize_mismatch_edits,
+            mismatch_edit_operation=EditOperationKind(settings.mismatch_edit_operation),
+            synthesize_absent_add=settings.synthesize_absent_add,
+        )
         self._planner_settings = planner_settings
         self._client_factory = client_factory
         self._judge = judge
         self._root = project_root
         self._max_source_bytes = max_source_bytes
+        self._placement_limits = placement_limits
+        self._placement_transport = placement_transport
         self._clock = clock
 
     def run(
@@ -121,14 +168,14 @@ class AutoReferenceStage:
         explicit_references: bool,
         ledger: RequirementLedger,
         plan: AuditPlan,
+        context: AuditPlanValidationContext,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> AutoReferenceStageResult:
         settings = self._settings
         if explicit_references:
             return AutoReferenceStageResult(
-                evidence=_evidence(
-                    settings, ledger, keywords=(), excluded=(), failure=EXPLICIT_REFERENCES_PRESENT
-                )
+                evidence=_evidence(settings, ledger, failure=EXPLICIT_REFERENCES_PRESENT),
+                plan=plan,
             )
         extraction = extract_reference_keywords(
             ledger,
@@ -139,9 +186,8 @@ class AutoReferenceStage:
         )
         if extraction.failure is not None:
             return AutoReferenceStageResult(
-                evidence=_evidence(
-                    settings, ledger, keywords=(), excluded=(), failure=NEGATION_SCOPE_UNPROVEN
-                )
+                evidence=_evidence(settings, ledger, failure=NEGATION_SCOPE_UNPROVEN),
+                plan=plan,
             )
         requested = extraction.requested
         retrieved: RetrievedBundle | None = None
@@ -163,24 +209,25 @@ class AutoReferenceStage:
         verdicts: dict[str, AuditVerdict] = {
             item.keyword_id: "not_audited" for item in extraction.candidates
         }
+        consistency: dict[str, ReferenceConsistency] = {
+            item.keyword_id: "not_audited" for item in extraction.candidates
+        }
         audit_template: str | None = None
-        audit_digests: tuple[str, ...] = ()
+        replies: list[StoredReply] = []
+        audit_extra_spent = 0
         if retrieved is not None:
+            # T2: every matched keyword is audited in both triggers; the audit is also
+            # the consistency check of its reference against the stated attributes.
             to_audit = [
                 candidate
                 for candidate in extraction.candidates
                 if resolutions[candidate.keyword_id] == "matched"
-                and (
-                    settings.trigger == "on_vlm_mismatch"
-                    or not covering_edit_ids(
-                        plan, candidate.requirement_id, ALWAYS_REFERENCE_OPERATIONS
-                    )
-                )
             ]
             if to_audit:
                 for candidate in to_audit:
                     verdicts[candidate.keyword_id] = "unsupported"
-                items, _missing = audit_items(
+                    consistency[candidate.keyword_id] = "unknown"
+                items, _missing, owners = audit_items(
                     retrieved.bundle,
                     retrieved.blobs,
                     [(candidate, candidate.requirement_id) for candidate in to_audit],
@@ -196,20 +243,60 @@ class AutoReferenceStage:
                         owner_run_id=f"{request.request_id}.auto-reference-audit"[:256],
                         remaining_seconds=lambda: 0.0 if cancelled() else 1.0,
                     )
-                    for keyword_id, verdict in run.verdicts.items():
-                        verdicts[keyword_id] = verdict  # type: ignore[assignment]
+                    audit_extra_spent = max(0, run.attempted_calls - 1)
+                    for keyword_id, (verdict, agreement) in aggregate_reference_audit(
+                        run, owners
+                    ).items():
+                        verdicts[keyword_id] = verdict
+                        consistency[keyword_id] = agreement
                     if run.calls:
                         audit_template = run.template_sha256
-                        audit_digests = run.response_sha256s
+                        replies.extend(
+                            StoredReply(
+                                stage="reference_audit", sha256=item.sha256, content=item.content
+                            )
+                            for item in run.replies
+                        )
+        audit_digests = tuple(item.sha256 for item in replies)
         planned = tuple(
             PlannedKeyword(
                 candidate=candidate,
                 resolution=resolutions[candidate.keyword_id],
                 audit_verdict=verdicts[candidate.keyword_id],
+                consistency=consistency[candidate.keyword_id],
             )
             for candidate in extraction.candidates
         )
-        outcomes = decide_keywords(planned, plan=plan, trigger=settings.trigger, bundle=bundle)
+        placement = (
+            None
+            if self._placement_limits is None or self._placement_transport is None
+            else PlacementSupport(
+                limits=self._placement_limits,
+                transport=self._placement_transport,
+                source=source,
+                original_prompt=request.original_prompt,
+                owner_run_id=f"{request.request_id}.auto-reference-placement"[:256],
+                max_extra_calls=max(0, request.policy.max_extra_vlm_calls - audit_extra_spent),
+            )
+        )
+        decided = plan_reference_edits(
+            planned,
+            plan=plan,
+            ledger=ledger,
+            bundle=bundle,
+            settings=self._synthesis,
+            context=context,
+            policy=request.policy,
+            has_editor_entries=lambda requirement_id: (
+                bundle is not None and bool(editor_entries(bundle, requirement_id))
+            ),
+            placement=placement,
+            cancelled=cancelled,
+        )
+        placement_replies = tuple(
+            StoredReply(stage="placement", sha256=item.sha256, content=item.content)
+            for item in decided.placement_replies
+        )
         evidence = AutoReferenceEvidence(
             schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
             trigger=settings.trigger,
@@ -219,16 +306,21 @@ class AutoReferenceStage:
             bundle_sha256=None if bundle is None else bundle.bundle_sha256,
             threshold_set_digest=None if bundle is None else bundle.threshold_set_digest,
             request_sha256=None if bundle is None else bundle.request_sha256,
-            keywords=outcomes,
+            keywords=decided.outcomes,
             excluded=extraction.excluded,
             retrieval_failure=failure,
             audit_template_sha256=audit_template,
             audit_calls=len(audit_digests),
             audit_response_sha256s=audit_digests,
-            cap_reasons=cap_reasons_for(outcomes, retrieval_failure=failure),
+            placement_response_sha256s=tuple(item.sha256 for item in placement_replies),
+            plan_synthesis=decided.synthesis,
+            cap_reasons=cap_reasons_for(
+                decided.outcomes, retrieval_failure=failure, excluded=extraction.excluded
+            ),
         )
+        stored = (*replies, *placement_replies)
         if retrieved is None:
-            return AutoReferenceStageResult(evidence=evidence)
+            return AutoReferenceStageResult(evidence=evidence, plan=decided.plan, replies=stored)
         media = {
             entry.blob.blob_id: entry.blob.media_type
             for keyword in retrieved.bundle.keywords
@@ -236,10 +328,12 @@ class AutoReferenceStage:
         }
         return AutoReferenceStageResult(
             evidence=evidence,
+            plan=decided.plan,
             bundle_bytes=retrieved.bundle_bytes,
             blobs=MappingProxyType(
                 {blob_id: (media[blob_id], data) for blob_id, data in retrieved.blobs.items()}
             ),
+            replies=stored,
         )
 
     def _retrieve(
@@ -260,7 +354,11 @@ class AutoReferenceStage:
                     requirement_kind="entity",
                     polarity="positive",
                     query=item.query,
-                    facets=(),
+                    # T2: only the A2 facets trusted ATTRIBUTE dependents state; every
+                    # other facet name stays unconstrained (decision 157 Q1).
+                    facets=tuple(
+                        AutoBundleFacet(name=name, value=value) for name, value in item.facets
+                    ),
                 )
                 for item in requested
             ),
@@ -310,8 +408,6 @@ def _evidence(
     settings: CorrectionReferenceSettings,
     ledger: RequirementLedger,
     *,
-    keywords: tuple[()],
-    excluded: tuple[()],
     failure: str,
 ) -> AutoReferenceEvidence:
     return AutoReferenceEvidence(
@@ -319,8 +415,8 @@ def _evidence(
         trigger=settings.trigger,
         ledger_sha256=ledger.sha256,
         destination="local",
-        keywords=keywords,
-        excluded=excluded,
+        keywords=(),
+        excluded=(),
         retrieval_failure=failure,
         audit_calls=0,
         cap_reasons=cap_reasons_for((), retrieval_failure=failure),

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Callable
+from typing import cast
 
 import pytest
 
@@ -20,8 +21,9 @@ ROWS: dict[str, tuple[str, ...]] = {
     ),
     "ATK-NEG-02": (
         "keywords::test_a_removed_entity_never_yields_a_keyword_neg_02",
-        "references::test_on_vlm_mismatch_trigger_table",
-        "references::test_always_trigger_table",
+        "execution::test_forged_remove_binding_is_refused_on_durable_reload_t7",
+        "synthesis::test_the_decision_table_d13",
+        "synthesis::test_a_matching_object_with_a_planner_edit_follows_the_trigger",
     ),
     "ATK-NEG-03": (
         "keywords::test_a_trusted_count_of_at_least_one_keeps_the_keyword_neg_03",
@@ -41,6 +43,7 @@ ROWS: dict[str, tuple[str, ...]] = {
         "client::test_the_bundle_is_bound_to_the_job_ledger_and_request_id_01",
         "execution::test_durable_evidence_is_rebound_to_the_ledger_and_plan",
         "stage::test_forged_automatic_evidence_cannot_reach_the_composer",
+        "execution::test_missing_audit_reply_fails_durable_reload_t9",
     ),
     "ATK-ID-04": (
         "client::test_blob_header_and_content_digests_are_checked",
@@ -124,11 +127,11 @@ ROWS: dict[str, tuple[str, ...]] = {
     "A1-F1": (
         "safety::test_every_a1_sweep_form_names_an_image",
         "safety::test_noun_separator_numeral_spellings_always_name_an_image_property",
-        "references::test_plan_text_naming_an_image_refuses_every_reference_edit_i3",
+        "synthesis::test_plan_text_naming_an_image_refuses_every_reference_edit_i3",
     ),
     "A1-F1b": (
         "safety::test_a_safe_subject_never_names_an_image_property",
-        "references::test_an_unsafe_subject_refuses_the_reference_edit_f1b",
+        "synthesis::test_an_unsafe_subject_refuses_every_reference_edit_t3",
         "references::test_unsafe_curator_transfer_text_is_never_sent",
     ),
     # Off mode is inert (criterion 1, invariant I1).
@@ -137,12 +140,10 @@ ROWS: dict[str, tuple[str, ...]] = {
         "config::test_off_mode_keeps_the_configuration_dump_unchanged",
         "stage::test_off_mode_outcome_and_bundle_bytes_omit_the_field",
         "execution::test_off_reads_nothing_and_changes_nothing",
+        "stage::test_curator_bundle_flag_prevents_all_automatic_retrieval_t6",
     ),
     # Named limits: each pinned by a test of the refusing or conservative behaviour.
-    "L1-no-plan-synthesis": (
-        "references::test_on_vlm_mismatch_trigger_table",
-        "references::test_always_trigger_table",
-    ),
+    "L1-synthesis-off-by-default": ("synthesis::test_both_switches_in_both_triggers",),
     "L2-no-facets": (
         "stage::test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle",
     ),
@@ -156,7 +157,9 @@ ROWS: dict[str, tuple[str, ...]] = {
         "flux_budget::test_reference_plan_uses_its_own_exact_compiler_and_budget",
         "qwen_preflight::test_qwen_route_budget_counts_every_ordered_reference",
     ),
-    "L6-covering-edit-names-entity": ("references::test_always_trigger_table",),
+    "L6-covering-edit-names-entity": (
+        "synthesis::test_a_matching_object_with_a_planner_edit_follows_the_trigger",
+    ),
 }
 
 
@@ -174,7 +177,7 @@ def _resolve(entry: str) -> Callable[..., object]:
     module = importlib.import_module(f"tests.unit.{module_name}")
     function = getattr(module, function_name, None)
     assert callable(function), entry
-    return function
+    return cast(Callable[..., object], function)
 
 
 @pytest.mark.parametrize("row", sorted(ROWS))

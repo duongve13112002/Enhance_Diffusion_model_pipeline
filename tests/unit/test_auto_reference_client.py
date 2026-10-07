@@ -8,6 +8,9 @@ value is a dummy test-owned token.
 from __future__ import annotations
 
 import json
+import socket
+import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -15,7 +18,16 @@ from typing import Any
 
 import httpx
 import pytest
-from auto_reference_doubles import JOB_ID, LEDGER_SHA, NOW, BuiltBundle, Ref, build_bundle, png
+from auto_reference_doubles import (
+    JOB_ID,
+    LEDGER_SHA,
+    NOW,
+    BuiltBundle,
+    Ref,
+    build_bundle,
+    png,
+    request_sha256,
+)
 
 from image_correction.auto_reference_client import (
     AutoReferenceClientError,
@@ -24,7 +36,11 @@ from image_correction.auto_reference_client import (
     parse_stored_bundle,
 )
 from image_correction.config import CorrectionReferenceKnowledgeSettings
-from image_correction.knowledge_auto_bundles import AutoBundleKeyword, AutoBundleRequest
+from image_correction.knowledge_auto_bundles import (
+    AutoBundleFacet,
+    AutoBundleKeyword,
+    AutoBundleRequest,
+)
 from image_correction.secrets import LoadedSecret
 
 DUMMY_KEY = "test-owned-dummy-key-0123456789"
@@ -45,6 +61,7 @@ def _settings(**updates: Any) -> CorrectionReferenceKnowledgeSettings:
         "total_deadline_seconds": 30.0,
         "max_attempts": 3,
         "retry_backoff_seconds": 0.5,
+        "cancel_poll_interval_seconds": 0.05,
         "max_bundle_bytes": 1_048_576,
         "max_blob_bytes": 65_536,
         "max_total_blob_bytes": 262_144,
@@ -485,6 +502,167 @@ def test_cancellation_is_checked_before_and_while_reading() -> None:
     assert all(log.get("closed") == 1 for log in service.streams)
 
 
+class _RecordingSocket(socket.socket):
+    """An unconnected socket that records shutdown calls (labelled double; no traffic)."""
+
+    def __init__(self) -> None:
+        super().__init__(socket.AF_INET, socket.SOCK_STREAM)
+        self.shutdowns: list[int] = []
+
+    def shutdown(self, how: int) -> None:
+        self.shutdowns.append(how)
+
+
+class _NetworkStream:
+    """The httpcore ``network_stream`` extension surface the watcher uses."""
+
+    def __init__(self, raw: object) -> None:
+        self._raw = raw
+
+    def get_extra_info(self, name: str) -> object:
+        if name != "socket":
+            raise AssertionError(f"unexpected extra info {name}")
+        if isinstance(self._raw, Exception):
+            raise self._raw
+        return self._raw
+
+
+class _BlockingStream(httpx.SyncByteStream):
+    """A body whose first read blocks, like a stalled socket, until the stream is closed."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.released = threading.Event()
+        self.woken_by_close: bool | None = None
+        self.closes = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        self.started.set()
+        # The bound only keeps a broken watcher from hanging the suite; the read timeout
+        # of the client settings (5 s) is far above the time the watcher needs.
+        self.woken_by_close = self.released.wait(10)
+        yield from ()
+
+    def close(self) -> None:
+        self.closes += 1
+        self.released.set()
+
+
+def _watcher_threads() -> list[threading.Thread]:
+    return [item for item in threading.enumerate() if item.name == "auto-reference-cancel"]
+
+
+def test_a_cancel_during_a_blocked_read_shuts_the_socket_and_closes_the_response_t5() -> None:
+    body = _BlockingStream()
+    raw = _RecordingSocket()
+    try:
+        service = Service(_built())
+        service.queue = [
+            lambda _request: httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                stream=body,
+                extensions={"network_stream": _NetworkStream(raw)},
+            )
+        ]
+        started = time.monotonic()
+        # The job is cancelled once the read is blocked; nothing in the reading thread
+        # checks the flag until the watcher wakes it.
+        assert _code(_client(service), cancelled=body.started.is_set) == "cancelled"
+        elapsed = time.monotonic() - started
+    finally:
+        raw.close()
+    assert body.woken_by_close is True and body.closes >= 1
+    assert raw.shutdowns == [socket.SHUT_RDWR]
+    assert elapsed < 3.0
+    assert len(service.requests) == 1
+    # The watcher thread is joined on every exit path.
+    assert _watcher_threads() == []
+
+
+def test_the_watcher_closes_without_a_socket_and_fails_closed_on_a_broken_flag_t5() -> None:
+    from image_correction.auto_reference_client import _cancel_watcher, _interrupt
+
+    for extension in (None, _NetworkStream(RuntimeError("no socket")), _NetworkStream("x")):
+        log: dict[str, Any] = {}
+        response = httpx.Response(
+            200,
+            stream=ClosingStream([b"{}"], log),
+            extensions={} if extension is None else {"network_stream": extension},
+        )
+        _interrupt(response)
+        assert response.is_closed and log["closed"] == 1
+
+    def broken() -> bool:
+        raise RuntimeError("test-owned broken cancel flag")
+
+    log = {}
+    response = httpx.Response(200, stream=ClosingStream([b"{}"], log))
+    with _cancel_watcher(response, broken, 0.01):
+        deadline = time.monotonic() + 5
+        while not response.is_closed and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert response.is_closed and log["closed"] == 1
+    assert _watcher_threads() == []
+
+    # A response that finishes before any cancel is left alone.
+    log = {}
+    response = httpx.Response(200, stream=ClosingStream([b"{}"], log))
+    with _cancel_watcher(response, lambda: False, 0.01):
+        pass
+    assert not response.is_closed and "closed" not in log
+
+
+FACETED = {"req-hat": (("rank", "sergeant"),)}
+
+
+def _faceted_request() -> AutoBundleRequest:
+    return AutoBundleRequest(
+        request_version="auto-bundle-request-v1",
+        job_id=JOB_ID,
+        ledger_sha256=LEDGER_SHA,
+        destination="local",
+        keywords=(
+            AutoBundleKeyword(
+                requirement_id="req-hat",
+                requirement_kind="entity",
+                polarity="positive",
+                query="Red Hat",
+                facets=(AutoBundleFacet(name="rank", value="Sergeant"),),
+            ),
+            AutoBundleKeyword(
+                requirement_id="req-cat",
+                requirement_kind="entity",
+                polarity="positive",
+                query="cat",
+                facets=(),
+            ),
+        ),
+    )
+
+
+def test_the_bundle_must_echo_exactly_the_stated_facets_t2() -> None:
+    built = _built(facets=FACETED)
+    result = _client(Service(built)).retrieve(_faceted_request(), now=NOW)
+    assert result.bundle == built.bundle
+    assert dict(result.bundle.keywords[0].stated_facets) == {"rank": "sergeant"}
+    # Keep the request digest of the faceted request, so only the keyword echo differs.
+    digest = request_sha256(KEYWORDS, facets=FACETED)
+    for facets in (
+        {},
+        {"req-hat": (("rank", "captain"),)},
+        {"req-hat": (("rank", "sergeant"),), "req-cat": (("season", "winter"),)},
+        {"req-cat": (("rank", "sergeant"),)},
+    ):
+        service = Service(_built(facets=facets, request_digest=digest))
+        assert _code(_client(service), _faceted_request()) == "bundle_keyword_mismatch"
+        assert [request.method for request in service.requests] == ["POST"]
+    # A bundle stating any facet for an unfaceted request is refused the same way.
+    unfaceted = request_sha256(KEYWORDS)
+    service = Service(_built(facets=FACETED, request_digest=unfaceted))
+    assert _code(_client(service)) == "bundle_keyword_mismatch"
+
+
 def test_only_local_valid_requests_are_sent() -> None:
     service = Service(_built())
     cloud = REQUEST.model_copy(update={"destination": "cloud"})
@@ -533,3 +711,67 @@ def test_an_invalid_ca_bundle_fails_before_any_connection(project_tmp: Path) -> 
     with pytest.raises(AutoReferenceClientError) as raised:
         client.retrieve(REQUEST, now=NOW)
     assert raised.value.code == "tls_configuration_invalid"
+
+
+def test_cancel_interrupts_before_response_headers_t5() -> None:
+    """Labelled transport double exposes the real httpcore trace shape; no network."""
+    blocked = threading.Event()
+    interrupted = threading.Event()
+
+    class HeaderSocket(_RecordingSocket):
+        def shutdown(self, how: int) -> None:
+            super().shutdown(how)
+            interrupted.set()
+
+    raw = HeaderSocket()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        trace = request.extensions["trace"]
+        trace("connection.connect_tcp.complete", {"return_value": _NetworkStream(raw)})
+        blocked.set()
+        assert interrupted.wait(30), "cancel did not interrupt response headers"
+        raise httpx.ReadError("test-owned interrupted header read")
+
+    client = AutoReferenceKnowledgeClient(
+        _settings(),
+        authorization=AUTHORIZATION,
+        ca_bundle=None,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert _code(client, cancelled=blocked.is_set) == "cancelled"
+    finally:
+        raw.close()
+    assert raw.shutdowns
+    assert not any(thread.name.startswith("auto-reference-") for thread in threading.enumerate())
+
+
+def test_cancel_poll_override_reaches_both_connection_watchers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+
+    import image_correction.auto_reference_client as module
+
+    observed: list[float] = []
+    real_pending = module._pending_cancel_watcher
+    real_body = module._cancel_watcher
+
+    @contextlib.contextmanager
+    def pending(state: Any, cancelled: Any, interval: float) -> Any:
+        observed.append(interval)
+        with real_pending(state, cancelled, interval) as trace:
+            yield trace
+
+    @contextlib.contextmanager
+    def body(response: Any, cancelled: Any, interval: float) -> Any:
+        observed.append(interval)
+        with real_body(response, cancelled, interval):
+            yield
+
+    monkeypatch.setattr(module, "_pending_cancel_watcher", pending)
+    monkeypatch.setattr(module, "_cancel_watcher", body)
+    service = Service(_built())
+    _client(service, cancel_poll_interval_seconds=0.025).retrieve(REQUEST, now=NOW)
+    assert observed and len(observed) == 2 * len(service.requests)
+    assert set(observed) == {0.025}

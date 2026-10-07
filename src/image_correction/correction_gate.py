@@ -33,7 +33,7 @@ from image_correction.auto_reference_stage import (
     AutoReferenceStage,
     AutoReferenceStageResult,
 )
-from image_correction.auto_references import ALWAYS_REFERENCE_OPERATIONS
+from image_correction.auto_reference_synthesis import verify_auto_plan
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -190,8 +190,14 @@ class CorrectionGateInvocation:
     request: CorrectionRequest
     planning: RequirementPlanningInvocation
     audit: AuditInvocation
+    # R3-A3 (D17, T6): the job carries a curator ``reference_bundle`` (request schema
+    # 0.6). Production strips the bundle from the planning request, so the gate learns
+    # of it only through this flag; it counts as explicit references.
+    curator_reference_bundle: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.curator_reference_bundle) is not bool:
+            raise TypeError("gate curator reference flag is invalid")
         if not isinstance(self.request, CorrectionRequest):
             raise TypeError("gate request is invalid")
         if not isinstance(self.planning, RequirementPlanningInvocation):
@@ -311,6 +317,10 @@ class RequirementAuditCoordinator:
             auto = await self._run_auto_references(invocation, ledger, execution.plan)
             if isinstance(auto, PreEditorOutcome):
                 return auto
+            if auto is not None and auto.plan is not execution.plan:
+                # T1: the stage synthesized an edit into the audited no-op plan; the
+                # frozen plan passes every gate an audited EDIT plan passes.
+                return self._synthesized_review(invocation, ledger, execution, auto)
             if auto is not None and auto.evidence.cap_reasons:
                 # D13: an audited gap (mismatch without an edit, unavailable
                 # retrieval, ...) turns the no-op into review, never a silent pass.
@@ -402,6 +412,76 @@ class RequirementAuditCoordinator:
         auto = await self._run_auto_references(invocation, ledger, execution.plan)
         if isinstance(auto, PreEditorOutcome):
             return auto
+        if auto is not None and auto.plan is not execution.plan:
+            return self._synthesized_review(invocation, ledger, execution, auto)
+        return self._review_outcome(
+            invocation, ledger, execution, reconciliation, plan=execution.plan, auto=auto
+        )
+
+    def _synthesized_review(
+        self,
+        invocation: CorrectionGateInvocation,
+        ledger: RequirementLedger,
+        execution: AuditExecution,
+        auto: AutoReferenceStageResult,
+    ) -> PreEditorOutcome:
+        """Freeze a plan the stage changed only if it is an authorized, fitting EDIT plan.
+
+        The changed plan is reconciled against the ledger and checked against the route
+        prompt budget exactly like an audited plan; any refusal blocks the job with the
+        evidence attached, never a silent fallback to another plan.
+        """
+
+        request_id = invocation.request.request_id
+        plan = auto.plan
+        plan_sha256 = canonical_plan_sha256(plan)
+        reconciliation = reconcile_audit_plan(ledger, plan)
+        reason: str | None = None
+        if (
+            reconciliation.outcome is not ReconciliationOutcome.EDIT
+            or not reconciliation.edit_authorized
+        ):
+            reason = "auto_reference_synthesis_invalid"
+        elif self._pre_review_check is not None:
+            try:
+                fits = self._pre_review_check(plan, invocation)
+            except (TypeError, ValueError, FluxPromptTokenizerError):
+                fits = False
+            if fits is not True:
+                reason = fits if type(fits) is str else "flux_prompt_budget_unsupported"
+        if reason is None:
+            try:
+                return self._review_outcome(
+                    invocation, ledger, execution, reconciliation, plan=plan, auto=auto
+                )
+            except ValueError:
+                # The bundle validator re-verifies the synthesis record and every
+                # composed instruction; a refusal there is a refused synthesis.
+                reason = "auto_reference_synthesis_invalid"
+        return PreEditorOutcome(
+            status=PreEditorStatus.NEEDS_REVIEW,
+            reason_codes=tuple(dict.fromkeys((reason, *auto.evidence.cap_reasons)))[
+                :_MAX_REASON_CODES
+            ],
+            request_id=request_id,
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=plan_sha256,
+            auto_references=auto.evidence,
+            auto_reference_payload=auto,
+        )
+
+    def _review_outcome(
+        self,
+        invocation: CorrectionGateInvocation,
+        ledger: RequirementLedger,
+        execution: AuditExecution,
+        reconciliation: ObservationReconciliation,
+        *,
+        plan: AuditPlan,
+        auto: AutoReferenceStageResult | None,
+    ) -> PreEditorOutcome:
+        plan_sha256 = canonical_plan_sha256(plan)
         bundle = CorrectionReviewBundle(
             request_id=invocation.request.request_id,
             original_prompt_sha256=hashlib.sha256(
@@ -424,7 +504,7 @@ class RequirementAuditCoordinator:
             ledger_sha256=ledger.sha256,
             ledger=ledger,
             audit_plan_sha256=plan_sha256,
-            audit_plan=execution.plan,
+            audit_plan=plan,
             reconciliation=reconciliation,
             qwen_live_receipt=(
                 execution.qwen_live_receipt if type(self._auditor) is QwenAuditService else None
@@ -467,11 +547,16 @@ class RequirementAuditCoordinator:
                 request=request,
                 original=invocation.planning.original_prompt,
                 source=invocation.audit.source_image,
+                # D17 and T6: explicit ids, audited reference images or a curator
+                # reference bundle each keep the explicit-reference path.
                 explicit_references=bool(
-                    request.explicit_reference_ids or invocation.audit.reference_images
+                    request.explicit_reference_ids
+                    or invocation.audit.reference_images
+                    or invocation.curator_reference_bundle
                 ),
                 ledger=ledger,
                 plan=plan,
+                context=invocation.audit.validation_context(),
                 cancelled=cancel.is_set,
             )
         )
@@ -489,8 +574,11 @@ class RequirementAuditCoordinator:
                 ledger=ledger,
                 audit_plan_sha256=canonical_plan_sha256(plan),
             )
-        if not isinstance(result, AutoReferenceStageResult) or (
-            result.evidence.ledger_sha256 != ledger.sha256
+        if (
+            not isinstance(result, AutoReferenceStageResult)
+            or result.evidence.ledger_sha256 != ledger.sha256
+            or not isinstance(result.plan, AuditPlan)
+            or (result.plan is not plan) != (result.evidence.plan_synthesis is not None)
         ):
             return _blocked(
                 request.request_id,
@@ -647,22 +735,31 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         raise ValueError("review bundle reconciliation does not match ledger and audit plan")
     if recomputed.outcome is not ReconciliationOutcome.EDIT or not recomputed.edit_authorized:
         raise ValueError("review bundle is only valid for an authorized edit reconciliation")
+    # The Qwen receipt binds the audited plan. Without automatic evidence that is the
+    # frozen plan; with it, the plan its synthesis record reverses to (T1).
+    audited_plan_sha256 = bundle.audit_plan_sha256
+    if bundle.auto_references is not None:
+        audited_plan_sha256 = _validate_auto_reference_binding(
+            bundle.auto_references, bundle.ledger, bundle.audit_plan
+        )
     receipt = bundle.qwen_live_receipt
     if receipt is not None and (
         receipt.request_id != bundle.request_id
         or receipt.source_sha256 != bundle.source_sha256
         or receipt.original_prompt_sha256 != bundle.original_prompt_sha256
-        or receipt.plan_sha256 != bundle.audit_plan_sha256
+        or receipt.plan_sha256 != audited_plan_sha256
     ):
         raise ValueError("Qwen audit receipt does not match the frozen review bundle")
-    if bundle.auto_references is not None:
-        _validate_auto_reference_binding(bundle.auto_references, bundle.ledger, bundle.audit_plan)
 
 
 def _validate_auto_reference_binding(
     evidence: AutoReferenceEvidence, ledger: RequirementLedger, plan: AuditPlan
-) -> None:
-    """Bind automatic evidence to the ledger's ENTITY ids and the reviewed edits."""
+) -> str:
+    """Bind automatic evidence to the ledger and the frozen plan; return the audited digest.
+
+    Every keyword names an ENTITY requirement; every reference-carrying edit, composed
+    instruction and synthesized item is re-verified (``verify_auto_plan``).
+    """
 
     if evidence.ledger_sha256 != ledger.sha256:
         raise ValueError("automatic reference evidence belongs to another ledger")
@@ -671,16 +768,10 @@ def _validate_auto_reference_binding(
     recorded |= {item.requirement_id for item in evidence.excluded}
     if not recorded <= entities:
         raise ValueError("automatic reference keywords must name ENTITY requirements")
-    edits = {edit.id: edit for edit in plan.edits}
-    for keyword in evidence.keywords:
-        for edit_id in keyword.edit_ids:
-            edit = edits.get(edit_id)
-            if (
-                edit is None
-                or keyword.requirement_id not in edit.requirement_ids
-                or edit.operation not in ALWAYS_REFERENCE_OPERATIONS
-            ):
-                raise ValueError("automatic reference edit binding is invalid")
+    try:
+        return verify_auto_plan(evidence, plan)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("automatic reference edit binding is invalid") from error
 
 
 def _blocked(

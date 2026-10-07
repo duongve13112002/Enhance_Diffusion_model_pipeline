@@ -4601,6 +4601,9 @@ def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool)
         raise ValueError("knowledge client base_url port is invalid") from error
     if parsed.hostname is None or port is None:
         raise ValueError("knowledge client base_url must include an explicit host and port")
+    if port == 0:
+        # Port 0 is not a connectable destination (R3-A3 review 2 F5).
+        raise ValueError("knowledge client base_url port must be between 1 and 65535")
     try:
         address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(
             parsed.hostname
@@ -4639,6 +4642,7 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
     total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     max_attempts: StrictInt = Field(ge=1, le=5)
     retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
+    cancel_poll_interval_seconds: StrictFloat = Field(gt=0, le=1, allow_inf_nan=False)
     max_bundle_bytes: StrictInt = Field(ge=1_024, le=67_108_864)
     max_blob_bytes: StrictInt = Field(ge=1, le=268_435_456)
     max_total_blob_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
@@ -4709,6 +4713,14 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     ``max_identity_reference_images`` bound the references one Qwen audit or identity
     call may carry beside its source or candidate image; ``max_keywords`` bounds one
     bundle request.
+
+    Plan synthesis (R3-A3 attempt 2, T1): ``synthesize_mismatch_edits`` lets a keyword
+    that the reference audit finds present but wrong, with no planned edit, get one
+    system-composed ``mismatch_edit_operation`` edit before the review bundle is frozen.
+    ``synthesize_absent_add`` does the same for a keyword the audit finds absent, through
+    the existing Qwen placement path; it needs placement planning and is ``false`` in
+    every tracked profile until the A5 evaluation compares it on and off (user decision
+    162b). With a flag off the keyword stays text-only and caps the job.
     """
 
     mode: Literal["off", "auto"]
@@ -4718,6 +4730,10 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     max_keywords: StrictInt = Field(ge=1, le=256)
     max_audit_reference_images: StrictInt = Field(ge=0, le=64)
     max_identity_reference_images: StrictInt = Field(ge=0, le=64)
+    synthesize_mismatch_edits: StrictBool
+    mismatch_edit_operation: Literal["replace", "attribute"]
+    synthesize_absent_add: StrictBool
+    retention_sweep_interval_seconds: StrictFloat = Field(gt=0, le=60, allow_inf_nan=False)
     knowledge: CorrectionReferenceKnowledgeSettings | None
 
     @model_validator(mode="before")
@@ -4737,8 +4753,10 @@ class CorrectionReferenceSettings(FrozenConfigModel):
             return self
         if self.knowledge is None:
             raise ValueError("references mode auto requires the knowledge client block")
-        if self.trigger == "on_vlm_mismatch" and self.max_audit_reference_images < 1:
-            raise ValueError("the on_vlm_mismatch trigger needs at least one audit reference")
+        # Attempt 2 (T2): every matched keyword is audited in both triggers, because the
+        # audit is also the prompt-consistency check of its reference.
+        if self.max_audit_reference_images < 1:
+            raise ValueError("references mode auto needs at least one audit reference")
         if self.max_identity_reference_images < 1:
             raise ValueError("references mode auto needs at least one identity reference")
         return self
@@ -5666,6 +5684,13 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("automatic references require the Qwen planner and vision profile")
         if not self.requirement_planner.enabled:
             raise ValueError("automatic references require an enabled requirement planner")
+        if references.synthesize_absent_add and (
+            self.placement_planning is None
+            or not self.placement_planning.enabled
+            or self.requirement_planner.audit_protocol != "observation_first_v1"
+        ):
+            # ADD synthesis reuses the observation-first Qwen placement path (T1).
+            raise ValueError("absent-object ADD synthesis requires enabled placement planning")
         vision = self.vision
         if (
             vision.deployment_mode == "managed_local"

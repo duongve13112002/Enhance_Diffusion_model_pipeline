@@ -434,6 +434,8 @@ class GeminiCorrectionRouteExecutor:
             return finalize_auto_reference_result(
                 binding.runner(work),
                 auto_references,
+                registry=self._registry,
+                authorization=authorization,
                 resolved=self._resolved,
                 support=support,
                 judge=None if auto_references is None else visual.complete_inline,

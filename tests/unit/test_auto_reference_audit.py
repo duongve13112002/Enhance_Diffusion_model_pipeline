@@ -12,19 +12,58 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from auto_reference_doubles import ScriptedJudge, inline_png
 
 from image_correction.auto_reference_audit import (
     AUTO_REFERENCE_AUDIT_TEMPLATE_SHA256,
     AUTO_REFERENCE_IDENTITY_TEMPLATE_SHA256,
+    JudgeCallable,
     JudgedItem,
+    JudgementRun,
+    JudgeReply,
+    JudgeReplyError,
+    inline_judgement,
     qwen_inline_judge,
     run_identity_judgement,
     run_reference_audit,
 )
+from image_correction.auto_references import aggregate_reference_audit
+from image_correction.qwen_client import OwnedRawResponse, QwenClientError
+from tests.unit.auto_reference_doubles import ScriptedJudge, inline_png
 
 SOURCE = inline_png("SOURCE", "source-1", 1)
 CANDIDATE = inline_png("CANDIDATE", "candidate-1", 2)
+
+
+def test_multiple_references_need_every_bounded_audit_reply_t2() -> None:
+    items = (
+        JudgedItem("K1", "red hat", inline_png("REFERENCE K1", "ref-1", 10), ("red",)),
+        JudgedItem(
+            "K1_reference_2",
+            "red hat",
+            inline_png("REFERENCE K1_reference_2", "ref-2", 20),
+            ("red",),
+        ),
+    )
+    owners = {item.keyword_id: "K1" for item in items}
+    capped = ScriptedJudge(default="matches")
+    run = _audit(capped, items, max_references_per_call=1, max_extra_calls=0)
+    assert len(capped.calls) == 1
+    assert aggregate_reference_audit(run, owners)["K1"] == ("unsupported", "unknown")
+    qualified = ScriptedJudge(default="matches")
+    run = _audit(qualified, items, max_references_per_call=1, max_extra_calls=1)
+    assert len(qualified.calls) == 2
+    assert aggregate_reference_audit(run, owners)["K1"] == ("matches", "consistent")
+    contradictory = ScriptedJudge(default="matches", consistency={"K1_reference_2": "contradicts"})
+    run = _audit(contradictory, items)
+    assert aggregate_reference_audit(run, owners)["K1"] == ("matches", "contradicts")
+
+
+def test_failed_attempts_still_consume_split_budget() -> None:
+    judge = ScriptedJudge(fail=True)
+    run = _audit(judge, _items(3), max_references_per_call=1, max_extra_calls=1)
+    assert len(judge.calls) == run.attempted_calls == 2
+    assert run.calls == 0 and run.replies == ()
+    assert set(run.verdicts.values()) == {"unsupported"}
 
 
 def _items(count: int) -> tuple[JudgedItem, ...]:
@@ -38,9 +77,7 @@ def _items(count: int) -> tuple[JudgedItem, ...]:
     )
 
 
-def _audit(  # type: ignore[no-untyped-def]
-    judge: ScriptedJudge, items: tuple[JudgedItem, ...], **kwargs: Any
-):
+def _audit(judge: JudgeCallable, items: tuple[JudgedItem, ...], **kwargs: Any) -> JudgementRun:
     values: dict[str, Any] = {
         "source": SOURCE,
         "items": items,
@@ -50,6 +87,19 @@ def _audit(  # type: ignore[no-untyped-def]
     }
     values.update(kwargs)
     return run_reference_audit(judge, **values)
+
+
+_VALID_ENTRY = '{"keyword_id": "K1", "reference_consistency": "consistent", "verdict": "matches"}'
+
+
+def _entry(**changes: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "keyword_id": "K1",
+        "reference_consistency": "consistent",
+        "verdict": "matches",
+    }
+    value.update(changes)
+    return value
 
 
 def test_one_call_carries_the_source_then_labelled_references_in_order() -> None:
@@ -65,12 +115,18 @@ def test_one_call_carries_the_source_then_labelled_references_in_order() -> None
         {"position": 3, "label": "REFERENCE", "keyword_id": "K2"},
     ]
     assert call["payload"]["keywords"] == [
-        {"keyword_id": "K1", "description": "object 1"},
-        {"keyword_id": "K2", "description": "object 2"},
+        {"keyword_id": "K1", "description": "object 1", "stated_attributes": []},
+        {"keyword_id": "K2", "description": "object 2", "stated_attributes": []},
     ]
     verdicts = call["schema"]["properties"]["verdicts"]
     assert verdicts["items"]["properties"]["keyword_id"]["enum"] == ["K1", "K2"]
     assert verdicts["items"]["properties"]["verdict"]["enum"] == ["matches", "mismatch", "absent"]
+    assert verdicts["items"]["required"] == ["keyword_id", "reference_consistency", "verdict"]
+    assert verdicts["items"]["properties"]["reference_consistency"]["enum"] == [
+        "consistent",
+        "contradicts",
+        "unknown",
+    ]
     assert call["owner_run_id"] == "job-1.auto-reference-audit"
     # Keyword text is data in the JSON payload, never in the code-owned system text.
     assert "object 1" not in call["system_text"]
@@ -113,16 +169,20 @@ def test_an_omitted_keyword_is_never_a_pass_fail_03() -> None:
     "raw",
     [
         "not json",
-        json.dumps({"verdicts": [{"keyword_id": "K1", "verdict": "matches"}] * 2}),
-        json.dumps({"verdicts": [{"keyword_id": "K9", "verdict": "matches"}]}),
-        json.dumps({"verdicts": [{"keyword_id": "K1", "verdict": "probably"}]}),
-        json.dumps({"verdicts": [{"keyword_id": "K1", "verdict": "matches", "why": "x"}]}),
+        json.dumps({"verdicts": [_entry()] * 2}),
+        json.dumps({"verdicts": [_entry(keyword_id="K9")]}),
+        json.dumps({"verdicts": [_entry(verdict="probably")]}),
+        json.dumps({"verdicts": [_entry(why="x")]}),
         json.dumps({"verdicts": [], "extra": 1}),
-        json.dumps([{"keyword_id": "K1", "verdict": "matches"}]),
-        '{"verdicts": [{"keyword_id": "K1", "verdict": "matches"}], "verdicts": []}',
-        '{"verdicts": [{"keyword_id": "K1", "verdict": "matches", "x": NaN}]}',
-        json.dumps({"verdicts": [{"keyword_id": "K1", "verdict": "matches"}]}) + " " * 70_000,
-        json.dumps({"verdicts": [{"keyword_id": "K1", "verdict": "matches"}] * 3}),
+        json.dumps([_entry()]),
+        '{"verdicts": [' + _VALID_ENTRY + '], "verdicts": []}',
+        '{"verdicts": [{"keyword_id": "K1", "reference_consistency": "consistent", '
+        '"verdict": "matches", "x": NaN}]}',
+        json.dumps({"verdicts": [_entry()]}) + " " * 70_000,
+        json.dumps({"verdicts": [_entry()] * 3}),
+        json.dumps({"verdicts": [{"keyword_id": "K1", "verdict": "matches"}]}),
+        json.dumps({"verdicts": [_entry(reference_consistency="maybe")]}),
+        json.dumps({"verdicts": [_entry(reference_consistency=None)]}),
     ],
     ids=[
         "not-json",
@@ -136,6 +196,9 @@ def test_an_omitted_keyword_is_never_a_pass_fail_03() -> None:
         "non-finite",
         "oversized",
         "more-items-than-keywords",
+        "missing-consistency",
+        "unknown-consistency",
+        "null-consistency",
     ],
 )
 def test_an_invalid_response_invalidates_the_whole_call(raw: str) -> None:
@@ -188,7 +251,7 @@ def test_qwen_inline_judge_leases_one_client_per_call_with_its_stage() -> None:
     class Client:
         def request_inline_completion(self, **kwargs: Any) -> SimpleNamespace:
             events.append(f"call:{kwargs['stage']}:{len(kwargs['images'])}")
-            return SimpleNamespace(content='{"verdicts": []}', sha256="a" * 64)
+            return SimpleNamespace(content=EMPTY, sha256=EMPTY_SHA)
 
     @contextmanager
     def lease():  # type: ignore[no-untyped-def]
@@ -201,10 +264,121 @@ def test_qwen_inline_judge_leases_one_client_per_call_with_its_stage() -> None:
     judge = qwen_inline_judge(lease, stage="audit")
     run = _audit(
         judge,
-        _items(3),  # type: ignore[arg-type]
+        _items(3),
         max_references_per_call=2,
         max_extra_calls=1,
     )
     assert events == ["lease", "call:audit:3", "release", "lease", "call:audit:2", "release"]
-    assert run.response_sha256s == ("a" * 64, "a" * 64)
+    assert run.response_sha256s == (EMPTY_SHA, EMPTY_SHA)
     assert set(run.verdicts.values()) == {"unsupported"}
+
+
+EMPTY = '{"verdicts": []}'
+EMPTY_SHA = hashlib.sha256(EMPTY.encode()).hexdigest()
+
+
+def test_consistency_is_parsed_per_keyword_and_stated_attributes_travel_as_data_t2() -> None:
+    items = (
+        JudgedItem(
+            keyword_id="K1",
+            description="hat",
+            reference=inline_png("REFERENCE K1", "autoref-k1", 11),
+            stated_attributes=("red", "rank: sergeant"),
+        ),
+        *_items(2)[1:],
+    )
+    judge = ScriptedJudge(
+        default="matches",
+        consistency={"K1": "contradicts"},
+        default_consistency="unknown",
+    )
+    run = _audit(judge, items)
+    assert dict(run.verdicts) == {"K1": "matches", "K2": "matches"}
+    assert dict(run.consistency) == {"K1": "contradicts", "K2": "unknown"}
+    payload = judge.calls[0]["payload"]["keywords"]
+    assert payload[0]["stated_attributes"] == ["red", "rank: sergeant"]
+    # Stated attributes are user data: never inside the code-owned system text.
+    assert "sergeant" not in judge.calls[0]["system_text"]
+    identity = run_identity_judgement(
+        ScriptedJudge(default="match", consistency={"K2": "contradicts"}),
+        candidate=CANDIDATE,
+        items=items,
+        max_references_per_call=2,
+        max_extra_calls=0,
+        owner_run_id="job-1.identity",
+    )
+    assert dict(identity.consistency) == {"K1": "consistent", "K2": "contradicts"}
+
+
+def test_an_unjudged_or_invalid_keyword_has_unknown_consistency() -> None:
+    run = _audit(ScriptedJudge(verdicts={"K1": "matches"}), _items(2))
+    assert dict(run.consistency) == {"K1": "consistent", "K2": "unknown"}
+    invalid = _audit(ScriptedJudge(raw="not json"), _items(2))
+    assert dict(invalid.consistency) == {"K1": "unknown", "K2": "unknown"}
+
+
+def test_a_reply_received_before_a_failure_is_kept_and_the_call_stays_unjudged_t9() -> None:
+    judge = ScriptedJudge(default="matches", reply_error=True)
+    run = _audit(judge, _items(2))
+    assert dict(run.verdicts) == {"K1": "unsupported", "K2": "unsupported"}
+    assert run.calls == 1 and len(run.replies) == 1
+    reply = run.replies[0]
+    assert hashlib.sha256(reply.content.encode()).hexdigest() == reply.sha256
+    # A reply whose digest does not bind its text is dropped, never stored.
+
+    def forged(**_kwargs: Any) -> tuple[str, str]:
+        raise JudgeReplyError("response_validation_failed", (JudgeReply("0" * 64, "x"),))
+
+    assert _audit(forged, _items(1)).replies == ()
+    assert "content=<redacted>" in repr(reply)
+
+
+def _raw(content: str) -> OwnedRawResponse:
+    return OwnedRawResponse(
+        owner_run_id="job-1",
+        stage="reference_audit",
+        content=content,
+        sha256=hashlib.sha256(content.encode()).hexdigest(),
+        utf8_bytes=len(content.encode()),
+        response_id=None,
+        model="test-model",
+        finish_reason="length",
+    )
+
+
+def test_inline_judgement_keeps_the_replies_a_client_failure_carried_t9() -> None:
+    released: list[bool] = []
+
+    def failing(raw_responses: tuple[Any, ...]) -> Any:
+        class Client:
+            def request_inline_completion(self, **_kwargs: Any) -> Any:
+                raise QwenClientError(
+                    "response_truncated", "truncated", raw_responses=raw_responses
+                )
+
+        @contextmanager
+        def lease():  # type: ignore[no-untyped-def]
+            try:
+                yield Client()
+            finally:
+                released.append(True)
+
+        return lease
+
+    arguments: dict[str, Any] = {
+        "stage": "reference_audit",
+        "system_text": "s",
+        "user_text": "{}",
+        "images": (),
+        "owner_run_id": "job-1",
+        "response_schema": {},
+    }
+    with pytest.raises(JudgeReplyError) as caught:
+        inline_judgement(failing((_raw(EMPTY), "not-a-response")), **arguments)
+    assert caught.value.code == "response_truncated"
+    assert [item.sha256 for item in caught.value.replies] == [EMPTY_SHA]
+    # Without a received reply the original transport error propagates unchanged.
+    with pytest.raises(QwenClientError) as plain:
+        inline_judgement(failing(()), **arguments)
+    assert not isinstance(plain.value, JudgeReplyError)
+    assert released == [True, True]

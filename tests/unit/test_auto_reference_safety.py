@@ -13,8 +13,11 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction.auto_reference_negation import POSITIVE_WORDS
 from image_correction.auto_reference_safety import (
+    EDITOR_DENIAL_WORDS,
     any_text_names_image,
+    free_text_is_safe,
     skeleton_tokens,
     subject_is_safe,
     text_names_image,
@@ -89,24 +92,146 @@ def test_relative_ordinal_and_reference_words_name_an_image(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "a photo of two cats",
-        "no image",
         "red hat",
-        "a striped scarf on the left shoulder",
-        "replace the mug with a white one",
-        "two cats on a sofa",
+        "a striped scarf on the shoulder",
+        "The visible target.",
+        "Everything outside the selected support.",
+        "\xe1o d\xe0i đỏ",
+        "vì trời mưa",
+        "No dog",
         "",
     ],
 )
 def test_plain_plan_text_is_not_refused(text: str) -> None:
-    assert not text_names_image(text)
+    assert free_text_is_safe(text) and not text_names_image(text)
 
 
-def test_conservative_over_approximation_is_a_pinned_limit_l4() -> None:
-    # Named limit L4: a number before an image noun refuses even when it only counts.
-    assert text_names_image("one picture on the wall")
-    # Vietnamese image nouns are not in the English list (they rely on the subject rule).
-    assert not text_names_image("h\xecnh 2")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a photo of two cats",
+        "a photo of a cat",
+        "a photo on the right",
+        "a striped scarf on the left shoulder",
+        "the other",
+        "that",
+        "no image",
+        "replace the mug with a white one",
+        "two cats on a sofa",
+        "one picture on the wall",
+        "h\xecnh 2",
+        "ảnh chụp",
+        "hai con m\xe8o",
+        "一只猫",
+        "the left panel",
+    ],
+)
+def test_conservative_over_approximation_is_a_pinned_limit_l4(text: str) -> None:
+    # Named limit L4 (revised in attempt 2, T3): any number, number word or image noun
+    # refuses, even when it only counts or describes; the job then runs text-only and is
+    # capped at review instead of sending a reference beside ambiguous text.
+    assert text_names_image(text)
+
+
+# T3 class table: every way the free-text allowlist refuses (attempt 2).
+T3_REFUSED = {
+    "unicode numerals": (
+        "image ٢",
+        "match २",
+        "Ⅻ",
+        "x\xb2",
+        "二",
+        "第一",
+        "⑴",
+        "\U0001d7ce",
+    ),
+    "number words": (
+        "zwei",
+        "deux",
+        "dos",
+        "tiga",
+        "hai",
+        "mười",
+        "twee",
+        "secondo",
+        "tweede",
+        "kedua",
+        "DRITTE",
+    ),
+    "roman numerals": ("ii", "xii", "\u0456\u0456", "IV", "v\u0456"),
+    "image nouns": (
+        "Bild",
+        "imagen",
+        "immagine",
+        "imagem",
+        "afbeelding",
+        "gambar",
+        "ảnh",
+        "h\xecnh",
+        "изображение",
+        "图",
+        "照片",
+        "screenshot",
+        "the upload",
+    ),
+    "deixis": (
+        "the other frame",
+        "the left panel",
+        "previous version",
+        "khung b\xean tr\xe1i",
+        "左边的那张",
+    ),
+    "split or glued spellings": (
+        "i m a g e",
+        "im-age",
+        "imagexii",
+        "secondimage",
+        "leftphoto",
+        "\u0456mage",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("bug_class", "text"),
+    [(name, text) for name, texts in T3_REFUSED.items() for text in texts],
+)
+def test_every_t3_class_refuses_free_text(bug_class: str, text: str) -> None:
+    assert not free_text_is_safe(text), bug_class
+    assert not free_text_is_safe(f"Keep the {text} unchanged."), bug_class
+    assert not subject_is_safe(text), bug_class
+
+
+# Every code point with a Unicode numeric value (the numeral class of the allowlist).
+_NUMERIC_CHARACTERS = tuple(
+    chr(code)
+    for code in range(0x110000)
+    if not 0xD800 <= code <= 0xDFFF and unicodedata.numeric(chr(code), None) is not None
+)
+
+
+@given(
+    numeral=st.sampled_from(_NUMERIC_CHARACTERS),
+    before=st.text(alphabet="abcdefghij \xe1đơ", max_size=12),
+    after=st.text(alphabet="abcdefghij \xe1đơ", max_size=12),
+)
+def test_any_unicode_numeral_refuses_property(numeral: str, before: str, after: str) -> None:
+    assert not free_text_is_safe(f"{before}{numeral}{after}")
+
+
+@given(st.text(max_size=60))
+def test_a_safe_text_holds_no_numeral_or_image_noun_property(text: str) -> None:
+    from image_correction import auto_reference_safety as safety
+
+    if not free_text_is_safe(text):
+        return
+    assert not any(unicodedata.numeric(character, None) is not None for character in text)
+    tokens = skeleton_tokens(text)
+    for token in tokens:
+        assert token not in safety._NUMBER_WORDS
+        assert token not in safety._IMAGE_NOUNS
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    assert not any(character in safety._CJK_IMAGE_CHARACTERS for character in folded)
 
 
 def test_skeleton_folds_width_marks_and_confusables() -> None:
@@ -271,3 +396,24 @@ def test_a_safe_subject_never_names_an_image_property(text: str) -> None:
 )
 def test_transfer_text_allowlist(text: str, safe: bool) -> None:
     assert transfer_text_is_safe(text) is safe
+
+
+@given(
+    word=st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=20).filter(
+        lambda value: value not in POSITIVE_WORDS | EDITOR_DENIAL_WORDS
+    )
+)
+def test_unknown_words_never_gain_editor_authority_property(word: str) -> None:
+    assert not free_text_is_safe(word)
+    assert not free_text_is_safe(f"Keep the {word} unchanged.")
+    assert not subject_is_safe(word)
+    assert not transfer_text_is_safe(word)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["slika desno", "resim sağda", "ຮູບ", "hat\u200dcat", "hat\u202ecat", "\uff43\uff41\uff54"],
+)
+def test_unrecognized_scripts_words_and_invisible_text_refuse(text: str) -> None:
+    assert not free_text_is_safe(text)
+    assert not subject_is_safe(text)

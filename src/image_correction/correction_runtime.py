@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from image_correction.auto_reference_artifacts import store_replies
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateReviewDecision,
@@ -1060,6 +1061,10 @@ class DurableCorrectionRuntime:
                 self._store.add_artifact(
                     job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, media_type, data
                 )
+        if auto is not None and auto.replies:
+            # T9: every received audit and placement reply, stored before the evidence
+            # names its digest (including the replies of a failed call).
+            store_replies(self._store, job_id, auto.replies)
         self._store.add_artifact(
             job_id,
             CorrectionArtifactKind.PLANNING_EVIDENCE,

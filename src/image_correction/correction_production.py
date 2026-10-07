@@ -858,10 +858,17 @@ def _planning_invocation(
         manifest,
         runtime.store.artifact_path(source_record.artifact_id),
     )
+    # A v0.6 curator reference bundle is caller-chosen reference material; the
+    # automatic retrieval stage must treat it as explicit and stay off (D17).
+    curator_bundle = (
+        isinstance(stored_request, CorrectionRequestV06)
+        and stored_request.reference_bundle is not None
+    )
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
         audit=AuditInvocation(request=request, source_image=attachment),
+        curator_reference_bundle=curator_bundle,
     )
 
 

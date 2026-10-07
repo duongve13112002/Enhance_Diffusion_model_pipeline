@@ -1,8 +1,10 @@
-"""R3-A3 keyword decisions (D13), per-route allocation (D14) and result gating (D10).
+"""R3-A3 per-route allocation (D14), material integrity (I5) and result gating (D10).
 
 Bundles are real R3-A2 bundles over labelled in-memory records; plans and editor
 capabilities are structural doubles; the identity judge is a ``ScriptedJudge`` double.
-No network, model, GPU or store is used.
+Keyword outcomes are built directly: allocation reads only the recorded outcomes, and
+the decisions that produce them are tested on real plans in
+``test_auto_reference_synthesis.py``. No network, model, GPU or store is used.
 """
 
 from __future__ import annotations
@@ -13,43 +15,31 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from auto_reference_doubles import (
-    NOW,
-    BuiltBundle,
-    Ref,
-    ScriptedJudge,
-    build_bundle,
-    capabilities_double,
-    plan_double,
-    png,
-)
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
-from test_correction_pipeline import (
-    editor_result,
-    image_payload,
-    pipeline_input,
-    technical_report,
-    visual_report,
-)
 
 from image_correction.audit_plan import AuditPlan, EditOperationKind
+from image_correction.auto_reference_audit import JudgementRun, JudgeReply
 from image_correction.auto_reference_evidence import (
     CAP_REASON_IDENTITY,
     AutoKeywordOutcome,
     AutoReferenceEvidence,
     AutoReferenceRecord,
+    DecisionReason,
+    KeywordDecision,
+    ReferenceConsistency,
     cap_reasons_for,
 )
 from image_correction.auto_reference_keywords import KeywordCandidate
 from image_correction.auto_references import (
     AutoReferenceIntegrityError,
     AutoReferenceMaterial,
-    PlannedKeyword,
     PreparedAutoReferences,
+    aggregate_reference_audit,
     allocate_references,
-    decide_keywords,
+    audit_items,
+    editor_entries,
     editor_reference_image_id,
     finalize_result,
 )
@@ -68,12 +58,89 @@ from image_correction.editor_contracts import (
 )
 from image_correction.references import RightsDecision
 from image_correction.technical_verifier import TechnicalOutcome
+from tests.unit.auto_reference_doubles import (
+    NOW,
+    BuiltBundle,
+    Ref,
+    ScriptedJudge,
+    build_bundle,
+    capabilities_double,
+    plan_double,
+    png,
+)
+from tests.unit.test_correction_pipeline import (
+    editor_result,
+    image_payload,
+    pipeline_input,
+    technical_report,
+    visual_report,
+)
 
 ATTRIBUTE = EditOperationKind.ATTRIBUTE
 REPLACE = EditOperationKind.REPLACE
-ADD = EditOperationKind.ADD
-REMOVE = EditOperationKind.REMOVE
 ENTITIES = {"req-hat": "hat", "req-cat": "cat", "req-dog": "dog", "req-neg": "scarf"}
+
+
+def test_every_distinct_verifier_and_editor_image_is_audited_t2() -> None:
+    built = build_bundle(
+        [
+            (
+                "req-hat",
+                "red hat",
+                [
+                    Ref("hat-verifier", raw=0.95, editor=RightsDecision.DENIED),
+                    Ref("hat-editor", raw=0.9),
+                ],
+            )
+        ]
+    )
+    keyword = KeywordCandidate("K1", "req-hat", "red hat", "request", ("red",))
+    items, missing, owners = audit_items(built.bundle, built.blobs, [(keyword, "req-hat")])
+    assert not missing
+    assert dict(owners) == {"K1": "K1", "K1_reference_2": "K1"}
+    assert {item.reference.sha256 for item in items} == set(built.blobs)
+    assert all(item.stated_attributes == ("red",) for item in items)
+    assert len({item.reference.image_id for item in items}) == 2
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "agreements", "expected"),
+    [
+        (("matches", "matches"), ("consistent", "consistent"), ("matches", "consistent")),
+        (("matches", "mismatch"), ("consistent", "consistent"), ("mismatch", "consistent")),
+        (("absent", "absent"), ("consistent", "consistent"), ("absent", "consistent")),
+        (("absent", "matches"), ("consistent", "consistent"), ("unsupported", "unknown")),
+        (("mismatch", "absent"), ("consistent", "consistent"), ("unsupported", "unknown")),
+        (("matches", "unsupported"), ("consistent", "consistent"), ("unsupported", "unknown")),
+        (("matches", "matches"), ("consistent", "unknown"), ("unsupported", "unknown")),
+        (("matches", "matches"), ("consistent", "contradicts"), ("matches", "contradicts")),
+        (("matches", "unsupported"), ("contradicts", "unknown"), ("unsupported", "unknown")),
+    ],
+)
+def test_per_image_audit_aggregation_fails_closed_t2(
+    verdicts: tuple[str, str], agreements: tuple[str, str], expected: tuple[str, str]
+) -> None:
+    ids = ("K1", "K1_reference_2")
+    run = JudgementRun(
+        verdicts=dict(zip(ids, verdicts, strict=True)),
+        consistency=dict(zip(ids, agreements, strict=True)),
+        template_sha256="a" * 64,
+        replies=(),
+    )
+    assert aggregate_reference_audit(run, dict.fromkeys(ids, "K1"))["K1"] == expected
+
+
+@given(st.integers(min_value=2, max_value=16))
+def test_missing_extra_judgement_never_qualifies_keyword_property(count: int) -> None:
+    owners = {f"K1_reference_{index}": "K1" for index in range(count)}
+    judged = list(owners)[:-1]
+    run = JudgementRun(
+        verdicts=dict.fromkeys(judged, "matches"),
+        consistency=dict.fromkeys(judged, "consistent"),
+        template_sha256="a" * 64,
+        replies=(),
+    )
+    assert aggregate_reference_audit(run, owners)["K1"] == ("unsupported", "unknown")
 
 
 def _bundle() -> BuiltBundle:
@@ -91,54 +158,46 @@ BUILT = _bundle()
 QUERIES = {"req-hat": "red hat", "req-cat": "cat", "req-dog": "dog", "req-neg": "scarf"}
 
 
-def _planned(
-    specs: Sequence[tuple[str, str, str]] | Sequence[tuple[str, str, str, str]],
-    queries: dict[str, str] | None = None,
-) -> list[PlannedKeyword]:
-    """``(requirement_id, resolution, verdict[, candidate status])`` in keyword order."""
-
-    queries = QUERIES if queries is None else queries
-    planned = []
-    for index, spec in enumerate(specs, start=1):
-        requirement_id, resolution, verdict = spec[:3]
-        status = spec[3] if len(spec) > 3 else "request"
-        planned.append(
-            PlannedKeyword(
-                candidate=KeywordCandidate(
-                    keyword_id=f"K{index}",
-                    requirement_id=requirement_id,
-                    query=queries.get(requirement_id, requirement_id),
-                    status=status,  # type: ignore[arg-type]
-                ),
-                resolution=resolution,
-                audit_verdict=verdict,  # type: ignore[arg-type]
-            )
-        )
-    return planned
-
-
-def _decide(
-    specs: Sequence[tuple[str, ...]],
-    plan: AuditPlan,
+def _outcome(
+    keyword_id: str,
+    requirement_id: str,
     *,
-    trigger: str = "on_vlm_mismatch",
+    edit_ids: tuple[str, ...] = (),
+    decision: str = "reference_edit",
+    reason: str = "covered_edit",
+    resolution: str = "matched",
+    verdict: str = "mismatch",
     built: BuiltBundle | None = BUILT,
-) -> tuple[AutoKeywordOutcome, ...]:
+) -> AutoKeywordOutcome:
+    """One recorded keyword outcome (validated by the evidence model itself)."""
+
     queries = (
-        None
+        QUERIES
         if built is None
         else {item.requirement_id: item.query_text for item in built.bundle.keywords}
     )
-    return decide_keywords(
-        _planned(specs, queries),  # type: ignore[arg-type]
-        plan=plan,
-        trigger=trigger,
-        bundle=None if built is None else built.bundle,
+    consistency = (
+        "not_audited"
+        if verdict == "not_audited"
+        else "consistent"
+        if decision == "reference_edit" or reason == "audit_matches"
+        else "unknown"
+    )
+    return AutoKeywordOutcome(
+        keyword_id=keyword_id,
+        requirement_id=requirement_id,
+        query=queries.get(requirement_id, requirement_id),
+        resolution=resolution,  # type: ignore[arg-type]
+        audit_verdict=verdict,  # type: ignore[arg-type]
+        reference_consistency=consistency,  # type: ignore[arg-type]
+        decision=decision,  # type: ignore[arg-type]
+        decision_reason=reason,  # type: ignore[arg-type]
+        edit_ids=edit_ids,
     )
 
 
 def _evidence(
-    outcomes: tuple[AutoKeywordOutcome, ...],
+    outcomes: Sequence[AutoKeywordOutcome],
     *,
     built: BuiltBundle | None = BUILT,
     trigger: str = "on_vlm_mismatch",
@@ -154,11 +213,11 @@ def _evidence(
         bundle_sha256=None if bundle is None else bundle.bundle_sha256,
         threshold_set_digest=None if bundle is None else bundle.threshold_set_digest,
         request_sha256=None if bundle is None else bundle.request_sha256,
-        keywords=outcomes,
+        keywords=tuple(outcomes),
         excluded=(),
         retrieval_failure=failure,
         audit_calls=0,
-        cap_reasons=cap_reasons_for(outcomes, retrieval_failure=failure),
+        cap_reasons=cap_reasons_for(tuple(outcomes), retrieval_failure=failure),
     )
 
 
@@ -186,131 +245,22 @@ def _allocate(
     return allocate_references(material, plan, **values)
 
 
-def _decision(outcomes: tuple[AutoKeywordOutcome, ...]) -> list[tuple[str, str, tuple[str, ...]]]:
-    return [(item.decision, item.decision_reason, item.edit_ids) for item in outcomes]
-
-
-# Decision D13: trigger on_vlm_mismatch.
-
-
-@pytest.mark.parametrize(
-    ("verdict", "operation", "expected"),
-    [
-        ("matches", ATTRIBUTE, ("no_reference", "audit_matches", ())),
-        ("mismatch", ATTRIBUTE, ("reference_edit", "covered_edit", ("edit-1",))),
-        ("mismatch", REPLACE, ("reference_edit", "covered_edit", ("edit-1",))),
-        ("mismatch", ADD, ("text_only", "edit_unplanned", ())),
-        ("mismatch", REMOVE, ("text_only", "edit_unplanned", ())),
-        ("absent", ADD, ("reference_edit", "covered_edit", ("edit-1",))),
-        ("absent", ATTRIBUTE, ("text_only", "edit_unplanned", ())),
-        ("unsupported", ATTRIBUTE, ("text_only", "audit_unsupported", ())),
-        ("not_audited", ATTRIBUTE, ("text_only", "audit_unsupported", ())),
-    ],
-)
-def test_on_vlm_mismatch_trigger_table(
-    verdict: str, operation: EditOperationKind, expected: tuple[str, str, tuple[str, ...]]
-) -> None:
-    plan = plan_double(ENTITIES, [("edit-1", operation, ["req-hat"])])
-    assert _decision(_decide([("req-hat", "matched", verdict)], plan)) == [expected]
-
-
-def test_unmatched_unretrieved_and_unrequested_keywords() -> None:
-    plan = plan_double(ENTITIES, [("edit-1", ATTRIBUTE, ["req-hat", "req-dog", "req-cat"])])
-    outcomes = _decide(
-        [
-            ("req-dog", "no_match_above_threshold", "not_audited"),
-            ("req-hat", "retrieval_unavailable", "not_audited"),
-            ("req-cat", "retrieval_unavailable", "not_audited", "query_unsupported"),
-            ("req-neg", "retrieval_unavailable", "not_audited", "keyword_limit_exceeded"),
-        ],
-        plan,
-    )
-    assert _decision(outcomes) == [
-        ("no_reference", "no_match_above_threshold", ()),
-        ("text_only", "retrieval_unavailable", ()),
-        ("text_only", "query_unsupported", ()),
-        ("text_only", "keyword_limit_exceeded", ()),
-    ]
-    evidence = _evidence(outcomes)
-    assert evidence.cap_reasons == (
-        "auto_reference_keyword_limit_exceeded",
-        "auto_reference_retrieval_unavailable",
-    )
-
-
-@pytest.mark.parametrize(
-    ("verdict", "covered", "expected"),
-    [
-        ("not_audited", ADD, ("reference_edit", "covered_edit", ("edit-1",))),
-        ("not_audited", REPLACE, ("reference_edit", "covered_edit", ("edit-1",))),
-        ("matches", None, ("no_reference", "audit_matches", ())),
-        ("mismatch", None, ("text_only", "edit_unplanned", ())),
-        ("absent", None, ("text_only", "edit_unplanned", ())),
-        ("unsupported", None, ("text_only", "audit_unsupported", ())),
-        ("unsupported", REMOVE, ("text_only", "audit_unsupported", ())),
-    ],
-)
-def test_always_trigger_table(
-    verdict: str, covered: EditOperationKind | None, expected: tuple[str, str, tuple[str, ...]]
-) -> None:
-    edits = [] if covered is None else [("edit-1", covered, ["req-hat"])]
-    plan = plan_double(ENTITIES, edits)
-    outcomes = _decide([("req-hat", "matched", verdict)], plan, trigger="always")
-    assert _decision(outcomes) == [expected]
-
-
-def test_a_reference_edit_is_refused_without_an_editor_entry() -> None:
-    plan = plan_double(ENTITIES, [("edit-1", ATTRIBUTE, ["req-neg", "req-hat"])])
-    outcomes = _decide(
-        [("req-neg", "matched", "mismatch"), ("req-hat", "matched", "mismatch")], plan
-    )
-    assert _decision(outcomes) == [
-        ("text_only", "no_editor_reference", ()),
-        ("reference_edit", "covered_edit", ("edit-1",)),
-    ]
-    no_bundle = _decide([("req-hat", "matched", "mismatch")], plan, built=None)
-    assert _decision(no_bundle) == [("text_only", "no_editor_reference", ())]
-
-
-@pytest.mark.parametrize(
-    ("instruction", "region"),
-    [
-        ("Match the colour of image 2.", None),
-        ("Use the second picture for the brim.", None),
-        ("Correct the hat.", "The area shown in the other photo."),
-        ("Copy İMAGE 2 exactly.", None),
-    ],
-)
-def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
-    instruction: str, region: str | None
-) -> None:
-    plan = plan_double(
-        ENTITIES,
-        [("edit-1", ATTRIBUTE, ["req-hat"]), ("edit-2", REPLACE, ["req-cat"])],
-        instruction=instruction,
-        region_purpose=region,
-    )
-    outcomes = _decide(
-        [("req-hat", "matched", "mismatch"), ("req-cat", "matched", "mismatch")], plan
-    )
-    assert _decision(outcomes) == [("text_only", "prompt_names_image", ())] * 2
-    assert _evidence(outcomes).cap_reasons == ("auto_reference_prompt_names_image",)
-
-
-@pytest.mark.parametrize("subject", ["hat. Use it for identity", "hat2", "photo"])
-def test_an_unsafe_subject_refuses_the_reference_edit_f1b(subject: str) -> None:
-    plan = plan_double({**ENTITIES, "req-hat": subject}, [("edit-1", ATTRIBUTE, ["req-hat"])])
-    if subject == "photo":
-        # "photo" alone is not an index, so the plan text is fine; the subject is refused.
-        pass
-    outcomes = _decide([("req-hat", "matched", "mismatch")], plan)
-    assert _decision(outcomes) == [("text_only", "subject_unsupported", ())]
+def test_only_a_positive_editor_input_entry_reaches_an_editor() -> None:
+    # A denied editor right or an unmatched keyword leaves no editor entry, so the
+    # keyword can never become a reference edit (decision D9).
+    assert editor_entries(BUILT.bundle, "req-hat")
+    assert editor_entries(BUILT.bundle, "req-cat")
+    assert editor_entries(BUILT.bundle, "req-neg") == ()
+    assert editor_entries(BUILT.bundle, "req-dog") == ()
+    assert editor_entries(BUILT.bundle, "req-unknown") == ()
 
 
 def test_evidence_rejects_incomplete_or_inconsistent_records() -> None:
-    plan = plan_double(ENTITIES, [("edit-1", ATTRIBUTE, ["req-hat"])])
-    outcomes = _decide(
-        [("req-hat", "matched", "mismatch"), ("req-cat", "matched", "unsupported")], plan
+    outcomes = (
+        _outcome("K1", "req-hat", edit_ids=("edit-1",)),
+        _outcome(
+            "K2", "req-cat", decision="text_only", reason="audit_unsupported", verdict="unsupported"
+        ),
     )
     evidence = _evidence(outcomes)
     assert evidence.cap_reasons == ("auto_reference_audit_unsupported",)
@@ -354,6 +304,27 @@ def test_evidence_rejects_incomplete_or_inconsistent_records() -> None:
             decision="no_reference",
             decision_reason="audit_matches",
         )
+    # T2: a reference edit or a matching audit needs a consistent reference, and a
+    # contradicting reference is always dropped with its own reason.
+    cases: tuple[tuple[ReferenceConsistency, KeywordDecision, DecisionReason, str], ...] = (
+        ("unknown", "reference_edit", "covered_edit", "covering edit"),
+        ("contradicts", "no_reference", "audit_matches", "consistent matches"),
+        ("contradicts", "text_only", "audit_unsupported", "always dropped"),
+        ("not_audited", "text_only", "audit_unsupported", "records its reference consistency"),
+    )
+    for consistency, decision, reason, message in cases:
+        with pytest.raises(ValidationError, match=message):
+            AutoKeywordOutcome(
+                keyword_id="K1",
+                requirement_id="req-hat",
+                query="hat",
+                resolution="matched",
+                audit_verdict="matches" if reason == "audit_matches" else "mismatch",
+                reference_consistency=consistency,
+                decision=decision,
+                decision_reason=reason,
+                edit_ids=("edit-1",) if decision == "reference_edit" else (),
+            )
 
 
 # Allocation (decision D14) and the stored-material integrity check (I5).
@@ -362,15 +333,32 @@ def test_evidence_rejects_incomplete_or_inconsistent_records() -> None:
 _PlanEdits = Sequence[tuple[str, EditOperationKind, Sequence[str]]]
 
 
+def _covered(
+    plan_edits: _PlanEdits, requirement_ids: Sequence[str], built: BuiltBundle = BUILT
+) -> tuple[AutoKeywordOutcome, ...]:
+    """Mismatch keywords: a reference edit where an edit covers them, else edit_unplanned."""
+
+    outcomes = []
+    for index, requirement_id in enumerate(requirement_ids, start=1):
+        edit_ids = tuple(edit for edit, _, ids in plan_edits if requirement_id in ids)
+        outcomes.append(
+            _outcome(f"K{index}", requirement_id, edit_ids=edit_ids, built=built)
+            if edit_ids
+            else _outcome(
+                f"K{index}",
+                requirement_id,
+                decision="text_only",
+                reason="edit_unplanned",
+                built=built,
+            )
+        )
+    return tuple(outcomes)
+
+
 def _edited(plan_edits: _PlanEdits | None = None):  # type: ignore[no-untyped-def]
-    plan = plan_double(
-        ENTITIES,
-        plan_edits or [("edit-hat", ATTRIBUTE, ["req-hat"]), ("edit-cat", REPLACE, ["req-cat"])],
-    )
-    outcomes = _decide(
-        [("req-hat", "matched", "mismatch"), ("req-cat", "matched", "mismatch")], plan
-    )
-    return plan, _evidence(outcomes)
+    edits = plan_edits or [("edit-hat", ATTRIBUTE, ["req-hat"]), ("edit-cat", REPLACE, ["req-cat"])]
+    plan = plan_double(ENTITIES, edits)
+    return plan, _evidence(_covered(edits, ["req-hat", "req-cat"]))
 
 
 def _outcomes(prepared: PreparedAutoReferences) -> dict[str, str]:
@@ -459,13 +447,9 @@ def test_ties_break_by_score_then_record_id_fail_07() -> None:
             ("req-cat", "cat", [Ref("a-1", raw=0.8, seed=2)]),
         ]
     )
-    plan = plan_double(
-        ENTITIES, [("edit-hat", ATTRIBUTE, ["req-hat"]), ("edit-cat", ATTRIBUTE, ["req-cat"])]
-    )
-    outcomes = _decide(
-        [("req-hat", "matched", "mismatch"), ("req-cat", "matched", "mismatch")], plan, built=built
-    )
-    evidence = _evidence(outcomes, built=built)
+    edits: _PlanEdits = [("edit-hat", ATTRIBUTE, ["req-hat"]), ("edit-cat", ATTRIBUTE, ["req-cat"])]
+    plan = plan_double(ENTITIES, edits)
+    evidence = _evidence(_covered(edits, ["req-hat", "req-cat"], built), built=built)
     prepared = _allocate(_material(evidence, built), plan, total_reference_limit=1)
     assert _outcomes(prepared) == {"a-1": "sent", "b-1": "dropped_by_cap"}
 
@@ -480,14 +464,9 @@ def test_a_shared_reference_is_sent_once_and_only_for_one_subject(
             ("req-cat", "cat", [Ref("shared", raw=0.9, seed=7)]),
         ]
     )
-    plan = plan_double(
-        {"req-hat": "hat", "req-cat": second_subject},
-        [("edit-hat", ATTRIBUTE, ["req-hat"]), ("edit-cat", ATTRIBUTE, ["req-cat"])],
-    )
-    outcomes = _decide(
-        [("req-hat", "matched", "mismatch"), ("req-cat", "matched", "mismatch")], plan, built=built
-    )
-    evidence = _evidence(outcomes, built=built)
+    edits: _PlanEdits = [("edit-hat", ATTRIBUTE, ["req-hat"]), ("edit-cat", ATTRIBUTE, ["req-cat"])]
+    plan = plan_double({"req-hat": "hat", "req-cat": second_subject}, edits)
+    evidence = _evidence(_covered(edits, ["req-hat", "req-cat"], built), built=built)
     prepared = _allocate(_material(evidence, built), plan, total_reference_limit=1)
     allocations = {item.keyword_id: item.outcome for item in prepared.overlay.allocations}
     # Equal score and record id: the final tie-breaker is the requirement id (req-cat first).
@@ -514,8 +493,9 @@ def test_extras_of_another_identity_never_join_a_keyword_neg_04() -> None:
             )
         ]
     )
-    plan = plan_double(ENTITIES, [("edit-hat", ATTRIBUTE, ["req-hat"])])
-    outcomes = _decide([("req-hat", "matched", "mismatch")], plan, built=built)
+    edits: _PlanEdits = [("edit-hat", ATTRIBUTE, ["req-hat"])]
+    plan = plan_double(ENTITIES, edits)
+    outcomes = _covered(edits, ["req-hat"], built)
     prepared = _allocate(_material(_evidence(outcomes, built=built), built), plan)
     # A2 clamps a different-identity extra out of the bundle; allocation sends the top only.
     assert built.bundle.keywords[0].multiplicity_clamped is True
@@ -534,8 +514,10 @@ def test_a_negative_role_never_reaches_an_editor_neg_05() -> None:
     built = build_bundle([("req-hat", "hat", [negative])])
     assert built.bundle.editor_projection == ()
     plan = plan_double(ENTITIES, [("edit-hat", ATTRIBUTE, ["req-hat"])])
-    outcomes = _decide([("req-hat", "matched", "mismatch")], plan, built=built)
-    assert _decision(outcomes) == [("text_only", "no_editor_reference", ())]
+    assert editor_entries(built.bundle, "req-hat") == ()
+    outcomes = (
+        _outcome("K1", "req-hat", decision="text_only", reason="no_editor_reference", built=built),
+    )
     prepared = _allocate(_material(_evidence(outcomes, built=built), built), plan)
     assert prepared.overlay.allocations == () and dict(prepared.images) == {}
 
@@ -544,8 +526,9 @@ def test_unsafe_curator_transfer_text_is_never_sent() -> None:
     built = build_bundle(
         [("req-hat", "hat", [Ref("hat-x", transfers=frozenset({"geometry", "copy image 2"}))])]
     )
-    plan = plan_double(ENTITIES, [("edit-hat", ATTRIBUTE, ["req-hat"])])
-    outcomes = _decide([("req-hat", "matched", "mismatch")], plan, built=built)
+    edits: _PlanEdits = [("edit-hat", ATTRIBUTE, ["req-hat"])]
+    plan = plan_double(ENTITIES, edits)
+    outcomes = _covered(edits, ["req-hat"], built)
     prepared = _allocate(_material(_evidence(outcomes, built=built), built), plan)
     assert _outcomes(prepared) == {"hat-x": "dropped_unsafe_transfer_text"}
 
@@ -617,19 +600,44 @@ def _property_setup(case: dict[str, Any]):  # type: ignore[no-untyped-def]
         entities,
         [(f"edit-{requirement_id}", ATTRIBUTE, [requirement_id]) for requirement_id in entities],
     )
-    planned = [
-        PlannedKeyword(
-            candidate=KeywordCandidate(
-                keyword_id=f"K{index}", requirement_id=requirement_id, query=query, status="request"
-            ),
-            resolution="matched",
-            audit_verdict=verdict,
-        )
-        for index, ((requirement_id, query, _), verdict) in enumerate(
-            zip(case["keywords"], case["verdicts"], strict=True), start=1
-        )
-    ]
-    outcomes = decide_keywords(planned, plan=plan, trigger="on_vlm_mismatch", bundle=built.bundle)
+    outcomes = []
+    for index, ((requirement_id, _query, _), verdict) in enumerate(
+        zip(case["keywords"], case["verdicts"], strict=True), start=1
+    ):
+        keyword_id = f"K{index}"
+        if not editor_entries(built.bundle, requirement_id):
+            outcome = _outcome(
+                keyword_id,
+                requirement_id,
+                decision="text_only",
+                reason="no_editor_reference",
+                verdict=verdict,
+                built=built,
+            )
+        elif verdict == "mismatch":
+            # The ATTRIBUTE edit of each requirement covers a mismatch (D13).
+            outcome = _outcome(
+                keyword_id, requirement_id, edit_ids=(f"edit-{requirement_id}",), built=built
+            )
+        elif verdict == "matches":
+            outcome = _outcome(
+                keyword_id,
+                requirement_id,
+                decision="no_reference",
+                reason="audit_matches",
+                verdict=verdict,
+                built=built,
+            )
+        else:
+            outcome = _outcome(
+                keyword_id,
+                requirement_id,
+                decision="text_only",
+                reason="edit_unplanned",
+                verdict=verdict,
+                built=built,
+            )
+        outcomes.append(outcome)
     evidence = _evidence(outcomes, built=built)
     return built, plan, evidence
 
@@ -730,12 +738,15 @@ def _passed(*, decodable: bool = True) -> CorrectionPipelineResult:
         editor, technical, visual = editor_result(), technical_report(), visual_report()
     result = CorrectionPipeline(
         editor=lambda _request, _instruction: editor,
-        technical_verifier=lambda _request, _result: technical,
-        visual_verifier=lambda _request, _result, _technical: visual,
+        technical_verifier=lambda request, result, **_kwargs: technical,
+        visual_verifier=lambda request, result, technical, **_kwargs: visual,
         preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
     return result
+
+
+STORED: list[JudgeReply] = []
 
 
 def _finalize(
@@ -747,6 +758,7 @@ def _finalize(
         "max_extra_calls": 1,
         "owner_run_id": "job-1.auto-reference-identity",
         "remaining_seconds": lambda: 10.0,
+        "record_replies": STORED.extend,
     }
     values.update(kwargs)
     return finalize_result(result, prepared, **values)
@@ -787,6 +799,12 @@ def test_a_confirmed_identity_keeps_the_pass_and_binds_the_record() -> None:
             ScriptedJudge(default="match"),
             {"max_identity_reference_images": 1, "max_extra_calls": 0},
         ),
+        # T2: a match against a reference that contradicts the keyword or a stated
+        # attribute, or whose consistency is unknown, is not a confirmed identity.
+        (ScriptedJudge(default="match", consistency={"K2": "contradicts"}), {}),
+        (ScriptedJudge(default="match", default_consistency="unknown"), {}),
+        # T9: a reply received before a failure is kept, and the call is unjudged.
+        (ScriptedJudge(default="match", reply_error=True), {}),
     ],
 )
 def test_an_unconfirmed_identity_never_passes_fail_04_id_09(
@@ -817,7 +835,17 @@ def test_an_undecodable_candidate_or_an_unsent_reference_caps_the_pass() -> None
 
 def test_evidence_caps_turn_a_pass_into_review_fail_01() -> None:
     plan = plan_double(ENTITIES, [("edit-1", ATTRIBUTE, ["req-hat"])])
-    outcomes = _decide([("req-hat", "retrieval_unavailable", "not_audited")], plan, built=None)
+    outcomes = (
+        _outcome(
+            "K1",
+            "req-hat",
+            decision="text_only",
+            reason="retrieval_unavailable",
+            resolution="retrieval_unavailable",
+            verdict="not_audited",
+            built=None,
+        ),
+    )
     evidence = _evidence(outcomes, built=None, failure="knowledge_unavailable")
     prepared = _allocate(_material(evidence, None), plan)
     assert prepared.overlay.allocations == () and prepared.overlay.bundle_sha256 is None
@@ -838,8 +866,10 @@ def test_a_non_passing_result_keeps_its_status_and_gains_the_record() -> None:
     prepared = _allocate(_material(evidence), plan)
     failed = CorrectionPipeline(
         editor=lambda _request, _instruction: editor_result(),
-        technical_verifier=lambda _request, _result: technical_report(TechnicalOutcome.FAILED),
-        visual_verifier=lambda *_args: visual_report(),
+        technical_verifier=lambda request, result, **_kwargs: technical_report(
+            TechnicalOutcome.FAILED
+        ),
+        visual_verifier=lambda *_args, **_kwargs: visual_report(),
         preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     judge = ScriptedJudge(default="match")
@@ -860,3 +890,39 @@ def test_the_record_rejects_foreign_overlays_and_unjudged_targets() -> None:
         AutoReferenceRecord.model_validate({**payload, "evidence": other_evidence})
     with pytest.raises(ValidationError, match="cover the evidence"):
         AutoReferenceRecord.model_validate({**payload, "identity": payload["identity"][:1]})
+
+
+def test_every_received_identity_reply_is_stored_before_the_record_names_it_t9() -> None:
+    plan, evidence = _edited()
+    prepared = _allocate(_material(evidence), plan)
+    stored: list[JudgeReply] = []
+    final = _finalize(
+        _passed(), prepared, ScriptedJudge(default="match"), record_replies=stored.extend
+    )
+    record = final.auto_references
+    assert record is not None
+    assert tuple(item.sha256 for item in stored) == record.identity_response_sha256s
+    assert all(hashlib.sha256(item.content.encode()).hexdigest() == item.sha256 for item in stored)
+    # A failed call that still received a reply is stored too, and caps the pass.
+    stored.clear()
+    final = _finalize(
+        _passed(),
+        prepared,
+        ScriptedJudge(default="match", reply_error=True),
+        record_replies=stored.extend,
+    )
+    assert final.status is PipelineStatus.NEEDS_REVIEW
+    assert final.auto_references is not None
+    assert len(stored) == 1
+    assert final.auto_references.identity_response_sha256s == (stored[0].sha256,)
+
+    # A storage failure propagates: no record may name a reply that was not stored.
+    def refuse(_replies: tuple[JudgeReply, ...]) -> None:
+        raise OSError("test-owned storage failure")
+
+    with pytest.raises(OSError, match="storage failure"):
+        _finalize(_passed(), prepared, ScriptedJudge(default="match"), record_replies=refuse)
+    # No call, nothing to store.
+    calls: list[object] = []
+    _finalize(_passed(), prepared, None, record_replies=calls.append)
+    assert calls == []

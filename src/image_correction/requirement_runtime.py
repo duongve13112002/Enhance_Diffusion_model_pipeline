@@ -27,6 +27,7 @@ from image_correction.auto_reference_client import (
     knowledge_bearer_authorization,
 )
 from image_correction.auto_reference_stage import AutoReferenceStage
+from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.config import (
     PlacementPlanningSettings,
     RequirementPlannerSettings,
@@ -319,7 +320,9 @@ def auto_reference_stage_from_settings(
 
     Construction is inert: the knowledge key and CA bundle are read only inside
     one retrieval, and the audit judge leases the same Qwen client factory as the
-    auditor (Qwen first; there is no other judge).
+    auditor (Qwen first; there is no other judge). Absent-object ADD synthesis
+    (decision 162b) reuses the configured placement planning limits, prompt
+    renderer and Qwen client; with it off, no placement path is composed.
     """
 
     correction = resolved.settings.correction
@@ -329,6 +332,13 @@ def auto_reference_stage_from_settings(
     knowledge = references.knowledge
     if knowledge is None:
         raise ValueError("references mode auto requires the knowledge client block")
+    placement_limits = (
+        placement_limits_from_settings(resolved.settings.placement_planning)
+        if references.synthesize_absent_add
+        else None
+    )
+    if references.synthesize_absent_add and placement_limits is None:
+        raise ValueError("absent-object ADD synthesis requires enabled placement planning")
 
     def configured_client() -> AutoReferenceKnowledgeClient:
         secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
@@ -349,6 +359,14 @@ def auto_reference_stage_from_settings(
         judge=qwen_inline_judge(client_context, stage="audit"),
         project_root=resolved.project_paths.root,
         max_source_bytes=resolved.settings.require_vision().max_image_bytes,
+        placement_limits=placement_limits,
+        placement_transport=(
+            None
+            if placement_limits is None
+            else qwen_placement_transport(
+                client_context, VlmPromptRenderer(resolved.project_paths.root)
+            )
+        ),
     )
 
 

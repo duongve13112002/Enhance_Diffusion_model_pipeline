@@ -7,19 +7,19 @@ existing reviewed-ledger test helper. Plans are structural doubles holding only 
 from __future__ import annotations
 
 import pytest
-from auto_reference_doubles import plan_double
 from hypothesis import given
 from hypothesis import strategies as st
 
 import image_correction.auto_reference_keywords as keywords_module
-from image_correction.audit_plan import EditOperationKind
-from image_correction.auto_reference_keywords import extract_reference_keywords
+from image_correction.audit_plan import AuditPlan, EditOperationKind
+from image_correction.auto_reference_keywords import KeywordExtraction, extract_reference_keywords
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     RequirementLedger,
     build_structured_requirement_ledger,
 )
+from tests.unit.auto_reference_doubles import plan_double
 from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _settings
 
 SETTINGS = _settings()
@@ -35,7 +35,13 @@ def _tags(text: str) -> tuple[PromptEnvelope, RequirementLedger]:
     return original, build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
 
 
-def _extract(original, ledger, plan=None, *, max_keywords=8):  # type: ignore[no-untyped-def]
+def _extract(
+    original: PromptEnvelope,
+    ledger: RequirementLedger,
+    plan: AuditPlan | None = None,
+    *,
+    max_keywords: int = 8,
+) -> KeywordExtraction:
     return extract_reference_keywords(
         ledger,
         plan_double({}) if plan is None else plan,
@@ -233,6 +239,94 @@ def test_untrusted_ledger_offsets_make_the_scope_unproven(monkeypatch: pytest.Mo
     result = _extract(original, ledger)
     assert result.failure == "negation_scope_unproven" and result.candidates == ()
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+
+
+def test_stated_attributes_and_facets_come_from_trusted_attribute_dependents_t2() -> None:
+    original = _envelope("Red hat. Officer, rank: sergeant.")
+    ledger = _build(
+        original,
+        [
+            {"segment": 0, "kind": "entity", "excerpt": "hat"},
+            {"segment": 0, "kind": "attribute", "excerpt": "Red", "depends_on": [0]},
+            {"segment": 1, "kind": "entity", "excerpt": "Officer"},
+            {"segment": 1, "kind": "attribute", "excerpt": "rank: sergeant", "depends_on": [2]},
+        ],
+    )
+    result = _extract(original, ledger)
+    assert result.failure is None and result.excluded == ()
+    hat, officer = result.candidates
+    assert (hat.query, hat.stated_attributes, hat.facets) == ("red hat", ("red",), ())
+    # "rank" is an A2 facet name, so the attribute is also sent as that facet; every
+    # other facet name stays unconstrained (decision 157 Q1).
+    assert officer.stated_attributes == ("rank: sergeant",)
+    assert officer.facets == (("rank", "sergeant"),)
+
+
+def test_two_values_for_one_stated_facet_make_the_query_unsupported_t2() -> None:
+    original = _envelope("Officer, rank: sergeant, rank: captain.")
+    ledger = _build(
+        original,
+        [
+            {"segment": 0, "kind": "entity", "excerpt": "Officer"},
+            {"segment": 0, "kind": "attribute", "excerpt": "rank: sergeant", "depends_on": [0]},
+            {"segment": 0, "kind": "attribute", "excerpt": "rank: captain", "depends_on": [0]},
+        ],
+    )
+    result = _extract(original, ledger)
+    assert [(item.status, item.facets) for item in result.candidates] == [("query_unsupported", ())]
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "entity:Hut ohne Federn",
+        "entity:sombrero sin plumas",
+        "entity:cappello senza piume",
+        "entity:chap\xe9u sem penas",
+        "entity:hoed zonder veren",
+        "entity:topi tanpa bulu",
+        "entity:pălărie fără pene",
+    ],
+)
+def test_an_unproven_clause_excludes_only_its_keyword_and_caps_t4(tag: str) -> None:
+    from image_correction.auto_reference_evidence import (
+        CAP_REASON_NEGATION_SCOPE,
+        cap_reasons_for,
+    )
+
+    original, ledger = _tags(f"entity:cat, {tag}")
+    result = _extract(original, ledger)
+    assert result.failure is None
+    assert [item.query for item in result.candidates] == ["cat"]
+    assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
+    # The exclusion alone caps the job: no keyword outcome records it.
+    assert cap_reasons_for((), retrieval_failure=None, excluded=result.excluded) == (
+        CAP_REASON_NEGATION_SCOPE,
+    )
+
+
+def test_a_cue_the_reviewed_ledger_already_knows_fails_the_whole_job_closed_t4() -> None:
+    # "sans" is also an English denial cue, so the reviewed-ledger recognizer refuses the
+    # unbound denial before any clause check runs: the job, not one keyword, is capped.
+    from image_correction.auto_reference_evidence import (
+        CAP_REASON_NEGATION_SCOPE,
+        cap_reasons_for,
+    )
+
+    original, ledger = _tags("entity:cat, entity:chapeau sans plumes")
+    result = _extract(original, ledger)
+    assert (result.candidates, result.excluded) == ((), ())
+    assert result.failure == "negation_scope_unproven"
+    assert cap_reasons_for((), retrieval_failure=result.failure, excluded=()) == (
+        CAP_REASON_NEGATION_SCOPE,
+    )
+
+
+def test_vietnamese_entities_are_proven_and_requested_t4() -> None:
+    original, ledger = _tags("entity:\xe1o d\xe0i, entity:con g\xe0, entity:n\xf3n l\xe1")
+    result = _extract(original, ledger)
+    assert result.failure is None and result.excluded == ()
+    assert [item.status for item in result.candidates] == ["request"] * 3
 
 
 _NOUNS = ("cat", "hat", "police officer", "red scarf", "mug", "áo dài")

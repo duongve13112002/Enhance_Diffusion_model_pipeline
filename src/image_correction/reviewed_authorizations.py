@@ -6,13 +6,14 @@ import base64
 import hashlib
 import json
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, fields
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_type_hints
 
 if TYPE_CHECKING:
+    from image_correction.auto_reference_audit import JudgeReply
     from image_correction.auto_references import AutoReferenceMaterial
     from image_correction.reviewed_plan_lineage import ReviewedPlanLineage
 
@@ -512,12 +513,19 @@ class ReviewedExecutionRegistry:
     ) -> AutoReferenceMaterial | None:
         """Reload the job's automatic evidence, frozen bundle and blobs (R3-A3).
 
-        The evidence comes only from the hash-bound review bundle; the bundle and
-        every member blob come only from this job's stored artifacts, and each is
-        rechecked (self-hash, owner job, ledger, member set, digests and media
-        types). A missing or changed artifact fails closed; None means the job has
-        no automatic evidence (references off).
+        The evidence comes only from the hash-bound review bundle; the bundle, every
+        member blob and every audit and placement reply the evidence names come only
+        from this job's stored artifacts, and each is rechecked (self-hash, owner job,
+        ledger, member set, digests and media types; T9). A missing or changed
+        artifact fails closed; None means the job has no automatic evidence
+        (references off). Purged images (T11) fail closed, and a bundle whose rights
+        have expired is purged now and fails closed.
         """
+        from image_correction.auto_reference_artifacts import (
+            StoredReplyError,
+            purge_and_report,
+            verify_stored_replies,
+        )
         from image_correction.auto_reference_client import (
             AutoReferenceClientError,
             parse_stored_bundle,
@@ -534,6 +542,16 @@ class ReviewedExecutionRegistry:
         try:
             if evidence.bundle_sha256 is None:
                 return AutoReferenceMaterial(evidence=evidence, bundle=None)
+            if self._store.auto_reference_purge_state(job_id) != "none":
+                raise ReviewedAuthorizationError("automatic reference images were purged")
+            verify_stored_replies(
+                self._store,
+                job_id,
+                {
+                    "reference_audit": evidence.audit_response_sha256s,
+                    "placement": evidence.placement_response_sha256s,
+                },
+            )
             bundle_bytes, media_type = self._artifact_bytes(
                 job_id, CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
             )
@@ -542,6 +560,10 @@ class ReviewedExecutionRegistry:
             bundle = parse_stored_bundle(bundle_bytes)
             if bundle.job_id != job_id or bundle.ledger_sha256 != binding["ledger_sha256"]:
                 raise ValueError("stored automatic bundle belongs to another job")
+            if bundle.expires_at <= self._now():
+                # T11: rights expiry purges the images before anything else reads them.
+                purge_and_report(self._store, job_id, reason="rights_expired")
+                raise ReviewedAuthorizationError("automatic reference rights have expired")
             media = {
                 entry.blob.blob_id: entry.blob.media_type
                 for keyword in bundle.keywords
@@ -569,9 +591,31 @@ class ReviewedExecutionRegistry:
             AutoReferenceClientError,
             CorrectionJobConflictError,
             CorrectionJobStoreError,
+            StoredReplyError,
             ValueError,
         ) as error:
             raise ReviewedAuthorizationError("automatic reference material changed") from error
+
+    def store_auto_reference_replies(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        replies: Sequence[JudgeReply],
+    ) -> None:
+        """Store every received identity reply with the authorization's job (T9).
+
+        Called before the route record names the digests; a storage failure propagates
+        and fails the attempt rather than leave a digest without its reply.
+        """
+        from image_correction.auto_reference_artifacts import StoredReply, store_replies
+
+        store_replies(
+            self._store,
+            authorization.job_id,
+            tuple(
+                StoredReply(stage="reference_identity", sha256=item.sha256, content=item.content)
+                for item in replies
+            ),
+        )
 
     def resolve_authority(
         self, authorization: ReviewedExecutionAuthorization

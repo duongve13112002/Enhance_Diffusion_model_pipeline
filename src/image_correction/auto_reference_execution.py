@@ -3,13 +3,16 @@
 The planning-time evidence and the frozen bundle are stored with the job; nothing is
 allocated at review time. Each route attempt:
 
-1. loads the evidence (from the hash-bound review bundle), the stored bundle bytes and
-   the stored member blobs, rechecking every digest (``ReviewedExecutionRegistry``);
+1. loads the evidence (from the hash-bound review bundle), the stored bundle bytes, the
+   stored member blobs and the stored audit and placement replies, rechecking every
+   digest; purged or expired images fail closed (``ReviewedExecutionRegistry``);
 2. allocates the bundle to this route (``allocate_references``) and adds the sent
    references to the reviewed support evidence, so support assembly binds them exactly
    like reviewed references, and the A1 compiler indexes them from the final sent list;
-3. after the pipeline returns, judges reference identity on a PASSED candidate and caps
-   any recorded gap at NEEDS_REVIEW (``finalize_result``).
+   reviewed explicit references never share an attempt with them (D17, T6);
+3. after the pipeline returns, judges reference identity on a PASSED candidate, stores
+   every received identity reply (T9) and caps any recorded gap at NEEDS_REVIEW
+   (``finalize_result``).
 
 With references off (no registry read at all), or a review bundle without automatic
 evidence, both functions are the identity, so the route's request, prompt, evidence
@@ -23,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from image_correction.auto_reference_audit import JudgeCallable
+from image_correction.auto_reference_audit import JudgeCallable, JudgeReply
 from image_correction.auto_references import (
     AutoReferenceIntegrityError,
     PreparedAutoReferences,
@@ -80,10 +83,13 @@ def prepare_auto_reference_support(
     if prepared.bindings:
         if evidence is None:
             raise AutoReferenceIntegrityError("automatic references need reviewed support")
-        if set(prepared.images) & set(evidence.reference_images) or {
-            item.reference_asset_id for item in prepared.bindings
-        } & {item.reference_asset_id for item in evidence.reference_bindings}:
-            raise AutoReferenceIntegrityError("an automatic reference repeats a reviewed one")
+        # D17 at execution (T6): planning keeps automatic retrieval off when a request
+        # names explicit references; if reviewed references still reach this attempt,
+        # the overlay never joins them.
+        if evidence.reference_bindings or evidence.reference_images:
+            raise AutoReferenceIntegrityError(
+                "automatic references cannot join reviewed explicit references"
+            )
         evidence = replace(
             evidence,
             reference_bindings=(*evidence.reference_bindings, *prepared.bindings),
@@ -96,6 +102,8 @@ def finalize_auto_reference_result(
     result: CorrectionPipelineResult,
     prepared: PreparedAutoReferences | None,
     *,
+    registry: ReviewedExecutionRegistry,
+    authorization: ReviewedExecutionAuthorization,
     resolved: ResolvedRuntimeSettings,
     support: SupportAssemblyRequest,
     judge: JudgeCallable | None,
@@ -103,7 +111,11 @@ def finalize_auto_reference_result(
     deadline_monotonic: float,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> CorrectionPipelineResult:
-    """Attach the route record, judge identity and cap gaps; identity when off."""
+    """Attach the route record, judge identity and cap gaps; identity when off.
+
+    Every received identity reply is stored with the job before the record names its
+    digest (T9).
+    """
 
     if prepared is None:
         return result
@@ -111,6 +123,10 @@ def finalize_auto_reference_result(
     references = None if correction is None else correction.references
     if references is None or references.mode != "auto":
         raise AutoReferenceIntegrityError("automatic evidence needs references mode auto")
+
+    def record_replies(replies: tuple[JudgeReply, ...]) -> None:
+        registry.store_auto_reference_replies(authorization, replies)
+
     return finalize_result(
         result,
         prepared,
@@ -119,6 +135,7 @@ def finalize_auto_reference_result(
         max_extra_calls=support.policy.max_extra_vlm_calls,
         owner_run_id=owner_run_id,
         remaining_seconds=lambda: deadline_monotonic - monotonic(),
+        record_replies=record_replies,
     )
 
 

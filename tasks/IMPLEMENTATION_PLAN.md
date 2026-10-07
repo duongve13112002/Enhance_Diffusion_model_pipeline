@@ -1532,3 +1532,7 @@ N1 accepted at Attempt 8 (decision 137); capability cost recorded in [N1 accepta
 ### F4 acceptance documentation plan (2026-10-04)
 
 Read the accepted plan/task, both READY reviews and actual proposal/authority/operator/store/registry/CLI/profile paths. Update only behavior affected by F4 in architecture, operator and configuration docs, the historical placement audit/index and PM records; retain prompt/agent-rule contracts. Record G1–G5, rejected alternatives, residuals and the unchanged-caller typing lesson. Validate all relative links in changed documents with an owned scratch script, remove that script/tree, refreeze the manifest including all docs and three PM fix files, require `bad 0`, and check the final docs-only diff. No runtime/test/config edits, network, installs, commit or push. Final Opus review, integration and live requalification remain PM-owned.
+
+## R3-A3 attempt 2 continuation
+
+Preserve and inspect the interrupted draft; finish T1-T11/W1 and decisions 161e/162b. Sequence: validate synthesis/facets/binding and conservative parsing; complete terminal/expiry/revocation purge and reload lifecycle; repair/add affected regression and Hypothesis coverage; run focused CPU tests, 3-10 changed-line mutants, changed-file ruff/flake8/mypy; record row-level configuration audit, stale hash scopes and limitations; clean task temps and commit locally. Research and configuration impact are in the task-file continuation brief. No live calls or evidence rebinding.

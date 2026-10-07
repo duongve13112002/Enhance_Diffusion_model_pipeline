@@ -39,6 +39,7 @@ def _client(**updates: Any) -> dict[str, Any]:
         "total_deadline_seconds": 120.0,
         "max_attempts": 3,
         "retry_backoff_seconds": 0.5,
+        "cancel_poll_interval_seconds": 0.05,
         "max_bundle_bytes": 1_048_576,
         "max_blob_bytes": 16_777_216,
         "max_total_blob_bytes": 67_108_864,
@@ -57,6 +58,10 @@ def _references(**updates: Any) -> dict[str, Any]:
         "max_keywords": 8,
         "max_audit_reference_images": 2,
         "max_identity_reference_images": 2,
+        "synthesize_mismatch_edits": True,
+        "mismatch_edit_operation": "replace",
+        "synthesize_absent_add": False,
+        "retention_sweep_interval_seconds": 1.0,
         "knowledge": _client(),
     }
     block.update(updates)
@@ -90,6 +95,11 @@ def test_every_tracked_correction_profile_declares_references_off() -> None:
         assert isinstance(references, dict), path
         # The string "off": an unquoted YAML 1.1 off would load as False and fail.
         assert references["mode"] == "off" and references["knowledge"] is None, path
+        # T1 and user decision 162b: mismatch synthesis is declared on, ADD synthesis
+        # off, in every tracked profile and example.
+        assert references["synthesize_mismatch_edits"] is True, path
+        assert references["mismatch_edit_operation"] == "replace", path
+        assert references["synthesize_absent_add"] is False, path
         CorrectionReferenceSettings.model_validate(references)
 
 
@@ -138,6 +148,37 @@ def test_runtime_composes_the_stage_only_in_auto_mode_and_inertly() -> None:
     )
     assert isinstance(stage, AutoReferenceStage)
     assert stage._max_source_bytes == auto.settings.require_vision().max_image_bytes
+    # Default switches: mismatch synthesis on, ADD synthesis off and no placement path.
+    assert stage._synthesis.synthesize_mismatch_edits is True
+    assert stage._synthesis.mismatch_edit_operation.value == "replace"
+    assert stage._synthesis.synthesize_absent_add is False
+    assert stage._placement_limits is None and stage._placement_transport is None
+    # Non-default override: every switch reaches the stage, and ADD synthesis composes
+    # the configured placement limits and a lazily leasing placement transport.
+    overridden = replace(
+        resolved,
+        settings=RuntimeSettings.model_validate(
+            _with_references(
+                _references(
+                    synthesize_mismatch_edits=False,
+                    mismatch_edit_operation="attribute",
+                    synthesize_absent_add=True,
+                )
+            )
+        ),
+    )
+    stage = auto_reference_stage_from_settings(
+        overridden, planner_settings=planner, client_context=no_qwen_client
+    )
+    assert isinstance(stage, AutoReferenceStage)
+    assert stage._synthesis.synthesize_mismatch_edits is False
+    assert stage._synthesis.mismatch_edit_operation.value == "attribute"
+    assert stage._synthesis.synthesize_absent_add is True
+    placement = overridden.settings.placement_planning
+    assert placement is not None and stage._placement_limits is not None
+    assert stage._placement_limits.max_added_instances == placement.max_added_instances
+    assert stage._placement_limits.max_schema_repairs == placement.max_schema_repairs
+    assert callable(stage._placement_transport)
 
 
 def test_unquoted_off_is_refused() -> None:
@@ -157,7 +198,15 @@ def test_off_mode_keeps_the_configuration_dump_unchanged() -> None:
     assert "references" not in loaded.correction.model_dump(mode="json")
     assert declared.model_dump_json() == absent.model_dump_json() == loaded.model_dump_json()
     # Off values never reach a dump, whatever they are.
-    other_off = _references(mode="off", knowledge=None, total_reference_limit=9, trigger="always")
+    other_off = _references(
+        mode="off",
+        knowledge=None,
+        total_reference_limit=9,
+        trigger="always",
+        synthesize_mismatch_edits=False,
+        mismatch_edit_operation="attribute",
+        synthesize_absent_add=True,
+    )
     assert RuntimeSettings.model_validate(_with_references(other_off)).model_dump_json() == (
         absent.model_dump_json()
     )
@@ -171,6 +220,9 @@ def test_auto_mode_is_dumped_and_keeps_every_non_default_value() -> None:
         max_keywords=4,
         max_audit_reference_images=1,
         max_identity_reference_images=1,
+        synthesize_mismatch_edits=False,
+        mismatch_edit_operation="attribute",
+        synthesize_absent_add=True,
         knowledge=_client(
             base_url="http://127.0.0.1:18095",
             connect_timeout_seconds=2.5,
@@ -215,18 +267,71 @@ def test_reference_block_validation(updates: dict[str, Any], message: str) -> No
         CorrectionReferenceSettings.model_validate(_references(**updates))
 
 
-def test_always_trigger_may_skip_the_audit_and_every_field_is_required() -> None:
-    CorrectionReferenceSettings.model_validate(
-        _references(trigger="always", max_audit_reference_images=0)
-    )
-    block = _references()
-    block.pop("max_keywords")
-    with pytest.raises(ValueError, match="every setting explicitly"):
-        CorrectionReferenceSettings.model_validate(block)
+@pytest.mark.parametrize("trigger", ["always", "on_vlm_mismatch"])
+def test_both_triggers_need_an_audit_reference_and_every_field_is_required(trigger: str) -> None:
+    # Attempt 2 (T2): the audit is also the reference-consistency check, so the always
+    # trigger audits too and needs at least one audit reference image.
+    with pytest.raises(ValueError, match="at least one audit reference"):
+        CorrectionReferenceSettings.model_validate(
+            _references(trigger=trigger, max_audit_reference_images=0)
+        )
+    for name in (
+        "max_keywords",
+        "synthesize_mismatch_edits",
+        "mismatch_edit_operation",
+        "synthesize_absent_add",
+    ):
+        block = _references(trigger=trigger)
+        block.pop(name)
+        with pytest.raises(ValueError, match="every setting explicitly"):
+            CorrectionReferenceSettings.model_validate(block)
     client = _client()
     client.pop("tls_ca_bundle_file")
     with pytest.raises(ValueError, match="every setting explicitly"):
         CorrectionReferenceKnowledgeSettings.model_validate(client)
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"synthesize_mismatch_edits": "yes"}, "synthesize_mismatch_edits"),
+        ({"synthesize_mismatch_edits": 1}, "synthesize_mismatch_edits"),
+        ({"synthesize_absent_add": "false"}, "synthesize_absent_add"),
+        ({"synthesize_absent_add": 0}, "synthesize_absent_add"),
+        ({"mismatch_edit_operation": "add"}, "mismatch_edit_operation"),
+        ({"mismatch_edit_operation": "remove"}, "mismatch_edit_operation"),
+        ({"mismatch_edit_operation": "Replace"}, "mismatch_edit_operation"),
+    ],
+)
+def test_synthesis_switches_are_strict(updates: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        CorrectionReferenceSettings.model_validate(_references(**updates))
+    # The same values are refused in off mode too: an off block is still validated.
+    with pytest.raises(ValueError, match=message):
+        CorrectionReferenceSettings.model_validate(
+            _references(mode="off", knowledge=None, **updates)
+        )
+
+
+def test_add_synthesis_needs_enabled_observation_first_placement() -> None:
+    payload = _with_references(_references(synthesize_absent_add=True))
+    RuntimeSettings.model_validate(payload)
+    disabled = copy.deepcopy(payload)
+    disabled["placement_planning"]["enabled"] = False
+    with pytest.raises(ValueError, match="requires enabled placement planning"):
+        RuntimeSettings.model_validate(disabled)
+    missing = copy.deepcopy(payload)
+    missing["placement_planning"] = None
+    with pytest.raises(ValueError, match="requires enabled placement planning"):
+        RuntimeSettings.model_validate(missing)
+    full_plan = copy.deepcopy(payload)
+    full_plan["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
+    with pytest.raises(ValueError, match=r"placement planning|audit"):
+        RuntimeSettings.model_validate(full_plan)
+    # Mismatch synthesis has its own switch and never needs placement.
+    mismatch_only = copy.deepcopy(disabled)
+    mismatch_only["correction"]["references"]["synthesize_absent_add"] = False
+    RuntimeSettings.model_validate(mismatch_only)
 
 
 @pytest.mark.parametrize(
@@ -276,6 +381,10 @@ def test_client_url_normalization(url: str, remote: bool, expected: str) -> None
         ("http://127.0.0.1:8095?x=1", False, "origin without path"),
         ("http://user:pw@127.0.0.1:8095", False, "credentials"),
         ("http://127.0.0.1:99999", False, "port is invalid"),
+        # T10: port 0 is not connectable, in either spelling and on a remote origin too.
+        ("http://127.0.0.1:0", False, "between 1 and 65535"),
+        ("http://127.0.0.1:00", False, "between 1 and 65535"),
+        ("https://knowledge.example:0", True, "between 1 and 65535"),
         ("http://127.0.0.1:8095 ", False, "control or space"),
     ],
 )
@@ -348,3 +457,52 @@ def test_auto_mode_cannot_exceed_a_co_declared_knowledge_service(
     block = _references(**{"knowledge": within["knowledge"], **updates})
     with pytest.raises(ValueError, match=message):
         RuntimeSettings.model_validate(_with_enabled_auto_bundle(block))
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, 61.0, float("inf"), float("nan"), True, "1.0"])
+def test_retention_interval_rejects_invalid_values(value: Any) -> None:
+    with pytest.raises(ValueError):
+        CorrectionReferenceSettings.model_validate(
+            _references(retention_sweep_interval_seconds=value)
+        )
+
+
+def test_retention_interval_non_default_override() -> None:
+    block = _references(retention_sweep_interval_seconds=0.25)
+    config = CorrectionReferenceSettings.model_validate(block)
+    assert config.retention_sweep_interval_seconds == 0.25
+    assert config.model_dump()["retention_sweep_interval_seconds"] == 0.25
+
+
+def test_retention_interval_reaches_service_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    import image_correction.correction_jobs_api as api
+
+    resolved = load_runtime_settings("configs/dev.yaml", ROOT)
+    settings = RuntimeSettings.model_validate(
+        _with_references(_references(retention_sweep_interval_seconds=0.25))
+    )
+    seen: dict[str, Any] = {}
+
+    def capture(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(api, "create_correction_jobs_app", capture)
+    api.correction_jobs_app_from_runtime(
+        resolved=replace(resolved, settings=settings),
+        runtime=None,  # type: ignore[arg-type]
+        planning_factory=lambda *_: None,  # type: ignore[arg-type]
+        review_resolver=lambda *_: None,
+        review_importer=lambda *_: None,  # type: ignore[arg-type]
+    )
+    assert seen["auto_reference_retention_interval_seconds"] == 0.25
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, 1.1, float("inf"), float("nan"), True, "0.1"])
+def test_cancel_poll_interval_rejects_invalid_values(value: Any) -> None:
+    with pytest.raises(ValueError):
+        CorrectionReferenceKnowledgeSettings.model_validate(
+            _client(cancel_poll_interval_seconds=value)
+        )

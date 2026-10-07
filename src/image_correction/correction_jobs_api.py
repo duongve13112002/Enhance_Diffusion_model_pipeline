@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import math
 from collections.abc import AsyncIterator, Callable, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -16,6 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import Response
 
+from image_correction.auto_reference_artifacts import (
+    purge_and_report,
+    sweep_auto_reference_retention,
+)
 from image_correction.candidate_coordinator import CandidateReviewDecision
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
@@ -24,6 +30,8 @@ from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionJobConflictError,
     CorrectionJobState,
+    CorrectionJobStore,
+    CorrectionJobStoreError,
     DurableCorrectionJob,
 )
 from image_correction.correction_runtime import (
@@ -36,6 +44,8 @@ from image_correction.correction_runtime import (
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.support_preview import SupportPreviewError
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class CorrectionJobsApiModel(BaseModel):
@@ -365,6 +375,19 @@ class DurableCorrectionDispatcher:
 
         async with self._lock:
             await run_non_abandonable_thread(self._runtime.store.recover_interrupted)
+            # R3-A3 T11: purge the automatic reference images of ended jobs and of
+            # expired or unverifiable bundles. Each failure was already logged per job,
+            # its job stays a purge target and its material reload fails closed, so a
+            # cleanup failure is reported here without blocking recovery.
+            try:
+                await run_non_abandonable_thread(
+                    sweep_auto_reference_retention, self._runtime.store, now=_utc_now()
+                )
+            except CorrectionJobStoreError as error:
+                _LOGGER.error(
+                    "auto_reference_retention_sweep_incomplete",
+                    extra={"error_type": type(error).__name__},
+                )
             runnable = await run_non_abandonable_thread(self._runtime.store.runnable_jobs)
             if len(runnable) > self._capacity:
                 raise CorrectionRuntimeAdmissionError(
@@ -564,6 +587,7 @@ def create_correction_jobs_app(
     review_importer: ReviewedManifestImporter,
     authorize_request: RequestAuthorizer,
     support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
+    auto_reference_retention_interval_seconds: float | None = None,
 ) -> FastAPI:
     """Create the bounded API without starting models or reading credentials."""
 
@@ -571,6 +595,12 @@ def create_correction_jobs_app(
         raise TypeError("correction jobs API runtime is invalid")
     if not isinstance(limits, CorrectionJobsApiLimits):
         raise TypeError("correction jobs API limits are invalid")
+    if auto_reference_retention_interval_seconds is not None and (
+        type(auto_reference_retention_interval_seconds) is not float
+        or not math.isfinite(auto_reference_retention_interval_seconds)
+        or not 0 < auto_reference_retention_interval_seconds <= 60
+    ):
+        raise ValueError("automatic reference retention interval is invalid")
     for dependency in (
         planning_factory,
         review_resolver,
@@ -595,13 +625,29 @@ def create_correction_jobs_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await dispatcher.recover()
+        stop_retention = asyncio.Event()
+        retention_task = (
+            asyncio.create_task(
+                _maintain_auto_reference_retention(
+                    runtime, stop_retention, auto_reference_retention_interval_seconds
+                ),
+                name="auto-reference-retention",
+            )
+            if auto_reference_retention_interval_seconds is not None
+            else None
+        )
         try:
             yield
         finally:
+            stop_retention.set()
             try:
-                await operations.close()
+                if retention_task is not None:
+                    await wait_non_abandonable_task(retention_task)
             finally:
-                await dispatcher.close()
+                try:
+                    await operations.close()
+                finally:
+                    await dispatcher.close()
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
@@ -929,7 +975,54 @@ def create_correction_jobs_app(
         except Exception:
             return _error(422, "correction_cancel_invalid", limits)
 
+    @app.post("/v1/correction/jobs/{job_id}/automatic-references/revoke")
+    async def revoke_automatic_references(job_id: str, request: Request) -> Response:
+        """An authenticated owner may revoke this job's automatic image rights."""
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            payload = _parse_json(
+                await _timed_json_body(request, limits, deadline), CorrectionCancelRequest
+            )
+            await operations.run(
+                run_non_abandonable_thread(
+                    _revoke_owned_auto_references,
+                    runtime.store,
+                    job_id,
+                    actor_id,
+                    payload.expected_etag,
+                ),
+                deadline_monotonic=deadline,
+            )
+            return Response(status_code=204)
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except CorrectionJobStoreError:
+            return _error(409, "auto_reference_revocation_incomplete", limits)
+        except Exception:
+            return _error(422, "auto_reference_revocation_invalid", limits)
+
     return app
+
+
+def _revoke_owned_auto_references(
+    store: CorrectionJobStore, job_id: str, actor_id: str, expected_etag: str
+) -> None:
+    job = store.get_job(job_id)
+    if job is None:
+        raise CorrectionJobConflictError("correction job does not exist")
+    if job.actor_id != actor_id:
+        raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+    if job.etag != expected_etag:
+        raise CorrectionJobConflictError("correction job ETag is stale")
+    purge_and_report(store, job_id, reason="rights_revoked")
 
 
 def correction_api_limits_from_runtime(resolved: object) -> CorrectionJobsApiLimits:
@@ -980,6 +1073,11 @@ def correction_jobs_app_from_runtime(
     """Create the configured app and fail closed when gateway auth is absent."""
 
     limits = correction_api_limits_from_runtime(resolved)
+    from image_correction.config import ResolvedRuntimeSettings
+
+    assert isinstance(resolved, ResolvedRuntimeSettings)
+    correction = resolved.settings.correction
+    references = None if correction is None else correction.references
     if limits.trusted_gateway_required:
         if trusted_gateway_authorizer is None:
             raise ValueError("trusted gateway correction auth requires an authorizer")
@@ -1000,7 +1098,28 @@ def correction_jobs_app_from_runtime(
         review_importer=review_importer,
         authorize_request=authorizer,
         support_preview=support_preview,
+        auto_reference_retention_interval_seconds=(
+            references.retention_sweep_interval_seconds if references is not None else None
+        ),
     )
+
+
+async def _maintain_auto_reference_retention(
+    runtime: DurableCorrectionRuntime, stop: asyncio.Event, interval_seconds: float
+) -> None:
+    """Own periodic expiry cleanup until service shutdown; never abandon a store write."""
+    while not stop.is_set():
+        try:
+            await run_non_abandonable_thread(
+                sweep_auto_reference_retention, runtime.store, now=_utc_now()
+            )
+        except CorrectionJobStoreError as error:
+            _LOGGER.error(
+                "auto_reference_retention_sweep_incomplete",
+                extra={"error_type": type(error).__name__},
+            )
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
 
 
 async def _timed_json_body(

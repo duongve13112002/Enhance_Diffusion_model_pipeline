@@ -3,8 +3,10 @@
 Bundles are built with the real R3-A2 selection and freezing code over in-memory
 records, so every bundle here passes the same self-hash and invariant checks as a
 served one. Images are tiny real PNG files. Plans and editor capabilities used by the
-pure allocation and decision functions are structural doubles holding only the fields
-those functions read. Nothing here touches a network, a model, a store or a credential.
+pure allocation functions are structural doubles holding only the fields those
+functions read; synthesis tests use real ``AuditPlan`` payloads. The judge and the
+placement transport are scripted doubles. Nothing here touches a network, a model, a
+store or a credential.
 """
 
 from __future__ import annotations
@@ -46,7 +48,13 @@ from image_correction.knowledge_contracts import (
     canonical_json_bytes,
 )
 from image_correction.knowledge_index import KnowledgeCandidateEvidence
-from image_correction.qwen_client import InlineImageAttachment
+from image_correction.qwen_client import (
+    InlineImageAttachment,
+    LocalImageAttachment,
+    OwnedRawResponse,
+    QwenClientError,
+    QwenValidatedResult,
+)
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
     ApplicabilityGate,
@@ -61,6 +69,7 @@ from image_correction.references import (
     RightsPolicy,
     TransferPolicy,
 )
+from image_correction.vlm_prompts import ImageManifestEntry
 
 NOW = datetime(2026, 10, 7, 12, tzinfo=UTC)
 JOB_ID = "auto-job"
@@ -149,7 +158,7 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
         applicability_gates=tuple(
             ApplicabilityGate(name=name, state=GateState.PASS) for name in GateName
         ),
-        required_rights_actions={RightsAction.INDEX_TEXT},
+        required_rights_actions=frozenset({RightsAction.INDEX_TEXT}),
         transfer_policy=TransferPolicy(allowed_properties=ref.transfers),
     )
     transfer = TransferPolicyPayload(
@@ -228,9 +237,11 @@ def request_sha256(
     *,
     job_id: str = JOB_ID,
     ledger_sha256: str = LEDGER_SHA,
+    facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
 ) -> str:
     """The request digest the knowledge service binds (R3-A2 contract, recomputed)."""
 
+    stated = facets or {}
     return hashlib.sha256(
         canonical_json_bytes(
             {
@@ -240,7 +251,11 @@ def request_sha256(
                 "ledger_sha256": ledger_sha256,
                 "destination": "local",
                 "keywords": [
-                    {"requirement_id": requirement_id, "query_text": query, "facets": []}
+                    {
+                        "requirement_id": requirement_id,
+                        "query_text": query,
+                        "facets": [list(item) for item in sorted(stated.get(requirement_id, ()))],
+                    }
                     for requirement_id, query in keywords
                 ],
             }
@@ -268,8 +283,15 @@ def build_bundle(
     frozen_at: datetime = NOW,
     max_age_seconds: int = 3600,
     request_digest: str | None = None,
+    facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
 ) -> BuiltBundle:
-    """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles."""
+    """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
+
+    ``facets`` maps a requirement id to the facets its keyword states (T2); the bundle
+    echoes them per keyword and the request digest binds them.
+    """
+
+    stated = facets or {}
 
     policy = AutoSelectionPolicy(
         min_dense_cosine=min_cosine,
@@ -301,7 +323,11 @@ def build_bundle(
             )
 
         resolution = resolve_keyword(
-            NormalizedKeyword(requirement_id=requirement_id, query_text=query, facets=()),
+            NormalizedKeyword(
+                requirement_id=requirement_id,
+                query_text=query,
+                facets=tuple(sorted(stated.get(requirement_id, ()))),
+            ),
             [_scored(record, ref) for (record, _, _), ref in zip(built, refs, strict=True)],
             evidence={record.record_id: evidence for record, _, evidence in built},
             policy=policy,
@@ -317,7 +343,10 @@ def build_bundle(
         ledger_sha256=ledger_sha256,
         request_sha256=request_digest
         or request_sha256(
-            [(item[0], item[1]) for item in keywords], job_id=job_id, ledger_sha256=ledger_sha256
+            [(item[0], item[1]) for item in keywords],
+            job_id=job_id,
+            ledger_sha256=ledger_sha256,
+            facets=stated,
         ),
         destination="local",
         snapshot_id="snapshot-test",
@@ -408,9 +437,90 @@ def capabilities_double(
     )
 
 
+def placement_source(width: int = 64, height: int = 64) -> LocalImageAttachment:
+    """A source attachment for placement prompts; the placement double never reads it."""
+
+    data = png(7, width, height)
+    return LocalImageAttachment(
+        manifest=ImageManifestEntry(
+            label="SOURCE",
+            image_id="source-1",
+            sha256=hashlib.sha256(data).hexdigest(),
+            width=width,
+            height=height,
+        ),
+        path="runs/auto-reference-test/source.png",
+    )
+
+
+@dataclass
+class ScriptedPlacement:
+    """A labelled placement-transport double (no Qwen call).
+
+    It validates the scripted reply with the real validator the synthesis passes, as
+    ``QwenClient.request_validated`` does, and returns the reply as an owned raw response.
+    A reply the validator refuses becomes the client's ``response_validation_failed``
+    error carrying that raw response; ``error`` raises instead of answering.
+    """
+
+    reply: Mapping[str, Any] | None = None
+    error: Exception | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def __call__(
+        self,
+        *,
+        prompt: Any,
+        images: Sequence[LocalImageAttachment],
+        owner_run_id: str,
+        validator: Callable[[Mapping[str, Any]], Any],
+        expected_schema: Mapping[str, Any],
+        extra_call_budget: int,
+        timeout_seconds: float,
+    ) -> QwenValidatedResult[Any]:
+        self.calls.append(
+            {
+                "prompt": prompt,
+                "images": tuple(images),
+                "owner_run_id": owner_run_id,
+                "schema": expected_schema,
+                "extra_call_budget": extra_call_budget,
+                "timeout_seconds": timeout_seconds,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        assert self.reply is not None
+        content = json.dumps(self.reply, sort_keys=True)
+        raw = OwnedRawResponse(
+            owner_run_id=owner_run_id,
+            stage="placement",
+            content=content,
+            sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            utf8_bytes=len(content.encode("utf-8")),
+            response_id=None,
+            model="test-placement-double",
+            finish_reason="stop",
+        )
+        try:
+            value = validator(self.reply)
+        except Exception as error:
+            raise QwenClientError(
+                "response_validation_failed",
+                "Qwen response validation failed.",
+                raw_responses=(raw,),
+            ) from error
+        return QwenValidatedResult(value=value, raw_responses=(raw,), repaired=False)
+
+
 @dataclass
 class ScriptedJudge:
-    """A labelled judge double: answers every listed keyword with a scripted verdict."""
+    """A labelled judge double: answers every listed keyword with a scripted verdict.
+
+    Each answer also carries the reference consistency (T2): ``consistency`` per keyword,
+    else ``default_consistency``. ``reply_error`` makes the call fail after "receiving"
+    its reply text, as a client schema failure does (T9).
+    """
 
     verdicts: Mapping[str, str] = field(default_factory=dict)
     default: str | None = None
@@ -418,6 +528,9 @@ class ScriptedJudge:
     raw: str | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
     hook: Callable[[], None] | None = None
+    consistency: Mapping[str, str] = field(default_factory=dict)
+    default_consistency: str = "consistent"
+    reply_error: bool = False
 
     def __call__(
         self,
@@ -448,10 +561,23 @@ class ScriptedJudge:
             content = json.dumps(
                 {
                     "verdicts": [
-                        {"keyword_id": key, "verdict": self.verdicts.get(key, self.default)}
+                        {
+                            "keyword_id": key,
+                            "reference_consistency": self.consistency.get(
+                                key, self.default_consistency
+                            ),
+                            "verdict": self.verdicts.get(key, self.default),
+                        }
                         for key in listed
                         if self.verdicts.get(key, self.default) is not None
                     ]
                 }
             )
-        return content, hashlib.sha256(content.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if self.reply_error:
+            from image_correction.auto_reference_audit import JudgeReply, JudgeReplyError
+
+            raise JudgeReplyError(
+                "response_validation_failed", (JudgeReply(sha256=digest, content=content),)
+            )
+        return content, digest

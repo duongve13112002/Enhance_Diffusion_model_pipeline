@@ -11,24 +11,20 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle, plan_double, png
-from test_auto_reference_client import Service
-from test_auto_reference_client import _client as knowledge_client
-from test_auto_reference_client import _settings as knowledge_settings
-from test_correction_gate import (
-    RecordingComposer,
-    ScriptedAuditor,
-    _coordinator,
-    _gate_invocation,
-    _reviewed_request,
-)
 
-from image_correction.audit_plan import AuditPlan, EditOperationKind
+from image_correction.audit_plan import (
+    AuditPlan,
+    AuditPlanValidationContext,
+    EditOperationKind,
+    ObservationType,
+    RequirementStatus,
+)
 from image_correction.auto_reference_stage import AutoReferenceStage, AutoReferenceStageResult
 from image_correction.config import CorrectionReferenceSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
@@ -39,13 +35,26 @@ from image_correction.correction_gate import (
     PreEditorStatus,
     RequirementAuditCoordinator,
 )
+from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_ledger import (
     RequirementLedger,
     build_structured_requirement_ledger,
 )
+from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle, png
+from tests.unit.test_auto_reference_client import Service
+from tests.unit.test_auto_reference_client import _client as knowledge_client
+from tests.unit.test_auto_reference_client import _settings as knowledge_settings
+from tests.unit.test_correction_gate import (
+    RecordingComposer,
+    ScriptedAuditor,
+    _coordinator,
+    _gate_invocation,
+    _reviewed_request,
+)
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
 PLANNER = planner_settings()
@@ -61,6 +70,10 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "max_keywords": 8,
         "max_audit_reference_images": 2,
         "max_identity_reference_images": 2,
+        "synthesize_mismatch_edits": False,
+        "mismatch_edit_operation": "replace",
+        "synthesize_absent_add": False,
+        "retention_sweep_interval_seconds": 1.0,
         "knowledge": knowledge_settings().model_dump(mode="python"),
     }
     values.update(updates)
@@ -128,6 +141,7 @@ class Harness:
     ) -> None:
         hat, cat = (item.id for item in ledger.requirements[:2])
         self.hat, self.cat = hat, cat
+        self.ledger = ledger
         self.built = build_bundle(
             [
                 (hat, "hat", [Ref("hat-1", raw=0.9), Ref("hat-2", raw=0.8)]),
@@ -157,9 +171,25 @@ class Harness:
         )
 
     def plan(self, operation: EditOperationKind = EditOperationKind.ATTRIBUTE) -> AuditPlan:
-        return plan_double(
-            {self.hat: "hat", self.cat: "cat"}, [("edit-hat", operation, [self.hat])]
+        payload = assemble_audit_plan(
+            ledger=self.ledger,
+            verdicts=(
+                ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Seen."),
+                ObservationVerdict(RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Seen."),
+            ),
+            proposals={0: EditProposal("existing_object", "hat", operation, "Correct the hat.")},
         )
+        payload["edits"][0]["id"] = "edit-hat"
+        prompt = ", ".join(item.source.excerpt for item in self.ledger.requirements)
+        return AuditPlan.validate_payload(payload, context=_context(prompt))
+
+
+def _context(prompt: str | None = None) -> AuditPlanValidationContext:
+    request = _request()
+    return AuditPlanValidationContext(
+        original_prompt=prompt or request.original_prompt,
+        policy=request.policy,
+    )
 
 
 def _run(
@@ -176,6 +206,7 @@ def _run(
         "explicit_references": False,
         "ledger": ledger,
         "plan": harness.plan(),
+        "context": _context(),
     }
     values.update(kwargs)
     return harness.stage.run(**values)
@@ -200,9 +231,13 @@ def test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle(tmp_pat
     assert evidence.bundle_sha256 == harness.built.bundle.bundle_sha256
     assert evidence.ledger_sha256 == ledger.sha256 and evidence.cap_reasons == ()
     assert evidence.audit_calls == 1 and len(evidence.audit_response_sha256s) == 1
-    # Only the matched keyword is audited: the source, then its labelled top reference.
+    # Every candidate reference of the matched keyword is audited before allocation.
     call = harness.judge.calls[0]
-    assert [image.label for image in call["images"]] == ["SOURCE", "REFERENCE K1"]
+    assert [image.label for image in call["images"]] == [
+        "SOURCE",
+        "REFERENCE K1",
+        "REFERENCE K1_reference_2",
+    ]
     assert call["images"][0].data == SOURCE_PNG
     assert call["owner_run_id"] == "auto-job.auto-reference-audit"
     assert result.bundle_bytes == harness.service.bundle_bytes
@@ -211,17 +246,18 @@ def test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle(tmp_pat
     assert all(log.get("closed") for log in harness.service.streams)
     body = json.loads(harness.service.requests[0].content)
     assert [item["query"] for item in body["keywords"]] == ["hat", "cat"]
-    # L2: no facet is ever derived from the prompt; every keyword is unconstrained.
+    # These ENTITY-only fixtures state no ATTRIBUTE facets.
     assert all(item["facets"] == [] for item in body["keywords"])
 
 
-def test_always_trigger_skips_the_audit_for_a_covered_keyword(tmp_path: Path) -> None:
+def test_always_trigger_audits_reference_consistency_for_a_covered_keyword(tmp_path: Path) -> None:
     original, ledger = _ledger()
     harness = Harness(tmp_path, ledger, settings=_references(trigger="always"))
     evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
     assert evidence.keywords[0].decision == "reference_edit"
-    assert evidence.keywords[0].audit_verdict == "not_audited"
-    assert harness.judge.calls == [] and evidence.audit_calls == 0
+    assert evidence.keywords[0].audit_verdict == "mismatch"
+    assert evidence.keywords[0].reference_consistency == "consistent"
+    assert len(harness.judge.calls) == evidence.audit_calls == 1
 
 
 def test_explicit_references_keep_their_path_d17(tmp_path: Path) -> None:
@@ -353,6 +389,68 @@ def _gated(auditor: ScriptedAuditor, stage: AutoReferenceStage) -> RequirementAu
     )
 
 
+class ComposedAuditor(ScriptedAuditor):
+    """Existing gate double with the real observation assembler's system purpose."""
+
+    def audit(self, invocation):  # type: ignore[no-untyped-def]
+        execution = super().audit(invocation)
+        payload = execution.plan.model_dump(mode="json")
+        for region in payload["regions"]:
+            region["purpose"] = "Visible cat selected for the edit."
+        for edit in payload["edits"]:
+            edit["preserve_content"] = [
+                "all image content that the change instruction does not name"
+            ]
+        plan = AuditPlan.validate_payload(payload, context=invocation.validation_context())
+        return replace(
+            execution,
+            plan=plan,
+            reconciliation=reconcile_audit_plan(invocation.trusted_requirement_ledger, plan),
+        )
+
+
+def _auditable_gate_invocation(tmp_path: Path):  # type: ignore[no-untyped-def]
+    invocation = _gate_invocation(tmp_path)
+    source = invocation.audit.source_image
+    folder = tmp_path / "runs" / "gate-job"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "source.png"
+    path.write_bytes(SOURCE_PNG)
+    digest = hashlib.sha256(SOURCE_PNG).hexdigest()
+    request = invocation.request.model_copy(update={"source_sha256": digest})
+    return replace(
+        invocation,
+        request=request,
+        planning=invocation.planning.model_copy(
+            update={
+                "source_image": invocation.planning.source_image.model_copy(
+                    update={"sha256": digest, "data": SOURCE_PNG}
+                ),
+            }
+        ),
+        audit=replace(
+            invocation.audit,
+            request=request,
+            source_image=replace(
+                source, path=path, manifest=replace(source.manifest, sha256=digest)
+            ),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_curator_bundle_flag_prevents_all_automatic_retrieval_t6(tmp_path: Path) -> None:
+    harness = _gate_stage(tmp_path)
+    invocation = replace(_gate_invocation(tmp_path), curator_reference_bundle=True)
+    assert invocation.request.explicit_reference_ids == ()
+    assert invocation.audit.reference_images == ()
+    outcome = await _gated(ScriptedAuditor(mode="edit"), harness.stage).run(invocation)
+    assert outcome.auto_references is not None
+    assert outcome.auto_references.retrieval_failure == "explicit_references_present"
+    assert harness.service.requests == []
+    assert harness.judge.calls == []
+
+
 @pytest.mark.asyncio
 async def test_no_op_with_an_audited_gap_becomes_review_fail_02(tmp_path: Path) -> None:
     harness = _gate_stage(tmp_path)
@@ -380,12 +478,13 @@ async def test_no_op_without_a_gap_stays_no_op_with_its_evidence(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_edit_bundle_carries_the_bound_evidence(tmp_path: Path) -> None:
     harness = _gate_stage(tmp_path, trigger="always")
-    outcome = await _gated(ScriptedAuditor(mode="edit"), harness.stage).run(
-        _gate_invocation(tmp_path)
+    outcome = await _gated(ComposedAuditor(mode="edit"), harness.stage).run(
+        _auditable_gate_invocation(tmp_path)
     )
     assert outcome.status is PreEditorStatus.AWAITING_REVIEW
     bundle = outcome.review_bundle
     assert bundle is not None and bundle.auto_references == outcome.auto_references
+    assert bundle.auto_references is not None
     keyword = bundle.auto_references.keywords[0]
     assert (keyword.decision, keyword.edit_ids) == ("reference_edit", ("edit-1",))
     dumped = bundle.model_dump(mode="json")
@@ -394,7 +493,9 @@ async def test_edit_bundle_carries_the_bound_evidence(tmp_path: Path) -> None:
     composer = RecordingComposer()
     with pytest.raises(ValueError, match="route attempt"):
         GatedReviewedCorrectionComposer(composer).compose(
-            "execution-1", bundle=bundle, request=_reviewed_request(bundle)
+            "execution-1",
+            bundle=bundle,
+            request=replace(_reviewed_request(bundle), source_bytes=SOURCE_PNG),
         )
     assert composer.calls == 0
 
@@ -402,8 +503,8 @@ async def test_edit_bundle_carries_the_bound_evidence(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_forged_automatic_evidence_cannot_reach_the_composer(tmp_path: Path) -> None:
     harness = _gate_stage(tmp_path, trigger="always")
-    outcome = await _gated(ScriptedAuditor(mode="edit"), harness.stage).run(
-        _gate_invocation(tmp_path)
+    outcome = await _gated(ComposedAuditor(mode="edit"), harness.stage).run(
+        _auditable_gate_invocation(tmp_path)
     )
     bundle = outcome.review_bundle
     assert bundle is not None and bundle.auto_references is not None
@@ -430,7 +531,7 @@ async def test_forged_automatic_evidence_cannot_reach_the_composer(tmp_path: Pat
             gate.compose(
                 "execution-1",
                 bundle=bundle.model_copy(update={"auto_references": item}),
-                request=_reviewed_request(bundle),
+                request=replace(_reviewed_request(bundle), source_bytes=SOURCE_PNG),
             )
 
 
@@ -482,15 +583,23 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
 ) -> None:
     from datetime import UTC, datetime
 
-    from test_correction_runtime import composed_runtime, gate_invocation, png_bytes
-    from test_correction_runtime import request as runtime_request
-
     from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
+    from tests.unit.test_correction_runtime import composed_runtime, gate_invocation, png_bytes
+    from tests.unit.test_correction_runtime import request as runtime_request
 
-    runtime = composed_runtime(project_tmp)
+    runtime = composed_runtime(project_tmp, auditor=ComposedAuditor(mode="edit"))
     source = png_bytes()
     correction_request = runtime_request(source)
     invocation = gate_invocation(project_tmp, correction_request, source)
+    source_path = project_tmp / "runs" / "runtime-job" / "source.png"
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    source_path.write_bytes(source)
+    invocation = replace(
+        invocation,
+        audit=replace(
+            invocation.audit, source_image=replace(invocation.audit.source_image, path=source_path)
+        ),
+    )
     ledger = build_structured_requirement_ledger(
         invocation.planning.original_prompt, max_atomic_excerpt_units=4
     )
@@ -504,13 +613,13 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
         settings=_references(trigger="always"),
         planner_settings=PLANNER,
         client_factory=lambda: knowledge_client(service),
-        judge=ScriptedJudge(),
+        judge=ScriptedJudge(default="mismatch"),
         project_root=project_tmp,
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
     )
     # Test-only wiring: the composed runtime's coordinator gains the stage.
-    runtime._requirements.coordinator._auto_references = stage  # type: ignore[attr-defined]
+    runtime._requirements.coordinator._auto_references = stage
     try:
         submitted = runtime.submit(
             correction_request,
@@ -538,6 +647,19 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
             if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
         }
         assert images == dict.fromkeys(built.blobs, "image/png")
+        replies = [
+            item for item in records if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_REPLY
+        ]
+        assert len(replies) == 1
+        reply = json.loads(runtime.store.read_artifact(replies[0].artifact_id))
+        evidence = outcome.review_bundle.auto_references
+        assert reply["stage"] == "reference_audit"
+        assert reply["sha256"] == hashlib.sha256(reply["content"].encode()).hexdigest()
+        assert evidence.audit_response_sha256s == (reply["sha256"],)
+        assert json.loads(reply["content"])["verdicts"][0]["verdict"] == "mismatch"
+        assert kinds.index(CorrectionArtifactKind.AUTO_REFERENCE_REPLY) < kinds.index(
+            CorrectionArtifactKind.PLANNING_EVIDENCE
+        )
         # Bundle and blobs land before the evidence that names them.
         assert kinds.index(CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE) < kinds.index(
             CorrectionArtifactKind.PLANNING_EVIDENCE
@@ -581,3 +703,35 @@ async def test_caller_cancellation_waits_for_the_stage_thread(tmp_path: Path) ->
     # The stage saw the cancel flag and finished before cancellation propagated.
     assert seen == {"cancel_seen": True}
     assert all(log.get("closed") for log in harness.service.streams)
+
+
+def test_audit_splits_reduce_the_placement_repair_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.auto_reference_stage as stage_module
+    from tests.unit.test_missing_object_placement import LIMITS
+
+    original, ledger = _ledger()
+    harness = Harness(tmp_path, ledger, settings=_references(max_audit_reference_images=1))
+    # Placement is not needed for this covered edit, but its repair budget is still
+    # constructed after two audit attempts, including a failed attempt.
+    harness.stage._placement_limits = LIMITS
+
+    def unused_placement(**_kwargs: Any) -> Any:
+        raise AssertionError("the covered edit must not invoke placement")
+
+    harness.stage._placement_transport = unused_placement
+    captured: list[int] = []
+    from image_correction.auto_reference_synthesis import plan_reference_edits
+
+    original_planner = plan_reference_edits
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        captured.append(kwargs["placement"].max_extra_calls)
+        return original_planner(*args, **kwargs)
+
+    monkeypatch.setattr(stage_module, "plan_reference_edits", capture)
+    _run(harness, ledger, original, _source(tmp_path))
+    assert captured == [0]
+    assert len(harness.judge.calls) == 2

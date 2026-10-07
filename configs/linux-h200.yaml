@@ -702,6 +702,15 @@ correction:
     max_keywords: 8
     max_audit_reference_images: 2
     max_identity_reference_images: 2
+    # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
+    # edit gets one system-composed edit of this operation. Absent-object ADD
+    # synthesis stays off until the A5 evaluation compares it on and off (user
+    # decision 162b); it needs placement planning.
+    synthesize_mismatch_edits: true
+    mismatch_edit_operation: replace
+    synthesize_absent_add: false
+    # Maximum active-service delay before expired reference bytes are purged.
+    retention_sweep_interval_seconds: 1.0
     knowledge: null
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

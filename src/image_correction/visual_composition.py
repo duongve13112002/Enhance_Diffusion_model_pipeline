@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import RequirementKind, RequirementStatus
+from image_correction.auto_reference_audit import inline_judgement
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import (
@@ -337,7 +338,8 @@ class QwenVisualVerifierTransport:
         """One R3-A3 identity judgement through this route's selected Qwen client.
 
         Returns the raw content and its digest; the caller parses it strictly and
-        treats any failure as an unknown identity.
+        treats any failure as an unknown identity. A failure that still received reply
+        text raises ``JudgeReplyError`` so the reply is kept as evidence (T9).
         """
 
         with self._lock:
@@ -345,16 +347,15 @@ class QwenVisualVerifierTransport:
                 raise VisualCompositionError(
                     "visual_transport_closed", "Visual verification transport is closed."
                 )
-        with self._client_context() as client:
-            raw = client.request_inline_completion(
-                system_text=system_text,
-                user_text=user_text,
-                images=images,
-                owner_run_id=owner_run_id,
-                stage="verify",
-                response_schema=response_schema,
-            )
-        return raw.content, raw.sha256
+        return inline_judgement(
+            self._client_context,
+            stage="verify",
+            system_text=system_text,
+            user_text=user_text,
+            images=images,
+            owner_run_id=owner_run_id,
+            response_schema=response_schema,
+        )
 
     def _record(self, call: VisualVerifierCall, response: OwnedRawResponse) -> None:
         self._evidence.register(

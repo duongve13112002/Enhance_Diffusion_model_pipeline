@@ -21,15 +21,26 @@ Retries are bounded by ``max_attempts`` and ``total_deadline_seconds`` and happe
 for transport errors and 429/502/503/504 (decision D15). The key is held in memory, is
 sent only in the ``Authorization`` header and never appears in an error, a log line or a
 ``repr``. One ``httpx.Client`` is opened per retrieval and closed on every path.
+
+Cancellation (T5): while a response is open, a watcher thread polls the cancel flag. On
+cancel it shuts the response's socket down (httpcore's documented ``network_stream``
+extension, ``get_extra_info("socket")``), which wakes a read blocked in the socket, and
+closes the response, so a cancelled job never waits for the read timeout.
+
+Stated facets (T2): the request's facets are the A2 facets the ledger states for each
+keyword; the frozen bundle must echo exactly those facets per keyword.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
+import socket
+import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -180,6 +191,7 @@ class AutoReferenceKnowledgeClient:
             allow_nan=False,
         ).encode("utf-8")
         with httpx.Client(**client_kwargs) as client:
+            network_stream: dict[str, Any] = {}
             bundle_bytes = self._exchange(
                 client,
                 "POST",
@@ -189,13 +201,16 @@ class AutoReferenceKnowledgeClient:
                 expected_type="application/json",
                 deadline=deadline,
                 cancelled=cancelled,
+                network_stream=network_stream,
             )[0]
             bundle = _parse_bundle(bundle_bytes)
             _verify_binding(
                 bundle,
                 request,
                 expected_request_sha256=expected_request_sha256,
-                requested={item.requirement_id: item.query_text for item in keywords},
+                requested={
+                    item.requirement_id: (item.query_text, item.facets) for item in keywords
+                },
                 now=now,
             )
             members = {
@@ -223,6 +238,7 @@ class AutoReferenceKnowledgeClient:
                     expected_type=blob.media_type,
                     deadline=deadline,
                     cancelled=cancelled,
+                    network_stream=network_stream,
                 )
                 if headers.get("x-content-sha256") != blob_id:
                     raise AutoReferenceClientError("blob_header_digest_mismatch")
@@ -254,6 +270,7 @@ class AutoReferenceKnowledgeClient:
         expected_type: str,
         deadline: float,
         cancelled: Callable[[], bool],
+        network_stream: dict[str, Any],
     ) -> tuple[bytes, Mapping[str, str]]:
         """One idempotent exchange with bounded retries; returns the 200 body."""
 
@@ -287,10 +304,24 @@ class AutoReferenceKnowledgeClient:
                 connect=min(settings.connect_timeout_seconds, remaining),
             )
             try:
-                with client.stream(
-                    method, path, content=body, headers=headers, timeout=timeout
-                ) as response:
+                with (
+                    _pending_cancel_watcher(
+                        network_stream, cancelled, settings.cancel_poll_interval_seconds
+                    ) as trace,
+                    client.stream(
+                        method,
+                        path,
+                        content=body,
+                        headers=headers,
+                        timeout=timeout,
+                        extensions={"trace": trace},
+                    ) as response,
+                    _cancel_watcher(response, cancelled, settings.cancel_poll_interval_seconds),
+                ):
+                    network_stream["headers_pending"] = False
                     status = response.status_code
+                    if response.extensions.get("network_stream") is not None:
+                        network_stream["stream"] = response.extensions["network_stream"]
                     if status == 200:
                         media = response.headers.get("content-type", "")
                         if media.split(";", 1)[0].strip().casefold() != expected_type:
@@ -311,11 +342,104 @@ class AutoReferenceKnowledgeClient:
                     )
             except AutoReferenceClientError:
                 raise
-            except httpx.TimeoutException:
-                last_code = "knowledge_timeout"
-            except httpx.TransportError:
-                last_code = "knowledge_transport_failed"
+            except (httpx.TimeoutException, httpx.TransportError, httpx.StreamClosed) as error:
+                # A read the watcher interrupted surfaces as a transport error or a
+                # closed stream; cancellation, not the transport, is the cause.
+                if cancelled():
+                    raise AutoReferenceClientError("cancelled") from None
+                if isinstance(error, httpx.StreamClosed):
+                    raise AutoReferenceClientError("knowledge_transport_failed") from None
+                last_code = (
+                    "knowledge_timeout"
+                    if isinstance(error, httpx.TimeoutException)
+                    else "knowledge_transport_failed"
+                )
         raise AutoReferenceClientError(last_code)
+
+
+@contextlib.contextmanager
+def _pending_cancel_watcher(
+    state: dict[str, Any], cancelled: Callable[[], bool], poll_seconds: float
+) -> Iterator[Callable[[str, dict[str, Any]], None]]:
+    """Capture the connected stream before headers arrive, including a reused stream.
+
+    httpcore 1.0.9 exposes connection results through its trace extension. Connect/DNS
+    itself remains bounded by the configured connect timeout; after connection a
+    cancellation wakes headers, uploads and body reads alike.
+    """
+    done = threading.Event()
+    state["headers_pending"] = True
+
+    def trace(event: str, info: dict[str, Any]) -> None:
+        if event in {"connection.connect_tcp.complete", "connection.start_tls.complete"}:
+            state["stream"] = info["return_value"]
+
+    def watch() -> None:
+        while not done.wait(poll_seconds):
+            if state["headers_pending"] and cancelled():
+                stream = state.get("stream")
+                if stream is not None:
+                    with contextlib.suppress(Exception):
+                        raw = stream.get_extra_info("socket")
+                        if isinstance(raw, socket.socket):
+                            raw.shutdown(socket.SHUT_RDWR)
+                # If cancellation preceded connect, keep watching until the stream
+                # exists; the request owner exits after the bounded connect finishes.
+
+    watcher = threading.Thread(target=watch, name="auto-reference-pending-cancel", daemon=True)
+    watcher.start()
+    try:
+        yield trace
+    finally:
+        done.set()
+        watcher.join()
+
+
+@contextlib.contextmanager
+def _cancel_watcher(
+    response: httpx.Response, cancelled: Callable[[], bool], poll_seconds: float
+) -> Iterator[None]:
+    """Interrupt ``response`` from a watcher thread once ``cancelled()`` turns true (T5).
+
+    The thread lives only while the response is open and is joined on every exit path.
+    """
+
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(poll_seconds):
+            try:
+                stop = cancelled()
+            except Exception:
+                # A broken cancel flag is treated as a cancel: fail closed.
+                stop = True
+            if stop:
+                _interrupt(response)
+                return
+
+    watcher = threading.Thread(target=watch, name="auto-reference-cancel", daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        done.set()
+        watcher.join()
+
+
+def _interrupt(response: httpx.Response) -> None:
+    """Wake a read blocked in the socket, then close the response."""
+
+    stream = response.extensions.get("network_stream")
+    raw = None
+    if stream is not None:
+        with contextlib.suppress(Exception):
+            raw = stream.get_extra_info("socket")
+    if isinstance(raw, socket.socket):
+        # shutdown wakes a blocked recv on every platform; close alone does not on Linux.
+        with contextlib.suppress(OSError):
+            raw.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(Exception):
+        response.close()
 
 
 def _read_bounded(
@@ -341,6 +465,9 @@ def _read_bounded(
         if len(body) + len(chunk) > limit:
             raise AutoReferenceClientError("response_too_large")
         body.extend(chunk)
+    if cancelled():
+        # A stream the cancel watcher closed may end early; never return a partial body.
+        raise AutoReferenceClientError("cancelled")
     if not body:
         raise AutoReferenceClientError("response_empty")
     return bytes(body)
@@ -397,7 +524,7 @@ def _verify_binding(
     request: AutoBundleRequest,
     *,
     expected_request_sha256: str,
-    requested: Mapping[str, str],
+    requested: Mapping[str, tuple[str, tuple[tuple[str, str], ...]]],
     now: datetime,
 ) -> None:
     if (
@@ -409,10 +536,15 @@ def _verify_binding(
         raise AutoReferenceClientError("bundle_binding_mismatch")
     if bundle.request_sha256 != expected_request_sha256:
         raise AutoReferenceClientError("bundle_request_mismatch")
-    resolved = {item.requirement_id: item.query_text for item in bundle.keywords}
+    # T2: each keyword's query and stated facets must be exactly those requested.
+    resolved = {
+        item.requirement_id: (
+            item.query_text,
+            tuple((str(name), str(value)) for name, value in item.stated_facets),
+        )
+        for item in bundle.keywords
+    }
     if resolved != dict(requested):
-        raise AutoReferenceClientError("bundle_keyword_mismatch")
-    if any(item.stated_facets for item in bundle.keywords):
         raise AutoReferenceClientError("bundle_keyword_mismatch")
     if bundle.expires_at <= now:
         raise AutoReferenceClientError("bundle_expired")

@@ -446,3 +446,142 @@ Review 1 returned the attempt (RETURN) and review 2 failed it (FAIL). The files 
 **Next.** Attempt 2 runs on Opus tier 3 (attempt 2 of 4, `opus-implementer-xhigh`). Two fresh opus-qa-high reviewers then re-review only the delta.
 
 User decision 161e (2026-10-07), N5: purge the bytes of automatic reference images from the job store when the job ends or the rights expire or are revoked, whichever comes first. Keep the hash, record id and metadata. A reload after a purge fails closed and never reuses the purged image.
+
+## Attempt 2 continuation brief (2026-10-07, GPT-6 Astra)
+
+### Task brief
+
+- **Task name / responsible role:** R3-A3 attempt 2 implementer; GPT-6 Astra, Claude-scarce reassignment explicitly authorized by the user.
+- **Objective / acceptance:** complete T1-T11 and W1 at class level, decisions 161e and 162b; preserve correct interrupted draft changes; affected CPU checks, 3-10 changed-line mutants, lint/types, local commit.
+- **Current status:** IMPLEMENTING. Initial branch and HEAD verified as `r3-a3-20261007`, `2896e4b`; 40 modified tracked files plus six new files inherited, not discarded.
+- **Scope:** automatic-reference modules, gate/runtime/store/registry and route seams, correction profiles and affected tests. No dependency, model, provider, hardware or deployment changes.
+- **Constraints:** no secrets access, installs, external network, GPU or full suite; canonical environment read-only, source origin asserted, at most two pytest workers, task-owned temporary files only. User explicitly authorizes a local commit, overriding the old brief's no-commit sentence; no push requested.
+- **What must not be repeated:** A1/A2 research, old unchanged mutants, live qualification or evidence regeneration.
+
+### Research required before code
+
+Reuse attempt 1's seven source-backed answers and N058/N059. Check the installed cancellation primitive and project-owned purge/reload/lifecycle contract, and inspect the inherited synthesis validation and flags before changing them.
+
+### Configuration impact
+
+`CorrectionReferenceSettings` in `config.py` adds required strict booleans `synthesize_mismatch_edits` and `synthesize_absent_add`, and validated `mismatch_edit_operation` (`replace` or `attribute`). Both flags must be false in all ten tracked correction profiles/examples. ADD requires enabled observation-first placement. Existing placement limits, policy budgets, route caps, client deadlines and store recovery batch size are reused. Retention must run while the service is alive, after terminal transition and on explicit revocation, keep metadata, and refuse later reload; any periodic sweep interval must be an explicit validated profile setting. No new model/device/dtype/geometry/provider defaults. Parser vocabularies and byte/version bounds are named safety/protocol constants, never deployment settings.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Existing integration contracts | Attempt 1 Research evidence above; N058/N059; project code at `2896e4b` | reused summary and affected raw callers | Reuse A2 wire, Qwen image ordering, route caps and reviewed placement contracts; no new external API | source-verified |
+| Interrupt blocked response | Installed httpx 0.28.1 / httpcore 1.0.9, `_backends/sync.py` `SyncStream.read`, `get_extra_info`, `close`; draft client | raw | Socket recv uses configured timeout; network-stream socket supports shutdown; response-body watcher cannot interrupt a request before response headers arrive | source-verified |
+| Purge and reload | `correction_jobs.py`, `auto_reference_artifacts.py`, `reviewed_authorizations.py`, `correction_jobs_api.py` at continuation start | raw | Draft terminal purge preserves rows; reload rejects purge markers; startup-only sweeps and bounded oldest-first scans need lifecycle/starvation coverage | source-verified |
+| Python environment | canonical interpreter, pip location and import-origin probe | experiment | Python executable and pip are canonical; image_correction resolves to this worktree; no install performed | experiment |
+
+### Completion report
+
+Pending focused checks and self-review; the final handoff below will supersede this in-progress status.
+
+### Attempt 2 implementation decisions and sibling sweep
+
+The initial continuation brief's statement that both flags must be false was too broad: decision 162b requires **ADD** synthesis false in every tracked profile; the separate REPLACE/ATTRIBUTE flag remains explicitly true inside each off-mode block. Auto mode itself remains off in every profile. Both flags have independent off/on tests in both triggers; there is no synthesis while its flag is off.
+
+- **T1 / 162b:** system-composed REPLACE/ATTRIBUTE edits use existing ENTITY regions; ADD uses existing reviewed placement and scope validation. The final plan is reconciled, budget-checked and frozen for review; a reversible synthesis record preserves the original Qwen receipt binding. Unusable placement, unknown coverage or unsafe text stays review-capped.
+- **T2:** trusted ATTRIBUTE spans become stated attributes in both audit and identity prompts. Explicit `name: value` / `name=value` A2 facets flow into the normalized request and exact response binding. No unstated facet is inferred. Every distinct participating reference is now audited, including verifier-only leaders and lower-ranked editor images; missing, unknown or conflicting absence results prevent qualification. Sibling sweep found and closed the old top-1-to-extra-image authority gap. Audit split attempts, including failures, reduce the remaining placement repair budget.
+- **T3 / T4 / W1:** D7, D8 and L4 above describe the superseded attempt-1 implementation and are not current claims. A closed affirmative vocabulary is required inside as well as outside ledger spans. Unknown words, unsupported scripts, image deixis and compatibility characters refuse. Vietnamese syllable shape and CJK script membership do not prove polarity. Image nouns have no indefinite-article exception. Editor preservation allows a separate fixed denial vocabulary, never used to admit keywords. This deliberately limits automatic retrieval for unfamiliar proper names/languages; it is not general language identification. System instructions are compiled from validated ENTITY subjects because A2 exposes no curator display-name field; free variable text is still checked. Existing text-only correction remains available with the recorded review cap.
+- **T5:** cancellation owns and joins connection/header and body watchers. Installed httpcore trace events expose a connected socket before response headers; reused connections retain that socket binding. Connect/DNS itself remains bounded by the configured connect timeout. Sockets/responses close without writing partial blobs. The draft's 50 ms source literal was replaced by required `knowledge.cancel_poll_interval_seconds` (finite, >0, <=1 s), explicitly 0.05 in the validated commented client example and non-default override-tested.
+- **T6 / T7:** explicit IDs, inline references and schema-0.6 curator bundles suppress auto retrieval; execution also refuses mixing with reviewed references. Gate-level curator suppression and a forged existing REMOVE edit binding are tracked regressions.
+- **T8:** the nine configuration and three gate payload digest pins were independently recomputed with isolated source/config/tests from `6eb159b`; source origin was asserted. No base evidence or current qualification report was rebound.
+- **T9:** all received audit, placement and identity reply text is retained in canonical stage/digest/content artifacts before evidence points to it, including malformed or failed Qwen replies. Reload checks stage, job and content digest. Unknown/duplicate fields and noncanonical or tampered content refuse.
+- **T10:** port zero is refused. The 16 KiB error-body limit is **safety-bound**, correcting the attempt-1 audit's protocol-bound classification.
+- **T11 / 161e:** terminal transitions purge automatic image files; periodic service sweeps purge expiry/unverifiable rights and retry incomplete purges. Keyset pages prevent live first-page jobs from starving later jobs. The interval is required validated `references.retention_sweep_interval_seconds` (finite, >0, <=60 s), explicitly 1.0 in all correction profiles and override-tested. It continues for a declared off block to clean images retained by an older configuration. Purge starts durably before unlink; direct reads and registry reload refuse from that point. Late image writes refuse. Bundle/record IDs, hashes, metadata and all non-image artifacts remain. Changed files/links refuse deletion, leave a durable incomplete marker and are reported for operator repair.
+- **Revocation delivery:** `POST /v1/correction/jobs/{job_id}/automatic-references/revoke` uses existing authenticated ownership and expected-ETag checks and returns 204 only after the purge completes. The trusted in-process `purge_revoked_references` entry point sweeps all jobs by record, policy or blob identity. There is no pre-existing knowledge revocation feed; an owner/operator must deliver the revocation through these entry points. No unapproved provider poll or cross-service credential role was invented. Reload never restores purged bytes.
+
+### Additional research evidence (attempt 2)
+
+| Question | Source/version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Pre-header cancellation | Installed httpx 0.28.1 `_client.Client.stream(extensions=...)`; httpcore 1.0.9 `_trace.Trace`, `_sync.connection.HTTPConnection._connect`, `_backends.sync.SyncStream` | raw | Synchronous trace callback receives `connection.connect_tcp.complete` / `connection.start_tls.complete` with stream return_value; `get_extra_info("socket")` exposes the connected socket. Watchers use socket shutdown, and are joined on context exit. | source-verified |
+| Placement synthesis | `observation_audit.py` placement grouping/render/parse/validate/finalize APIs; `audit_plan.py`; `auto_reference_synthesis.py` | raw | Reuses existing placement limits, approved scope, validators and final plan gates. Final geometry is operator-reviewed; raw reply provenance is not itself authority to execute. | source-verified |
+| Facet and projection closure | `knowledge_auto_bundles.py`, `auto_reference_client.py`, `auto_references.py` | raw | All editor inputs must be covered by the positive verifier projection and consistency audit. A same-subject identity key alone cannot qualify a second image's stated attributes. | source-verified |
+| Base-byte identity | isolated `git archive 6eb159b src configs tests pyproject.toml` plus origin-asserted digest probe | experiment | Nine profile digests and three gate fixture digests equal the tracked base pins. | experiment |
+
+### Configuration audit — attempt 2 delta (supersedes conflicting attempt-1 rows)
+
+The unchanged attempt-1 configuration rows remain applicable, including endpoint/path containment, model/provider identity, local-only destination, CPU/GPU topology, dtype, geometry/steps/seeds, concurrency, byte limits, deadlines and existing placement policy. This attempt adds no model artifacts, runtime dependency, device, dtype, RAM/VRAM or inference default. The following rows inventory every changed operational value and new literal category.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Present-wrong synthesis | `correction.references.synthesize_mismatch_edits` | required StrictBool | explicitly true inside off block in all 10 profiles | `test_both_switches_in_both_triggers`; config override composition | configurable |
+| Absent-object synthesis | `correction.references.synthesize_absent_add` | required StrictBool; enabled observation-first placement required when auto | false in all 10 profiles | same flag matrix; `test_an_absent_keyword_gets_one_add_edit_from_the_placement_pipeline_162b`; placement config refusal | configurable |
+| Mismatch operation | `correction.references.mismatch_edit_operation` | replace or attribute only | replace in all 10 profiles | `test_the_mismatch_operation_follows_configuration_t1`; ADD refusal | configurable |
+| Active-service purge cadence | `correction.references.retention_sweep_interval_seconds` | required finite StrictFloat, 0 < value <=60 | 1.0 in all 10 profiles | `test_retention_interval_non_default_override`, `test_retention_interval_reaches_service_lifecycle`, invalid-value table, active sweep test | configurable |
+| Cancellation cadence | `correction.references.knowledge.cancel_poll_interval_seconds` | required finite StrictFloat, 0 < value <=1 | 0.05 in validated commented client example | `test_cancel_poll_override_reaches_both_connection_watchers`; invalid-value table; header/body cancellation | configurable |
+| Audit in both triggers and all participating images | existing `max_audit_reference_images`, `policy.max_extra_vlm_calls` | auto always requires >=1 audit image; batching bounded; unaudited entries cap | existing explicit profile values | reference aggregation/budget tests and stage split-to-placement budget test | configurable |
+| Placement repairs after audit splits | existing placement limits and `policy.max_extra_vlm_calls` | failed attempts count; subtraction clamps at zero | existing profiles | `test_failed_attempts_still_consume_split_budget`, `test_audit_splits_reduce_the_placement_repair_budget` | configurable |
+| Purge scan page size | existing correction store `max_recovery_jobs` | existing positive limit; ordered keyset pagination | existing profiles | `test_expiry_and_revocation_scan_past_unexpired_first_page` with size 1 | configurable |
+| Endpoint port | existing `knowledge.base_url` | explicit 1..65535; zero refused in canonical and padded form | existing commented client URL | `test_client_url_refusals` | configurable |
+| Shared flags off behavior | existing `mode` and new synthesis flags | off omits auto block from dump; no stage/client or synthesis | all profiles mode off | base golden tests; two-trigger flag matrix | configurable |
+| Stated text and facet bounds | `MAX_STATED_ITEMS=64`, `MAX_STATED_TEXT_CHARACTERS=1024`; A2 facet names and name/value grammar | bounded unique sorted facets, exact request echo | not a deployment choice | keyword/client binding tests and Hypothesis properties | protocol-bound |
+| Stored reply / purge versions, stages, media types, reason codes, canonical JSON keys, call-item suffix | code-owned wire/artifact vocabulary | strict decode, digest and membership checks | not configurable | reply roundtrip/tamper property, raw-artifact and multi-reference tests | protocol-bound |
+| Synthesis restoration schema, IDs and instruction templates | code-owned plan/evidence grammar | final/base digest, unique IDs, allowed operation, deterministic instruction and review validation | not configurable | synthesis roundtrip/forged binding properties and REMOVE regression | protocol-bound |
+| Audit/identity prompt text and v02 identities | code-owned template bytes | recorded template digest | no user default | audit schema/prompt tests | artifact-bound |
+| Positive vocabulary, image nouns/deixis, confusable handling, separators and fixed denial vocabulary | code-owned supported parser grammar | unknown tokens/scripts refuse; no trust from span membership | named conservative language limit | parser Hypothesis and adversarial table | safety-bound |
+| Synthesis permission, operation and preservation rules; exact consistency aggregation | existing reviewed scope and immutable plan contracts | no implicit scope/geometry expansion; unknown/inconsistent image results refuse | no new permission profile | synthesis scope/refusal tests; missing judgement property | safety-bound |
+| Reply parser size and error-body 16 KiB bound | existing bounded parsers | malformed/oversized input refuses | no operational default | audit/client malformed and streaming-bound tests | safety-bound |
+| Purge path, ownership, digest, regular-file and started-marker checks | project containment and immutable artifact identity | no link traversal; refusal remains durable; metadata kept | store paths already configured | terminal/expiry/revocation, tamper and retry tests | safety-bound |
+| Revocation route and existing expected-ETag body | correction-jobs-v1 ownership contract | authenticated owner; stale ETag refuses; 204 only on complete purge | same correction service profile | revocation owner/ETag and ASGI route tests | protocol-bound |
+| Synthetic fixtures, clocks, guard waits, seeds and fake payloads | tests only | labelled doubles and deterministic properties | tests only | focused test set | test-only |
+
+No new literal is intentionally classified `defect`. The bounded parser language and lack of an unsolicited knowledge revocation feed are explicit supported-interface limits, not success claims.
+
+### Final checks and reproducibility — attempt 2
+
+All commands used the canonical read-only `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`, with `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/src`, `CUDA_VISIBLE_DEVICES=-1`, and project-local temp/Hypothesis/ruff/mypy directories. Interpreter, pip and source origin were checked; the source-origin regression also checks a child process. No install or real credential read occurred. Tested versions are retained in `.tmp/a3-astra-reports/versions.json` (Python 3.12.10; httpx 0.28.1; httpcore 1.0.9; Pydantic 2.13.5; Hypothesis 6.168.3; pytest 9.1.1).
+
+| Check | Actual command / scope | Result |
+|---|---|---|
+| Final automatic-reference delta and import origin | `python -m pytest tests/unit/test_auto_ref*.py tests/unit/test_b3_best_effort.py::test_source_origin -q -n 2 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/src --basetemp=.tmp/a3-astra/verified-tests --tb=short` (PowerShell expanded the file glob) | **592 passed**, 60.67 s; `verified-tests.txt` |
+| Affected integration and hash scopes | Same flags, `--basetemp=.tmp/a3-astra/final-tests`; auto-reference tests plus `test_correction_gate`, `test_correction_runtime`, `test_correction_jobs`, `test_correction_jobs_api`, `test_reviewed_authorizations`, `test_gemini_correction_route`, `test_openai_images_correction_route`, `test_correction_production`, `test_evidence_hash_scopes`, `test_reference_prompt_compiler`, source-origin node | 1170 passed, 1 directory-link skip, 3 failures at that intermediate point. Positive-count admission and two stale assertions were fixed; all three pass in the final 592-test delta. No integration/hash-scope failure. `integration-tests-tail.txt` preserves the original result, not relabelled green. |
+| Purge/config/store focused precursor | `python -m pytest tests/unit/test_auto_reference_artifacts.py tests/unit/test_auto_reference_config.py tests/unit/test_correction_jobs.py -q -n 2 -o pythonpath=<worktree>/src --basetemp=.tmp/a3-astra/purge-tests --tb=short` | 117 passed, 1 directory-link skip; superseded delta tests included in final run |
+| Final lint and format | `python -m ruff check <40 changed Python files>`; `python -m ruff format --check <same>`; `python -m flake8 <same>` | all passed; reports retained |
+| Runtime typing | `MYPYPATH=<worktree>/src python -m mypy <26 changed runtime Python files>` | strict project configuration: passed |
+| Test typing | `MYPYPATH=<worktree>/src python -m mypy --follow-imports=silent --ignore-missing-imports <14 changed test Python files>` | passed; imported unrelated test modules are not checked as part of this scoped test check |
+| Base-byte comparison | `git archive --format=zip --output=.tmp/a3-astra/base.zip 6eb159b src configs tests pyproject.toml`, isolated source-origin assertion and canonical digest probe | all 9 profile and 3 gate pins matched; `base-goldens.json` |
+| Diff/rules | `git diff --check`; AGENTS.md/CLAUDE.md hashes | passed; rules files unchanged and byte-identical |
+| Cleanup | contained, no-link file-by-file deletion of finished `.tmp/a3-astra` and this run's `.pytest_cache` | **246,427,038 bytes reclaimed**, 2,397 files removed; reports only under `.tmp/a3-astra-reports`; inherited `.tmp/a3` left untouched |
+
+Ruff/mypy/file lists came from `git diff --name-only -- '*.py'` plus `git ls-files --others --exclude-standard -- '*.py'`, filtered to runtime or tests for typing. Full selected test set was never the repository full suite. The compact report manifest `candidate-sha256.json` binds the final source, tests and profile bytes. Reports are local ignored evidence, not committed generated artifacts.
+
+### Targeted changed-line mutants
+
+Each mutant used a separate copied `src`, `PYTHONPATH` plus forward-slash `-o pythonpath=<copy>/src`, and an explicit import-origin assertion inside the child interpreter before `pytest.main`. Runs were serial (`-n 0`), only the named focused test, with basetemp under that copy. Exit 1 plus an assertion failure (not collection failure) was required for a kill. No old unchanged mutant was replayed.
+
+| Mutant | Changed target / mutation | Focused test | Result |
+|---|---|---|---|
+| M1 | `config.py`: disable port-zero refusal | `test_client_url_refusals` | killed |
+| M2 | `auto_reference_synthesis.py`: synthesize regardless of enabled flag | `test_both_switches_in_both_triggers` | killed |
+| M3 | `auto_reference_negation.py`: remove positive-vocabulary admission gate | unknown-word/span Hypothesis property | killed |
+| M4 | `correction_jobs.py`: allow reads after purge-start marker | failed revocation purge/retry regression | killed |
+| M5 | `auto_reference_artifacts.py`: stop after first purge page | expiry/revocation pagination regression | killed |
+| M6 | `auto_reference_artifacts.py`: disable reply content/digest binding | reply roundtrip/tamper Hypothesis property | killed |
+
+Exact replacements, tests and return codes are in `.tmp/a3-astra-reports/mutants.json`; six small assertion reports are beside it. All six were killed; no equivalent/surviving mutant is claimed as a kill.
+
+### Evidence scopes and remaining qualification
+
+Changing `correction_jobs.py` and the automatic-reference import closure invalidates these five source-bound qualification scopes: `gemini-reference` (`gemini_reference_smoke.IMPLEMENTATION_FILES`), `flux-http` (`flux2_private_http.IMPLEMENTATION_FILES`), `qwen-http` (`qwen21_qualification.HTTP_IMPLEMENTATION_FILES`), `served` (`images_edit_served_evidence.MICRO_BATCH_IMPLEMENTATION_FILES`) and `capacity-one` (`images_edit_served_evidence.CAPACITY_ONE_IMPLEMENTATION_FILES`). The three new runtime modules are included in the closure. `test_evidence_hash_scopes` passed; **no historical report, approval, immutable candidate, or runs evidence was regenerated or rebound**. This is a scope inventory, not a claim that every ignored historical report was enumerated.
+
+Self-review covered all PM triage rows, synthesis permissions and off flags, source/ledger/plan/route binding, facet consistency across all references, cancellation ownership, expiry/revocation/purge failure paths, profile overrides, artifact integrity, parser properties, platform containment, documentation and changed-file checks. Delegated Astra subtask work supplied parser and test-fixture/typing changes; it was not formal independent acceptance QA.
+
+Execution lessons in this continuation: inherited draft fixtures required adaptation to real validated plans, not success-shaped stubs; test typing needs worktree source resolution and normalized test imports. Pytest's default cache initially landed at the worktree root rather than the task `.tmp`; it was removed at cleanup. Future commands should add `-o cache_dir=.tmp/<task>/pytest-cache`. No global/user cache was used. Subtask recursive-cleanup commands were rejected by automatic approval; the final contained, link-refusing file-by-file cleanup succeeded, so no blocked cleanup remains.
+
+### Handoff — attempt 2 (GPT-6 Astra)
+
+- **Current status:** REVIEWING; implementation and scoped CPU/static self-review complete on `r3-a3-20261007`, based on `2896e4b`. Local commit is authorized; no push or release is authorized by this assignment.
+- **What was already done:** preserved and completed the interrupted draft; T1-T11 and W1 addressed, including decisions 161e/162b, multi-image facet consistency, shared call budgets, raw replies, explicit-reference suppression and base-byte proof. Final delta 592 passed; six of six changed-line mutants killed; ruff/format/flake8 and scoped runtime/test mypy passed. The row-by-row audit and research tables above are complete. ADD stays false and auto mode stays off in every tracked profile.
+- **What the next agent must do:** independently review this delta, including the closed language support and authenticated revocation interface; PM then integrates and requalifies the five named scopes. Operators deliver revocation notices through the owner endpoint or trusted in-process batch entry point. Active-service expiry cleanup is bounded by the configured interval; a stopped service performs cleanup on recovery. Failed physical deletion remains logged, reload-blocked and retryable.
+- **What must not be repeated:** do not discard the retained draft, rerun A1/A2 research or unchanged mutants, run the full suite in the worktree, reinterpret CPU doubles as live/quality acceptance, rebind stale qualification or touch real secrets.
+- **Audit summary:** five explicit operational settings added across synthesis, purge cadence and cancellation; changed/reused bounds and every retained literal category are inventoried above. No new hidden material default; no dependency installation.
+- **Not run:** live Qwen/SAM/editor/provider calls, GPU/multi-GPU, Linux execution, visual/quality/performance acceptance, full suite, A4 calibration, A5 qualification, final independent QA, remote push and release. The host directory-link test remains skipped; Windows CPU evidence does not certify Linux behavior.
+
+### Git outcome — final
+
+`git add -- <the 54 intended files>` and `git commit -m "Fix automatic reference synthesis, binding, and retention"` both failed with `Unable to create 'D:/Project_github/Enhance_Diffusion_model_pipeline/.git/worktrees/r3-a3/index.lock': Permission denied`. The sandbox permits source edits but not the shared worktree Git index. Therefore **no commit was created and the changes could not be staged**; the requested staged fallback is blocked by the same restriction. Branch remains `r3-a3-20261007`, HEAD `2896e4b`; 47 tracked modifications and 7 new files remain intact. No push was attempted. Configured author and committer both resolved to the user's `duongve13112002` identity; no attribution trailer was requested or added. PM can stage the listed diff and run the exact English commit command outside this sandbox after review.

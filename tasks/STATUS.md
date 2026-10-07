@@ -4137,3 +4137,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - A crash can leave an orphan bundle file.
   - "5µm" and Latin plus CJK are refused.
 - **PM decisions pending user review:** D2, D7, and the T1-r tolerance for facet and applicability revisions.
+
+R3-A3 attempt 2 continuation: IMPLEMENTING on r3-a3-20261007 / 2896e4b. Astra preserves the interrupted draft and completes the PM triage plus decisions 161e/162b. Evidence and configuration audit will be appended to R3_A3_CORRECTION_AUTO_RETRIEVAL_TASK.md; no live/provider/GPU qualification authorized.
+
+R3-A3 attempt 2: REVIEWING. PM triage T1-T11/W1 and decisions 161e/162b implemented; final auto-reference delta 592 passed, six targeted mutants killed, changed-file lint/types clean. Research, row-by-row audit, broader-check history and five stale evidence scopes are in tasks/R3_A3_CORRECTION_AUTO_RETRIEVAL_TASK.md. Cleanup reclaimed 246,427,038 bytes; only compact reports retained at .tmp/a3-astra-reports. No live/provider/GPU/full-suite or release acceptance claimed. Local commit authorized; no push.
+
+R3-A3 Git outcome: source work remains REVIEWING; local publication BLOCKED by sandbox index.lock permission. Both git add and git commit failed; 54 intended files remain unstaged, HEAD still 2896e4b. No commit/push claimed. PM must stage/commit outside this sandbox; handoff has exact error and command.

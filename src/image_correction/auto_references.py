@@ -1,31 +1,17 @@
-"""Decisions, per-route allocation and result gating of automatic references (R3-A3).
+"""Per-route allocation and result gating of automatic references (R3-A3).
 
-Planning side (``decide_keywords``): every keyword ends in exactly one recorded outcome
-(invariant I4). The trigger rules are decision D13:
-
-* ``on_vlm_mismatch``: every matched keyword is audited. ``matches`` gives no reference;
-  ``mismatch`` with a covering REPLACE or ATTRIBUTE edit, or ``absent`` with a covering
-  ADD edit, gives a reference edit; ``mismatch`` or ``absent`` without such an edit is
-  text-only and caps the job (``edit_unplanned``; no plan synthesis, named limit L1);
-  ``unsupported`` caps the job (``audit_unsupported``).
-* ``always``: a matched keyword with a covering ADD, REPLACE or ATTRIBUTE edit gets the
-  reference without an audit; an uncovered one is audited, and only ``matches`` avoids
-  the cap.
-
-A covering edit names the ENTITY requirement id itself (named limit L6: support assembly
-binds a reference only to an edit naming one of the binding's requirement ids, and the
-bundle binds the ENTITY id). ``no_match_above_threshold`` gives no reference and is
-never mentioned in a prompt (decision 156). A would-be reference edit is still refused
-(text-only, capped) when the keyword has no editor-projection entry, when its subject is
-not a plain noun phrase, or when any plan text that reaches the editor prompt names an
-image (invariant I3).
+Planning side: keyword decisions, plan synthesis and system-composed instructions live
+in ``auto_reference_synthesis`` (decision D13 revised in attempt 2); this module keeps
+the audit items, the material integrity check (I5), allocation and finalization.
 
 Execution side (``allocate_references``, decision D14): one frozen bundle is allocated
 per ordered route attempt with ``cap = min(policy, route qualified max, total limit)``.
 Every editor-projection entry of a reference-edit keyword gets exactly one recorded
 outcome; ties break by fusion score, raw cosine, record id and requirement id
-(ATK-FAIL-07). ``finalize_result`` runs the identity judgement on a PASSED candidate and
-caps the result at NEEDS_REVIEW for any recorded gap (ATK-FAIL-01/04, ATK-ID-09).
+(ATK-FAIL-07). ``finalize_result`` runs the identity judgement on a PASSED candidate,
+stores every received judgement reply (T9), and caps the result at NEEDS_REVIEW for any
+recorded gap, including a reference the judge finds inconsistent with its keyword and
+stated attributes (ATK-FAIL-01/04, ATK-ID-09, T2).
 """
 
 from __future__ import annotations
@@ -36,14 +22,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 
-from image_correction.audit_plan import (
-    AuditPlan,
-    EditOperationKind,
-    RequirementKind,
-)
+from image_correction.audit_plan import AuditPlan, RequirementKind
 from image_correction.auto_reference_audit import (
     JudgeCallable,
     JudgedItem,
+    JudgementRun,
+    JudgeReply,
     run_identity_judgement,
 )
 from image_correction.auto_reference_evidence import (
@@ -59,14 +43,16 @@ from image_correction.auto_reference_evidence import (
     AutoReferenceEvidence,
     AutoReferenceOverlay,
     AutoReferenceRecord,
-    DecisionReason,
-    KeywordDecision,
+    ReferenceConsistency,
 )
 from image_correction.auto_reference_keywords import KeywordCandidate
-from image_correction.auto_reference_safety import (
-    any_text_names_image,
-    subject_is_safe,
-    transfer_text_is_safe,
+from image_correction.auto_reference_safety import transfer_text_is_safe
+
+# Re-exported for callers of the attempt-1 names; the decision now lives in synthesis.
+from image_correction.auto_reference_synthesis import (
+    ALWAYS_REFERENCE_OPERATIONS,
+    PlannedKeyword,
+    covering_edit_ids,
 )
 from image_correction.contracts import CorrectionPolicy
 from image_correction.correction_pipeline import (
@@ -91,10 +77,6 @@ from image_correction.references import (
 from image_correction.result_gate import FinalResultDecision, FinalResultStatus
 from image_correction.support_assembly import ReferenceImageEvidence
 
-# Safety-bound: the edit operations that may carry an automatic reference.
-_MISMATCH_OPERATIONS = frozenset({EditOperationKind.REPLACE, EditOperationKind.ATTRIBUTE})
-_ABSENT_OPERATIONS = frozenset({EditOperationKind.ADD})
-ALWAYS_REFERENCE_OPERATIONS = _MISMATCH_OPERATIONS | _ABSENT_OPERATIONS
 # Safety-bound: a verifier-projection entry shows the wanted identity only with one of
 # these strengths, and never as a negative example or context.
 _POSITIVE_STRENGTHS = frozenset(
@@ -145,10 +127,13 @@ class AutoReferenceMaterial:
             if outcome.resolution == "retrieval_unavailable":
                 continue
             resolution = resolutions.get(outcome.requirement_id)
+            stated = tuple((item.name, item.value) for item in outcome.stated_facets)
             if (
                 resolution is None
                 or resolution.status != outcome.resolution
                 or resolution.query_text != outcome.query
+                or tuple((str(name), str(value)) for name, value in resolution.stated_facets)
+                != stated
             ):
                 raise AutoReferenceIntegrityError("keyword outcome differs from its bundle")
 
@@ -162,29 +147,6 @@ def editor_reference_image_id(reference_asset_id: str) -> str:
 
 def bundle_blob_ids(bundle: AutoReferenceBundle) -> frozenset[str]:
     return frozenset(entry.blob.blob_id for keyword in bundle.keywords for entry in keyword.entries)
-
-
-def covering_edit_ids(
-    plan: AuditPlan, requirement_id: str, operations: frozenset[EditOperationKind]
-) -> tuple[str, ...]:
-    """Edits of an allowed operation that name the ENTITY requirement id (limit L6)."""
-
-    return tuple(
-        edit.id
-        for edit in plan.edits
-        if edit.operation in operations and requirement_id in edit.requirement_ids
-    )
-
-
-def plan_prompt_texts(plan: AuditPlan) -> tuple[str, ...]:
-    """Every plan text an editor prompt may contain."""
-
-    texts = [item.text for item in plan.requirements]
-    for edit in plan.edits:
-        texts.append(edit.change_instruction)
-        texts.extend(edit.preserve_content)
-    texts.extend(region.purpose for region in plan.regions)
-    return tuple(texts)
 
 
 def _keyword_entries(
@@ -252,121 +214,104 @@ def audit_items(
     bundle: AutoReferenceBundle,
     blobs: Mapping[str, bytes],
     candidates: Sequence[tuple[KeywordCandidate, str]],
-) -> tuple[tuple[JudgedItem, ...], frozenset[str]]:
-    """Audit items for ``(keyword, requirement_id)`` pairs; return the unjudgeable ids."""
+) -> tuple[tuple[JudgedItem, ...], frozenset[str], Mapping[str, str]]:
+    """Audit items for ``(keyword, requirement_id)`` pairs; return the unjudgeable ids.
+
+    Every distinct positive verifier image is judged, including every editor candidate.
+    Same identity does not imply the same stated attributes. Returned ownership maps
+    unique call item ids back to the durable keyword ids. Duplicate pixels of the same
+    keyword need one judgement; another keyword needs its own stated-attribute check.
+    """
 
     items: list[JudgedItem] = []
     missing: set[str] = set()
+    owners: dict[str, str] = {}
     for candidate, requirement_id in candidates:
-        found = positive_verifier_entry(bundle, requirement_id)
-        if found is None:
+        projected = {
+            item.record_id
+            for item in bundle.verifier_projection
+            if item.requirement_id == requirement_id
+            and item.reference_role not in _NON_POSITIVE_ROLES
+            and item.binding_strength in _POSITIVE_STRENGTHS
+        }
+        entries = [
+            entry
+            for entry in _keyword_entries(bundle, requirement_id)
+            if entry.record_id in projected
+        ]
+        if not entries or any(
+            entry.record_id not in projected for entry, _ in editor_entries(bundle, requirement_id)
+        ):
             missing.add(candidate.keyword_id)
             continue
-        entry, _ = found
-        items.append(
-            JudgedItem(
-                keyword_id=candidate.keyword_id,
-                description=candidate.query,
-                reference=inline_reference(
-                    entry, blobs[entry.blob.blob_id], keyword_id=candidate.keyword_id
-                ),
+        seen: set[str] = set()
+        for entry in entries:
+            if entry.blob.blob_id in seen:
+                continue
+            seen.add(entry.blob.blob_id)
+            # Protocol-bound call-local discriminator; never an editor image index.
+            item_id = (
+                candidate.keyword_id
+                if len(seen) == 1
+                else f"{candidate.keyword_id}_reference_{len(seen)}"
             )
-        )
-    return tuple(items), frozenset(missing)
-
-
-@dataclass(frozen=True, slots=True)
-class PlannedKeyword:
-    """The planning-time view of one requested keyword after retrieval."""
-
-    candidate: KeywordCandidate
-    resolution: str
-    audit_verdict: AuditVerdict
-
-
-def decide_keywords(
-    keywords: Sequence[PlannedKeyword],
-    *,
-    plan: AuditPlan,
-    trigger: str,
-    bundle: AutoReferenceBundle | None,
-) -> tuple[AutoKeywordOutcome, ...]:
-    """Apply decision D13 and the prompt-safety refusals; one outcome per keyword."""
-
-    plan_names_image = any_text_names_image(plan_prompt_texts(plan))
-    outcomes: list[AutoKeywordOutcome] = []
-    for item in keywords:
-        candidate = item.candidate
-        requirement_id = candidate.requirement_id
-        decision: KeywordDecision
-        reason: DecisionReason
-        edit_ids: tuple[str, ...] = ()
-        if candidate.status == "query_unsupported":
-            decision, reason = "text_only", "query_unsupported"
-        elif candidate.status == "keyword_limit_exceeded":
-            decision, reason = "text_only", "keyword_limit_exceeded"
-        elif item.resolution == "retrieval_unavailable":
-            decision, reason = "text_only", "retrieval_unavailable"
-        elif item.resolution == "no_match_above_threshold":
-            decision, reason = "no_reference", "no_match_above_threshold"
-        else:
-            verdict = item.audit_verdict
-            if trigger == "always":
-                edit_ids = covering_edit_ids(plan, requirement_id, ALWAYS_REFERENCE_OPERATIONS)
-                if edit_ids:
-                    decision, reason = "reference_edit", "covered_edit"
-                elif verdict == "matches":
-                    decision, reason = "no_reference", "audit_matches"
-                elif verdict in {"mismatch", "absent"}:
-                    decision, reason = "text_only", "edit_unplanned"
-                else:
-                    decision, reason = "text_only", "audit_unsupported"
-            elif verdict == "matches":
-                decision, reason = "no_reference", "audit_matches"
-            elif verdict in {"mismatch", "absent"}:
-                operations = _MISMATCH_OPERATIONS if verdict == "mismatch" else _ABSENT_OPERATIONS
-                edit_ids = covering_edit_ids(plan, requirement_id, operations)
-                if edit_ids:
-                    decision, reason = "reference_edit", "covered_edit"
-                else:
-                    decision, reason = "text_only", "edit_unplanned"
-            else:
-                decision, reason = "text_only", "audit_unsupported"
-            if decision == "reference_edit":
-                refusal = _reference_refusal(
-                    plan, requirement_id, bundle, plan_names_image=plan_names_image
+            if item_id in owners:
+                raise AutoReferenceIntegrityError("audit item identifiers collide")
+            owners[item_id] = candidate.keyword_id
+            items.append(
+                JudgedItem(
+                    keyword_id=item_id,
+                    description=candidate.query,
+                    reference=inline_reference(
+                        entry, blobs[entry.blob.blob_id], keyword_id=item_id
+                    ),
+                    stated_attributes=candidate.stated_attributes,
                 )
-                if refusal is not None:
-                    decision, reason, edit_ids = "text_only", refusal, ()
-        outcomes.append(
-            AutoKeywordOutcome(
-                keyword_id=candidate.keyword_id,
-                requirement_id=requirement_id,
-                query=candidate.query,
-                resolution=item.resolution,  # type: ignore[arg-type]
-                audit_verdict=item.audit_verdict,
-                decision=decision,
-                decision_reason=reason,
-                edit_ids=edit_ids if decision == "reference_edit" else (),
             )
-        )
-    return tuple(outcomes)
+    return tuple(items), frozenset(missing), MappingProxyType(owners)
 
 
-def _reference_refusal(
-    plan: AuditPlan,
-    requirement_id: str,
-    bundle: AutoReferenceBundle | None,
-    *,
-    plan_names_image: bool,
-) -> DecisionReason | None:
-    if bundle is None or not editor_entries(bundle, requirement_id):
-        return "no_editor_reference"
-    if plan_names_image:
-        return "prompt_names_image"
-    if not subject_is_safe(reference_subject(plan.requirements, (requirement_id,))):
-        return "subject_unsupported"
-    return None
+def aggregate_reference_audit(
+    run: JudgementRun, owners: Mapping[str, str]
+) -> Mapping[str, tuple[AuditVerdict, ReferenceConsistency]]:
+    """Qualify a keyword only after every participating image was actually judged.
+
+    Budget exhaustion, omitted replies and unknown consistency cap the entire keyword.
+    A source cannot be absent and present simultaneously; differing present judgements
+    require correction when any reference finds a mismatch. A known contradictory
+    reference drops the keyword only once all required judgements are complete.
+    """
+
+    grouped: dict[str, list[str]] = {}
+    for item_id, keyword_id in owners.items():
+        grouped.setdefault(keyword_id, []).append(item_id)
+    result: dict[str, tuple[AuditVerdict, ReferenceConsistency]] = {}
+    for keyword_id, item_ids in grouped.items():
+        verdicts = {run.verdicts.get(item_id, "unsupported") for item_id in item_ids}
+        agreements = {run.consistency.get(item_id, "unknown") for item_id in item_ids}
+        if (
+            not verdicts <= {"matches", "mismatch", "absent"}
+            or not agreements
+            <= {
+                "consistent",
+                "contradicts",
+            }
+            or ("absent" in verdicts and len(verdicts) != 1)
+        ):
+            result[keyword_id] = ("unsupported", "unknown")
+        else:
+            verdict: AuditVerdict = (
+                "absent"
+                if verdicts == {"absent"}
+                else "mismatch"
+                if "mismatch" in verdicts
+                else "matches"
+            )
+            consistency: ReferenceConsistency = (
+                "contradicts" if "contradicts" in agreements else "consistent"
+            )
+            result[keyword_id] = (verdict, consistency)
+    return MappingProxyType(result)
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,6 +397,7 @@ def allocate_references(
                     reference=inline_reference(
                         entry, material.blobs[entry.blob.blob_id], keyword_id=outcome.keyword_id
                     ),
+                    stated_attributes=outcome.stated_attributes,
                 )
             )
 
@@ -624,8 +570,14 @@ def finalize_result(
     max_extra_calls: int,
     owner_run_id: str,
     remaining_seconds: Callable[[], float],
+    record_replies: Callable[[tuple[JudgeReply, ...]], None],
 ) -> CorrectionPipelineResult:
-    """Attach the route record; judge identity on a PASSED candidate; cap gaps."""
+    """Attach the route record; judge identity on a PASSED candidate; cap gaps.
+
+    ``record_replies`` stores every received identity reply as a job artifact before
+    the record names its digest (T9); a storage failure propagates and fails the
+    attempt rather than leave a digest without its reply.
+    """
 
     identity: tuple[AutoIdentityJudgement, ...] = ()
     template: str | None = None
@@ -662,13 +614,19 @@ def finalize_result(
                     keyword_id=keyword_id,
                     blob_id=targets[keyword_id].blob_id,
                     verdict=verdict,  # type: ignore[arg-type]
+                    reference_consistency=run.consistency.get(  # type: ignore[arg-type]
+                        keyword_id, "unknown"
+                    ),
                 )
                 for keyword_id, verdict in run.verdicts.items()
             )
             if run.calls:
+                record_replies(run.replies)
                 template = run.template_sha256
                 digests = run.response_sha256s
-            if any(item.verdict != "match" for item in identity):
+            # T2: a match against a reference that contradicts the keyword or a stated
+            # attribute, or whose consistency is unknown, is not a confirmed identity.
+            if any(not item.confirmed for item in identity):
                 caps.add(CAP_REASON_IDENTITY)
     record = AutoReferenceRecord(
         schema_version=AUTO_REFERENCE_RECORD_VERSION,
@@ -738,16 +696,15 @@ __all__ = [
     "AutoReferenceMaterial",
     "PlannedKeyword",
     "PreparedAutoReferences",
+    "aggregate_reference_audit",
     "allocate_references",
     "audit_items",
     "bundle_blob_ids",
     "covering_edit_ids",
-    "decide_keywords",
     "editor_entries",
     "editor_reference_image_id",
     "entity_requirement_ids",
     "finalize_result",
     "inline_reference",
-    "plan_prompt_texts",
     "positive_verifier_entry",
 ]

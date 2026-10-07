@@ -17,12 +17,16 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from auto_reference_doubles import NOW, BuiltBundle, Ref, ScriptedJudge, build_bundle
-from test_auto_reference_stage import _references
-from test_support_assembly import _capabilities, _request
 
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, EditOperationKind
+from image_correction.auto_reference_artifacts import (
+    StoredReply,
+    store_replies,
+    verify_stored_replies,
+)
 from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_VERSION,
+    AutoKeywordOutcome,
     AutoReferenceEvidence,
     cap_reasons_for,
 )
@@ -30,13 +34,12 @@ from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
-from image_correction.auto_reference_keywords import KeywordCandidate
+from image_correction.auto_reference_synthesis import instruction_for
 from image_correction.auto_references import (
     AutoReferenceIntegrityError,
-    PlannedKeyword,
-    decide_keywords,
     editor_reference_image_id,
 )
+from image_correction.contracts import CorrectionRequest
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionJobStore,
@@ -44,8 +47,10 @@ from image_correction.correction_jobs import (
 )
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import ReferenceSupport
+from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
+    ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
 )
 from image_correction.support_assembly import (
@@ -54,19 +59,65 @@ from image_correction.support_assembly import (
     assemble_correction_pipeline_input,
 )
 from tests.registry_authority_fixtures import (
-    request_artifacts,
-    request_digest,
-    review_bundle,
-    review_context,
+    request_artifacts as untyped_request_artifacts,
 )
+from tests.registry_authority_fixtures import (
+    request_digest as untyped_request_digest,
+)
+from tests.registry_authority_fixtures import (
+    review_bundle,
+)
+from tests.registry_authority_fixtures import (
+    review_context as untyped_review_context,
+)
+from tests.unit.auto_reference_doubles import NOW, BuiltBundle, Ref, ScriptedJudge, build_bundle
+from tests.unit.test_auto_reference_stage import _references
+from tests.unit.test_support_assembly import _capabilities, _request
+
+# The shared registry fixture predates strict test typing. These explicit signatures
+# describe its existing test-only input/output contracts without changing the fixture.
+review_context = cast(Callable[[], AuditPlanValidationContext], untyped_review_context)
+request_artifacts = cast(
+    Callable[
+        [ReviewedPlanReplay, AuditPlanValidationContext, bytes], tuple[CorrectionRequest, bytes]
+    ],
+    untyped_request_artifacts,
+)
+request_digest = cast(Callable[[bytes, bytes], str], untyped_request_digest)
 
 
-def _support() -> SupportAssemblyRequest:
+def _support(operation: EditOperationKind = EditOperationKind.ADD) -> SupportAssemblyRequest:
     # An ADD edit on the ENTITY "hat" (q1) at an approved placement footprint.
-    return _request(
-        kind="placement",
+    support = _request(
+        kind="placement" if operation is EditOperationKind.ADD else "visible",
         reference_subject="hat",
         capabilities=_capabilities(references=ReferenceSupport.MULTIPLE),
+    )
+    payload = support.reviewed_plan.plan.model_dump(mode="json")
+    payload["edits"][0]["operation"] = operation.value
+    payload["edits"][0]["change_instruction"] = (
+        "Remove the hat."
+        if operation is EditOperationKind.REMOVE
+        else instruction_for(operation, "hat")
+    )
+    payload["edits"][0]["preserve_content"] = [
+        "all image content that the change instruction does not name"
+    ]
+    payload["regions"][0]["purpose"] = (
+        "Future footprint for the added hat, in the center of the image."
+        if operation is EditOperationKind.ADD
+        else "Visible hat selected for the edit."
+    )
+    context = review_context().model_copy(update={"policy": support.policy})
+    plan = AuditPlan.validate_payload(payload, context=context)
+    digest = canonical_plan_sha256(plan)
+    reviewed = ReviewedPlanReplay(
+        plan=plan,
+        provenance=support.reviewed_plan.provenance.model_copy(update={"plan_sha256": digest}),
+    )
+    assert support.evidence is not None
+    return replace(
+        support, reviewed_plan=reviewed, evidence=replace(support.evidence, plan_sha256=digest)
     )
 
 
@@ -90,17 +141,27 @@ class Stored:
         self.built: BuiltBundle = build_bundle(
             [("q1", "hat", list(refs))], job_id="job-1", ledger_sha256=review.ledger.sha256
         )
-        planned = [
-            PlannedKeyword(
-                candidate=KeywordCandidate(
-                    keyword_id="K1", requirement_id="q1", query="hat", status="request"
-                ),
+        outcomes = (
+            AutoKeywordOutcome(
+                keyword_id="K1",
+                requirement_id="q1",
+                query="hat",
                 resolution="matched",
                 audit_verdict=verdict,  # type: ignore[arg-type]
-            )
-        ]
-        outcomes = decide_keywords(
-            planned, plan=plan.plan, trigger="on_vlm_mismatch", bundle=self.built.bundle
+                reference_consistency="consistent",
+                decision="reference_edit",
+                decision_reason="covered_edit",
+                edit_ids=("ed1",),
+            ),
+        )
+        content = (
+            '{"verdicts":[{"keyword_id":"K1","reference_consistency":"consistent",'
+            '"verdict":"absent"}]}'
+        )
+        self.reply = StoredReply(
+            stage="reference_audit",
+            content=content,
+            sha256=hashlib.sha256(content.encode()).hexdigest(),
         )
         bundle = self.built.bundle
         self.evidence = AutoReferenceEvidence(
@@ -116,7 +177,7 @@ class Stored:
             excluded=(),
             audit_calls=1,
             audit_template_sha256="a" * 64,
-            audit_response_sha256s=("d" * 64,),
+            audit_response_sha256s=(self.reply.sha256,),
             cap_reasons=cap_reasons_for(outcomes, retrieval_failure=None),
         )
         if forge is not None:
@@ -147,6 +208,7 @@ class Stored:
         add("job-1", CorrectionArtifactKind.REQUEST, "application/json", request_bytes)
         add("job-1", CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source)
         if store_artifacts:
+            store_replies(self.store, "job-1", (self.reply,))
             add(
                 "job-1",
                 CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
@@ -167,7 +229,9 @@ class Stored:
             review.model_dump_json().encode(),
         )
         self.registry = ReviewedExecutionRegistry(
-            self.store, config_sha256=plan.provenance.config_sha256
+            self.store,
+            config_sha256=plan.provenance.config_sha256,
+            now=lambda: NOW,
         )
         self.authorization = cast(
             Any,
@@ -229,6 +293,8 @@ def test_off_reads_nothing_and_changes_nothing(mode: str) -> None:
         finalize_auto_reference_result(
             sentinel,  # type: ignore[arg-type]
             None,
+            registry=cast(Any, NoRegistry()),
+            authorization=cast(Any, object()),
             resolved=_resolved(mode),
             support=support,
             judge=judge,
@@ -248,6 +314,27 @@ def test_stored_material_is_reloaded_and_rechecked_i5(tmp_path: Path) -> None:
     assert material.evidence == stored.evidence
     assert material.bundle == stored.built.bundle
     assert dict(material.blobs) == dict(stored.built.blobs)
+    verify_stored_replies(stored.store, "job-1", {"reference_audit": (stored.reply.sha256,)})
+
+
+def test_forged_remove_binding_is_refused_on_durable_reload_t7(tmp_path: Path) -> None:
+    stored = Stored(tmp_path, _support(EditOperationKind.REMOVE))
+    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+        stored.registry.auto_reference_material(stored.authorization)
+
+
+def test_missing_audit_reply_fails_durable_reload_t9(tmp_path: Path) -> None:
+    stored = Stored(tmp_path, _support())
+    record = next(
+        item
+        for item in stored.store.artifacts_for_job("job-1")
+        if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_REPLY
+    )
+    # Delete only this test-owned reply; all bundle and image evidence remains intact.
+    path = stored.store.artifact_path(record.artifact_id)
+    path.unlink()
+    with pytest.raises(ReviewedAuthorizationError, match="automatic reference material changed"):
+        stored.registry.auto_reference_material(stored.authorization)
 
 
 def test_missing_or_extra_stored_blobs_fail_closed_d16(tmp_path: Path) -> None:
@@ -267,7 +354,7 @@ def test_missing_or_extra_stored_blobs_fail_closed_d16(tmp_path: Path) -> None:
         review_bundle_sha256="0" * 64,
     )
     with pytest.raises(ReviewedAuthorizationError, match="hash changed"):
-        extra.registry.auto_reference_material(stale)
+        extra.registry.auto_reference_material(cast(ReviewedExecutionAuthorization, stale))
 
 
 def _rebind(evidence: AutoReferenceEvidence, **updates: Any) -> AutoReferenceEvidence:
@@ -405,7 +492,9 @@ def test_automatic_references_never_repeat_or_replace_reviewed_ones(tmp_path: Pa
             },
         ),
     )
-    with pytest.raises(AutoReferenceIntegrityError, match="repeats a reviewed one"):
+    with pytest.raises(
+        AutoReferenceIntegrityError, match="cannot join reviewed explicit references"
+    ):
         _prepare(stored, duplicate, _resolved())
     with pytest.raises(AutoReferenceIntegrityError, match="need reviewed support"):
         _prepare(stored, replace(support, evidence=None), _resolved())
@@ -424,7 +513,7 @@ def test_a_stored_authorization_never_carries_an_overlay(tmp_path: Path) -> None
 
 
 def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
-    from test_auto_references import _passed
+    from tests.unit.test_auto_references import _passed
 
     support = _support()
     stored = Stored(tmp_path, support)
@@ -433,6 +522,8 @@ def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
     result = finalize_auto_reference_result(
         _passed(),
         prepared,
+        registry=stored.registry,
+        authorization=stored.authorization,
         resolved=_resolved(max_identity_reference_images=1),
         support=support,
         judge=judge,
@@ -446,6 +537,8 @@ def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
         finalize_auto_reference_result(
             _passed(),
             prepared,
+            registry=stored.registry,
+            authorization=stored.authorization,
             resolved=_resolved("off"),
             support=support,
             judge=judge,
