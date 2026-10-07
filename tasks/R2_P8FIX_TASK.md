@@ -153,3 +153,7 @@ The canonical Git metadata is outside the writable root and read-only in this sa
 - **What was already done:** F1/F2 repaired; 130 affected tests and the guarded existing child probe passed; seven mutants killed; ruff/format/flake8/runtime mypy passed; all 23 test mypy error signatures matched the base. Research/configuration gates and scope inventory recorded; audit preserved; scratch removed.
 - **What the next agent must do:** Arrange the fresh Sol/Gemini high-risk reviews and disposition the unavailable other-family pre-mortem; inspect the seven-file delta and inherited typing evidence; stage and commit from a Git-writable environment using the verified user identity. PM handles F3, shared records/docs at acceptance, historical-evidence disposition, integration and CI.
 - **What must not be repeated:** No historical rebinding, secrets access, provider calls, full suite, new live process launches or unchanged mutant/static replay without new evidence. Do not claim release readiness, current-source live qualification, staging or a commit from this attempt.
+
+## PM triage of attempt 1 (2026-10-07)
+
+- Sol review READY (tasks/R2_P8FIX_REVIEW_1_SOL.md); Gemini review pending. Sol reproduced an inherited P2 in unchanged code, same class as F2: wp8_live_runtime.py:984/987 ServiceSession.stop() stops cleaning remaining children when stop() or the port-release probe raises KeyboardInterrupt. A missed sibling, so attempt 2 costs no ladder budget (AGENTS.md section 13). Attempt 2 (Sol) fixes it at class level.
