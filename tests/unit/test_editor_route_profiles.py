@@ -43,7 +43,11 @@ _ROOT = Path(__file__).resolve().parents[2]
 # for a profile that intentionally has no ``correction`` section (a component/service
 # example that is not a durable-correction profile).
 _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
-    "configs/dev.yaml": ("flux2-klein-images-edit", "sdxl-images-edit"),
+    "configs/dev.yaml": (
+        "qwen-image-images-edit",
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    ),
     "configs/linux-h200.yaml": ("sdxl-images-edit",),
     "configs/external-editor.example.yaml": None,
     "configs/external-embeddings.example.yaml": None,
@@ -77,6 +81,7 @@ _EXPECTED_BACKEND: dict[str, str] = {
     # R2 WP12-A2: Images Edit routes to the managed editor-serve listeners.
     "flux2-klein-images-edit": "external",
     "sdxl-images-edit": "external",
+    "qwen-image-images-edit": "external",
     "gemini-c06": "gemini",
     "sglang-qwen-image-2-1": "external",
     "vllm-omni-flux2-klein": "external",
@@ -115,14 +120,25 @@ def test_profile_orders_its_intended_routes_and_backends(
         assert route.backend == _EXPECTED_BACKEND[route_id], (profile_path, route_id)
 
 
-def test_dev_profile_qwen_route_is_defined_but_not_ordered(project_root: Path) -> None:
-    """The Qwen route stays servable/evidence-bound without spending dev correction on it."""
+def test_dev_profile_orders_qwen_first_with_shared_preservation(project_root: Path) -> None:
+    """R3-QPREF selects the served Qwen route before FLUX and SDXL."""
 
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     settings = resolved.settings
     assert settings.correction is not None
     ordered = settings.correction.candidate_policy.ordered_service_ids
-    assert "qwen-image" not in ordered
+    assert ordered == (
+        "qwen-image-images-edit",
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    )
+    assert set(ordered).issubset(settings.correction.technical_verification)
+    assert {settings.correction.preservation[route].strategy for route in ordered} == {
+        "deterministic_composite"
+    }
+    assert settings.execution.max_edit_rounds == 3
+    assert settings.correction.service.candidate_timeout_seconds == 1400.0
+    assert settings.correction.service.job_timeout_seconds == 4500.0
     qwen_route = settings.editor.services["qwen-image"]
     assert qwen_route.backend == "qwen_image_2_1"
     assert qwen_route.enabled and qwen_route.production_eligible and not qwen_route.evaluation_only

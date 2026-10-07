@@ -36,42 +36,14 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
     )
 
 
-def _with_qwen_ordered(payload: dict[str, Any]) -> dict[str, Any]:
-    """Re-add the Qwen route to dev production order with the budgets it needs.
-
-    This is the config-only reversal of the R2 WP4 QA decision (PM, pending user
-    confirmation) that keeps Qwen out of dev production correction until WP11.
-    """
-
-    payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
-        "flux2-klein-images-edit",
-        "sdxl-images-edit",
-        "qwen-image-images-edit",
-    ]
-    payload["execution"]["max_edit_rounds"] = 3
-    service = payload["correction"]["service"]
-    route = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
-    # R2 WP12-B2: the budgets follow the Qwen route's transport timeout, which covers the
-    # listener's end-to-end deadline at the qualified size.
-    service["candidate_timeout_seconds"] = (
-        service["support_timeout_seconds"]
-        + route["request_timeout_seconds"]
-        + service["cleanup_timeout_seconds"]
-    )
-    service["job_timeout_seconds"] = (
-        service["planning_timeout_seconds"] + 3 * service["candidate_timeout_seconds"] + 60.0
-    )
-    return payload
-
-
-def test_dev_profile_defines_qwen_outside_the_production_order(project_root: Path) -> None:
+def test_dev_profile_defines_qwen_first_in_the_production_order(project_root: Path) -> None:
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     settings = resolved.settings
     local = settings.editor.local_services["qwen-image"]
     route = settings.editor.services["qwen-image"]
+    assert settings.correction is not None
     ordered = settings.correction.candidate_policy.ordered_service_ids
-    # Defined, enabled and servable for evaluation, but never spent by dev correction.
-    assert ordered == ("flux2-klein-images-edit", "sdxl-images-edit")
+    assert ordered == ("qwen-image-images-edit", "flux2-klein-images-edit", "sdxl-images-edit")
     assert route.enabled and route.production_eligible and not route.evaluation_only
     assert "qwen-image-images-edit" in settings.correction.technical_verification
     assert settings.execution.max_edit_rounds == len(ordered)
@@ -222,18 +194,21 @@ def test_dev_qwen_reference_bounds_fail_closed(project_root: Path) -> None:
         RuntimeSettings.model_validate(capped)
 
 
-def test_qwen_production_order_is_restorable_by_config_only(project_root: Path) -> None:
-    payload = _with_qwen_ordered(_dev_payload(project_root))
+def test_qwen_production_order_is_overridable_by_config_only(project_root: Path) -> None:
+    payload = _dev_payload(project_root)
+    # Qwen-last remains an explicit, supported override of the Qwen-first default.
+    ordered = ("flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit")
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ordered
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
-    assert settings.correction.candidate_policy.ordered_service_ids[-1] == "qwen-image-images-edit"
+    assert settings.correction.candidate_policy.ordered_service_ids == ordered
     payload["execution"]["max_edit_rounds"] = 2
     with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
         RuntimeSettings.model_validate(payload)
 
 
 def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path) -> None:
-    payload = _with_qwen_ordered(_dev_payload(project_root))
+    payload = _dev_payload(project_root)
     service = payload["correction"]["service"]
     service["job_timeout_seconds"] = (
         service["planning_timeout_seconds"] + 3 * service["candidate_timeout_seconds"] - 1
@@ -266,9 +241,7 @@ def test_candidate_budget_must_cover_the_slowest_editor_route(project_root: Path
     with pytest.raises(ValueError, match="timeout undercuts its managed editor"):
         RuntimeSettings.model_validate(payload)
     binding["request_timeout_seconds"] = end_to_end
-    # An unordered route does not raise the candidate budget.
-    RuntimeSettings.model_validate(payload)
-    _with_qwen_ordered(payload)
+    # Qwen is already ordered, so its transport budget sets the dev candidate floor.
     RuntimeSettings.model_validate(payload)
     payload["correction"]["service"]["candidate_timeout_seconds"] -= 1.0
     with pytest.raises(ValueError, match="candidate stage must cover support"):
@@ -705,3 +678,45 @@ def test_reference_enabled_qwen_route_is_refused_for_correction(project_root: Pa
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     with pytest.raises(CorrectionProductionError, match="only through a served Images Edit route"):
         _load_route_capabilities(resolved, "qwen-image")
+
+
+@pytest.mark.parametrize(
+    ("field", "seconds", "error"),
+    [
+        ("candidate_timeout_seconds", 1399.0, "candidate stage must cover support"),
+        ("candidate_timeout_seconds", 1400.0, None),
+        ("job_timeout_seconds", 4439.0, "job budget must cover planning plus every ordered"),
+        ("job_timeout_seconds", 4440.0, None),
+    ],
+)
+def test_dev_three_route_deadline_floor_boundaries(
+    project_root: Path, field: str, seconds: float, error: str | None
+) -> None:
+    payload = _dev_payload(project_root)
+    assert payload["correction"]["candidate_policy"]["ordered_service_ids"] == (
+        "qwen-image-images-edit",
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    )
+    service = payload["correction"]["service"]
+    # Freeze the companion budget: neither floor can be masked by the other.
+    service.update(candidate_timeout_seconds=1400.0, job_timeout_seconds=4440.0)
+    service[field] = seconds
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            RuntimeSettings.model_validate(payload)
+    else:
+        settings = RuntimeSettings.model_validate(payload)
+        assert settings.correction is not None
+        assert getattr(settings.correction.service, field) == seconds
+
+
+def test_dev_non_default_candidate_and_job_deadlines_are_preserved(project_root: Path) -> None:
+    payload = _dev_payload(project_root)
+    payload["correction"]["service"].update(
+        candidate_timeout_seconds=1500.0, job_timeout_seconds=4800.0
+    )
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    assert settings.correction.service.candidate_timeout_seconds == 1500.0
+    assert settings.correction.service.job_timeout_seconds == 4800.0
