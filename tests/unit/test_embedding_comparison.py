@@ -766,7 +766,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
             tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
         )
     directory = run_dir / "qwen3_embedding-baseline-current-gpu"
-    assert (directory / "failure.json").is_file() == (failure_mode not in {"child_exit", "success"})
+    assert (directory / "failure.json").is_file() == (failure_mode != "success")
     if failure_mode == "configuration":
         failure = json.loads((directory / "failure.json").read_text())
         assert failure["reason"] == "configuration must declare service_profile explicitly"
@@ -879,7 +879,7 @@ def test_configuration_error_cli_reports_controlled_reason_and_cause(
     monkeypatch.setattr(runner.sys, "argv", ["e3", "--root", str(tmp_path)])
     assert runner.main() == 2
     detail = json.loads(capsys.readouterr().out)
-    assert detail == {
+    assert {key: detail[key] for key in ("status", "reason_type", "reason", "cause_type")} == {
         "status": "failed",
         "reason_type": "ConfigurationError",
         "reason": (
@@ -894,16 +894,20 @@ def test_configuration_error_cli_reports_controlled_reason_and_cause(
         }[mode],
     }
     assert "private-payload-marker" not in json.dumps(detail)
+    assert detail["frames"]
+    assert all(set(frame) == {"file", "line"} for frame in detail["frames"])
     try:
         raise ValueError("private-validation-payload-marker")
     except ValueError as cause:
         error = ConfigurationError("configuration did not pass validation")
         error.__cause__ = cause
-    assert runner.failure_reason(error) == {
+    safe = runner.failure_reason(error)
+    assert {key: safe[key] for key in ("reason_type", "reason", "cause_type")} == {
         "reason_type": "ConfigurationError",
         "reason": "configuration did not pass validation",
         "cause_type": "ValueError",
     }
+    assert "private-validation-payload-marker" not in json.dumps(safe)
 
 
 def test_manifest_corruption_is_refused(tmp_path: Path) -> None:
