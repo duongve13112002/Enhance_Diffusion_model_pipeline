@@ -4303,3 +4303,14 @@ The user returned briefly and answered:
   - (a) Should the Qwen condition size match the output size, or should a mismatch be refused? This means about 1.5 times the condition tokens at 1536x1024 and 4 times at 2048 px. It changes the evidence-hashed `qwen21_editor.py` and needs a GPU requalification. **PM default:** no change until the user decides.
   - (b) Is the pre-registered test bar right: at least 7 of 10 labelled-good items pass per route? **PM default:** pending.
   - (c) `requirements.lock` is a historical snapshot, so it is not hand-edited. **PM default:** leave it unchanged.
+
+## CI run 37551919831 and CI fix 4; R3-P review 3 (2026-10-07)
+
+- **CI 37551919831** (dispatch on `d3d361d`): **Windows green** (28m43s). **Ubuntu failed** on one serial_lifecycle test.
+  - Main pass: 12754 passed, 181 skipped; coverage 88.35%.
+  - The failing test is `test_b3_cluster_smoke.py::test_native_owned_process_reaped_without_foreign_signals[linux]`. It read an empty marker file: the child's `write_text` creates the file before writing it, and the test waited only for the file to exist.
+- **CI fix 4** (`4509d00`, local, not pushed). The test now waits for the marker text. The sibling harness in `test_linux_process_ownership.py::test_linux_caller_death_guardian_reaps_double_fork` now retries the parse, as `_wait_marker` already did. One fresh opus-qa-high reviewer is checking it. After acceptance the PM pushes, and that push runs Ubuntu CI.
+- **R3-P review 3 returned the attempt on F1 (P2).** Saved browser labels were keyed only by `item_id`, so a later package could inherit them.
+  - The PM fixed it in `cd07505`: labels are bound to the package (the CSV sha256) and to each output digest, and the export carries a `package_id` column. The PM also fixed F2-F4: the wording, the literal classes and the escape test.
+  - The package in `.tmp/r3p-labels` was rebuilt. `index.html` is now `af431ab3…`; the CSV and manifest bytes are unchanged.
+  - The user has not labelled yet, so the earlier announcement still points to the right file. A delta re-review is running.
