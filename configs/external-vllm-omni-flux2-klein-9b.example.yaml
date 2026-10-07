@@ -630,7 +630,7 @@ correction:
     # edit gets one system-composed edit of this operation. Absent-object ADD
     # synthesis stays off until the A5 evaluation compares it on and off (user
     # decision 162b); it needs placement planning.
-    synthesize_mismatch_edits: true
+    synthesize_mismatch_edits: false
     mismatch_edit_operation: replace
     synthesize_absent_add: false
     # Maximum active-service delay before expired reference bytes are purged.

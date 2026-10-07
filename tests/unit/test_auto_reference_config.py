@@ -95,9 +95,8 @@ def test_every_tracked_correction_profile_declares_references_off() -> None:
         assert isinstance(references, dict), path
         # The string "off": an unquoted YAML 1.1 off would load as False and fail.
         assert references["mode"] == "off" and references["knowledge"] is None, path
-        # T1 and user decision 162b: mismatch synthesis is declared on, ADD synthesis
-        # off, in every tracked profile and example.
-        assert references["synthesize_mismatch_edits"] is True, path
+        # Attempt 3 explicitly requires both synthesis switches off in all profiles.
+        assert references["synthesize_mismatch_edits"] is False, path
         assert references["mismatch_edit_operation"] == "replace", path
         assert references["synthesize_absent_add"] is False, path
         CorrectionReferenceSettings.model_validate(references)
@@ -498,6 +497,48 @@ def test_retention_interval_reaches_service_lifecycle(monkeypatch: pytest.Monkey
         review_importer=lambda *_: None,  # type: ignore[arg-type]
     )
     assert seen["auto_reference_retention_interval_seconds"] == 0.25
+
+
+@pytest.mark.parametrize("references_present", [True, False])
+def test_independent_retention_interval_overrides_retrieval_cadence(
+    monkeypatch: pytest.MonkeyPatch,
+    references_present: bool,
+) -> None:
+    from dataclasses import replace
+
+    import image_correction.correction_jobs_api as api
+
+    raw = _with_references(_references(retention_sweep_interval_seconds=0.25))
+    if not references_present:
+        raw["correction"].pop("references")
+    raw["correction"]["service"]["auto_reference_retention_interval_seconds"] = 0.37
+    resolved = replace(
+        load_runtime_settings("configs/dev.yaml", ROOT),
+        settings=RuntimeSettings.model_validate(raw),
+    )
+    seen: dict[str, Any] = {}
+
+    def capture(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(api, "create_correction_jobs_app", capture)
+    api.correction_jobs_app_from_runtime(
+        resolved=resolved,
+        runtime=None,  # type: ignore[arg-type]
+        planning_factory=lambda *_: None,  # type: ignore[arg-type]
+        review_resolver=lambda *_: None,
+        review_importer=lambda *_: None,  # type: ignore[arg-type]
+    )
+    assert seen["auto_reference_retention_interval_seconds"] == 0.37
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, 60.1, float("inf"), float("nan"), True, "1.0"])
+def test_independent_retention_interval_refuses_invalid_values(value: Any) -> None:
+    raw = _dev()
+    raw["correction"]["service"]["auto_reference_retention_interval_seconds"] = value
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(raw)
 
 
 @pytest.mark.parametrize("value", [0.0, -1.0, 1.1, float("inf"), float("nan"), True, "0.1"])

@@ -22,9 +22,11 @@ and result bytes are unchanged.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from image_correction.auto_reference_audit import JudgeCallable, JudgeReply
 from image_correction.auto_references import (
@@ -36,6 +38,7 @@ from image_correction.auto_references import (
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.editor_contracts import EditorCapabilities
+from image_correction.qwen_client import InlineImageAttachment
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
@@ -79,6 +82,9 @@ def prepare_auto_reference_support(
         cloud_route=resolved.settings.editor.route_uses_cloud_boundary(service_id),
         horizon=horizon,
     )
+    prepared = replace(
+        prepared, use_guard=registry.auto_reference_use_guard(authorization, material)
+    )
     evidence = support.evidence
     if prepared.bindings:
         if evidence is None:
@@ -95,7 +101,12 @@ def prepare_auto_reference_support(
             reference_bindings=(*evidence.reference_bindings, *prepared.bindings),
             reference_images={**evidence.reference_images, **prepared.images},
         )
-    return replace(support, evidence=evidence, auto_references=prepared.overlay), prepared
+    return replace(
+        support,
+        evidence=evidence,
+        auto_references=prepared.overlay,
+        auto_reference_use=prepared.use_guard,
+    ), prepared
 
 
 def finalize_auto_reference_result(
@@ -127,16 +138,40 @@ def finalize_auto_reference_result(
     def record_replies(replies: tuple[JudgeReply, ...]) -> None:
         registry.store_auto_reference_replies(authorization, replies)
 
-    return finalize_result(
-        result,
-        prepared,
-        judge=judge,
-        max_identity_reference_images=references.max_identity_reference_images,
-        max_extra_calls=support.policy.max_extra_vlm_calls,
-        owner_run_id=owner_run_id,
-        remaining_seconds=lambda: deadline_monotonic - monotonic(),
-        record_replies=record_replies,
-    )
+    if prepared.evidence.bundle_sha256 is not None and prepared.use_guard is None:
+        raise AutoReferenceIntegrityError("automatic references require current use authority")
+
+    def guarded_judge(
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        registry.require_auto_reference_current(authorization.job_id)
+        assert judge is not None
+        return judge(
+            system_text=system_text,
+            user_text=user_text,
+            images=images,
+            owner_run_id=owner_run_id,
+            response_schema=response_schema,
+        )
+
+    # One use lease covers all split identity calls and their final acceptance check.
+    # Revocation marks immediately; completion waits for this admitted use to drain.
+    with prepared.use_guard() if prepared.use_guard is not None else nullcontext():
+        return finalize_result(
+            result,
+            prepared,
+            judge=None if judge is None else guarded_judge,
+            max_identity_reference_images=references.max_identity_reference_images,
+            max_extra_calls=support.policy.max_extra_vlm_calls,
+            owner_run_id=owner_run_id,
+            remaining_seconds=lambda: deadline_monotonic - monotonic(),
+            record_replies=record_replies,
+        )
 
 
 __all__ = ["finalize_auto_reference_result", "prepare_auto_reference_support"]

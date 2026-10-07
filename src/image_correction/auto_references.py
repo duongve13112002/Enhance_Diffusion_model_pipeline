@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -323,6 +324,7 @@ class PreparedAutoReferences:
     bindings: tuple[ReferenceBinding, ...]
     images: Mapping[str, ReferenceImageEvidence]
     identity_items: tuple[JudgedItem, ...]
+    use_guard: Callable[[], AbstractContextManager[None]] | None = None
 
 
 @dataclass(slots=True)

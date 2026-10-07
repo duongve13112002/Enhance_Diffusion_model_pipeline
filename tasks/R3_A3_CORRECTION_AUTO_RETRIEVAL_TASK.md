@@ -592,3 +592,107 @@ Execution lessons in this continuation: inherited draft fixtures required adapta
   - A2-F1 (P1): revocation purges stored bytes but prepared references stay usable; editor dispatch and finalization do not recheck revocation. Class: authority invalidation after revocation (wrong authorization).
   - A2-F2 (P2): an absent correction.references block disables periodic expiry cleanup. Class: retained-data cleanup gated on feature config.
 - Attempt 3: GPT-6 Astra (second of its 3 tier-4 attempts; Claude-scarce substitution, decision 135). Fix both classes with sibling sweeps; add the barrier-controlled revoke-between-prepare-and-dispatch regression.
+
+## Attempt 3 brief (2026-10-07)
+
+Adapted from `AGENT_TASK_TEMPLATE.md`; intermediate records stay here under decision 113.
+
+- **Task name / responsible role / model:** R3-A3 attempt 3 implementer, Codex GPT-6 Astra, user-assigned high-risk fix. No additional skill package is available for the requested configuration/handoff roles.
+- **Objective / acceptance:** fix A2-F1/F2 as classes; barrier regressions, record/policy/blob revocation, absent-block expiry, 12 unchanged base pins, both synthesis flags false in tracked profiles, 3-10 targeted mutants and affected CPU/static checks.
+- **Current status:** IMPLEMENTING on `r3-a3-20261007`, clean initial HEAD `8dc312c`.
+- **What was already done:** read triage/reproductions, relevant runtime/store/candidate boundaries and existing primary-source research; verified canonical Python 3.12.10/pip and worktree import origin.
+- **Scope / expected output:** store/use binding, support/pipeline/finalization, API lifecycle/configuration, affected tests/profiles and this lean task handoff.
+- **Constraints / what must not be repeated:** no secrets, installs, provider/GPU calls, full suite, unchanged mutants, historical evidence rebinding or Git writes. Central docs/PM state updates remain deferred to acceptance under decision 113.
+
+### Research required before code
+
+How do purge markers, dispatch, identity and candidate acceptance interleave? Which existing platform lock primitive coordinates separate store instances/processes? Can retention continue without the optional retrieval block without a hidden cadence?
+
+### Research evidence
+
+| Question | Source/version | Raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Durable invalidation and acceptance | `correction_jobs.py`, `candidate_coordinator.py`, route/composer/pipeline seams at `8dc312c`; Sol F1 reproduction | raw | Purge-start is an irreversible tombstone; reads already refuse it. Cached uses and transactional final acceptance need the same check. | source-verified |
+| Process coordination | `gpu_lease.py` `_lock_file`/`_unlock_file` at `8dc312c`; existing platform tests | raw | Existing nonblocking exclusive descriptor locks work across separate opens; close releases ownership. Reuse the platform adapter, no GPU discovery or GPU lease acquisition. | source-verified |
+| Retention omission | `correction_jobs_api.py`, `config.py`, Sol F2 reproduction at `8dc312c` | raw | None currently disables cleanup. Independent optional service cadence can override/fill absent retrieval cadence; retained data without either must refuse startup rather than run unmaintained. | source-verified |
+| Prior APIs and evidence | Attempt 1/2 Research evidence and N058/N059 | reused | No new model/provider API or dependency; old research and base-byte pins stay authoritative for unchanged paths. | source-verified |
+| In-process authority field | installed Pydantic 2.13.5, `fields.py:1514` `PrivateAttr` | raw, checked during implementation | `default=None` returns private model metadata, outside validation/serialization; trusted code must bind it. No device/dtype lifecycle. | source-verified |
+
+### Configuration impact
+
+Add optional finite `correction.service.auto_reference_retention_interval_seconds` in `CorrectionServiceSettings` (`config.py`), 0 < value <=60 seconds, omitted from serialized settings when None. It overrides the existing `correction.references.retention_sweep_interval_seconds`; profiles retain their explicit existing cadence, and the service example documents the independent override for absent references. No implicit fallback interval. Startup with retained images but no cadence fails closed. Both synthesis flags become false in all tracked profiles, as explicitly requested. Per-job use exclusion is nonblocking and safety-bound: it adds no worker, timeout, retry, device, model or inference setting; lease path derives from the validated artifact directory. The durable tombstone never resets.
+
+### Implementation plan
+
+1. Bind registry-minted, job/bundle-specific use authority through prepared support into pipeline dispatch; guard identity calls and finalization. Coordinate with a per-job OS lease and durable tombstone. Active calls fail on return after invalidation; purge cannot claim completion while one still owns the lease.
+2. Check candidate recording and final acceptance within their existing SQLite write transactions; give revoked active attempts an explicit failure reason. Keep disk purge retryable and metadata immutable.
+3. Compose independent service cadence; reject unmaintained retained state at startup. Add absent-block expiry and omission-refusal tests.
+4. Run scoped tests/properties, 3-10 changed-line mutants, ruff/flake8/mypy; inspect diff, remove owned scratch, append final audit and handoff. No commit/push.
+
+### Completion report
+
+Pending implementation and checks; the final attempt 3 handoff will supersede this status.
+
+### Attempt 3 results and sibling sweep
+
+- **F1:** the existing immutable purge-start marker is the durable one-way generation change; no reset/regrant or schema migration is introduced. Registry-bound job/bundle/expiry authority follows prepared support into a private, nonserialized pipeline attribute. A per-job descriptor lease encloses editor use and identity finalization. Checks run before/after use, before identity subcalls and route dispatch revalidation. A live call may finish, but its return is invalidated. Revocation commits its marker immediately and returns incomplete (HTTP 409) while a lease is active; it never claims completed deletion while that call still runs. A later sweep or owner retry completes deletion. Other jobs have independent leases; no provider call holds a SQLite transaction.
+- **Final acceptance:** candidate recording refuses a tombstone inside its write transaction; COMPLETED transitions become FAILED with `auto_reference_authority_revoked` if revocation committed first. The coordinator preserves that explicit failure for both route exceptions and stale passing results. Metadata stays immutable; disk and in-memory authority cannot be restored by a reload.
+- **F2:** an independent service cadence takes precedence over the existing references cadence and continues with references absent/null/off. Following the review's fail-closed alternative, retained images with neither cadence refuse startup **before workers start**. Operators must set `correction.service.auto_reference_retention_interval_seconds` before removing the references block. Direct app composers that produce automatic references must supply their retention interval; no hidden fallback interval is introduced.
+- **Sibling sweep:** ADD/REPLACE; owner/record/policy/blob notices; preparation-to-dispatch barrier; active editor/identity barriers; another store and another Windows process; unrelated identities; changed bundle digest; expired cached material; missing private authority; candidate persistence/acceptance; lease I/O failure with durable invalidation and retry. Two Hypothesis properties cover selector matching and exact digest binding. Both synthesis flags are now false in all ten tracked profiles; the 12 base pins remain unchanged.
+- **Self-review:** checked authorization, concurrency, failure/cleanup, source/route binding, configuration/literals, platform paths, serialized boundaries, off-mode bytes, test doubles, docs and diff. Lease OS errors now become retryable store errors. No model, dependency, provider, inference or GPU settings changed. The five source-bound qualification scopes listed in attempt 2 remain invalidated; no old evidence was rebound. Formal independent QA belongs to the PM.
+
+Additional source verification: installed Pydantic **2.13.5**, `pydantic/fields.py:1514` (`PrivateAttr(default, default_factory, init=False) -> ModelPrivateAttr`), read raw: private attributes do not participate in validation/serialization. The project creates the authority in-process; a public-field reconstruction cannot recover it. No device/dtype/model lifecycle is involved. The tracked reconstruction regression verifies this contract. Python is 3.12.10; pytest 9.1.1, Hypothesis 6.168.3, ruff 0.16.7, flake8 7.3.0, mypy 2.3.1; no installs.
+
+### Configuration audit — attempt 3 delta
+
+Unchanged model family/format, provider/endpoints, device/dtype/RAM/VRAM, worker/batch limits, geometry/steps/guidance/strength/seed, deadlines and artifact-root validation retain the attempt-2 rows. The rows below cover every changed value/behavior and retained literal category; there is no unclassified operational literal.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Independent housekeeping cadence | `correction.service.auto_reference_retention_interval_seconds` | optional StrictFloat, finite, 0 < value <=60; None omitted from serialized config | commented 1.0 override in `configs/services/correction.example.yaml` | `test_independent_retention_interval_overrides_retrieval_cadence` (0.37); invalid-value table; absent-block lifecycle (0.01) | configurable |
+| Existing cadence used when service override is absent | `correction.references.retention_sweep_interval_seconds` | existing finite validated interval; independent override wins | existing explicit 1.0 in all ten profiles | existing 0.25 lifecycle/override tests; new precedence test | configurable |
+| Retained data cannot run without ongoing housekeeping | neither configured cadence | fail startup before recovery/worker creation when unpurged targets exist | service example explains setup | `test_absent_references_retention_lifecycle[False]`; configured sibling expires paused job | safety-bound |
+| Mismatch synthesis disabled in tracked profiles | `correction.references.synthesize_mismatch_edits` | existing required StrictBool | false in all ten profiles | all-profile test; existing stage composition checks true and false; unchanged base pins | configurable |
+| ADD synthesis remains disabled | `correction.references.synthesize_absent_add` | unchanged StrictBool and placement dependency | false in all ten profiles | all-profile test; existing explicit true stage override and config failure tests | configurable |
+| Irreversible revocation, no regrant; use and purge exclude each other per job | existing durable purge state, validated job/artifact root; no new setting | fail before/after cached use; incomplete purge cannot complete while use lease held | all routes through prepared support | eight preparation barriers, active editor/identity, separate-store/process, expiry and I/O retry tests | safety-bound |
+| Exact cached bundle identity | stored bundle artifact SHA-256 plus registry-resolved job and bundle expiry | exact sole artifact match; no filename inference | existing durable bundle artifacts | digest Hypothesis property and selector Hypothesis property | artifact-bound |
+| Lease filename and zero-length payload | derived validated job artifact directory, `auto-reference-use.lock`; persistent inode | link/regular-file/identity/size checks; no payload or external path | existing store artifact-root profiles | independent-store/process and lease-failure regressions; existing store path tests | protocol-bound |
+| Lease creation mode `0o600`, nonblocking exclusion and close-on-failure | OS adapter, not a deployment choice | restrictive POSIX mode; Windows inherits project ACLs; no polling, new timeout or global lock | existing Windows/Linux descriptor adapter | active-use barriers and I/O failure/retry | safety-bound |
+| Revoked candidate cannot persist or reach COMPLETED | existing SQLite write transaction | tombstone checked atomically with write; coordinator reports FAILED | automatic and reviewed acceptance share store transition | candidate record, final acceptance, coordinator exception/stale-result regressions | safety-bound |
+| Failure code and existing purge-state/media spellings | `auto_reference_authority_revoked`; existing marker protocol | fixed code/state identities, not user text | existing job/event/result contracts | exact reason assertions in pipeline, store and coordinator tests | protocol-bound |
+| Private callback defaults to absent | in-process registry authority, never external configuration | public-field reconstruction cannot authorize reference dispatch | prepared support/pipeline seam | reconstruction regression | safety-bound |
+| Mock IDs/images, barriers, example counts and test deadlines | test-only state | real store + labelled CPU doubles | tracked regression file | 18 selector and 20 digest examples under deterministic CI profile; controlled barriers | test-only |
+
+### Checks and commands
+
+All commands used canonical `.venv/Scripts/python.exe`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, forward-slash worktree `PYTHONPATH`, worktree TMP/TEMP/Hypothesis/ruff/mypy/pytest caches and at most two pytest workers. Parent, subprocess and copied-source child imports were asserted; the final two-worker coordinator check asserts each worker's selected source. Exact environment and command lists are retained in `.tmp/a3-attempt3-reports/environment.ps1` and `commands.ps1`.
+
+| Check | Actual command/scope | Result |
+|---|---|---|
+| Affected CPU suites | `python -m pytest` the 15 modules in `commands.ps1`, `-n 2 --basetemp=.tmp/a3-attempt3/affected -o cache_dir=.tmp/a3-attempt3/pytest-cache -q --tb=short` | 712 passed, 1 host directory-link skip; 1 new fixture assertion failed because raw PNG bytes cannot use the default JSON encoder. Corrected to the Python transport dump and rerun: 1 passed. No runtime workaround. |
+| Lease/failure follow-up | `python -m pytest tests/unit/test_auto_reference_revocation.py tests/unit/test_auto_reference_artifacts.py -n 2 --basetemp=.tmp/a3-attempt3/lease-final -o cache_dir=.tmp/a3-attempt3/pytest-cache -q --tb=short` | 34 passed after OS-error handling refinement; final import/typing-only fixture adjustment: I/O regression 1 passed |
+| Coordinator lifecycle / worker source | same new module, `-k coordinator -n 2 --basetemp=.tmp/a3-attempt3/worker-origin` and same cache/short output flags | 2 passed; explicit FAILED reason, cleanup and no saved candidate |
+| Off-mode regression | base pins included in affected suites | all nine profile and three gate byte pins passed; pins unchanged |
+| Static checks | `python -m ruff check`, `ruff format --check`, `flake8` on 14 changed Python files; `mypy` on 11 runtime files; `mypy --follow-imports=silent --ignore-missing-imports` on 3 tests | passed, with affected-file rechecks after edits; no remaining errors |
+| Diff/rules | `git diff --check`; AGENTS.md/CLAUDE.md SHA-256 comparison | passed; rules unchanged and byte-identical |
+
+Ten changed-line mutants were run serially (`-n 0`) against copied source, with worktree-local basetemp and explicit child import-origin assertion plus `-o pythonpath=<copy>/src`. Each kill requires exit 1 and an assertion/test failure, not collection failure. **10/10 killed:** M1 dispatch guard, M2 finalization guard, M3 post-use invalidation, M4 transactional completion check, M5 candidate-record check, M6 missing-cadence startup refusal, M7 independent cadence mapping, M8 exact bundle digest, M9 lease exclusion, M10 OS-error translation. Exact replacements, test selectors and hashes are in `mutants.json`; small M1-M10 logs are retained. Two script-only selector corrections were needed after formatting, before those mutants executed; no invalid run was counted as a kill. No unchanged attempt-1/2 mutant was replayed.
+
+Initial lifecycle fixture setup assumed the legacy `.tmp/tests/<case>` layout; it was corrected inside the owned basetemp. Test typing needed protocol argument names and directly imported symbols rather than implicit module re-exports. These were fixture/check repairs, not product-scope changes. The full suite, network/provider/model/GPU calls, Linux execution, quality/performance acceptance, external QA, release and Git writes remain `not_run`.
+
+### Cleanup and Git outcome
+
+Cleanup could not execute: automatic approval review rejected both the contained tree cleanup and the subsequent concrete-manifest, nonrecursive deletion with **"blocked by policy"**, supplying no narrower reason. No deletion ran; **0 bytes reclaimed**. The inspected, no-link deletion set remains **323,173,842 bytes / 5,329 files / 1,656 directories**: `.tmp/a3-attempt3` and 283 newly created `.tmp/tests` directories. The 302 pre-existing test directories and all inherited temporary trees are excluded. All test/mutation/static subprocesses finished; no owned server or worker remains running. The exact manifest, a reviewable PM cleanup script and the blocker report are in `.tmp/a3-attempt3-reports/{cleanup-manifest.json,cleanup-pm.ps1,cleanup.json}`. PM must revalidate the manifest and clean outside this sandbox; no permission escalation is available here.
+
+Branch remains `r3-a3-20261007`, HEAD `8dc312c`. Git commit/index writes are blocked by the sandbox and explicitly excluded by the user; none was attempted. **24 tracked modifications and one new test file** remain in the working tree; no commit or push. `candidate-sha256.json` in the reports directory binds the final 25 source/test/config/task files. Reports are ignored local evidence, not release qualification.
+
+### Handoff — attempt 3 (GPT-6 Astra)
+
+- **Current status:** REVIEWING. F1/F2 implementation and scoped CPU/static checks are complete; independent QA and temporary-file cleanup remain PM-owned.
+- **What was already done:** durable revocation now invalidates prepared editor/identity use and blocks final acceptance, with interprocess coordination and explicit failure. Retention works with the references block absent through the independent service cadence; retained data without a cadence refuses startup. Both synthesis flags are false in all ten tracked profiles. The full Configuration audit and research evidence are above.
+- **Checks:** 716 distinct affected cases passed across the main run and focused follow-ups; one host directory-link skip. All 12 unchanged base-byte pins passed; two new Hypothesis binding properties passed; 10/10 targeted mutants killed. Ruff, formatting, flake8 and scoped mypy passed. The initial fixture failures and their focused repairs are recorded above.
+- **What the next agent must do:** review the F1/F2 delta, especially in-flight invalidation and HTTP 409 until use drains; configure the independent cadence before removing references; clean the manifested scratch outside the sandbox; PM then integrates and requalifies the five existing source scopes.
+- **What must not be repeated:** unchanged research/mutants, full-suite worktree runs, old evidence rebinding, secrets access, or treating CPU doubles as live/quality acceptance. Linux/GPU/provider/quality/performance and independent QA remain `not_run`.
+- **Git:** `r3-a3-20261007` at `8dc312c`; changes remain uncommitted, as requested. No push.
+
+Automatic approval review rejected temporary cleanup with "blocked by policy". No deletion ran; 323,173,842 bytes remain in the exact owned manifest under `.tmp/a3-attempt3-reports/`. Code and tests are intact.

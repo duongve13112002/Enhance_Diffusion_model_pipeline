@@ -624,6 +624,12 @@ def create_correction_jobs_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if auto_reference_retention_interval_seconds is None:
+            # Recovery alone cannot maintain future expiry for paused jobs. Refuse
+            # before starting workers if retained state has no configured cadence.
+            retained = await run_non_abandonable_thread(runtime.store.auto_reference_purge_targets)
+            if retained:
+                raise ValueError("retained automatic references require a retention interval")
         await dispatcher.recover()
         stop_retention = asyncio.Event()
         retention_task = (
@@ -1099,7 +1105,12 @@ def correction_jobs_app_from_runtime(
         authorize_request=authorizer,
         support_preview=support_preview,
         auto_reference_retention_interval_seconds=(
-            references.retention_sweep_interval_seconds if references is not None else None
+            correction.service.auto_reference_retention_interval_seconds
+            if correction is not None
+            and correction.service.auto_reference_retention_interval_seconds is not None
+            else references.retention_sweep_interval_seconds
+            if references is not None
+            else None
         ),
     )
 

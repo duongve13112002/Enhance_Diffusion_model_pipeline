@@ -4308,6 +4308,16 @@ class ExecutionSettings(FrozenConfigModel):
 
 
 class CorrectionServiceSettings(FrozenConfigModel):
+    # Independent housekeeping override, including when references is absent.
+    # None preserves existing profile bytes; retained data then requires the
+    # references cadence or startup refuses to run without ongoing cleanup.
+    auto_reference_retention_interval_seconds: StrictFloat | None = Field(
+        default=None,
+        gt=0.0,
+        le=60.0,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
     enabled: StrictBool
     service_id: str = Field(min_length=1, max_length=128)
     bind_host: str = Field(min_length=1, max_length=253)

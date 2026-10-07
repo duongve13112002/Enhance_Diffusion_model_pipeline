@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import MISSING, dataclass, fields
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -219,6 +220,7 @@ _SupportWire = _dataclass_wire(
     evidence=_EvidenceWire | None,
     # R3-A3: a stored authorization never carries a route-attempt overlay.
     auto_references=None,
+    auto_reference_use=None,
 )
 
 
@@ -595,6 +597,41 @@ class ReviewedExecutionRegistry:
             ValueError,
         ) as error:
             raise ReviewedAuthorizationError("automatic reference material changed") from error
+
+    def require_auto_reference_current(self, job_id: str) -> None:
+        """Recheck the irreversible token before a subcall inside an admitted use."""
+        from image_correction.correction_jobs import AutoReferenceRevokedError
+
+        if self._store.auto_reference_purge_state(job_id) != "none":
+            raise AutoReferenceRevokedError("automatic reference authority revoked")
+
+    def auto_reference_use_guard(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        material: AutoReferenceMaterial,
+    ) -> Callable[[], AbstractContextManager[None]] | None:
+        """Bind cached use to the exact job bundle and its irreversible purge token."""
+        if material.bundle is None:
+            return None
+        records = [
+            item
+            for item in self._store.artifacts_for_job(authorization.job_id)
+            if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
+        ]
+        if len(records) != 1:
+            raise ReviewedAuthorizationError("automatic reference bundle binding changed")
+        bundle_digest = records[0].sha256
+        expires_at = material.bundle.expires_at
+
+        def guard() -> AbstractContextManager[None]:
+            return self._store.auto_reference_use(
+                authorization.job_id,
+                bundle_artifact_sha256=bundle_digest,
+                expires_at=expires_at,
+                now=self._now,
+            )
+
+        return guard
 
     def store_auto_reference_replies(
         self,
@@ -1525,7 +1562,10 @@ def runtime_config_sha256(resolved: object) -> str:
 def _encode_authorization(
     authorization: ReviewedExecutionAuthorization, *, placement_authority: object = None
 ) -> bytes:
-    if authorization.support_request.auto_references is not None:
+    if (
+        authorization.support_request.auto_references is not None
+        or authorization.support_request.auto_reference_use is not None
+    ):
         raise ReviewedAuthorizationError("an authorization cannot carry a route overlay")
     support = _SUPPORT_ADAPTER.dump_python(
         authorization.support_request,
@@ -1535,6 +1575,7 @@ def _encode_authorization(
     # R3-A3: the route-attempt field is never stored, so authorization bytes are
     # unchanged by it.
     support.pop("auto_references", None)
+    support.pop("auto_reference_use", None)
     payload = {
         "schema_version": "reviewed-execution-authorization-v2",
         "upgraded_from_version": authorization.upgraded_from_version,

@@ -340,6 +340,13 @@ class OpenAIImagesCorrectionRouteExecutor:
         *,
         source_sha256: str,
     ) -> bytes:
+        correction = self._resolved.settings.correction
+        if (
+            correction is not None
+            and correction.references is not None
+            and correction.references.mode == "auto"
+        ):
+            self._registry.require_auto_reference_current(authorization.job_id)
         assets = self._runtime_loader().load_request_assets(
             authorization.job_id,
             cloud_editor=self._cloud_editor,

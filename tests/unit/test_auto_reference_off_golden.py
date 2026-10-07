@@ -72,6 +72,7 @@ def test_off_mode_profile_digests_equal_the_base_bytes(profile: str) -> None:
     # The new switches are declared in the profile, yet off mode keeps the base digest.
     assert correction.references.mode == "off"
     assert correction.references.synthesize_absent_add is False
+    assert correction.references.synthesize_mismatch_edits is False
     assert runtime_config_sha256(resolved) == BASE_PROFILE_DIGESTS[profile]
 
 

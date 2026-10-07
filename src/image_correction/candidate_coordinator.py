@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from image_correction.correction_jobs import (
+    AutoReferenceRevokedError,
     CandidateAttemptRecord,
     CorrectionArtifactKind,
     CorrectionJobConflictError,
@@ -545,6 +546,13 @@ class CandidateCoordinator:
                     reason_code="candidate_cleanup_failed",
                 )
             if execution_error or not isinstance(result, CorrectionPipelineResult):
+                if self._store.auto_reference_purge_state(job_id) != "none":
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.FAILED,
+                        expected_etag=current.etag,
+                        reason_code="auto_reference_authority_revoked",
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
@@ -570,6 +578,13 @@ class CandidateCoordinator:
             )
             try:
                 self._persist_candidate(route, ordinal, result)
+            except AutoReferenceRevokedError:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.FAILED,
+                    expected_etag=current.etag,
+                    reason_code="auto_reference_authority_revoked",
+                )
             except (CorrectionJobStoreError, ValueError, TypeError, OSError):
                 if not composite_automation:
                     raise

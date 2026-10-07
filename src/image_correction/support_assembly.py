@@ -10,6 +10,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Protocol
@@ -238,6 +239,7 @@ class SupportAssemblyRequest:
     # R3-A3: set only on a route attempt (never in a stored authorization); its
     # assignments append automatic reference ids after each edit's reviewed ones.
     auto_references: AutoReferenceOverlay | None = None
+    auto_reference_use: Callable[[], AbstractContextManager[None]] | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
@@ -1312,7 +1314,7 @@ def _pipeline_input(
     diagnostic_support_mask_png: bytes | None = None,
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = (),
 ) -> CorrectionPipelineInput:
-    return CorrectionPipelineInput(
+    work = CorrectionPipelineInput(
         job_id=request.job_id,
         reviewed_plan=request.reviewed_plan,
         config_sha256=request.reviewed_plan.provenance.config_sha256,
@@ -1333,3 +1335,5 @@ def _pipeline_input(
             () if request.auto_references is None else request.auto_references.assignments
         ),
     )
+    work._auto_reference_use = request.auto_reference_use
+    return work

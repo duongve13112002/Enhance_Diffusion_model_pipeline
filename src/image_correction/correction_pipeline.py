@@ -7,6 +7,7 @@ import math
 import re
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Literal, Protocol, Self
@@ -15,6 +16,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SkipValidation,
     StrictBytes,
     StrictFloat,
@@ -29,6 +31,7 @@ from image_correction.auto_reference_evidence import (
 )
 from image_correction.composite_transport import SentEdit, plan_sent_edit
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.correction_jobs import AutoReferenceRevokedError
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     CompositeCode,
@@ -138,6 +141,9 @@ class ReplayDisposition(StrEnum):
 
 class CorrectionPipelineInput(PipelineModel):
     """Trusted one-round input after plan review and support construction."""
+
+    # Registry-minted process authority: never serialized, parsed, or replayed.
+    _auto_reference_use: Callable[[], AbstractContextManager[None]] | None = PrivateAttr(None)
 
     job_id: RegistryId
     reviewed_plan: SkipValidation[ReviewedPlanReplay]
@@ -851,7 +857,24 @@ class CorrectionPipeline:
             return stop
 
         try:
-            editor_result = self._editor(edit_request, compiled)
+            if work.auto_reference_assignments and work._auto_reference_use is None:
+                raise AutoReferenceRevokedError("automatic reference use authority is missing")
+            with (
+                work._auto_reference_use()
+                if work._auto_reference_use is not None
+                else nullcontext()
+            ):
+                editor_result = self._editor(edit_request, compiled)
+        except AutoReferenceRevokedError:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.EDIT,
+                ("auto_reference_authority_revoked",),
+                key,
+                disposition,
+                compiled=compiled,
+            )
         except TimeoutError:
             return _result(
                 work,
