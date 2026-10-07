@@ -4218,3 +4218,7 @@ The user returned and answered the pending questions:
   - **E2.** Backend plus venv implementation, with review.
   - **E3.** The live comparison on the GPU.
   - The work runs on a new worktree branch, `r3-embedding-gemma2-20261007`, merged in the R3 batch.
+
+## 2026-10-07 R3-A2-DV2 attempt 1
+
+REVIEWING CPU/source candidate on r3-a2-digest-v2-20261007; Git delivery BLOCKED by canonical worktree index.lock permissions. Both branches' conflicts are resolved with behavior retained; new Gemma profile now has its explicit disabled A2 section. Required ten-field digest v2, index identity and opt-in per-batch binding implemented. Corrected affected tests: 190 passed; added lifecycle cases: 3 passed; explore properties: 3 passed; mutants: 8 killed. Runtime/new-test mypy and changed-file ruff/flake8 pass; 28 inherited fixture type diagnostics remain outside changed hunks. E2/DV2 review, merge-first/task commits, integration/CI/live/calibration pending. See [task/audit/checks/continuation](R3_A2_DIGEST_V2_TASK.md). No model/GPU/cloud/secret work, push or frozen evidence rebind. Late pre-code test mapping/skill discovery are explicit process deviations.

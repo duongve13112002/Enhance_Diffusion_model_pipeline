@@ -12,7 +12,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
@@ -21,8 +21,11 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from image_correction.config import KnowledgeAutoBundleSettings
-
-from image_correction.embedding_families import QWEN3_EMBEDDING_FAMILY
+from image_correction.embedding_families import (
+    QWEN3_EMBEDDING_FAMILY,
+    EmbeddingRunIdentity,
+    qwen3_prompt_identity,
+)
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
@@ -55,7 +58,6 @@ from image_correction.knowledge_auto_bundles import (
     build_auto_reference_bundle,
     may_send_to_cloud,
     normalize_auto_bundle_request,
-    query_instruction_sha256,
     resolve_keyword,
     rights_valid_after,
     snapshot_authorization,
@@ -201,6 +203,26 @@ class _ManagedEmbeddingRuntime:
 
         return managed_embedding_health_reason(self._service, self._backend_factory)
 
+    async def service_info(self) -> EmbeddingRunIdentity:
+        settings = self._service.settings
+        if settings.instruction is None:
+            raise KnowledgeRuntimeConfigurationError("Qwen prompt instruction is unavailable")
+        return EmbeddingRunIdentity.model_validate(
+            qwen3_prompt_identity(
+                instruction=settings.instruction,
+                dtype=settings.dtype,
+                max_length_tokens=settings.max_length_tokens,
+                dimensions=settings.dimensions,
+            ).as_dict()
+        )
+
+    async def embed_bound(
+        self, input_texts: Sequence[str], *, input_kind: Literal["query", "document"]
+    ) -> EmbeddingBatchResult:
+        identity = await self.service_info()
+        result = await self.embed(input_texts, input_kind=input_kind)
+        return replace(result, identity_sha256=identity.sha256())
+
     async def embed(
         self, input_texts: Sequence[str], *, input_kind: Literal["query", "document"]
     ) -> EmbeddingBatchResult:
@@ -258,7 +280,11 @@ class _ExternalEmbeddingRuntime:
         return self._supports_bounded_cancellation
 
     async def embed(
-        self, input_texts: Sequence[str], *, input_kind: Literal["query", "document"]
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: Literal["query", "document"],
+        bind_identity: bool = False,
     ) -> EmbeddingBatchResult:
         if self._closed:
             raise KnowledgeApiError(503, "embedding_closed", "Embedding runtime is closed.")
@@ -305,6 +331,10 @@ class _ExternalEmbeddingRuntime:
             try:
                 async with asyncio.timeout_at(deadline):
                     if server_owned:
+                        if bind_identity:
+                            return await client.embed(
+                                prepared, input_kind=input_kind, bind_identity=True
+                            )
                         return await client.embed(prepared, input_kind=input_kind)
                     return await client.embed(prepared)
             except TimeoutError:
@@ -355,6 +385,21 @@ class _ExternalEmbeddingRuntime:
                 break
         with suppress(asyncio.CancelledError, Exception):
             close_task.result()
+
+    async def service_info(self) -> EmbeddingRunIdentity:
+        # Client-owned prompts cannot be attested by this server's service-info.
+        if self._settings.prompt_owner != "server":
+            raise KnowledgeRuntimeConfigurationError(
+                "digest v2 requires server-owned external embedding prompts"
+            )
+        return await (await self._get_client()).service_info()
+
+    async def embed_bound(
+        self, input_texts: Sequence[str], *, input_kind: Literal["query", "document"]
+    ) -> EmbeddingBatchResult:
+        if self._settings.prompt_owner != "server":
+            raise KnowledgeRuntimeConfigurationError("digest v2 requires server-owned prompts")
+        return await self.embed(input_texts, input_kind=input_kind, bind_identity=True)
 
     async def _get_client(self) -> AsyncOpenAIEmbeddingClient:
         async with self._client_lock:
@@ -443,6 +488,8 @@ class _PersistedSnapshot(BaseModel):
     descriptor: RetrievalSnapshotDescriptor
     records: tuple[RetrievalRecord, ...]
     evidence: Mapping[str, _PersistedEvidence]
+    # Absence marks a legacy/unbound index, never implicit Qwen evidence.
+    embedding_identity: EmbeddingRunIdentity | None = None
 
 
 class _ProductionState(BaseModel):
@@ -1258,8 +1305,21 @@ class ConcreteKnowledgeProductionService:
         texts = tuple(keyword.query_text for keyword in keywords)
         try:
             async with asyncio.timeout_at(deadline):
+                identity = await self._require_embedding_identity()
+                if active.embedding_identity != identity:
+                    raise KnowledgeApiError(
+                        409,
+                        "embedding_identity_mismatch",
+                        "The active index has no matching embedding run identity.",
+                    )
                 # One embedding call for every keyword of the request.
-                embedding = await self._embeddings.embed(texts, input_kind="query")
+                embedding = await self._embed_identity_bound(texts, identity, input_kind="query")
+                if await self._require_embedding_identity() != identity:
+                    raise KnowledgeApiError(
+                        409,
+                        "embedding_identity_mismatch",
+                        "Embedding identity changed during scoring.",
+                    )
         except TimeoutError:
             raise KnowledgeApiError(
                 504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
@@ -1351,9 +1411,9 @@ class ConcreteKnowledgeProductionService:
             lexical_weight=retrieval.lexical_weight,
             dense_weight=retrieval.dense_weight,
             embedding_model=retrieval.embedding_model,
-            embedding_revision=retrieval.embedding_revision,
+            embedding_revision=identity.revision,
             dimensions=retrieval.dimensions,
-            query_instruction_sha256=query_instruction_sha256(self._embedding_instruction()),
+            embedding_identity=identity,
             record_text_form=RECORD_TEXT_FORM,
             query_normalization=QUERY_NORMALIZATION,
             unicode_version=QUERY_UNICODE_VERSION,
@@ -1611,14 +1671,79 @@ class ConcreteKnowledgeProductionService:
                 del self._auto_bundle_lock_users[key]
                 del self._auto_bundle_locks[key]
 
-    def _embedding_instruction(self) -> str:
+    async def _embed_identity_bound(
+        self,
+        texts: Sequence[str],
+        identity: EmbeddingRunIdentity,
+        *,
+        input_kind: Literal["query", "document"],
+    ) -> EmbeddingBatchResult:
+        operation = getattr(self._embeddings, "embed_bound", None)
+        if not callable(operation):
+            raise KnowledgeApiError(
+                502,
+                "embedding_identity_unavailable",
+                "Per-batch embedding identity is unavailable.",
+            )
+        result = await operation(texts, input_kind=input_kind)
+        if (
+            not isinstance(result, EmbeddingBatchResult)
+            or result.identity_sha256 != identity.sha256()
+        ):
+            raise KnowledgeApiError(
+                409, "embedding_identity_mismatch", "Embedding batch identity failed validation."
+            )
+        return result
+
+    async def _require_embedding_identity(self) -> EmbeddingRunIdentity:
+        """No inference from model names, profile defaults or historical evidence."""
+
+        try:
+            operation = getattr(self._embeddings, "service_info", None)
+            if not callable(operation):
+                raise ValueError("embedding service-info is unavailable")
+            observed = await operation()
+            if not isinstance(observed, EmbeddingRunIdentity):
+                raise ValueError("embedding run identity is untyped")
+            identity = EmbeddingRunIdentity.model_validate(observed.model_dump(mode="python"))
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            raise
+        except Exception:
+            raise KnowledgeApiError(
+                502, "embedding_identity_unavailable", "Embedding run identity is unavailable."
+            ) from None
         managed = self._runtime.managed_embedding
-        if managed is not None:
-            return managed.instruction
         external = self._runtime.external_embedding
-        if external is None:
-            raise KnowledgeRuntimeConfigurationError("embedding provider is unavailable")
-        return external.instruction
+        family = managed.family if managed is not None else external.family if external else None
+        retrieval = self._runtime.retrieval
+        if (identity.family, identity.model, identity.dimensions) != (
+            family,
+            retrieval.embedding_model,
+            retrieval.dimensions,
+        ):
+            raise KnowledgeApiError(
+                409, "embedding_identity_mismatch", "Embedding identity disagrees with the profile."
+            )
+        if managed is not None:
+            if managed.instruction is None:
+                raise KnowledgeRuntimeConfigurationError("Qwen instruction is unavailable")
+            expected = EmbeddingRunIdentity.model_validate(
+                qwen3_prompt_identity(
+                    instruction=managed.instruction,
+                    dtype=managed.dtype,
+                    max_length_tokens=managed.max_length_tokens,
+                    dimensions=managed.dimensions,
+                ).as_dict()
+            )
+            if identity != expected:
+                raise KnowledgeApiError(
+                    409,
+                    "embedding_identity_mismatch",
+                    "Embedding identity disagrees with settings.",
+                )
+        return identity
 
     async def close(self) -> None:
         async with self._lock:
@@ -1775,7 +1900,14 @@ class ConcreteKnowledgeProductionService:
                 evaluated_at=self._now(),
             )
         )
-        vectors = await self._embed_document_chunks(prepared.embedding_request)
+        identity = (
+            await self._require_embedding_identity() if self._runtime.auto_bundle.enabled else None
+        )
+        vectors = await self._embed_document_chunks(prepared.embedding_request, identity)
+        if identity is not None and await self._require_embedding_identity() != identity:
+            raise KnowledgeApiError(
+                409, "embedding_identity_mismatch", "Embedding identity changed during indexing."
+            )
         built, database_size, manifest_size, manifest_sha256 = await _run_owned_index_stage(
             lambda: self._finalize_build_files(
                 prepared,
@@ -1783,6 +1915,7 @@ class ConcreteKnowledgeProductionService:
                 vectors,
                 candidate_database,
                 candidate_manifest,
+                identity,
             )
         )
         async with self._lock:
@@ -1816,6 +1949,7 @@ class ConcreteKnowledgeProductionService:
         vectors: tuple[tuple[float, ...], ...],
         candidate_database: Path,
         candidate_manifest: Path,
+        identity: EmbeddingRunIdentity | None,
     ) -> tuple[ActivatedKnowledgeIndex, int, int, str]:
         built = finalize_knowledge_index_build(
             prepared,
@@ -1823,6 +1957,7 @@ class ConcreteKnowledgeProductionService:
             vectors,
             requirement_context_resolver=None,
         )
+        built = replace(built, embedding_identity=identity)
         self._validate_owned_path_lineage(candidate_database)
         manifest_size, manifest_sha256 = self._write_snapshot_manifest(candidate_manifest, built)
         self._validate_owned_path_lineage(candidate_database)
@@ -1883,7 +2018,7 @@ class ConcreteKnowledgeProductionService:
                 self._write_state()
 
     async def _embed_document_chunks(
-        self, request: IndexEmbeddingRequest
+        self, request: IndexEmbeddingRequest, identity: EmbeddingRunIdentity | None = None
     ) -> tuple[tuple[float, ...], ...]:
         (
             max_batch_inputs,
@@ -1915,7 +2050,27 @@ class ConcreteKnowledgeProductionService:
                     if item is None:
                         return
                     index, chunk = item
-                    result = await self._embeddings.embed(chunk, input_kind="document")
+                    if (
+                        identity is not None
+                        and await self._require_embedding_identity() != identity
+                    ):
+                        raise KnowledgeApiError(
+                            409, "embedding_identity_mismatch", "Embedding index identity drifted."
+                        )
+                    result = (
+                        await self._embeddings.embed(chunk, input_kind="document")
+                        if identity is None
+                        else await self._embed_identity_bound(
+                            chunk, identity, input_kind="document"
+                        )
+                    )
+                    if (
+                        identity is not None
+                        and await self._require_embedding_identity() != identity
+                    ):
+                        raise KnowledgeApiError(
+                            409, "embedding_identity_mismatch", "Embedding index identity drifted."
+                        )
                     _validate_embedding_result(
                         result,
                         model=request.model,
@@ -2082,7 +2237,12 @@ class ConcreteKnowledgeProductionService:
         )
         retriever = HybridReferenceRetriever(self._runtime.retrieval)
         retriever.activate(snapshot)
-        return ActivatedKnowledgeIndex(snapshot=snapshot, retriever=retriever, evidence=evidence)
+        return ActivatedKnowledgeIndex(
+            snapshot=snapshot,
+            retriever=retriever,
+            evidence=evidence,
+            embedding_identity=persisted.embedding_identity,
+        )
 
     def _write_snapshot_manifest(
         self, path: Path, built: ActivatedKnowledgeIndex
@@ -2101,6 +2261,7 @@ class ConcreteKnowledgeProductionService:
             descriptor=built.snapshot.descriptor,
             records=built.snapshot.records,
             evidence=evidence,
+            embedding_identity=built.embedding_identity,
         )
         return self._write_json(
             path,

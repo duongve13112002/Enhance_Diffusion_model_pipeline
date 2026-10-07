@@ -29,9 +29,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from image_correction.config import ManagedEmbeddingApiSettings, ResolvedRuntimeSettings
 from image_correction.embedding_families import (
+    EMBEDDING_IDENTITY_REQUEST_HEADER,
+    EMBEDDING_IDENTITY_RESPONSE_HEADER,
+    EMBEDDING_IDENTITY_SCHEMA,
     EMBEDDINGGEMMA2_FAMILY,
     QWEN3_EMBEDDING_FAMILY,
     EmbeddingPromptIdentity,
+    EmbeddingRunIdentity,
     embeddinggemma2_prompt_identity,
     qwen3_prompt_identity,
 )
@@ -364,10 +368,17 @@ def create_managed_embedding_app(
     @app.post(_EMBEDDINGS_ROUTE)
     async def create_embeddings(
         request: EmbeddingHttpRequest,
+        bind_identity: Annotated[
+            str | None, Header(alias=EMBEDDING_IDENTITY_REQUEST_HEADER, max_length=32)
+        ] = None,
         input_kind_header: Annotated[
             str | None, Header(alias=_INPUT_KIND_HEADER, max_length=32)
         ] = None,
     ) -> JSONResponse:
+        if bind_identity is not None and bind_identity != EMBEDDING_IDENTITY_SCHEMA:
+            return _error_response(
+                400, "embedding_identity_unsupported", "Identity schema is invalid."
+            )
         if not gemma and (
             "messages" in request.model_fields_set or request.encoding_format != "float"
         ):
@@ -486,7 +497,17 @@ def create_managed_embedding_app(
             return _error_response(
                 502, "response_too_large", "Embedding response exceeded its limit."
             )
-        return JSONResponse(body, headers={_INPUT_KIND_HEADER: response_kind})
+        headers = {_INPUT_KIND_HEADER: response_kind}
+        if bind_identity is not None:
+            try:
+                headers[EMBEDDING_IDENTITY_RESPONSE_HEADER] = EmbeddingRunIdentity.model_validate(
+                    served_identity.as_dict()
+                ).sha256()
+            except ValueError:
+                return _error_response(
+                    502, "embedding_identity_unavailable", "Embedding identity is unavailable."
+                )
+        return JSONResponse(body, headers=headers)
 
     return app
 

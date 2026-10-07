@@ -1,0 +1,207 @@
+# R3-A2-DV2 attempt 1: threshold digest v2
+
+## Task brief
+
+- **Task name / responsible role:** R3-A2-DV2 attempt 1 implementer, Developer; user decision 162c.
+- **Assigned model:** GPT-6.1 Sol, tier 2, high-risk evidence binding. Actual session model and effort are not exposed; no unverified claim is made.
+- **Skills:** `.claude/skills/config-audit/SKILL.md` and `handoff-report/SKILL.md` read and applied at reporting. They were discovered after implementation began, not preloaded.
+- **Objective:** preserve accepted A2 and under-review E2 at the merge, then bind all ten schema-0.2 identity fields into explicit threshold digest v2.
+- **Current status:** REVIEWING CPU/source candidate; Git delivery BLOCKED.
+- **What was already done:** A2 HEAD `6c22e846e063360f00d5cf7ae0244686c50853ff`; E2 MERGE_HEAD `339e4a759352445c25b95ed024beca1ed57c2345`. Three complementary conflicts observed, including config and note index beyond the brief's production file.
+- **Scope:** conflict union in `config.py`, `knowledge_production.py`, note index; absent disabled A2 block added to Gemma profile; DV2 in `embedding_families.py`, `embedding_server.py`, `knowledge_auto_bundles.py`, `knowledge_index.py`, `knowledge_production.py`, `openai_embeddings.py`; two adapted fixtures, new `test_knowledge_digest_v2.py`, task records and small reports.
+- **Expected output / acceptance:** complete strict v2 without identity defaults/aliases; full index and batch run binding; legacy rejection; properties; 3-10 targeted mutants; affected tests/static checks; configuration audit and durable handoff.
+- **Constraints:** canonical venv read-only; disabled user site/bytecode; forward-slash worktree source paths; import-origin assertions; <=2 pytest workers; owned project-local temp; no secrets, download, install, model load, GPU, paid calls, push or unrelated edits.
+- **What must not be repeated:** full suite, E2 model qualification, old mutants, historical evidence rebinding, Git sandbox workarounds or unrelated cleanup.
+
+### Research required before code
+
+Pre-edit questions: which conflicts are complementary; what A2 hashes and how it persists/revalidates bundles; which ten fields E2 service-info 0.2 serves and who owns prompts; how canonical serialization, index provenance and external HTTP lifecycle work; which installed Hypothesis/SDK/HTTP seams support the change. Project sources and N060 were reused.
+
+The task was copied from AGENT_TASK_TEMPLATE.md before runtime edits, with impact/invariant/plan appended; this final document replaces its placeholder rows. The pre-mortem was read before code. Its final tracked-test mapping was completed during implementation, so the requirement for a completed pre-code mapping was missed. This process deviation is explicit, not retrospectively claimed passed.
+
+### Configuration impact
+
+DV2 adds no deployment default. All ten identity values become required evidence fields, from managed Qwen settings or authenticated external service-info 0.2, never optional external-profile defaults. Owners: `KnowledgeEmbeddingSettings`, `ManagedEmbeddingSettings`, `OpenAIEmbeddingConfig`, `KnowledgeAutoBundleSettings`, `HybridRetrievalSettings`. Existing managed/external embedding and knowledge profiles remain authoritative. The new Gemma profile gains A2's existing explicit disabled auto-bundle section to satisfy the merged schema.
+
+Existing endpoint, TLS/opaque credential, max_response_bytes, max_concurrent_requests, request_timeout_seconds, public_request_timeout_ms, build_timeout_seconds and close deadlines are consumed. Service-info reuses the embedding HTTP client/TLS/credential, disables redirect/ambient proxy/retry, streams under the response cap and rejects duplicate JSON fields. Devices, memory, workers, batching, geometry, inference, seeds, cache/output paths and model lifecycle are unchanged; no new backend/model load.
+
+Only DV2 requests opt into the named protocol header. Legacy embedding requests retain their body and header set. External DV2 requires server-owned prompts under `input_kind_header_v1`; client-owned third-party formatting remains supported for ordinary retrieval but cannot attest a DV2 run.
+
+### Fail-closed invariant (allowlist)
+
+Accept only `auto-threshold-set-v2` in `auto_reference_bundle_v2`, with required `embedding_identity` containing exactly ten fields and no defaults: approved exact family/model/revision/template coupling; exact dtype literals; strict positive bounded integers; exact ordered modality sequences `(text,)` or `(text,image)`; mandatory lowercase prompt SHA-256 values and family-specific role invariants. No normalization, aliases, sets, null identity or unknown family/model/revision/template. Tiny 3-dimensional fixtures are CPU doubles, never physical model qualification.
+
+Revalidate before hashing, including model_copy/constructed objects. Capture full identity before indexing, require its digest on each document batch, check service-info around batches, and persist it in the hash-checked snapshot manifest. Auto freeze compares full indexed identity before scoring, requires the per-batch response digest and rechecks service-info afterwards. Legacy absent index identity refuses DV2; it never defaults to Qwen. Missing/malformed evidence => sanitized 502; valid differing identity => 409; no bundle/operation writes or lexical fallback. Authenticated remote identity remains an endpoint assertion, not independent proof of honest weights.
+
+### Implementation plan and failure handling
+
+1. Union all conflict hunks, retain clean merges, repair the missing Gemma profile section; run both sides' affected tests; preserve a merge-only patch and finish its commit first if Git permits.
+2. Strict EmbeddingRunIdentity; threshold and bundle v2; exact query/document prefix hashes replace v1's raw-instruction-only hash. Redundant model/revision/dimensions must agree with nested identity.
+3. Managed identity comes from the service's actual settings; external identity only from service-info. Opt-in batch headers close a change-and-change-back race without changing legacy wire responses.
+4. Persist document identity in the existing manifest, whose size/hash is bound in candidate/active pointers. Ordinary curator retrieval retains legacy index support; DV2 requires a bound rebuild.
+5. Regression/property/mutation/static checks, literal/configuration audit, self-review, small reports, scratch cleanup, final commit. Git metadata permissions prevent staging/commits in this sandbox.
+
+## Completion report
+
+**Work completed:** all three conflict unions and Gemma profile omission fixed; required ten-field v2 plus full index/per-batch binding; 99 new tracked DV2 cases. V2 removes `query_instruction_sha256` from the threshold schema: exact executed query/document-prefix hashes supersede it and support Gemma's server-owned prompts. External snapshot `embedding_revision` remains the runtime/backend revision; threshold nested `revision` is the approved model revision, with no reinterpretation between them.
+
+**Result:** CPU unit/mock_contract candidate. Initial merge checks: 356 passed, 4 skipped, 75 Gemma-profile failures; profile fixed and all 94 Gemma config tests then passed (337 other passes/4 skips reused). Initial DV2 delta: 633 passed, 3 skipped, 19 failures caused by this attempt's wrong `_field` arity; corrected affected callers: 190 passed; three added lifecycle/failure/sidecar tests passed. Three Hypothesis explore properties passed; eight mutants killed. Ruff/flake8 pass all changed Python files. Mypy passes seven runtime files plus new tests; two existing fixture files retain 28 diagnostics, all verified outside changed hunks. No claim of all-files mypy success.
+
+**Blockers/risks:** git add cannot create canonical `.git/worktrees/r3-a2-digest-v2/index.lock` (Permission denied). No merge/task commit or staging of resolved conflicts succeeded. Incoming E2 staging remains; three conflict entries remain UU despite resolved file content. Separate merge/implementation patches preserve reviewable boundaries. E2 is still under review. Endpoints without schema 0.2 and the per-batch header fail closed. Provisional thresholds are not newly calibrated. Independent review, fixture typing debt and Git delivery remain open.
+
+### Research evidence
+
+| Question | Source/version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Merge/digest | A2 6c22e846, conflict stages, knowledge_auto_bundles.py | raw | Complementary additions; v1 lacks run settings | source-verified |
+| Family/pins/prompts | E2 339e4a75 embedding_families.py, embedding_server.py; N060 sections 7-8/12 | raw source; existing note reused | Ten fields, exact prefixes, approved pins/family limits | source-verified; documented evidence reused |
+| Canonical digest | knowledge_contracts.canonical_json_bytes; Python 3.12.10 hashlib/json | raw | Project serializer: UTF-8, sorted keys, no whitespace/NaN; not claimed RFC 8785 | source-verified |
+| Properties | installed Hypothesis 6.168.3/signatures; tests/conftest.py; https://hypothesis.readthedocs.io/en/latest/settings.html | raw source/docs | given/strategies; ci derandomized/no DB; explore 2000 examples | source-verified; documented |
+| SDK raw response | installed OpenAI 3.13.0 _legacy_response.py and async transport | raw | with_raw_response.create exposes headers; legacy parse is synchronous, verified with mocked real SDK | source-verified; experiment |
+| HTTP | installed SDK httpx2 2.12.0 stream/aiter_bytes signatures/source | raw | Async response context closes, bounded chunks and configured timeout; shared TLS/credential client | source-verified; experiment |
+| Strict schema | Pydantic 2.13.5 / project validators/codecs | raw/tests | required fields, extra forbid, strict integers, literals, hash revalidation | source-verified; experiment |
+| Index/lifecycle | production manifest/pointers, dispatch and close paths | raw/tests | Manifest hash binds new identity; batches and queries bind capture; cancellation drains before writes | source-verified; experiment |
+
+### Pre-mortem tracked test table
+
+Source: R3_A2_DIGEST_V2_PREMORTEM.md. New functions are in test_knowledge_digest_v2.py; A2/E2 functions remain in their original tracked files. All rows distinguish implemented outcomes from catalogue proposals.
+
+| Attack | Tracked test/evidence | Result or scope |
+|---|---|---|
+| UNI-01 dtype aliases | test_unknown_identity_domains_fail_closed | passed exact literals |
+| UNI-02 NFC/NFD prefix | test_qwen_prompt_roles_and_exact_unicode_bytes | passed raw-byte distinction; blanket NFC artifact refusal not_run, outside decision 162c/E2 semantics |
+| UNI-03 template homoglyph | test_unknown_identity_domains_fail_closed | passed closed template literals |
+| UNI-04 modality casing/padding | test_unknown_identity_domains_fail_closed | passed no normalization |
+| UNI-05 family spelling | test_unknown_identity_domains_fail_closed | passed exact family |
+| ID-01 cross family | test_valid_gemma_binding_roundtrip_property; test_gemma_auto_bundle_binds_observed_identity_and_persisted_index; test_unknown_identity_domains_fail_closed | passed family/model/revision coupling and full run binding |
+| ID-02 empty/null document hash | test_every_identity_field_is_required; test_gemma_family_limits_fail_closed; test_unknown_identity_domains_fail_closed | passed Qwen empty-prefix hash, Gemma nonempty |
+| ID-03 role inversion | test_qwen_prompt_roles_and_exact_unicode_bytes; test_each_variable_embedding_field_changes_digest | passed Qwen role invariant and separate Gemma hashes; E2 owns verified Gemma role derivation |
+| ID-04 ordering/set | test_unknown_identity_domains_fail_closed | passed exact text,image sequence; catalogue's lexical-sort proposal contradicts its stated sequence |
+| ID-05 dimensions | test_gemma_family_limits_fail_closed; test_each_variable_embedding_field_changes_digest; A2 test_auto_freeze_refuses_another_embedding_identity_id_02 | passed domain/digest/vector/index equality |
+| ID-06 token limit | test_gemma_family_limits_fail_closed; test_snapshot_identity_drift_refused_before_scoring | passed bounds and drift refusal |
+| MIG-01 v1 stored bundle | test_stored_v1_bundle_is_refused_on_read_and_idempotent_replay | passed 500 auto_bundle_invalid, never served; proposed 410/409 status not introduced |
+| MIG-02 missing defaults | test_every_identity_field_is_required; test_missing_identity_property | passed all ten fields required, not seven |
+| MIG-03 service-info 0.1 | test_service_info_schema_and_echoes_fail_closed; test_service_info_client_closes_and_sanitizes_failures | passed sanitized refusal |
+| MIG-04 mixed envelope | test_bundle_version_and_stale_identity_digest_are_rejected | passed v2-only envelope/threshold |
+| MIG-05 legacy idempotency | test_stored_v1_bundle_is_refused_on_read_and_idempotent_replay | passed loader validates before return, no upgrade |
+| CON-01 hot swap | test_per_batch_identity_is_required_even_when_service_info_is_stable; test_identity_drift_during_query_fails_before_freeze; test_wrong_document_batch_identity_cannot_publish_an_index | passed batch header and pre/post checks |
+| CON-02 concurrent config reload | A2 test_concurrent_identical_freezes_share_one_bundle_and_jobs_overlap; test_auto_freeze_keeps_the_snapshot_captured_at_admission_con_01 | passed existing overlap/snapshot; hot-reload experiment not_run (frozen settings, no reload interface) |
+| CON-03 missing/mismatched sidecar | test_missing_sidecar_never_serves_a_bundle_or_refreezes_its_operation; A2 test_stored_bundle_tampering_and_lost_bundle_fail_closed | passed missing record returns absent bundle, replay refuses; no unbound reads |
+| CON-04 stale rights | A2 test_current_rights_and_transfer_heads_gate_every_surface_t1; test_auto_freeze_refuses_evidence_that_is_no_longer_current_id_06 | passed currentness gate retained |
+| CON-05 close during await | test_close_drains_inflight_bound_freeze_without_artifacts; test_service_info_timeout_cancellation_and_capacity_release | passed admitted cancellation, new-call refusal, no artifacts |
+| PRO-01 platform serialization | test_valid_gemma_binding_roundtrip_property | passed canonical JSON assertion on Windows; Linux runtime comparison not_run; no RFC 8785 claim |
+| PRO-02 nonfinite thresholds | test_nonfinite_thresholds_fail_closed | passed NaN/+Inf/-Inf on all threshold floats |
+| PRO-03 CRLF template | test_unknown_identity_domains_fail_closed | passed exact template allowlist |
+| PRO-04 base64 endian | E2 test_base64_embedding_is_little_endian_float32; test_base64_encoding_round_trips_the_float_vectors | passed E2 server tests; knowledge client uses float-only; decoder changes not_run/out of scope |
+| PRO-05 model traversal | test_unknown_identity_domains_fail_closed | passed pinned model |
+| FAIL-01 inference failure | test_embedding_error_never_falls_back_to_lexical_freeze | passed 503/no files |
+| FAIL-02 zero norm | A2 test_raw_cosine_fails_closed_on_undefined_input_t5 | passed existing scoring gate |
+| FAIL-03 malformed info | test_service_info_http_rejects_duplicates_malformed_and_oversize; test_service_info_client_closes_and_sanitizes_failures | passed bounded/sanitized failure |
+| FAIL-04 lost candidate | A2 test_bundle_refuses_incomplete_outcomes_and_foreign_rights_records | passed existing accounting gate |
+| FAIL-05 nonfinite candidate | A2 test_raw_cosine_fails_closed_on_undefined_input_t5; test_raw_cosine_is_bounded_symmetric_and_scale_free_property | passed undefined-cosine refusal; proposed recorded-drop semantics not introduced |
+
+### Configuration audit
+
+| Value/behavior | Validated configuration path | Validation | Example/profile | Override/failure test | Literal class |
+|---|---|---|---|---|---|
+| family | knowledge.embedding.family / identity.family | exact approved family | Qwen/Gemma examples | unknown_identity_domains; Gemma freeze | configurable |
+| model | knowledge.embedding.model / identity.model | pinned family/model | existing examples | unknown_identity_domains model/path cases | configurable |
+| revision | managed knowledge.embedding.revision; external identity.revision | approved model pin; distinct backend_revision | artifact profiles/schema 0.2 | unknown_identity_domains revision; Gemma freeze | artifact-bound |
+| dtype | managed embedding.dtype; external identity.dtype | exact literals; Gemma refuses float16; managed full settings equality | Qwen/Gemma examples | family_limits; variable_field_changes; drift | configurable |
+| max_length_tokens | embedding.max_length_tokens / identity | strict positive integer; Qwen cap 32768, Gemma 8192 | existing examples | family_limits; variable_field_changes; drift | configurable |
+| dimensions | embedding.dimensions / identity | strict positive width/native cap; Gemma closed MRL set; vector/index/full identity equality | existing examples | family_limits; variable_field_changes; A2 identity mismatch | configurable |
+| modalities | embedding.modalities / identity | exact ordered allowlist; reject sets/aliases | Qwen text/Gemma text+image | unknown_identity_domains; variable_field_changes | configurable |
+| prompt_template_id | identity.prompt_template_id | exact family/template coupling | code-owned E2 derivation | unknown_identity_domains; family_limits | protocol-bound |
+| query_prompt_sha256 | managed instruction/E2 verified prefix / identity | required lowercase SHA; raw bytes/role separation | instruction/prompt-name profiles | required_fields; Unicode; variable_field_changes | artifact-bound |
+| document_prompt_sha256 | E2 document prefix / identity | required lowercase SHA; Qwen empty/Gemma nonempty | document prompt profile | required_fields; family_limits; variable_field_changes | artifact-bound |
+| threshold version | AutoThresholdSet.version | v2 only; hash revalidation | code-owned schema | v1_and_constructed; stored_v1 | protocol-bound |
+| bundle envelope | AutoReferenceBundleBody.contract_version | v2 only | code-owned schema | bundle_version; stored_v1 | protocol-bound |
+| raw instruction hash removal | v2 threshold schema | prefix hashes replace v1; old field forbidden | E2 identity | stored_v1; valid_gemma_roundtrip | protocol-bound |
+| redundant model/revision/dimensions | threshold embedding fields | equality with nested identity | runtime-built threshold | constructed_invalid; Gemma freeze | safety-bound |
+| service-info schema/path/echoes | configured base_url + /service-info | schema 0.2; consistent echoes; duplicate JSON refusal | external endpoint | schema_and_echoes; HTTP malformed/duplicates | protocol-bound |
+| batch request/response headers | named EMBEDDING_IDENTITY_* constants | opt-in 0.2; exact captured SHA; missing/mismatch refusal | server-owned input_kind_header_v1 | server_binds; official_sdk; per_batch; wrong_document | protocol-bound |
+| full index binding | persisted snapshot.embedding_identity | manifest hash/size; full equality; per-chunk checks | existing local index | Gemma persistence; unbound_snapshot; wrong_document | safety-bound |
+| legacy None markers | ActivatedKnowledgeIndex/_PersistedSnapshot; optional result header | absence accepted only outside DV2; never inferred identity | disabled profiles | unbound_snapshot; per_batch missing header | safety-bound |
+| provider/prompt owner | external prompt_owner/backend_extension_policy | server-owned for DV2; ordinary legacy paths preserved | existing external example | external_identity_requires_server_owned_prompts; role_header | configurable |
+| endpoint/TLS/credential | OpenAIEmbeddingConfig.base_url/tls_ca_bundle/opaque credential | same client; no redirect/ambient proxy/retry/persistence | external example | HTTP redirect; SDK; external qualification | configurable |
+| response byte cap | OpenAIEmbeddingConfig.max_response_bytes | incremental cap, malformed/duplicates refuse | existing profile | HTTP oversize with non-default 4096 cap | configurable |
+| streaming granule 65536 / parser bounds | documented bounded codec/native limits | chunk never accumulates beyond cap; positive structural integer domains | protocol implementation | HTTP oversize; integer/domain cases | protocol-bound |
+| concurrency/queue/batch | existing max_concurrent_requests and queue/batch settings | existing guards; info shares client active count | existing profiles | timeout_cancellation_and_capacity_release; A2 overlap | configurable |
+| request/build/close budgets | request_timeout_seconds/public_request_timeout_ms/build_timeout_seconds/close limits | configured budgets enclose info/query/index; cancellation drains | existing profiles | timeout_cancellation; A2 deadlines; close_drains | configurable |
+| temp/cache/output paths | existing project-local validated paths | no new runtime path; source-origin assertions | existing profiles/task scratch | index/server path tests; origin; mutant plugin | configurable |
+| lifecycle | existing service/HTTP owner | same client; HTTP context; drain on cancel | existing profiles | close_drains; client close; SDK is_closed | configurable |
+| Gemma merge auto_bundle block | KnowledgeAutoBundleSettings | explicit disabled block matches accepted profiles/schema | embedding-gemma2.example.yaml | all 94 gemma2_config tests | configurable |
+| device/topology/RAM/VRAM/geometry/seed | unchanged settings | no new compute/load path or setting | existing profiles unchanged | unit gates reused; live resource tests not_run | configurable (unchanged) |
+| wire names/status/message/order/empty-prefix | schema fields and fixed safe failures | closed literals, sanitized errors, full equality | code-owned protocol | Unicode/version/batch/failure tests | protocol-bound |
+| fixture strings/vectors/keys/guards/mutants | labelled tests only | no production fixture fallback; 30 s guards test-only | tests only | 99 DV2 cases; 8 mutants | test-only |
+
+All new/changed retained literals are covered above. Existing A2 threshold/media/fusion/normalization/rights/blob settings and their literals are unchanged; their accepted audit/tests remain authoritative. Approved pins, Gemma MRL/dtype/token domains and Qwen native upper bound are artifact-bound; empty-prefix semantics/digest hex are protocol-bound. Structural positive lower bounds are parser/protocol limits. No defect-class runtime literal is retained.
+
+### Checks and actual commands
+
+Common environment: canonical `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, PYTHONPATH=<this worktree>/src with forward slashes; TMP/TEMP=<worktree>/.tmp/dv2-attempt1; CUDA_VISIBLE_DEVICES=-1. Hypothesis storage and every basetemp/cache are under owned scratch. Final mypy also uses MYPYPATH=<worktree>/src. Interpreter/pip origins verified. Versions: Python 3.12.10, Hypothesis 6.168.3, Pydantic 2.13.5, OpenAI 3.13.0, SDK httpx2 2.12.0.
+
+| Check | Actual command/selection | Result/class |
+|---|---|---|
+| Origin | python -c import/assert worktree image_correction path; test_b3_best_effort.py::test_source_origin | passed source/CPU |
+| Merge | pytest -o pythonpath=<src> -n 2 --basetemp=.tmp/dv2-attempt1/merge-pytest: source_origin, knowledge_auto_bundles, auto_bundle_service, index, server, external_qualification, gpu_lease, embedding_role_header, gemma2_config, gemma2_runtime | 356 passed / 4 skipped / 75 profile failures, repaired |
+| Merge profile repair | same options, merge-profile-pytest, tests/unit/test_embedding_gemma2_config.py | 94 passed; 337 other passes and 4 skips reused |
+| Affected DV2 | same options, final-pytest: source_origin, knowledge_digest_v2, auto_bundles, auto_bundle_service, index, server, external_qualification, knowledge_runtime, embedding_role_header, embedding_families, embedding_server_gemma2, legacy_wire, openai_embeddings, evidence_hash_scopes | initial 633 passed / 3 skipped / 19 arity failures, repaired |
+| Corrected callers | pytest -o pythonpath=<src> -n 2 --basetemp=.tmp/dv2-attempt1/fix-pytest tests/unit/test_knowledge_digest_v2.py tests/unit/test_openai_embeddings.py tests/unit/test_embedding_role_header.py tests/unit/test_knowledge_external_qualification.py | 190 passed; all observed failures corrected |
+| Added lifecycle/failure/sidecar | pytest -o pythonpath=<src> -n 0 --basetemp=.tmp/dv2-attempt1/lifecycle-pytest tests/unit/test_knowledge_digest_v2.py -k 'close_drains or embedding_error or missing_sidecar' | 3 passed; mock_contract |
+| Explore properties | pytest -o pythonpath=<src> -n 0 --basetemp=.tmp/dv2-attempt1/explore-pytest --hypothesis-profile=explore tests/unit/test_knowledge_digest_v2.py -k property | 3 passed; 2000 examples configured/function |
+| Mutants | canonical python .tmp/dv2-attempt1/run_mutants.py; copied src, -o pythonpath=<copy>/src, -p dv2_origin, -n 0 -x, only listed nodes; origins asserted before and inside pytest | 8/8 killed |
+| Ruff | python -m ruff check <all 10 changed Python files> --cache-dir .tmp/dv2-attempt1/ruff; new-test delta after adding 3 tests | passed |
+| Flake8 | python -m flake8 <all 10 changed Python files>; new-test delta after adding 3 tests | passed |
+| Mypy runtime/new | python -m mypy --follow-imports=silent --cache-dir .tmp/dv2-attempt1/mypy-final <config, embedding_families, embedding_server, knowledge_auto_bundles, knowledge_production, knowledge_index, openai_embeddings, test_knowledge_digest_v2>; MYPYPATH=<src> | clean, 8 source files |
+| Mypy old fixtures | same mypy, owned mypy-fixtures cache, test_knowledge_auto_bundles.py and test_knowledge_auto_bundle_service.py; MYPYPATH=<src> | 28 inherited diagnostics, verified outside changed hunks; open debt |
+| Rules/diff | AGENTS.md bytes == CLAUDE.md; git diff --check | passed |
+| Git | git add conflict paths | blocked canonical index.lock; no commit/push |
+
+Reports: `reports/R3_A2_DIGEST_V2_CHECKS.txt`, `..._MUTANTS.json`, `..._MYPY_FIXTURES.txt`, `..._SOURCE_HASHES.json`. Full enormous failed-run logs were replaced by small summaries; no private payload retained.
+
+### Targeted mutants
+
+| ID | Changed-path mutation | Focused tracked regression | Result |
+|---|---|---|---|
+| M1 | threshold hash omits embedding_identity | test_each_variable_embedding_field_changes_digest | killed |
+| M2 | required query hash defaulted | test_every_identity_field_is_required | killed |
+| M3 | approved model/revision check bypassed | test_unknown_identity_domains_fail_closed | killed |
+| M4 | threshold admits v1 | test_v1_and_constructed_invalid_thresholds_are_rejected | killed |
+| M5 | per-batch hash comparison bypassed | test_per_batch_identity_is_required_even_when_service_info_is_stable | killed |
+| M6 | snapshot identity comparison bypassed | test_unbound_snapshot_and_unavailable_identity_fail_closed | killed |
+| M7 | post-query identity check bypassed | test_identity_drift_during_query_fails_before_freeze | killed |
+| M8 | server echoes another identity | test_server_binds_opted_in_batches_without_changing_legacy_wire | killed |
+
+### Evidence hash scope changes
+
+DV2 changes no IMPLEMENTATION_FILES membership list. Changed bytes affect applicable Gemini reference-smoke, FLUX2 private HTTP, Qwen21 HTTP qualification, served Images Edit micro-batch/capacity-one, embedding live-smoke and managed-embedding implementation closures. Merge config bytes also affect configuration-dependent VLM/other transitive scopes. Incoming E2 scope additions stay intact. test_evidence_hash_scopes passed in the affected delta. No frozen evidence/report/nonce/ledger binding was regenerated.
+
+Data scopes change: threshold canonical JSON gains v2 and the ten-field identity, replacing the instruction-only field; bundle-body digest gains the v2 envelope/threshold digest; new production manifests include explicit embedding_identity and therefore change manifest size/hash. Per-batch identity SHA covers only the ten-field canonical identity. Existing retrieval record/database digests, operation-key semantics and blob/rights hashes are unchanged. Qualification is required after integration; historical evidence retains its original meaning.
+
+### not_run
+
+Full suite/hosted CI (worktree restriction); Linux runtime comparison/live (Windows host); GPU/model load/download/install/cloud, quality/performance/calibration/E2 real-model requalification (not authorized); independent review (PM-owned); old mutants (unchanged targets); hot reload (unsupported frozen settings); base64 knowledge decoder or blanket NFC artifact changes (outside scope); merge/task commits (sandbox block), push (not authorized). No coverage percentage claimed.
+
+### Self-review and lessons
+
+Reviewed ten-field validation, Unicode/domain siblings, family/artifact/template coupling, versions and model-copy revalidation, index/query/batch races, durable manifest pointers, no fallback, current rights gates, concurrency, cancellation/HTTP lifecycle, TLS/credential ownership, source origins, configuration/literals, scopes, tests/mutants, docs and Git state. Selected changes contain no secrets/model artifacts. The final attack mapping is complete, but its pre-code timing gate was missed; reviewers must not treat it as pre-code evidence.
+
+Lessons for PM: fixture helpers must not be called as plain functions; MYPYPATH is required for test-only mypy runs; verify helper signatures immediately (_field takes two args; wrong arity caused 19 regressions); mocked SDK guards need 30 seconds for lazy imports. Corrected affected tests were rerun. Late skill discovery and late test mapping are explicit process deviations. Windows PowerShell logs require UTF-16 decoding; keep tool command text below Windows command-line limits.
+
+## Handoff
+
+- **Current status:** REVIEWING CPU/source candidate; NOT READY for release. Merge/task commits BLOCKED by Git metadata permissions; independent reviews and inherited fixture typing debt remain open.
+- **What was already done:** complementary conflicts resolved, both behaviors retained; missing profile block fixed; strict v2 with full index and per-batch identity implemented; 190 corrected affected tests + 3 lifecycle cases; 3 explore properties; 8 killed mutants; runtime/new-test mypy and all changed-file ruff/flake8 clean; small reports and separate merge/implementation patches saved. Cleanup appended below.
+- **What the next agent must do:** check research table/process deviations; review only the delta/new probes; inspect incoming staging and final working tree; finish the merge first outside this Git sandbox, then stage/commit DV2. Use English messages without attribution trailers and the configured user identity. Triage 28 inherited fixture errors; complete DV2/E2 independent reviews; requalify affected evidence at PM integration. No push from this lane.
+- **What must not be repeated:** full suite, model/GPU/cloud work, passing checks for identical bytes, old mutations, historical evidence rebinding, implicit v1 upgrades, unrelated cleanup, sandbox escapes or secret inspection.
+
+### Git continuation
+
+See `reports/R3_A2_DIGEST_V2_GIT_RESUME.md` for the exact merge-first then DV2 sequence. Both recovery patches apply cleanly in an isolated owned tree. They restore only tracked source/fixture deltas; current task files and the new test remain available for the second commit. No index relocation or sandbox escape was attempted. Configured identity observed: duongve13112002 / 71595470+duongve13112002@users.noreply.github.com. Real commit IDs remain not_run.
+
+Additional literal/scope notes: `bind_identity=False` is the protocol opt-in default that preserves legacy calls; DV2 always requests True and then requires the batch header. It is protocol-bound, not a deployment setting or an identity fallback. For opted-in external requests, EmbeddingBatchResult.response_sha256 covers the validated response mapping plus the captured `_identity_sha256` header metadata; legacy response hashes keep their prior input. Per-batch identity SHA independently covers exactly the ten identity fields. No existing external evidence was rebound.
+
+### Cleanup outcome
+
+Removed owned scratch roots: .tmp/dv2-attempt1, .tmp/tests, .tmp/hypothesis, .pytest_cache. Removed 3700 files; reclaimed 257357495 logical bytes (245.44 MiB). Removed 0 links without traversal. No owned scratch remains; retained only the small task reports/patches. No model, venv, real secrets, runs evidence, ledger or unrelated task tree was removed. All test/mutation subprocess calls were awaited; no server was started outside tests. Broad OS process metadata enumeration was denied, so no unsupported global process-cleanliness claim or unrelated process termination is made.

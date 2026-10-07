@@ -17,6 +17,11 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+
+from image_correction.contracts import Sha256Digest
+from image_correction.knowledge_contracts import canonical_json_bytes
+
 EmbeddingFamily = Literal["qwen3_embedding", "embeddinggemma2"]
 EmbeddingModality = Literal["text", "image"]
 # The request role selects the prompt: queries and documents are text, images take none.
@@ -67,6 +72,10 @@ MAX_EMBEDDING_IMAGE_PIXELS: Final = 67_108_864
 
 QWEN3_PROMPT_TEMPLATE_ID: Final = "qwen3-instruct-envelope-v1"
 EMBEDDINGGEMMA2_PROMPT_TEMPLATE_ID: Final = "embeddinggemma2-prompt-v1"
+# Protocol-bound opt-in: legacy responses retain their exact bytes and header set.
+EMBEDDING_IDENTITY_REQUEST_HEADER: Final = "X-Image-Correction-Bind-Identity"
+EMBEDDING_IDENTITY_RESPONSE_HEADER: Final = "X-Image-Correction-Identity-SHA256"
+EMBEDDING_IDENTITY_SCHEMA: Final = "0.2"
 
 
 def approved_identity(family: str) -> tuple[str, str]:
@@ -229,6 +238,79 @@ def prompt_sha256(prefix: str) -> str:
     """SHA-256 of the UTF-8 bytes of one exact prompt prefix."""
 
     return hashlib.sha256(prefix.encode("utf-8")).hexdigest()
+
+
+class EmbeddingRunIdentity(BaseModel):
+    """Strict schema-0.2 evidence; every digest input is required, with no aliases.
+
+    Approved identities and family limits are artifact-bound. Ordered modalities,
+    template ids and role separation are protocol-bound. Unknown evidence is refused.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    family: EmbeddingFamily
+    model: str
+    revision: str
+    dtype: Literal["float32", "float16", "bfloat16"]
+    max_length_tokens: StrictInt = Field(ge=1, le=32_768)
+    dimensions: StrictInt = Field(ge=1, le=1_024)
+    modalities: tuple[EmbeddingModality, ...]
+    prompt_template_id: Literal["qwen3-instruct-envelope-v1", "embeddinggemma2-prompt-v1"]
+    query_prompt_sha256: Sha256Digest
+    document_prompt_sha256: Sha256Digest
+
+    @field_validator("modalities", mode="before")
+    @classmethod
+    def validate_ordered_modalities(cls, value: object) -> object:
+        if not isinstance(value, (tuple, list)):
+            raise ValueError("embedding modalities must be an ordered sequence")
+        return value
+
+    @model_validator(mode="after")
+    def validate_identity(self) -> EmbeddingRunIdentity:
+        if (self.model, self.revision) != approved_identity(self.family):
+            raise ValueError("embedding run identity must match the approved artifact")
+        if self.modalities not in (("text",), ("text", "image")):
+            raise ValueError("embedding modalities must have canonical protocol order")
+        if self.query_prompt_sha256 == self.document_prompt_sha256:
+            raise ValueError("embedding query and document roles must have distinct hashes")
+        if self.family == QWEN3_EMBEDDING_FAMILY:
+            if (
+                self.prompt_template_id != QWEN3_PROMPT_TEMPLATE_ID
+                or self.modalities != ("text",)
+                or self.document_prompt_sha256 != prompt_sha256("")
+            ):
+                raise ValueError("Qwen embedding prompt roles or modalities are invalid")
+        elif (
+            self.prompt_template_id != EMBEDDINGGEMMA2_PROMPT_TEMPLATE_ID
+            or self.dtype not in EMBEDDINGGEMMA2_DTYPES
+            or self.dimensions not in EMBEDDINGGEMMA2_DIMENSIONS
+            or self.max_length_tokens > EMBEDDINGGEMMA2_MAX_LENGTH_TOKENS
+            or self.query_prompt_sha256 == prompt_sha256("")
+            or self.document_prompt_sha256 == prompt_sha256("")
+        ):
+            raise ValueError("Gemma embedding run identity is invalid")
+        return self
+
+    @classmethod
+    def from_service_info(cls, value: object) -> EmbeddingRunIdentity:
+        """Admit only E2 schema 0.2 with consistent top-level identity echoes."""
+
+        if not isinstance(value, dict) or value.get("schema_version") != "0.2":
+            raise ValueError("embedding service-info schema 0.2 required")
+        identity = cls.model_validate(value.get("identity"))
+        for name in ("family", "model", "dimensions", "modalities"):
+            expected = getattr(identity, name)
+            if name == "modalities":
+                expected = list(expected)
+            if type(value.get(name)) is not type(expected) or value[name] != expected:
+                raise ValueError("embedding service-info identity echoes disagree")
+        return identity
+
+    def sha256(self) -> str:
+        validated = type(self).model_validate(self.model_dump(mode="python"))
+        return hashlib.sha256(canonical_json_bytes(validated.model_dump(mode="python"))).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

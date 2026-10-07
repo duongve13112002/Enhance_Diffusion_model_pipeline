@@ -1,0 +1,41 @@
+tests\unit\test_knowledge_auto_bundles.py:165: error: Argument "required_rights_actions" to "ReferenceBindingCandidate" has incompatible type "set[RightsAction]"; expected "frozenset[RightsAction]"  [arg-type]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for <= ("int" and "str")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for <= ("int" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for <= ("str" and "int")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for <= ("str" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for >= ("int" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for >= ("str" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported left operand type for <= ("None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: note: Both left and right operands are unions
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for < ("int" and "str")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for < ("int" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for < ("str" and "int")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for < ("str" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for > ("int" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported operand types for > ("str" and "None")  [operator]
+tests\unit\test_knowledge_auto_bundles.py:589: error: Unsupported left operand type for < ("None")  [operator]
+tests\unit\test_knowledge_auto_bundle_service.py:318: error: Argument "build_id" to "activate_index" of "ConcreteKnowledgeProductionService" has incompatible type "str | None"; expected "str"  [arg-type]
+tests\unit\test_knowledge_auto_bundle_service.py:325: error: Function is missing a return type annotation  [no-untyped-def]
+tests\unit\test_knowledge_auto_bundle_service.py:340: error: Unused "type: ignore" comment  [unused-ignore]
+tests\unit\test_knowledge_auto_bundle_service.py:355: error: Argument "embeddings" to "ConcreteKnowledgeProductionService" has incompatible type "_KeywordEmbedding"; expected "ProductionEmbeddingRuntime"  [arg-type]
+tests\unit\test_knowledge_auto_bundle_service.py:355: note: Following member(s) of "_KeywordEmbedding" have conflicts:
+tests\unit\test_knowledge_auto_bundle_service.py:355: note:     Expected:
+tests\unit\test_knowledge_auto_bundle_service.py:355: note:         def embed(self, input_texts: Sequence[str], *, input_kind: Literal['query', 'document']) -> Coroutine[Any, Any, EmbeddingBatchResult]
+tests\unit\test_knowledge_auto_bundle_service.py:355: note:     Got:
+tests\unit\test_knowledge_auto_bundle_service.py:355: note:         def embed(self, input_texts: tuple[str, ...], *, input_kind: str) -> Coroutine[Any, Any, EmbeddingBatchResult]
+tests\unit\test_knowledge_auto_bundle_service.py:1049: error: Unused "type: ignore" comment  [unused-ignore]
+tests\unit\test_knowledge_auto_bundle_service.py:1114: error: Cannot determine type of "data"  [has-type]
+tests\unit\test_knowledge_auto_bundle_service.py:1114: error: Cannot determine type of "blob"  [has-type]
+tests\unit\test_knowledge_auto_bundle_service.py:1117: error: Cannot determine type of "blob"  [has-type]
+tests\unit\test_knowledge_auto_bundle_service.py:1246: error: Argument "embeddings" to "ConcreteKnowledgeProductionService" has incompatible type "_ProductionEmbedding"; expected "ProductionEmbeddingRuntime"  [arg-type]
+tests\unit\test_knowledge_auto_bundle_service.py:1246: note: Following member(s) of "_ProductionEmbedding" have conflicts:
+tests\unit\test_knowledge_auto_bundle_service.py:1246: note:     Expected:
+tests\unit\test_knowledge_auto_bundle_service.py:1246: note:         def embed(self, input_texts: Sequence[str], *, input_kind: Literal['query', 'document']) -> Coroutine[Any, Any, EmbeddingBatchResult]
+tests\unit\test_knowledge_auto_bundle_service.py:1246: note:     Got:
+tests\unit\test_knowledge_auto_bundle_service.py:1246: note:         def embed(self, input_texts: tuple[str, ...], *, input_kind: str) -> Coroutine[Any, Any, EmbeddingBatchResult]
+tests\unit\test_knowledge_auto_bundle_service.py:1436: error: Returning Any from function declared to return "bytes"  [no-any-return]
+tests\unit\test_knowledge_auto_bundle_service.py:1506: error: Item "None" of "KnowledgeSettings | None" has no attribute "index"  [union-attr]
+tests\unit\test_knowledge_auto_bundle_service.py:1569: error: Argument 1 to "frozenset" has incompatible type "set[str] | None"; expected "Iterable[str]"  [arg-type]
+tests\unit\test_knowledge_auto_bundle_service.py:1782: error: Argument 3 to "_scope" has incompatible type "**dict[str, Collection[str]]"; expected "str"  [arg-type]
+pyproject.toml: note: unused section(s): module = ['transformers']
+Found 28 errors in 2 files (checked 2 source files)

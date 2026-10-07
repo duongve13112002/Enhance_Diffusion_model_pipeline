@@ -12,6 +12,7 @@ from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
+from image_correction.embedding_families import EmbeddingRunIdentity
 from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
     AssertionPayload,
@@ -148,6 +149,8 @@ class ActivatedKnowledgeIndex:
     snapshot: RetrievalSnapshot
     retriever: HybridReferenceRetriever
     evidence: Mapping[str, KnowledgeCandidateEvidence]
+    # Legacy indexes remain usable by curator retrieval, never by digest-v2 auto bundles.
+    embedding_identity: EmbeddingRunIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)

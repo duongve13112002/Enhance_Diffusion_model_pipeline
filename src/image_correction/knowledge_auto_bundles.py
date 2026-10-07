@@ -51,6 +51,7 @@ from image_correction.config import (
     KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES,
 )
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.embedding_families import EmbeddingRunIdentity
 from image_correction.knowledge_contracts import (
     FacetState,
     FacetValue,
@@ -83,8 +84,8 @@ from image_correction.references import (
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
 # so that a semantic change invalidates every calibrated threshold.
 AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
-AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v1"] = "auto_reference_bundle_v1"
-AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v1"] = "auto-threshold-set-v1"
+AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v2"] = "auto_reference_bundle_v2"
+AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v2"] = "auto-threshold-set-v2"
 RECORD_TEXT_FORM: Literal["canonical_json_v1"] = "canonical_json_v1"
 QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v2"] = (
     "nfc-blank-space-drop-ignorable-casefold-v2"
@@ -216,7 +217,7 @@ class AutoSelectionPolicy:
 class AutoThresholdSet(_AutoModel):
     """Every value that changes which candidates a keyword selects."""
 
-    version: Literal["auto-threshold-set-v1"]
+    version: Literal["auto-threshold-set-v2"]
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     per_keyword_max_references: StrictInt = Field(ge=1, le=16)
     candidate_window: StrictInt = Field(ge=1, le=10_000)
@@ -230,7 +231,7 @@ class AutoThresholdSet(_AutoModel):
     embedding_model: str = Field(min_length=1, max_length=256)
     embedding_revision: str = Field(min_length=1, max_length=256)
     dimensions: StrictInt = Field(ge=1, le=65_536)
-    query_instruction_sha256: Sha256Digest
+    embedding_identity: EmbeddingRunIdentity
     record_text_form: Literal["canonical_json_v1"]
     query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-v2"]
     unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
@@ -248,6 +249,15 @@ class AutoThresholdSet(_AutoModel):
 
     @model_validator(mode="after")
     def validate_finite(self) -> AutoThresholdSet:
+        identity = EmbeddingRunIdentity.model_validate(
+            self.embedding_identity.model_dump(mode="python")
+        )
+        if (self.embedding_model, self.embedding_revision, self.dimensions) != (
+            identity.model,
+            identity.revision,
+            identity.dimensions,
+        ):
+            raise ValueError("threshold and embedding run identities disagree")
         if not all(
             math.isfinite(item)
             for item in (self.min_dense_cosine, self.lexical_weight, self.dense_weight)
@@ -257,9 +267,10 @@ class AutoThresholdSet(_AutoModel):
 
 
 def threshold_set_digest(threshold_set: AutoThresholdSet) -> str:
-    """Return sha256 over the canonical JSON of one threshold set."""
+    """Hash a revalidated v2 set including all ten embedding-run identity fields."""
 
-    return hashlib.sha256(canonical_json_bytes(threshold_set.model_dump(mode="python"))).hexdigest()
+    validated = AutoThresholdSet.model_validate(threshold_set.model_dump(mode="python"))
+    return hashlib.sha256(canonical_json_bytes(validated.model_dump(mode="python"))).hexdigest()
 
 
 def query_instruction_sha256(instruction: str) -> str:
@@ -374,7 +385,7 @@ class AutoProjectionEntry(_AutoModel):
 class AutoReferenceBundleBody(_AutoModel):
     """Every bound field of a bundle; the digest covers exactly this content."""
 
-    contract_version: Literal["auto_reference_bundle_v1"]
+    contract_version: Literal["auto_reference_bundle_v2"]
     owner_principal: RegistryId
     job_id: RegistryId
     ledger_sha256: Sha256Digest

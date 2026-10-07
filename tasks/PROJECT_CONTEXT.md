@@ -873,3 +873,7 @@ normal formats/bytes remain preserved; changed source makes bound evidence stale
 
 ## R2-D2 diagonal-two candidate (2026-10-02)
 REVIEWING: uncommitted CPU implementation in codex/d2x-20261002, base 8ea46e2. Decision 114's baseline then slot-2 uses schema 6 and a separate canonical-ledger-bound create-once namespace/grant; never route qualification. No live calls, profiles or live evidence changed. See tasks/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md Attempt 1 and .tmp/d2x-final.md. Next: independent fresh Sol 6.1 and Opus 5.5 reviews, PM integration/source freeze, then separate provisioning and at most two authorized live calls. Never repeat the four-reference baseline or reset accounting.
+
+## 2026-10-07 R3-A2-DV2 attempt 1
+
+Objective: decision 162c binds all ten E2 identity fields in threshold digest v2. State: REVIEWING CPU/source, Git delivery BLOCKED by canonical index.lock permissions. A2/E2 conflict behaviors retained; missing Gemma profile section fixed; v2 identity/index/batch binding implemented; corrected affected tests 190 passed, added lifecycle 3 passed, explore 3 passed, mutants 8 killed. Static runtime/new-test checks pass; 28 inherited fixture type errors remain. Source scopes need requalification after integration. Independent review, merge-first/task commits and CI/live/calibration remain pending. Task [R3_A2_DIGEST_V2_TASK.md](R3_A2_DIGEST_V2_TASK.md) contains exact audit, primary-source evidence, process deviations, patches and continuation. Never rebind frozen evidence, default a legacy identity or inspect secrets.

@@ -1,0 +1,12 @@
+{
+  "owned_roots_removed": [
+    ".tmp/dv2-attempt1",
+    ".tmp/tests",
+    ".tmp/hypothesis",
+    ".pytest_cache"
+  ],
+  "files_removed": 3700,
+  "logical_bytes_reclaimed": 257357495,
+  "links_removed_without_traversal": 0,
+  "remaining_owned_scratch": []
+}

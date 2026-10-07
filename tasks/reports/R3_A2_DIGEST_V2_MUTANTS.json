@@ -1,0 +1,116 @@
+[
+  {
+    "id": "M1",
+    "module": "knowledge_auto_bundles.py",
+    "replacement": "canonical_json_bytes({k: v for k, v in validated.model_dump(mode=\"python\").items() if k != \"embedding_identity\"})",
+    "tests": [
+      "test_each_variable_embedding_field_changes_digest"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M1\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_each_variable_embedding_field_changes_digest[dtype-float32]"
+    ]
+  },
+  {
+    "id": "M2",
+    "module": "embedding_families.py",
+    "replacement": "    query_prompt_sha256: Sha256Digest = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+    "tests": [
+      "test_every_identity_field_is_required",
+      "test_missing_identity_property"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M2\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_every_identity_field_is_required[missing-query_prompt_sha256]"
+    ]
+  },
+  {
+    "id": "M3",
+    "module": "embedding_families.py",
+    "replacement": "if False and (self.model, self.revision) != approved_identity(self.family):",
+    "tests": [
+      "test_unknown_identity_domains_fail_closed"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M3\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_unknown_identity_domains_fail_closed[model-../../models/fake]"
+    ]
+  },
+  {
+    "id": "M4",
+    "module": "knowledge_auto_bundles.py",
+    "replacement": "    version: Literal[\"auto-threshold-set-v1\", \"auto-threshold-set-v2\"]\n",
+    "tests": [
+      "test_v1_and_constructed_invalid_thresholds_are_rejected"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M4\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_v1_and_constructed_invalid_thresholds_are_rejected"
+    ]
+  },
+  {
+    "id": "M5",
+    "module": "knowledge_production.py",
+    "replacement": "or False",
+    "tests": [
+      "test_per_batch_identity_is_required_even_when_service_info_is_stable",
+      "test_wrong_document_batch_identity_cannot_publish_an_index"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M5\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_per_batch_identity_is_required_even_when_service_info_is_stable[None]"
+    ]
+  },
+  {
+    "id": "M6",
+    "module": "knowledge_production.py",
+    "replacement": "if False and active.embedding_identity != identity:",
+    "tests": [
+      "test_unbound_snapshot_and_unavailable_identity_fail_closed"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M6\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_unbound_snapshot_and_unavailable_identity_fail_closed"
+    ]
+  },
+  {
+    "id": "M7",
+    "module": "knowledge_production.py",
+    "replacement": "if False and await self._require_embedding_identity() != identity:",
+    "tests": [
+      "test_identity_drift_during_query_fails_before_freeze"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M7\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_identity_drift_during_query_fails_before_freeze"
+    ]
+  },
+  {
+    "id": "M8",
+    "module": "embedding_server.py",
+    "replacement": "headers[EMBEDDING_IDENTITY_RESPONSE_HEADER] = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+    "tests": [
+      "test_server_binds_opted_in_batches_without_changing_legacy_wire"
+    ],
+    "result": "killed",
+    "exit_code": 1,
+    "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\dv2-attempt1\\M8\\src\\image_correction\\__init__.py",
+    "failure": [
+      "FAILED tests/unit/test_knowledge_digest_v2.py::test_server_binds_opted_in_batches_without_changing_legacy_wire"
+    ]
+  }
+]

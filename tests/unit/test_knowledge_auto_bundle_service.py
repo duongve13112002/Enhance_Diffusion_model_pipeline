@@ -33,6 +33,7 @@ from PIL import Image
 
 import image_correction.knowledge_server as knowledge_server
 from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.embedding_families import EmbeddingRunIdentity, qwen3_prompt_identity
 from image_correction.knowledge_api import (
     GatewayPrincipal,
     KnowledgeApiError,
@@ -43,7 +44,6 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleBlob,
     AutoBundleRequest,
     AutoReferenceBundle,
-    query_instruction_sha256,
 )
 from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
@@ -257,6 +257,26 @@ class _KeywordEmbedding(index_fixture._ProductionEmbedding):
         self.query_delay_seconds = query_delay_seconds
         self.query_started = asyncio.Event()
 
+    async def service_info(self) -> EmbeddingRunIdentity:
+        # Labelled CPU double, matching the explicit dev profile and tiny vector width.
+        return EmbeddingRunIdentity.model_validate(
+            qwen3_prompt_identity(
+                instruction="Given an image-correction requirement, retrieve applicable "
+                "authoritative reference evidence.",
+                dtype="float16",
+                max_length_tokens=8192,
+                dimensions=3,
+            ).as_dict()
+        )
+
+    async def embed_bound(
+        self, input_texts: tuple[str, ...], *, input_kind: str
+    ) -> EmbeddingBatchResult:
+        identity = await self.service_info()
+        return replace(
+            await self.embed(input_texts, input_kind=input_kind), identity_sha256=identity.sha256()
+        )
+
     async def embed(self, input_texts: tuple[str, ...], *, input_kind: str) -> EmbeddingBatchResult:
         if input_kind != "query":
             return await super().embed(input_texts, input_kind=input_kind)
@@ -429,8 +449,7 @@ async def test_auto_freeze_resolves_every_keyword_against_one_snapshot(
     ) == (0.5, 3, 20, 60, 4_096, ("image/png",), True)
     assert (threshold.embedding_model, threshold.dimensions) == ("Qwen/Qwen3-Embedding-0.6B", 3)
     assert threshold.embedding_revision == env.runtime.retrieval.embedding_revision
-    instruction = env.runtime.managed_embedding.instruction
-    assert threshold.query_instruction_sha256 == query_instruction_sha256(instruction)
+    assert threshold.embedding_identity == await embedding.service_info()
     assert bundle.expires_at == NOW + timedelta(seconds=600)
 
 

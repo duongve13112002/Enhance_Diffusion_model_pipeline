@@ -20,6 +20,7 @@ from hypothesis import event, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.embedding_families import EmbeddingRunIdentity, qwen3_prompt_identity
 from image_correction.knowledge_auto_bundles import (
     AUTO_FACET_NAMES,
     AUTO_THRESHOLD_SET_VERSION,
@@ -41,7 +42,6 @@ from image_correction.knowledge_auto_bundles import (
     letter_script_families,
     normalize_auto_bundle_request,
     normalize_ingress_text,
-    query_instruction_sha256,
     rank_scored_records,
     resolve_keyword,
     snapshot_authorization,
@@ -285,9 +285,16 @@ def _threshold_set(policy: AutoSelectionPolicy, *, max_blob_bytes: int = 1_000) 
         lexical_weight=LEXICAL_WEIGHT,
         dense_weight=DENSE_WEIGHT,
         embedding_model="Qwen/Qwen3-Embedding-0.6B",
-        embedding_revision="test-revision",
+        embedding_revision="97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
         dimensions=3,
-        query_instruction_sha256=query_instruction_sha256("test-owned instruction"),
+        embedding_identity=EmbeddingRunIdentity.model_validate(
+            qwen3_prompt_identity(
+                instruction="test-owned instruction",
+                dtype="float32",
+                max_length_tokens=512,
+                dimensions=3,
+            ).as_dict()
+        ),
         record_text_form=RECORD_TEXT_FORM,
         query_normalization=QUERY_NORMALIZATION,
         unicode_version=QUERY_UNICODE_VERSION,
@@ -1227,7 +1234,8 @@ def test_bundle_round_trips_and_binds_its_threshold_set_id_03() -> None:
     with pytest.raises(ValidationError):
         AutoReferenceBundle.model_validate(tampered)
     other_identity = _threshold_set(policy).model_copy(update={"embedding_revision": "other"})
-    assert threshold_set_digest(other_identity) != bundle.threshold_set_digest
+    with pytest.raises(ValidationError):
+        threshold_set_digest(other_identity)
 
 
 def test_bundle_rejects_entries_that_break_the_selection_invariants() -> None:
