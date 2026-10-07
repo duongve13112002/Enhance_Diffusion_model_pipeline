@@ -53,6 +53,7 @@ image-correction-agent-repo/
   AGENTS.md
   CLAUDE.md
   implementation-notes.md
+  tasks/archive/   (closed history, moved verbatim)
   pyproject.toml
   requirements.txt
   requirements-dev.txt
@@ -192,7 +193,7 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 | CPU/GPU execution | [Development resources](docs/dev-8gb.md), [GPU execution](docs/gpu-execution.md) |
 | Research and decisions | [Note index](docs/note/README.md), [implementation notes](implementation-notes.md) |
 | Acceptance and reporting | [Acceptance](tests/ACCEPTANCE.md), [CPU/GPU tests](tests/CPU_GPU_TEST_PLAN.md) |
-| Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [Sprint 5 audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md), [Sprint 6 audit](tasks/SPRINT6_CONFIGURATION_AUDIT.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
+| Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [decisions index](tasks/DECISIONS_INDEX.md), [PM dispatch policy](tasks/PM_POLICY.md), [archive of closed history](tasks/archive/), [Sprint 5 audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md), [Sprint 6 audit](tasks/SPRINT6_CONFIGURATION_AUDIT.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
 
 ## What changed in release 0.15
 

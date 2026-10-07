@@ -1,0 +1,54 @@
+# PM Dispatch Policy (models, ladder, review routing, Gemini, Claude-scarce mode)
+
+Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section 13; both files point here. These rules were section 13 subsections in release 0.21 and moved here unchanged in substance so that implementers and reviewers do not load PM-only dispatch rules every turn. The PM reads this file at session start and before every assignment. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md).
+
+## Models and the implementation ladder (decisions 101, 128, 134)
+
+| Family | Models |
+|---|---|
+| Claude | Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
+| Codex | GPT-6 Luna (`gpt-6-luna`), GPT-6.1 Sol (`gpt-6.1-sol`), GPT-6 Astra (`gpt-6-astra`) |
+| Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
+
+| Tier | Starting difficulty | With Codex (default) | Claude only |
+|---|---|---|---|
+| 1 | Easy or medium | Luna or Gemini, at most 2 attempts in total | Not used; start at tier 2 |
+| 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 (or Gemini, on work that is not high-risk) and Sonnet 5.5, at most 4 attempts (2 by one model, then 2 by the other) | Sonnet 5.5, at most 3 attempts |
+| 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 attempts | Opus 5.5, at most 4 attempts |
+| 4 | Only after tier 3 failed (costly) | Astra, at most 3 attempts, and Fable, at most 2 attempts (decision 128) | Fable 5.1, at most 2 attempts |
+
+- "With Codex" is the default; "Claude only" applies when Codex is unavailable. Escalate only after the attempt budget is used or a concrete blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user.
+- **Who goes first:** tier 2, Sol 6.1 by default (it balances usage and the Codex sandbox denies `.secrets`), Sonnet first when the task needs Claude Code tools or the tier-1 failure points to the Codex environment. Gemini (decision 134) shares the Luna slot in tier 1 and may take the Sol 6.1 slot in tier 2, only on work that is not high-risk; budgets do not grow; the PM alternates Gemini with Luna or Sol to balance usage and picks Codex when the task needs Codex-only tools. Tier 4: Astra first for code, web or execution work, Fable for reasoning or design; the first model uses its whole budget before the other starts.
+- Both hosts have web, shell, file, browser and subagent tools. Claude web fetches may summarize, so quote exact upstream source only from a raw file read.
+- **Effort and skills:** the lowest effort that can credibly meet the gate, raised when evidence shows the need. On Claude Code each delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes an exact `model` ID, the `effort` and the `skills`; add a new definition rather than reuse one with a different effort. Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task, review skills for QA.
+- Attempts already spent count toward the matching tier. Historical records keep the model names that actually ran (for example GPT-6 Sol, `gpt-6-sol`); earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled. Model or effort preference never replaces economical delegation, decomposition, verification or review.
+
+## Independent review routing
+
+Every delegated change is reviewed by fresh agents that did not write it; a reviewer is never weaker than the implementer, and a stronger model reviews Luna's work. High-risk work means security, evidence binding, authorization, GPU or process lifecycle, architecture.
+
+| Implementer | Required review |
+|---|---|
+| Luna (easy or medium) | Sonnet 5.5 (cross-family) |
+| Gemini (easy or medium, never high-risk) | Sonnet 5.5 (cross-family); Opus 5.5 when the task is moderately hard |
+| Sol 6.1 | Sonnet 5.5 (cross-family); for high-risk work, a fresh Sol 6.1 and Opus 5.5 |
+| Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family), plus a fresh Opus 5.5 for high-risk work |
+| Astra or Fable | As for the implementer's family |
+| Any model, Claude-only mode | A fresh Claude agent at least as strong as the implementer |
+
+Two reviewers only for high-risk work (its first review, P0-P2 fixes and final integration candidate); other work gets one fresh reviewer, cross-family where possible (decision 120). Use Astra or Fable as a reviewer only when truly necessary on a critical change.
+
+## Gemini through Antigravity `agy` (decisions 133, 134)
+
+- Gemini writes pre-mortem attack catalogues and adds a review for high-risk work (133); it implements easy and medium work at tiers 1-2, never high-risk (134). Default model `gemini-3.8-flash-high`.
+- **Implementation runs only as the restricted Windows account `agy-runner`** (user-owned setup: no access to `.secrets/`, the user profile, other projects or other user folders on the data drive; read-only access to the project; write access only to `.tmp/agy-work/`). The PM writes `.tmp/agy-jobs/job.json` and a prompt file there (`agy-runner` can only read that folder), then starts the `AgyRunner` scheduled task, which runs a read-only wrapper and agy copy under `C:\Tools\agy`; Gemini edits and runs tests in `.tmp/agy-work/<workspace>` and results land in `.tmp/agy-work/_results/`. The PM never handles the account password and never changes the account (the user owns setup, sign-in, undo), and copies a workspace result into a worktree only after the required review. See [N053](../docs/note/N053-agy-runner-restricted-account.md) and `scripts/agy-runner/`.
+- **Review-only runs under the user account:** `agy -p` headless with `--output-format json`, a `--print-timeout` and the **default permission policy** (reads inside the working directory allowed; reads outside, writes and shell commands auto-denied and reported in `denied_actions`). **Never pass `--dangerously-skip-permissions`** (even with `--sandbox` it let the agent write and read outside the workspace).
+- **Workspace:** a PM-built snapshot under `.tmp/` with only the brief, diff and relevant files, never `.secrets/`; Gemini returns findings in its JSON response and the PM saves them. After each run the PM checks for leftover `agy` processes and reports any it cannot stop (may need elevation).
+
+## Claude-scarce mode (decision 135; applies while the user reports low Claude quota)
+
+Claude subagents run only when truly necessary; Claude usage is reserved for the PM. Reviews: ordinary work, Gemini reviews Codex work and Sol 6.1 reviews Gemini work; high-risk work, a fresh Sol 6.1 plus Gemini, with Opus 5.5 reviewing only once, on the final integration candidate. Implementation by Codex and Gemini: a task that would go to a Claude rung moves to the next Codex rung (precedent: C2R Attempt 6 went to Astra); Fable stays unused; running Claude agents finish their current task. When the PM's own quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. The mode ends when the user says the quota has reset.
+
+## Advisory consultation
+
+The PM may consult Astra (when the question needs code reading or web search) or Fable (reasoning only) once per high-impact, hard-to-reverse decision (architecture, security, evidence, contract break), only after its own analysis leaves real doubt. The answer is advisory, never a user decision.
