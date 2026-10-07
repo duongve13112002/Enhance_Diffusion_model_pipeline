@@ -1,22 +1,51 @@
 from __future__ import annotations
 
+import importlib
 import json
 import runpy
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from typing import cast
 
 import pytest
 
 import image_correction.cli as cli_module
 from image_correction.cli import main
+from image_correction.model_artifacts import ArtifactManifest, DownloadPolicy
+
+_DEPENDENCY_MODULES = {
+    "serve_curator_service": "knowledge_server",
+    "serve_managed_embedding_service": "embedding_server",
+    "bootstrap_qwen3_embedding_snapshot": "qwen_embedding_artifacts",
+    "run_managed_embedding_live_smoke": "embedding_live_smoke",
+    "ArtifactBootstrapper": "model_artifacts",
+    "SecretLoader": "secrets",
+    "load_artifact_manifest": "model_artifacts",
+    "LlamaSourceBuilder": "llama_build",
+    "run_qwen_image_dependence_smoke": "qwen_smoke",
+    "run_qwen_audit_smoke": "qwen_smoke",
+    "run_sam3_live_smoke": "sam3_smoke",
+    "run_qwen_concurrency_smoke": "qwen_smoke",
+}
+
+
+def _dependency_module(name: str) -> ModuleType:
+    return importlib.import_module("image_correction." + _DEPENDENCY_MODULES[name])
 
 
 def test_doctor_reports_project_environment_without_checking_secret_values(
     project_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    result = main(["doctor", "--project-root", str(project_root), "--config", "configs/dev.yaml"])
+    # A worktree reuses canonical Python; doctor still requires a root-local prefix.
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs/dev.yaml").write_bytes((project_root / "configs/dev.yaml").read_bytes())
+    (tmp_path / ".venv").mkdir()
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / ".venv"))
+    result = main(["doctor", "--project-root", str(tmp_path), "--config", "configs/dev.yaml"])
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
 
@@ -45,7 +74,7 @@ def test_knowledge_serve_uses_configured_runtime_without_opening_a_real_port(
     observed: list[object] = []
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("serve_curator_service"),
         "serve_curator_service",
         lambda resolved: observed.append(resolved),
     )
@@ -96,7 +125,7 @@ def test_embedding_serve_uses_configured_runtime_without_opening_a_real_port(
     observed: list[object] = []
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("serve_managed_embedding_service"),
         "serve_managed_embedding_service",
         lambda resolved: observed.append(resolved),
     )
@@ -127,7 +156,11 @@ def test_embedding_bootstrap_consumes_explicit_policy_without_loading_model(
         return SimpleNamespace(manifest_sha256="a" * 64, downloaded=False)
 
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
-    monkeypatch.setattr(cli_module, "bootstrap_qwen3_embedding_snapshot", bootstrap)
+    monkeypatch.setattr(
+        _dependency_module("bootstrap_qwen3_embedding_snapshot"),
+        "bootstrap_qwen3_embedding_snapshot",
+        bootstrap,
+    )
 
     result = main(
         [
@@ -141,7 +174,7 @@ def test_embedding_bootstrap_consumes_explicit_policy_without_loading_model(
     payload = json.loads(capsys.readouterr().out)
 
     assert result == 0 and len(observed) == 1
-    assert observed[0]["policy"].enabled is False
+    assert cast(DownloadPolicy, observed[0]["policy"]).enabled is False
     assert observed[0]["secret_loader"] is None
     assert payload["embedding"]["runtime_offline_only"] is True
     assert payload["credential_mode"] == "anonymous"
@@ -155,7 +188,7 @@ def test_embedding_bootstrap_rejects_external_or_unconfirmed_token_mode(
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("bootstrap_qwen3_embedding_snapshot"),
         "bootstrap_qwen3_embedding_snapshot",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("bootstrap must not run")),
     )
@@ -193,12 +226,15 @@ def test_embedding_bootstrap_passes_opaque_token_loader_only_when_confirmed(
 ) -> None:
     observed: list[dict[str, object]] = []
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+
+    def bootstrap(_settings: object, **kwargs: object) -> object:
+        observed.append(kwargs)
+        return SimpleNamespace(manifest_sha256="b" * 64, downloaded=True)
+
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("bootstrap_qwen3_embedding_snapshot"),
         "bootstrap_qwen3_embedding_snapshot",
-        lambda _settings, **kwargs: (
-            observed.append(kwargs) or SimpleNamespace(manifest_sha256="b" * 64, downloaded=True)
-        ),
+        bootstrap,
     )
 
     result = main(
@@ -215,7 +251,7 @@ def test_embedding_bootstrap_passes_opaque_token_loader_only_when_confirmed(
     payload = json.loads(capsys.readouterr().out)
 
     assert result == 0 and len(observed) == 1
-    assert observed[0]["policy"].enabled is True
+    assert cast(DownloadPolicy, observed[0]["policy"]).enabled is True
     assert observed[0]["secret_loader"] is not None
     assert payload["credential_mode"] == "token"
     assert payload["secrets_exposed"] is False
@@ -241,7 +277,11 @@ def test_embedding_live_smoke_requires_confirmation_and_reports_evidence(
         )
 
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
-    monkeypatch.setattr(cli_module, "run_managed_embedding_live_smoke", run)
+    monkeypatch.setattr(
+        _dependency_module("run_managed_embedding_live_smoke"),
+        "run_managed_embedding_live_smoke",
+        run,
+    )
     common = [
         "embedding-live-smoke",
         "--project-root",
@@ -309,7 +349,7 @@ class FakeBootstrapper:
     def __init__(self, *_args: object, **_kwargs: object) -> None:
         return None
 
-    def ensure(self, manifest: object) -> object:
+    def ensure(self, manifest: ArtifactManifest) -> object:
         return SimpleNamespace(
             manifest_sha256=manifest.sha256,
             downloaded=False,
@@ -321,7 +361,9 @@ def test_qwen_bootstrap_verifies_release_profile_without_network(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
+    monkeypatch.setattr(
+        _dependency_module("ArtifactBootstrapper"), "ArtifactBootstrapper", FakeBootstrapper
+    )
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
 
     result = main(
@@ -346,7 +388,9 @@ def test_sam3_bootstrap_verifies_snapshot_without_network_or_secret_access(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
+    monkeypatch.setattr(
+        _dependency_module("ArtifactBootstrapper"), "ArtifactBootstrapper", FakeBootstrapper
+    )
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
 
     result = main(
@@ -379,7 +423,7 @@ def test_sam3_bootstrap_rejects_token_use_without_download_before_secret_loading
         def __init__(self, *_args: object, **_kwargs: object) -> None:
             raise AssertionError("secret loader must not be constructed")
 
-    monkeypatch.setattr(cli_module, "SecretLoader", UnexpectedSecretLoader)
+    monkeypatch.setattr(_dependency_module("SecretLoader"), "SecretLoader", UnexpectedSecretLoader)
     result = main(
         [
             "sam3-bootstrap",
@@ -409,8 +453,10 @@ def test_sam3_bootstrap_passes_token_loader_to_double_without_reading_secret(
         def load(self, _configured_path: object) -> object:
             raise AssertionError("bootstrap double must not read a secret")
 
-    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
-    monkeypatch.setattr(cli_module, "SecretLoader", RecordingSecretLoader)
+    monkeypatch.setattr(
+        _dependency_module("ArtifactBootstrapper"), "ArtifactBootstrapper", FakeBootstrapper
+    )
+    monkeypatch.setattr(_dependency_module("SecretLoader"), "SecretLoader", RecordingSecretLoader)
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
 
     result = main(
@@ -439,7 +485,7 @@ def test_sam3_bootstrap_rejects_changed_manifest_pin(
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("load_artifact_manifest"),
         "load_artifact_manifest",
         lambda *_args: SimpleNamespace(
             repository="facebook/sam3",
@@ -469,10 +515,12 @@ def test_qwen_bootstrap_rejects_unapproved_release_manifest(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
+    monkeypatch.setattr(
+        _dependency_module("ArtifactBootstrapper"), "ArtifactBootstrapper", FakeBootstrapper
+    )
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("load_artifact_manifest"),
         "load_artifact_manifest",
         lambda *_args: SimpleNamespace(sha256="0" * 64),
     )
@@ -508,8 +556,10 @@ def test_qwen_bootstrap_dispatches_linux_source_build(
         def build(self) -> object:
             return built
 
-    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
-    monkeypatch.setattr(cli_module, "LlamaSourceBuilder", FakeBuilder)
+    monkeypatch.setattr(
+        _dependency_module("ArtifactBootstrapper"), "ArtifactBootstrapper", FakeBootstrapper
+    )
+    monkeypatch.setattr(_dependency_module("LlamaSourceBuilder"), "LlamaSourceBuilder", FakeBuilder)
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
 
     result = main(
@@ -540,7 +590,7 @@ def test_live_smoke_commands_report_machine_readable_results(
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("run_qwen_image_dependence_smoke"),
         "run_qwen_image_dependence_smoke",
         lambda *_args, **_kwargs: SimpleNamespace(
             passed=True,
@@ -570,7 +620,7 @@ def test_live_smoke_commands_report_machine_readable_results(
     assert json.loads(capsys.readouterr().out)["subjects"] == ["fox", "car"]
 
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("run_qwen_audit_smoke"),
         "run_qwen_audit_smoke",
         lambda *_args, **_kwargs: SimpleNamespace(
             passed=True,
@@ -603,7 +653,7 @@ def test_sam3_live_smoke_command_is_explicit_and_reports_scheduler_evidence(
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("run_sam3_live_smoke"),
         "run_sam3_live_smoke",
         lambda *_args, **_kwargs: SimpleNamespace(
             passed=True,
@@ -640,7 +690,7 @@ def test_qwen_concurrency_smoke_command_reports_overlap_evidence(
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _dependency_module("run_qwen_concurrency_smoke"),
         "run_qwen_concurrency_smoke",
         lambda *_args, **_kwargs: SimpleNamespace(
             passed=True,

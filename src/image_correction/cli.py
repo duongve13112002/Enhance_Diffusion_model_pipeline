@@ -10,6 +10,7 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
@@ -27,119 +28,9 @@ from .config import (
     load_service_settings,
     resolve_runtime_settings,
 )
-from .correction_production import (
-    CorrectionProductionError,
-    CorrectionTrustedGatewayIntegrationRequiredError,
-    correction_production_from_settings,
-    correction_retention_plan,
-    serve_correction_jobs,
-)
-from .correction_review_operator import (
-    OperatorReviewError,
-    PlacementAcceptancePacket,
-    PlacementDecisionResult,
-    fork_reviewed_child,
-    parse_operator_review_decision,
-    parse_reviewed_fork_packet,
-    register_human_reviewed_plan,
-)
-from .correction_runtime import correction_store_from_runtime
-from .editor_artifacts import (
-    SdxlArtifactError,
-    bootstrap_sdxl_inpaint_snapshot,
-    verify_sdxl_inpaint_snapshot,
-)
-from .editor_concurrency_smoke import (
-    EditorServiceConcurrencyError,
-    run_sdxl_editor_service_concurrency_smoke,
-)
-from .editor_service import qwen21_bundle_from_settings
-from .editor_smoke import EditorLiveSmokeError, run_sdxl_editor_live_smoke
-from .embedding_gemma2_artifacts import (
-    EmbeddingGemma2ArtifactError,
-    bootstrap_embeddinggemma2_snapshot,
-)
-from .embedding_live_smoke import (
-    EmbeddingLiveSmokeError,
-    run_managed_embedding_live_smoke,
-)
-from .embedding_server import serve_managed_embedding_service
-from .flux2_artifacts import (
-    Flux2ArtifactError,
-    bootstrap_flux2_artifact_bundle,
-    verify_flux2_artifact_bundle,
-)
-from .flux2_private_http import FluxHttpError, run_flux_http_qualification
-from .flux2_service_concurrency_smoke import (
-    Flux2ServiceConcurrencyError,
-    run_flux2_service_concurrency_qualification,
-)
-from .flux2_smoke import Flux2QualificationError, run_flux2_live_qualification
-from .knowledge_runtime import (
-    KnowledgeRuntimeConfigurationError,
-    assemble_knowledge_runtime_settings,
-)
-from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
-from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
-from .local_editor import LocalEditorError
-from .managed_service_server import (
-    ManagedServiceServerError,
-    managed_runtime_environment,
-    serve_editor_service,
-    serve_sam3_service,
-)
-from .model_artifacts import (
-    APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
-    APPROVED_LLAMA_CPP_RELEASE_TAG,
-    APPROVED_LLAMA_CPP_REVISION,
-    AcceleratorRuntime,
-    ArtifactBootstrapError,
-    ArtifactBootstrapper,
-    ArtifactManifestError,
-    ArtifactPlatform,
-    ArtifactVerificationError,
-    DownloadAuthentication,
-    DownloadPolicy,
-    GitHubReleaseDownloader,
-    HuggingFaceHubDownloader,
-    RuntimeArchitecture,
-    RuntimeOperatingSystem,
-    approved_qwen_manifest,
-    load_artifact_manifest,
-    relocate_artifact_manifest,
-    relocate_manifest_for_files,
-)
-from .paths import ProjectPaths
-from .qwen21_acquisition import Qwen21AcquisitionError, acquire_qwen21_package
-from .qwen21_artifacts import Qwen21Component, Qwen21PackageError, Qwen21PackageSettings
-from .qwen21_qualification import (
-    Qwen21QualificationError,
-    run_qwen21_http_qualification,
-    run_qwen21_live_qualification,
-    run_qwen21_service_concurrency_qualification,
-)
-from .qwen_embedding_artifacts import (
-    QwenEmbeddingArtifactError,
-    bootstrap_qwen3_embedding_snapshot,
-)
-from .qwen_service import QwenServiceError
-from .qwen_smoke import (
-    QwenLiveSmokeError,
-    run_qwen_audit_smoke,
-    run_qwen_concurrency_smoke,
-    run_qwen_image_dependence_smoke,
-)
-from .r1_cli_manifests import (
-    R1ManifestError,
-    import_verify_replay_manifest,
-    load_editor_live_smoke_manifest,
-    resolve_managed_output_path,
-    write_editor_live_smoke_manifest,
-)
-from .resource_envelope import ResourceEnvelopeError
-from .sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
-from .secrets import SecretLoader, SecretLoadError
-from .service_contracts import unconfigured_service_info
+
+if TYPE_CHECKING:
+    from .model_artifacts import ArtifactPlatform
 
 
 class _CliResultModel(BaseModel):
@@ -166,6 +57,8 @@ class VerifyReplayResult(_CliResultModel):
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    from .qwen21_artifacts import Qwen21Component
+
     parser = argparse.ArgumentParser(prog="image-correction")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -597,6 +490,13 @@ def _require_embedding_environment(resolved: ResolvedRuntimeSettings) -> None:
 
 
 def _target_platform(resolved: ResolvedRuntimeSettings) -> ArtifactPlatform:
+    from .model_artifacts import (
+        AcceleratorRuntime,
+        ArtifactPlatform,
+        RuntimeArchitecture,
+        RuntimeOperatingSystem,
+    )
+
     vision = resolved.settings.require_vision()
     if (
         vision.runtime_os is None
@@ -619,6 +519,25 @@ def _require_hf_token_path(setup: ModelSetupSettings | None, requested: bool) ->
 
 
 def _qwen_bootstrap(args: argparse.Namespace) -> int:
+    from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
+    from .model_artifacts import (
+        APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
+        APPROVED_LLAMA_CPP_RELEASE_TAG,
+        APPROVED_LLAMA_CPP_REVISION,
+        ArtifactBootstrapError,
+        ArtifactBootstrapper,
+        ArtifactManifestError,
+        ArtifactVerificationError,
+        DownloadAuthentication,
+        DownloadPolicy,
+        GitHubReleaseDownloader,
+        HuggingFaceHubDownloader,
+        approved_qwen_manifest,
+        load_artifact_manifest,
+        relocate_manifest_for_files,
+    )
+    from .secrets import SecretLoader
+
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
@@ -776,6 +695,18 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
 
 def _sam3_bootstrap(args: argparse.Namespace) -> int:
     """Verify or acquire only the approved local SAM3 snapshot."""
+    from .model_artifacts import (
+        ArtifactBootstrapError,
+        ArtifactBootstrapper,
+        ArtifactManifestError,
+        ArtifactVerificationError,
+        DownloadAuthentication,
+        DownloadPolicy,
+        HuggingFaceHubDownloader,
+        load_artifact_manifest,
+        relocate_artifact_manifest,
+    )
+    from .secrets import SecretLoader
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -870,6 +801,20 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
 
 def _embedding_bootstrap(args: argparse.Namespace) -> int:
     """Verify or acquire only the exact pinned managed embedding snapshot."""
+    from .embedding_gemma2_artifacts import (
+        EmbeddingGemma2ArtifactError,
+        bootstrap_embeddinggemma2_snapshot,
+    )
+    from .knowledge_runtime import (
+        KnowledgeRuntimeConfigurationError,
+        assemble_knowledge_runtime_settings,
+    )
+    from .model_artifacts import DownloadAuthentication, DownloadPolicy
+    from .qwen_embedding_artifacts import (
+        QwenEmbeddingArtifactError,
+        bootstrap_qwen3_embedding_snapshot,
+    )
+    from .secrets import SecretLoader, SecretLoadError
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -941,6 +886,9 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
 
 
 def _qwen_live_smoke(args: argparse.Namespace) -> int:
+    from .qwen_service import QwenServiceError
+    from .qwen_smoke import QwenLiveSmokeError, run_qwen_image_dependence_smoke
+
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
@@ -976,6 +924,9 @@ def _qwen_live_smoke(args: argparse.Namespace) -> int:
 
 
 def _qwen_audit_smoke(args: argparse.Namespace) -> int:
+    from .qwen_service import QwenServiceError
+    from .qwen_smoke import QwenLiveSmokeError, run_qwen_audit_smoke
+
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
@@ -1010,6 +961,9 @@ def _qwen_audit_smoke(args: argparse.Namespace) -> int:
 
 
 def _qwen_concurrency_smoke(args: argparse.Namespace) -> int:
+    from .qwen_service import QwenServiceError
+    from .qwen_smoke import QwenLiveSmokeError, run_qwen_concurrency_smoke
+
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
@@ -1039,6 +993,8 @@ def _qwen_concurrency_smoke(args: argparse.Namespace) -> int:
 
 
 def _sam3_live_smoke(args: argparse.Namespace) -> int:
+    from .sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
+
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
@@ -1081,6 +1037,8 @@ def _vlm_serve(args: argparse.Namespace) -> int:
 
 
 def _sam3_serve(args: argparse.Namespace) -> int:
+    from .managed_service_server import ManagedServiceServerError, serve_sam3_service
+
     try:
         resolved = load_service_settings(args.config, args.project_root, "sam3")
         _require_project_environment(resolved)
@@ -1093,6 +1051,20 @@ def _sam3_serve(args: argparse.Namespace) -> int:
 
 def _editor_bootstrap(args: argparse.Namespace) -> int:
     """Verify only the selected local-editor artifacts; never acquire or load them."""
+    from .editor_artifacts import (
+        SdxlArtifactError,
+        bootstrap_sdxl_inpaint_snapshot,
+        verify_sdxl_inpaint_snapshot,
+    )
+    from .editor_service import qwen21_bundle_from_settings
+    from .flux2_artifacts import (
+        Flux2ArtifactError,
+        bootstrap_flux2_artifact_bundle,
+        verify_flux2_artifact_bundle,
+    )
+    from .local_editor import LocalEditorError
+    from .model_artifacts import ArtifactBootstrapError
+    from .secrets import SecretLoader
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -1195,6 +1167,9 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
 
 def _qwen21_bootstrap(args: argparse.Namespace) -> int:
     """Verify, and on explicit request acquire, the pinned Qwen-Image-2.1 package."""
+    from .paths import ProjectPaths
+    from .qwen21_acquisition import Qwen21AcquisitionError, acquire_qwen21_package
+    from .qwen21_artifacts import Qwen21Component, Qwen21PackageError, Qwen21PackageSettings
 
     try:
         paths = ProjectPaths(args.project_root)
@@ -1241,6 +1216,14 @@ def _qwen21_bootstrap(args: argparse.Namespace) -> int:
 
 
 def _editor_live_smoke(args: argparse.Namespace) -> int:
+    from .editor_smoke import EditorLiveSmokeError, run_sdxl_editor_live_smoke
+    from .managed_service_server import managed_runtime_environment
+    from .r1_cli_manifests import (
+        R1ManifestError,
+        load_editor_live_smoke_manifest,
+        resolve_managed_output_path,
+    )
+
     try:
         if not args.confirm_live:
             raise ConfigurationError("editor live smoke requires explicit confirmation")
@@ -1284,6 +1267,7 @@ def _editor_live_smoke(args: argparse.Namespace) -> int:
 
 def _editor_live_smoke_manifest(args: argparse.Namespace) -> int:
     """Write the request manifest ``editor-live-smoke`` loads, so no digest is hand-written."""
+    from .r1_cli_manifests import R1ManifestError, write_editor_live_smoke_manifest
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -1315,6 +1299,14 @@ def _editor_live_smoke_manifest(args: argparse.Namespace) -> int:
 
 def _sdxl_service_qualification(args: argparse.Namespace) -> int:
     """Run the SDXL two-request service qualification against a current base report."""
+    from .editor_artifacts import SdxlArtifactError
+    from .editor_concurrency_smoke import (
+        EditorServiceConcurrencyError,
+        run_sdxl_editor_service_concurrency_smoke,
+    )
+    from .editor_smoke import EditorLiveSmokeError
+    from .managed_service_server import ManagedServiceServerError, managed_runtime_environment
+    from .resource_envelope import ResourceEnvelopeError
 
     try:
         if not args.confirm_live:
@@ -1356,6 +1348,8 @@ def _sdxl_service_qualification(args: argparse.Namespace) -> int:
 
 
 def _editor_serve(args: argparse.Namespace) -> int:
+    from .managed_service_server import ManagedServiceServerError, serve_editor_service
+
     try:
         resolved = load_service_settings(args.config, args.project_root, "editor")
         _require_project_environment(resolved)
@@ -1396,6 +1390,7 @@ def _flux_route_settings(
 
 def _flux2_live_qualification(args: argparse.Namespace) -> int:
     """Run the bounded base GPU qualification; capability is minted only from its evidence."""
+    from .flux2_smoke import Flux2QualificationError, run_flux2_live_qualification
 
     try:
         if not args.confirm_live:
@@ -1427,6 +1422,10 @@ def _flux2_live_qualification(args: argparse.Namespace) -> int:
 
 def _flux2_service_qualification(args: argparse.Namespace) -> int:
     """Run the bounded two-request service qualification against a current base report."""
+    from .flux2_service_concurrency_smoke import (
+        Flux2ServiceConcurrencyError,
+        run_flux2_service_concurrency_qualification,
+    )
 
     try:
         if not args.confirm_live:
@@ -1452,6 +1451,8 @@ def _flux2_service_qualification(args: argparse.Namespace) -> int:
 
 
 def _flux2_http_qualification(args: argparse.Namespace) -> int:
+    from .flux2_private_http import FluxHttpError, run_flux_http_qualification
+
     try:
         if not args.confirm_live:
             raise FluxHttpError("FLUX HTTP qualification requires --confirm-live")
@@ -1485,6 +1486,7 @@ def _flux2_http_qualification(args: argparse.Namespace) -> int:
 
 def _qwen21_live_qualification(args: argparse.Namespace) -> int:
     """Run the bounded Qwen base GPU qualification; capability needs the service report too."""
+    from .qwen21_qualification import Qwen21QualificationError, run_qwen21_live_qualification
 
     try:
         if not args.confirm_live:
@@ -1519,6 +1521,10 @@ def _qwen21_live_qualification(args: argparse.Namespace) -> int:
 
 def _qwen21_service_qualification(args: argparse.Namespace) -> int:
     """Run the bounded two-request Qwen service qualification against a current base."""
+    from .qwen21_qualification import (
+        Qwen21QualificationError,
+        run_qwen21_service_concurrency_qualification,
+    )
 
     try:
         if not args.confirm_live:
@@ -1548,6 +1554,8 @@ def _qwen21_service_qualification(args: argparse.Namespace) -> int:
 
 
 def _qwen21_http_qualification(args: argparse.Namespace) -> int:
+    from .qwen21_qualification import Qwen21QualificationError, run_qwen21_http_qualification
+
     try:
         if not args.confirm_live:
             raise ConfigurationError("Qwen-Image HTTP qualification requires --confirm-live")
@@ -1581,6 +1589,8 @@ def _qwen21_http_qualification(args: argparse.Namespace) -> int:
 
 
 def _verify_replay(args: argparse.Namespace) -> int:
+    from .r1_cli_manifests import R1ManifestError, import_verify_replay_manifest
+
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
@@ -1609,6 +1619,9 @@ def _verify_replay(args: argparse.Namespace) -> int:
 
 
 def _knowledge_serve(args: argparse.Namespace) -> int:
+    from .knowledge_runtime import KnowledgeRuntimeConfigurationError
+    from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
+
     try:
         resolved = load_service_settings(args.config, args.project_root, "knowledge")
         _require_project_environment(resolved)
@@ -1625,6 +1638,9 @@ def _knowledge_serve(args: argparse.Namespace) -> int:
 
 
 def _embedding_serve(args: argparse.Namespace) -> int:
+    from .embedding_server import serve_managed_embedding_service
+    from .knowledge_runtime import KnowledgeRuntimeConfigurationError
+
     try:
         resolved = load_service_settings(args.config, args.project_root, "embedding")
         _require_embedding_environment(resolved)
@@ -1636,6 +1652,9 @@ def _embedding_serve(args: argparse.Namespace) -> int:
 
 
 def _embedding_live_smoke(args: argparse.Namespace) -> int:
+    from .embedding_live_smoke import EmbeddingLiveSmokeError, run_managed_embedding_live_smoke
+    from .knowledge_runtime import KnowledgeRuntimeConfigurationError
+
     try:
         if not args.confirm_live:
             raise ConfigurationError("embedding live smoke requires explicit confirmation")
@@ -1674,6 +1693,12 @@ def _embedding_live_smoke(args: argparse.Namespace) -> int:
 
 
 def _correction_serve(args: argparse.Namespace) -> int:
+    from .correction_production import (
+        CorrectionProductionError,
+        CorrectionTrustedGatewayIntegrationRequiredError,
+        serve_correction_jobs,
+    )
+
     try:
         resolved = load_service_settings(args.config, args.project_root, "correction")
         _require_project_environment(resolved)
@@ -1690,6 +1715,16 @@ def _correction_serve(args: argparse.Namespace) -> int:
 
 
 def _correction_review_register(args: argparse.Namespace) -> int:
+    from .correction_production import (
+        CorrectionProductionError,
+        correction_production_from_settings,
+    )
+    from .correction_review_operator import (
+        OperatorReviewError,
+        parse_operator_review_decision,
+        register_human_reviewed_plan,
+    )
+
     try:
         if not args.confirm_reviewed_plan:
             raise OperatorReviewError("operator confirmation is required")
@@ -1744,8 +1779,16 @@ def _correction_review_register(args: argparse.Namespace) -> int:
 
 def _correction_support_preview(args: argparse.Namespace) -> int:
     from .correction_jobs import CorrectionJobConflictError
-    from .correction_production import _support_preview_executor
-    from .correction_review_operator import parse_support_preview_request, preview_reviewed_support
+    from .correction_production import (
+        CorrectionProductionError,
+        _support_preview_executor,
+        correction_production_from_settings,
+    )
+    from .correction_review_operator import (
+        OperatorReviewError,
+        parse_support_preview_request,
+        preview_reviewed_support,
+    )
     from .support_preview import SupportPreviewError
 
     try:
@@ -1807,6 +1850,18 @@ def _correction_support_preview(args: argparse.Namespace) -> int:
 
 
 def _correction_review_fork(args: argparse.Namespace) -> int:
+    from .correction_production import (
+        CorrectionProductionError,
+        correction_production_from_settings,
+    )
+    from .correction_review_operator import (
+        OperatorReviewError,
+        PlacementAcceptancePacket,
+        PlacementDecisionResult,
+        fork_reviewed_child,
+        parse_reviewed_fork_packet,
+    )
+
     try:
         if not args.confirm_reviewed_fork:
             raise OperatorReviewError("operator confirmation is required")
@@ -1945,6 +2000,9 @@ def _correction_placement_show(args: argparse.Namespace) -> int:
 
 
 def _correction_retention_plan(args: argparse.Namespace) -> int:
+    from .correction_production import CorrectionProductionError, correction_retention_plan
+    from .correction_runtime import correction_store_from_runtime
+
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
@@ -1987,6 +2045,7 @@ def main(
     argv: Sequence[str] | None = None,
 ) -> int:
     """Run one bounded command without starting a long-lived service."""
+    from .service_contracts import unconfigured_service_info
 
     args = _build_parser().parse_args(argv)
     if args.command == "doctor":

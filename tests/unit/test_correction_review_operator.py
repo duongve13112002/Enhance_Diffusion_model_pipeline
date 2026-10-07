@@ -25,6 +25,7 @@ from test_correction_runtime import (
 from test_support_assembly import _capabilities, _reference_binding
 
 import image_correction.cli as cli_module
+import image_correction.correction_production as _cli_correction_production
 import image_correction.correction_review_operator as operator_module
 from image_correction.audit_service import QwenAuditService
 from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
@@ -395,7 +396,9 @@ async def test_operator_review_registers_only_current_exact_evidence(
         decision_path.write_bytes(decision_bytes)
         monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_: resolved)
         monkeypatch.setattr(
-            cli_module, "correction_production_from_settings", lambda *_: composition
+            _cli_correction_production,
+            "correction_production_from_settings",
+            lambda *_: composition,
         )
         try:
             args = Namespace(

@@ -12,7 +12,9 @@ import pytest
 from fastapi import FastAPI
 
 import image_correction.cli as cli_module
+import image_correction.editor_service as _cli_editor_service
 import image_correction.managed_service_server as server_module
+import image_correction.qwen21_qualification as _cli_qwen21_qualification
 import image_correction.qwen21_qualification as q
 from image_correction.cli import main
 from image_correction.config import (
@@ -446,12 +448,12 @@ def test_qwen_live_commands_require_confirmation(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in (
-        "run_qwen21_live_qualification",
-        "run_qwen21_service_concurrency_qualification",
-        "run_qwen21_http_qualification",
+    for module, name in (
+        (_cli_qwen21_qualification, "run_qwen21_live_qualification"),
+        (_cli_qwen21_qualification, "run_qwen21_service_concurrency_qualification"),
+        (_cli_qwen21_qualification, "run_qwen21_http_qualification"),
     ):
-        monkeypatch.setattr(cli_module, name, lambda *_a, **_k: pytest.fail("must not run"))
+        monkeypatch.setattr(module, name, lambda *_a, **_k: pytest.fail("must not run"))
     argv = [command, "--config", "configs/dev.yaml", "--route-id", "qwen-image", *extra]
     assert main(argv) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "failed"
@@ -471,17 +473,17 @@ def test_qwen_live_commands_bind_the_named_route(
         return run
 
     monkeypatch.setattr(
-        cli_module,
+        _cli_qwen21_qualification,
         "run_qwen21_live_qualification",
         recorder("base", SimpleNamespace(evidence_type="gpu_live", cases=(1,))),
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_qwen21_qualification,
         "run_qwen21_service_concurrency_qualification",
         recorder("service", SimpleNamespace(evidence_type="gpu_live")),
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_qwen21_qualification,
         "run_qwen21_http_qualification",
         recorder(
             "http", SimpleNamespace(evidence_type="http_gpu_live", exercised_reference_count=0)
@@ -575,7 +577,7 @@ def test_editor_bootstrap_verifies_qwen_offline_and_refuses_download(
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     verified: list[object] = []
     monkeypatch.setattr(
-        cli_module,
+        _cli_editor_service,
         "qwen21_bundle_from_settings",
         lambda _paths, local: verified.append(local) or object(),
     )
@@ -587,7 +589,7 @@ def test_editor_bootstrap_verifies_qwen_offline_and_refuses_download(
     def missing(_paths: object, _local: object) -> object:
         raise LocalEditorError("setup_required", "missing")
 
-    monkeypatch.setattr(cli_module, "qwen21_bundle_from_settings", missing)
+    monkeypatch.setattr(_cli_editor_service, "qwen21_bundle_from_settings", missing)
     assert main(argv) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "editor_artifact_verification"
 

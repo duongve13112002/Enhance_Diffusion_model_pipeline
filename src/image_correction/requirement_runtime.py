@@ -18,6 +18,7 @@ from contextlib import (
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import QwenAuditService
@@ -26,11 +27,6 @@ from image_correction.correction_gate import CorrectionGateInvocation, Requireme
 from image_correction.gemini_call_ledger import (
     GEMINI_IMAGE_EDIT_CALL_LIMIT,
     GeminiCallLedger,
-)
-from image_correction.gemini_flash_lite_planner import (
-    GeminiClientFactory,
-    GeminiFlashLitePlannerProvider,
-    GeminiFlashLitePlannerSettings,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
 from image_correction.observation_audit import PlacementLimits
@@ -59,6 +55,9 @@ from image_correction.requirement_planner import (
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
+
+if TYPE_CHECKING:
+    from image_correction.gemini_flash_lite_planner import GeminiClientFactory
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 AsyncClientContextFactory = Callable[
@@ -230,6 +229,11 @@ def requirement_audit_runtime_from_settings(
     ledger = gemini_call_ledger_from_runtime(resolved)
     fallback = None
     if planner_settings.gemini_fallback.enabled:
+        from image_correction.gemini_flash_lite_planner import (
+            GeminiFlashLitePlannerProvider,
+            GeminiFlashLitePlannerSettings,
+        )
+
         gemini_settings = settings.editor.gemini
         if gemini_settings is None:
             raise ValueError("Gemini fallback requires configured editor credentials")

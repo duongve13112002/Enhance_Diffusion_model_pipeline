@@ -13,6 +13,7 @@ import httpx
 import pytest
 from PIL import Image
 
+import image_correction.correction_production as _cli_correction_production
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobConflictError
 from image_correction.correction_jobs_api import create_correction_jobs_app
 from image_correction.correction_review_operator import (
@@ -493,7 +494,9 @@ async def test_preview_cli_closes_client_and_runtime_and_preserves_fixed_failure
 
     monkeypatch.setattr(h.runtime, "close", close_runtime)
     monkeypatch.setattr(cli, "load_runtime_settings", lambda *_: h.resolved)
-    monkeypatch.setattr(cli, "correction_production_from_settings", lambda *_: h.composition)
+    monkeypatch.setattr(
+        _cli_correction_production, "correction_production_from_settings", lambda *_: h.composition
+    )
     monkeypatch.setattr(correction_production, "_sam_client", lambda *_: ClientDouble())
     path = h.root / "runs" / "preview-request.json"
     path.parent.mkdir(exist_ok=True)

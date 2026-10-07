@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
+import image_correction.correction_production as _cli_correction_production
 from image_correction import cli, correction_production, correction_review_operator
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobConflictError
@@ -170,7 +171,9 @@ async def test_no_existing_preview_and_rerun_construct_no_sam_client(
             path.write_text(packet.model_dump_json(), encoding="utf-8")
             monkeypatch.setattr(cli, "load_runtime_settings", lambda *_: h.resolved)
             monkeypatch.setattr(
-                cli, "correction_production_from_settings", lambda *_: h.composition
+                _cli_correction_production,
+                "correction_production_from_settings",
+                lambda *_: h.composition,
             )
             # Keep the fixture runtime open between two actual CLI invocations.
             original_close = h.runtime.close
@@ -257,7 +260,9 @@ async def test_existing_sealed_rerun_never_constructs_client(
             path.write_text(packet.model_dump_json(), encoding="utf-8")
             monkeypatch.setattr(cli, "load_runtime_settings", lambda *_: h.resolved)
             monkeypatch.setattr(
-                cli, "correction_production_from_settings", lambda *_: h.composition
+                _cli_correction_production,
+                "correction_production_from_settings",
+                lambda *_: h.composition,
             )
             code = await asyncio.to_thread(
                 cli._correction_support_preview,
@@ -292,7 +297,9 @@ async def test_cli_concurrent_seal_conflict_has_fixed_refusal_and_closes_runtime
     path = h.root / "runs/preview-request.json"
     path.write_text(packet.model_dump_json(), encoding="utf-8")
     monkeypatch.setattr(cli, "load_runtime_settings", lambda *_: h.resolved)
-    monkeypatch.setattr(cli, "correction_production_from_settings", lambda *_: h.composition)
+    monkeypatch.setattr(
+        _cli_correction_production, "correction_production_from_settings", lambda *_: h.composition
+    )
 
     original_close = h.runtime.close
     close_calls = []

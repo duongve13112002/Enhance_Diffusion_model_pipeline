@@ -623,6 +623,7 @@ async def child(args: argparse.Namespace) -> None:
 async def _child(args: argparse.Namespace) -> None:
     import uvicorn
 
+    # This shared CLI entry keeps provider imports inside their selected handlers.
     from image_correction.cli import _require_embedding_environment
     from image_correction.cli import main as project_main
     from image_correction.config import load_runtime_settings

@@ -11,6 +11,15 @@ from types import SimpleNamespace
 import pytest
 
 import image_correction.cli as cli_module
+import image_correction.correction_production as _cli_correction_production
+import image_correction.correction_runtime as _cli_correction_runtime
+import image_correction.editor_artifacts as _cli_editor_artifacts
+import image_correction.editor_concurrency_smoke as _cli_editor_concurrency_smoke
+import image_correction.editor_smoke as _cli_editor_smoke
+import image_correction.flux2_artifacts as _cli_flux2_artifacts
+import image_correction.flux2_smoke as _cli_flux2_smoke
+import image_correction.managed_service_server as _cli_managed_service_server
+import image_correction.r1_cli_manifests as _cli_r1_cli_manifests
 from image_correction.cli import (
     EditorLiveSmokeResult,
     main,
@@ -25,7 +34,7 @@ def test_editor_bootstrap_is_offline_verification_only(
     verified: list[object] = []
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _cli_editor_artifacts,
         "verify_sdxl_inpaint_snapshot",
         lambda paths: verified.append(paths) or project_root / "models" / "sdxl",
     )
@@ -61,7 +70,7 @@ def test_flux_editor_bootstrap_requires_explicit_download_and_opaque_token_loade
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _cli_flux2_artifacts,
         "bootstrap_flux2_artifact_bundle",
         lambda _paths, **kwargs: calls.append(kwargs) or object(),
     )
@@ -136,7 +145,7 @@ def test_editor_live_smoke_requires_confirmation_and_uses_configured_runner(
 
     calls: list[tuple[str, Path]] = []
     monkeypatch.setattr(
-        cli_module,
+        _cli_r1_cli_manifests,
         "load_editor_live_smoke_manifest",
         lambda _resolved, _path: SimpleNamespace(
             source=SimpleNamespace(path="runs/source.png"),
@@ -145,17 +154,17 @@ def test_editor_live_smoke_requires_confirmation_and_uses_configured_runner(
         ),
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_r1_cli_manifests,
         "resolve_managed_output_path",
         lambda _resolved, value: Path("runs") / Path(value).name,
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_managed_service_server,
         "managed_runtime_environment",
         lambda *_args: nullcontext(),
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_editor_smoke,
         "run_sdxl_editor_live_smoke",
         lambda _resolved, *, source_image, output_directory: (
             calls.append((source_image, output_directory))
@@ -185,17 +194,17 @@ def test_managed_service_commands_dispatch_only_validated_runtime(
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     calls: list[tuple[str, str | None]] = []
     monkeypatch.setattr(
-        cli_module,
+        _cli_managed_service_server,
         "serve_sam3_service",
         lambda _resolved: calls.append(("sam3", None)),
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_managed_service_server,
         "serve_editor_service",
         lambda _resolved, *, service_id: calls.append(("editor", service_id)),
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_correction_production,
         "serve_correction_jobs",
         lambda _resolved: calls.append(("correction", None)),
     )
@@ -214,10 +223,12 @@ def test_correction_serve_reports_missing_trusted_gateway_integration(
     monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: resolved)
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     monkeypatch.setattr(
-        cli_module,
+        _cli_correction_production,
         "serve_correction_jobs",
         lambda _resolved: (_ for _ in ()).throw(
-            cli_module.CorrectionTrustedGatewayIntegrationRequiredError("authorizer required")
+            _cli_correction_production.CorrectionTrustedGatewayIntegrationRequiredError(
+                "authorizer required"
+            )
         ),
     )
 
@@ -245,8 +256,12 @@ def test_correction_retention_plan_is_bounded_and_non_destructive(
     store = SimpleNamespace(get_job=lambda job_id: job if job_id == "job-1" else None)
     monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: resolved)
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
-    monkeypatch.setattr(cli_module, "correction_retention_plan", lambda _resolved: ("job-1",))
-    monkeypatch.setattr(cli_module, "correction_store_from_runtime", lambda _resolved: store)
+    monkeypatch.setattr(
+        _cli_correction_production, "correction_retention_plan", lambda _resolved: ("job-1",)
+    )
+    monkeypatch.setattr(
+        _cli_correction_runtime, "correction_store_from_runtime", lambda _resolved: store
+    )
 
     result = main(["correction-retention-plan"])
     payload = json.loads(capsys.readouterr().out)
@@ -270,7 +285,7 @@ def test_flux2_live_qualification_requires_explicit_live_confirmation(
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(
-        cli_module,
+        _cli_flux2_smoke,
         "run_flux2_live_qualification",
         lambda *_args, **_kwargs: calls.append("unexpected"),
     )
@@ -311,7 +326,7 @@ def test_flux2_live_qualification_binds_named_route_and_forwards_prompt(
             evidence_type="gpu_live", cases=(1, 2), compatible_two_item_microbatch_observed=True
         )
 
-    monkeypatch.setattr(cli_module, "run_flux2_live_qualification", run)
+    monkeypatch.setattr(_cli_flux2_smoke, "run_flux2_live_qualification", run)
     argv = [
         "flux2-live-qualification",
         "--project-root",
@@ -365,8 +380,10 @@ def test_sdxl_service_qualification_binds_the_sdxl_route_under_its_runtime(
             passed=True, case_count=2, concurrent_overlap_observed=True, service_stopped=True
         )
 
-    monkeypatch.setattr(cli_module, "managed_runtime_environment", environment)
-    monkeypatch.setattr(cli_module, "run_sdxl_editor_service_concurrency_smoke", run)
+    monkeypatch.setattr(_cli_managed_service_server, "managed_runtime_environment", environment)
+    monkeypatch.setattr(
+        _cli_editor_concurrency_smoke, "run_sdxl_editor_service_concurrency_smoke", run
+    )
     argv = [
         "sdxl-service-qualification",
         "--project-root",
@@ -409,7 +426,7 @@ def test_sdxl_service_qualification_binds_the_sdxl_route_under_its_runtime(
 
     # A failed run reports failure with a distinct exit code.
     monkeypatch.setattr(
-        cli_module,
+        _cli_editor_concurrency_smoke,
         "run_sdxl_editor_service_concurrency_smoke",
         lambda *_args: SimpleNamespace(
             passed=False, case_count=2, concurrent_overlap_observed=False, service_stopped=True
@@ -439,7 +456,7 @@ def test_editor_live_smoke_manifest_command_reports_only_bound_digests(
             ),
         )
 
-    monkeypatch.setattr(cli_module, "write_editor_live_smoke_manifest", write)
+    monkeypatch.setattr(_cli_r1_cli_manifests, "write_editor_live_smoke_manifest", write)
     argv = [
         "editor-live-smoke-manifest",
         "--service-id",
@@ -462,9 +479,9 @@ def test_editor_live_smoke_manifest_command_reports_only_bound_digests(
     ]
 
     def refuse(_resolved: object, **_kwargs: object) -> object:
-        raise cli_module.R1ManifestError("editor smoke manifest source is invalid")
+        raise _cli_r1_cli_manifests.R1ManifestError("editor smoke manifest source is invalid")
 
-    monkeypatch.setattr(cli_module, "write_editor_live_smoke_manifest", refuse)
+    monkeypatch.setattr(_cli_r1_cli_manifests, "write_editor_live_smoke_manifest", refuse)
     private = [*argv[:-1], "runs/private-request-name.json"]
     assert main(private) == 2
     output = capsys.readouterr().out
@@ -481,7 +498,7 @@ def test_verify_replay_uses_bound_importer_and_never_echoes_manifest_path(
     marker = "private-replay-name.json"
     seen: list[Path] = []
     monkeypatch.setattr(
-        cli_module,
+        _cli_r1_cli_manifests,
         "import_verify_replay_manifest",
         lambda _resolved, manifest: (
             seen.append(manifest) or SimpleNamespace(verification_count=3, luna_replay_count=1)
@@ -516,12 +533,12 @@ def test_sprint4_cli_failures_redact_paths_and_do_not_run_runtimes(
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     calls: list[str] = []
     monkeypatch.setattr(
-        cli_module,
+        _cli_editor_smoke,
         "run_sdxl_editor_live_smoke",
         lambda *_args, **_kwargs: calls.append("editor"),
     )
     monkeypatch.setattr(
-        cli_module,
+        _cli_r1_cli_manifests,
         "import_verify_replay_manifest",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("invalid manifest")),
     )

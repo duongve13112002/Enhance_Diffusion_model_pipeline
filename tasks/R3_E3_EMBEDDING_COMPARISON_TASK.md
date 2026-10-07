@@ -484,3 +484,167 @@ PM must review this delta first, use canonical write authority and preserve both
 Automatic approval review rejected removal of this fix's own `.tmp/e3fix2` scratch as **blocked by policy**, without a further reason. No deletion retry, alternative method or escalation was attempted. Read-only size enumeration checked the exact resolved workspace path and refused links/junctions and any credential tree without opening it. **0 bytes reclaimed; 182,792,985 bytes left in 446 files**, including **68,436 bytes of small reports**. Retained contents are owned type/lint caches, pytest fixture roots, copied historical/mutant scripts and helper scripts; test profile/venv names are empty or synthetic fixtures, not canonical environments or live evidence. Earlier `.tmp/e3` and `.tmp/e3fix` trees were not touched. An authorized cleanup may retain reports and remove only this task's other trees after containment/link checks; never delete canonical evidence/models/venvs or credential trees.
 
 Final `git diff --check` passed; actual branch `r3-a2-digest-v2-20261007`, HEAD `84b921b`. Three tracked files modified and one new test file untracked, all unstaged; no commit or push attempted. Canonical failed-run evidence was read only and never modified; no canonical configs/runs write, install, GPU/model/network/provider call, real credential inspection or central-document edit. All owned pytest/mypy/ruff processes completed and labelled async serving tasks were stopped/awaited. **Current status:** REVIEWING; **What was already done:** final scoped implementation/checks and honest cleanup blocker recorded; **What the next agent must do:** PM delta review and canonical run; **What must not be repeated:** cleanup bypass/retry or live calls in this restricted session.
+
+## E3 fix 3 / E2 deployment import isolation (2026-10-08)
+
+### Research evidence and plan (before code)
+
+Starting HEAD `10bdd98`, clean branch `r3-a2-digest-v2-20261007`. Read-only PM evidence `runs/r3-e3/20261007T220850.338011Z/embeddinggemma2-baseline-current-gpu/child/failure.json` confirms the eager CLI -> correction -> requirement runtime -> Google SDK import chain. Both Qwen completions and clean teardown are PM observations; this fix does not rerun or alter that evidence. Reuse N060/160a; preserve separate environments, CLI names/arguments/exit codes/JSON, and module-level config/error/settings types.
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| Why does the isolated Gemma entry fail? | `cli.py:30-142`, `requirement_runtime.py:30-34`, `gemini_flash_lite_planner.py:17-20` at 10bdd98; PM failure frames | Raw | CLI imports every runtime before selecting a subcommand. Gemma's declared profile excludes google-genai, but CLI imports correction's planner transport. embedding_server itself is import-safe in the PM probe. | source-verified / PM experiment |
+| Which dependencies are declared per service? | requirements-embedding-gemma2.txt; requirements.txt; deploy/docker/{knowledge,correction,vlm,sam3,embedding,editor}.Dockerfile requirement install lines | Raw | Gemma includes foundation plus its pins; knowledge/correction/VLM images use foundation; SAM and Qwen embedding add their explicit overlays/Torch; editor adds editor/WeeLLM overlays. No requirements-knowledge.txt exists; foundation is its declared profile. | source-verified |
+| How to preserve CLI behavior while separating imports? | `cli.py:168-529,561-599,871-940,1070-1092,1358-1368,1611-1690,1980+` | Raw | Parser/config types are light; handlers select providers. Move runtime imports into the handlers/helpers that use them; type-only annotation imports use TYPE_CHECKING. Config/errors remain global. Tests patch the owning module instead of CLI's former eager aliases. | source-verified / implementation decision |
+| How to derive blockers without a package blacklist? | Python 3.12.10 importlib.metadata/__init__.py:559,865,935; installed packaging requirements.py:35 and markers.py:504 | Raw | Requirements names/extras/markers can be parsed, -r includes expanded, Requires-Dist traversed offline, installed distribution files mapped to import roots. MetaPathFinder can reject unavailable profile distributions in a fresh canonical-Python subprocess. This models import closure, not binary/version qualification. | source-verified |
+| Sibling risk? | correction Dockerfile:42-43; requirement_runtime conditional fallback; correction_production Gemini capability/route branches; managed_service_server and vlm_gateway imports | Raw | Eager CLI aliases affect all entries. Optional hosted planner/editor transport imports must be delayed to their selected branches so foundation/external service entries do not require editor SDKs. Actual selected hosted execution still requires its declared provider overlay; no SDK or dependency change is authorized here. | source-verified |
+
+### Configuration impact (before runtime edits)
+
+No new model/provider/path/device/dtype/budget/worker/geometry/threshold/seed/retry/cache/deadline/lifecycle setting. Existing RuntimeSettings/ResolvedRuntimeSettings, service profile selection and examples remain unchanged. Import ownership is a safety boundary, not a configurable fallback: selected commands import their actual implementations and errors, without substitutes. Existing optional provider branches keep their semantics; their imports move with selection. Requirements files and both venvs remain untouched; no install. Test profile lists come from tracked deployment/requirements sources; allowed distributions derive from recursive requirement includes and installed metadata, never a hand-written forbidden-package list. Origin, subprocess temp/cache bounds and offline/no-model/no-bind doubles are test-only/safety-bound. The config-audit/handoff-report skills are reused; central docs/status/plans remain untouched.
+
+Plan: separate CLI imports without changing parser/outputs; derive and run fresh subprocess profile blockers (Gemma real serve/bootstrap composition and E3 child, plus declared sibling entries); repair any sibling eager import leak within provider selection; update affected CLI patch targets; requested embedding/CLI suites; ruff/format/flake8/mypy once on changed files; three focused mutants and one optional real-Gemma import-only probe; final audit/sweep/command/commit paths/handoff. No live retry.
+
+### Implementation and per-entry sweep
+
+The chosen fix is handler-local imports throughout the shared CLI, preserving its parser, handlers, names, arguments, return codes and JSON result shapes. ConfigurationError, ModelSetupSettings and ResolvedRuntimeSettings stay module-level. Annotation-only artifact/provider types use TYPE_CHECKING. The correction composition now imports Gemini transports only for an enabled fallback or selected Gemini route. No requirements/profile/install/environment change; no silent substitute. E3 still uses the same corrected public CLI entry for bootstrap and the same environment guard; its command is unchanged. Its source comment documents this dependency boundary.
+
+`tests/helpers/cli_profile_probe.py` expands tracked `-r` includes, parses requirements/extras/active markers with packaging 26.3, traverses installed Requires-Dist, and maps distribution files/top_level metadata to import roots and namespace subpackages. It installs a MetaPathFinder before project CLI/runtime imports. The Gemma closure prefers read-only metadata from its separate environment. Docker runtime install requirements plus pyproject.toml's foundation dependency declaration define sibling profiles; build bootstrap dependencies are excluded. No forbidden-package list or resolver/network/install is used. Missing required metadata fails. Stdlib/project imports remain available; named test-only override modules must stay under this fix's scratch. Python 3.12.10 sysconfig.py:624-643 supplies platform-neutral purelib path resolution using base/platbase; no OS executable suffix is added to runtime code.
+
+| Entry / profile source | Starting behavior / sibling finding | New blocker evidence | Scope and limit |
+|---|---|---|---|
+| embedding-bootstrap + embedding-serve / requirements-embedding-gemma2.txt | Fails at eager correction -> planner SDK on 10bdd98 (exact historical reproduction) | Gemma embedding case; 54 allowed distributions; pass | Real load_runtime_settings, family guard, knowledge assembler, bootstrap handler, real composition and Uvicorn Config. Artifact verification, credentials, backend and listener are labelled doubles; real service closes. |
+| E3 child / Gemma profile | Same CLI import defect exposed by PM | Gemma baseline + titled CPU-reference cases; 54 allowed; pass | Real child imports/bootstrap, composition, titled prompt handling and Config; no bind/compute. Lifecycle closed evidence asserted. |
+| Qwen bootstrap/serve + E3 child / embedding.Dockerfile + requirements-knowledge-embedding.txt + platform Torch | PM completed both live variants; eager CLI still shared the defect class | Qwen embedding + child cases; 54 allowed; pass | Same real CPU construction boundary, not Qwen inference or performance evidence. |
+| knowledge-serve / knowledge.Dockerfile + foundation | Own handler modules already respect foundation; old CLI imported unrelated runtimes | Knowledge case; 36 allowed; pass | Real CLI dispatch/dependency imports through labelled stop at settings admission. |
+| correction-serve / correction.Dockerfile + foundation | Own neutral composition also eagerly imported planner/editor SDKs outside foundation | Correction case; 36 allowed; pass | Handler dependency chain repaired; stop at settings admission. Example disables Gemini fallback/editor. Selected hosted Gemini execution still requires the declared editor/provider overlay; it is not qualified by this startup test. |
+| sam3-serve / sam3.Dockerfile + SAM/platform profiles + foundation | Own handler imports already respect declared closure | SAM case; 52 allowed; pass | Settings-admission boundary only; model startup not_run. |
+| vlm-serve / vlm.Dockerfile + foundation | Own handler/gateway imports already respect foundation | VLM case; 36 allowed; pass | Managed-local gateway import/dispatch only; native binary/process/model execution not_run. |
+| editor-serve / editor.Dockerfile + editor/private-FLUX/platform profiles + foundation | Own handler imports already respect the declared closure | Editor case; 74 allowed; pass | Shared serving entry for SDXL, FLUX/WeeLLM and Qwen-Image; no separate WeeLLM/Qwen-Image serve CLI exists. Route/model composition and binary/runtime compatibility not_run. |
+
+Interpretations recorded: a closure is distribution-name/import ownership admission, not a claim that canonical Torch/Transformers qualify Gemma's pinned runtime. Sibling tests stop after actual handler dependency imports before settings access; they do not claim full service startup. Gemma/Qwen tests run the deeper real bootstrap/compose/Config boundary with labelled doubles. Package-only namespace admission is insufficient, so nested namespace ownership is derived too. Foundation comes from the package's tracked dynamic dependencies even when a Dockerfile installs the local package instead of explicitly using `-r requirements.txt`. Existing tests now patch definition modules rather than the removed eager CLI aliases; dynamic patch loops were updated as well, without dropping their assertions. The doctor fixture models a root-local prefix under basetemp, never a worktree or canonical venv modification. The helper's synthetic run files are test fixtures under .tmp, not canonical run evidence.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path / schema | Validation | Example/profile | Override/failure evidence | Literal class |
+|---|---|---|---|---|---|
+| Command/provider import ownership | Existing command parser; RuntimeSettings and ResolvedRuntimeSettings unchanged | Imports selected in actual handlers; no fallback | All existing service profiles | test_declared_profile_entry; exact historical CLI + neutral modules rejected | safety-bound |
+| Embedding family/environment | Existing knowledge.embedding.family / environment guard | Real family guard and assembled managed settings | embedding-gemma2.example.yaml; embedding-b3-single-gpu.example.yaml | test_embedding_environment_follows_the_configured_family; Gemma/Qwen subprocess cases | configurable (existing); environment restriction safety-bound |
+| Optional Gemini planner | requirement_planner.gemini_fallback.enabled / existing validated planner settings | SDK import only inside enabled branch | correction.example.yaml (false); existing provider profiles unchanged | test_requirement_runtime.py; correction blocker; M2 killed | configurable (existing); TYPE_CHECKING safety-bound |
+| Gemini editor route/capability | editor.services route protocol / existing EditorSettings | SDK import follows admitted Gemini route branch | Existing editor/provider profiles unchanged | test_correction_production.py; correction blocker; M3 killed | configurable (existing) |
+| E3 bootstrap entry / diagnostics / lifecycle | Existing ComparisonConfig and child profile | Same corrected CLI and guard; existing child close/failure machinery unchanged | configs/evaluation/r3-e3.example.yaml | Real-child profile blocker cases; existing four-arm test_embedding_comparison_child.py | safety-bound; no new runtime literal |
+| CLI wire outputs and exit codes | Existing parser/result models | Existing tracked CLI tests preserve their output/argument assertions | All examples unchanged | test_cli.py; affected Sprint4/Qwen/review/support CLI cases | protocol-bound (retained, unchanged) |
+| Backend identities, topology, dtype, RAM/VRAM, concurrency/batches, geometry, thresholds/seeds, retries/deadlines, cache/output paths | Existing RuntimeSettings/ComparisonConfig schemas | No operational value/schema/default changed | Existing service and evaluation examples unchanged | Requested embedding schema/backend/lifecycle suites; no new override required | configurable (existing); no newly retained deployment literal |
+| Import probe closure, override paths and admission boundary | Tests only; recursive tracked profile/metadata sources | Fresh canonical subprocess; namespace ownership; scratch containment; source origin assertion | tests/helpers/cli_profile_probe.py | test_declared_profile_entry; three mutants | test-only; no configurable service value |
+| Dummy manifests/prompts/security/backend/listener, scratch names, 60s hang bound and test JSON assertions | Tests only | No real artifacts, credentials, backend invocation or socket bind; composition closes | Synthetic pytest root under .tmp/e3fix3 | Gemma serve/bootstrap/child cases | test-only |
+
+No changed runtime literal is unclassified: runtime changes are import relocation/typing and a comment. Existing protocol/configuration constants remain unchanged. No model/provider endpoint/device/budget/geometry/lifecycle setting was introduced or ignored. Test-side strings, hashes, marker syntax and limits are all test-only; actual profile paths/pins are read from tracked files rather than invented.
+
+### Checks and evidence
+
+Result classes: **unit / mock_contract** only, plus one **CPU import-only probe** (not model inference). Canonical .venv read-only: Python 3.12.10; pytest 9.1.1, xdist 3.8.0, Ruff 0.16.7, flake8 7.3.0, mypy 2.3.1, packaging 26.3, Uvicorn 0.52.4; canonical Transformers 5.17.0. No pytest in the Gemma environment.
+
+Final bounded test command (18 requested/core files plus the 22 affected selectors recorded in reports):
+
+```powershell
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:TEMP = "$PWD/.tmp/e3fix3/temp"
+$env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = "$PWD/.tmp/e3fix3/hypothesis"
+$files = @(rg --files tests/unit -g 'test_embedding*.py' -g 'test_cli*.py' -g 'test_requirement_runtime.py' -g 'test_correction_production.py')
+$files += @(Get-Content .tmp/e3fix3/reports/affected-selectors.txt)
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m pytest @files -n 2 -o pythonpath=$env:PYTHONPATH --basetemp=.tmp/e3fix3/verified -q
+```
+
+**728 passed, 2 skipped, 2 deprecation warnings in 52.78s**. Skips: canonical Transformers lacks Gemma's 5.19.0 (required separate-venv runtime test); unavailable Windows symlink privilege. The tracked profile test asserts worktree import origin inside pytest and inside each fresh subprocess. No GPU/model/provider/network calls. Some existing tests use labelled test-owned security fixtures; no agent tool inspected credential directories or canonical credentials.
+
+Progress evidence is preserved honestly: initial sweep 4 failed/7 passed (test no-bind signature/profile derivation corrected, plus correction SDK leak); corrected sweep 11 passed; initial requested run 1 failed/684 passed/2 skipped (doctor fixture); expanded affected-file run 3 failed/1010 passed/5 skipped (dynamic Qwen test patch loop). Final selectors avoid repeating unrelated sibling tests after the bounded fixes. No production semantics or failure evidence is hidden by these test repairs.
+
+Static check scope was the 15 changed Python files. Ruff check passed; Ruff format --check reported 15 already formatted. flake8 ran once and returned 1 with F401/F811 from a type-only class shadowed by a branch-local import. Fixed by importing the provider module inside the branch; the global annotation type is no longer shadowed. Mypy ran once with MYPYPATH set to worktree src, full configured src plus harness/helper and three typed CLI/embedding tests: 185 source files checked, six diagnostics in test files/helper, **no src or harness diagnostics**. Five were existing loose double/policy/manifest annotations in the added test scope, one was this helper reusing a string variable for a tuple. All six were corrected with explicit test contracts/casts, a named bootstrap double and a distinct package_parts variable. **Final flake8/mypy reruns are not_run under the requested once limit.** Ruff/format checks preceded those final small corrections; final runtime tests passed afterward. These single-check reports are not an all-green final static acceptance claim. PM must verify the final corrected static scope before commit/live execution.
+
+Exact static invocations used canonical Python and project-local TEMP/TMP; Ruff cache was .tmp/e3fix3/ruff. `$files` was `git diff --name-only -- '*.py'` plus the two new test/helper files:
+
+```powershell
+$env:MYPYPATH = $env:PYTHONPATH
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m ruff check @files
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m ruff format --check @files
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m flake8 @files
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m mypy --cache-dir .tmp/e3fix3/mypy src/image_correction scripts/r3_e3_compare_embeddings.py tests/helpers/cli_profile_probe.py tests/unit/test_cli.py tests/unit/test_cli_dependency_profiles.py tests/unit/test_embedding_gemma2_config.py
+```
+
+The sole authorized Gemma interpreter command used the same source/TEMP/offline flags:
+
+```powershell
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv-embedding-gemma2/Scripts/python.exe -c "import os; from pathlib import Path; import image_correction; import image_correction.cli as cli; import image_correction.embedding_server as server; assert Path(image_correction.__file__).resolve().parent.parent == Path(os.environ['PYTHONPATH']).resolve(); assert Path(cli.__file__).resolve().parent.parent == Path(os.environ['PYTHONPATH']).resolve(); assert Path(server.__file__).resolve().parent.parent == Path(os.environ['PYTHONPATH']).resolve(); print('Gemma isolated entry imports: ok; no model loaded; no listener started')"
+```
+
+Result: entry imports **ok**. No model, listener or dependency import qualification beyond this boundary is claimed.
+
+| Historical regression / mutant | Target and focused killing case | Result |
+|---|---|---|
+| Exact 10bdd98 CLI + requirement_runtime + correction_production (separate from mutant count) | Gemma embedding profile entry | 1 failed / 1 origin passed; profile forbids google |
+| M1-cli-provider | Reintroduce eager provider transport at CLI module import; Gemma entry | killed: 1 failed / 1 origin passed |
+| M2-planner-provider | Make type-only Gemini planner import eager in neutral runtime; correction entry | killed: 1 failed / 1 origin passed |
+| M3-editor-provider | Make type-only Gemini route import eager in neutral production composition; correction entry | killed: 1 failed / 1 origin passed |
+
+Exactly three mutants, no old metric/config mutant replay. Each uses fresh canonical subprocesses and pytest -n 0, PYTHONNOUSERSITE/PYTHONDONTWRITEBYTECODE, forward-slash PYTHONPATH and -o pythonpath, worktree import assertion, and owned basetemp. Exact commands/copied-module paths in `.tmp/e3fix3/reports/mutants.json`; outputs in historical.txt/M1-cli-provider.txt/M2-planner-provider.txt/M3-editor-provider.txt. Other small reports: verified.txt, final-test-scope.txt, affected-selectors.txt, closure-summary.json, tool-versions.json, ruff.txt, format.txt, flake8.txt, mypy.txt, gemma-import.txt.
+
+**not_run:** live rerun, GPU/model inference, downloads/installs, provider/network calls, real service bind or credential loading, Gemini-selected hosted execution, sibling full startup/route/model qualification, containers/Linux, final static reruns, old mutants/E1/E2 requalification, rendered/text-to-image evidence, quality/performance measurements, default switch, commit/push. Existing PM evidence and models/venvs/requirements/configuration profiles/central documents remain unchanged.
+
+### Exact next live command for the PM (unchanged; not executed here)
+
+Review this delta and verify the final static scope first. Then run with canonical write authority, preserve all failed evidence, and honor the existing offline/loopback/dummy credential/one-backend/300s-cooldown/teardown protocol:
+
+```powershell
+Set-Location D:/Project_github/Enhance_Diffusion_model_pipeline
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$env:TEMP = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/e3-operator/temp'
+$env:TMP = $env:TEMP
+$env:PIP_CACHE_DIR = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.cache/pip'
+New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+### Exact paths for one PM commit
+
+All are this worktree's unstaged changes. No commit or push attempted; HEAD remains 10bdd98.
+
+```text
+scripts/r3_e3_compare_embeddings.py
+src/image_correction/cli.py
+src/image_correction/correction_production.py
+src/image_correction/requirement_runtime.py
+tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md
+tests/helpers/cli_profile_probe.py
+tests/unit/test_cli_dependency_profiles.py
+tests/unit/test_cli.py
+tests/unit/test_correction_review_operator.py
+tests/unit/test_embedding_gemma2_config.py
+tests/unit/test_loopback_composition_security.py
+tests/unit/test_qwen21_routes.py
+tests/unit/test_reviewed_fork.py
+tests/unit/test_sprint4_cli.py
+tests/unit/test_support_preview_attempt2_operator.py
+tests/unit/test_support_preview_operator.py
+```
+
+### Handoff
+
+- **Current status:** REVIEWING. Deployment import defect fixed; final bounded CPU tests pass; final static acceptance awaits PM verification of the corrections made after the single permitted check round. Live Gemma comparison remains not_run here.
+- **What was already done:** read-only PM failure evidence; handler-local CLI/provider imports; configuration/error types preserved; real composition/bootstrap/child blocker tests for Gemma and Qwen; declared-profile sibling sweep; exact historical failure and three killed mutants; 728 passing final cases; one successful isolated Gemma import probe; audit and unchanged canonical command recorded. No requirement/venv/model/evidence/central-document change or commit/push.
+- **What the next agent must do:** review the 16 listed paths, rerun final static checks with worktree source/TEMP boundaries, obtain delta review, make one PM commit, then execute the unchanged canonical live command with write authority. Check child/parent failures and cleanup/profile deletion/ports/VRAM; report measurements only from actual evidence. Decide any default switch only with the user.
+- **What must not be repeated:** no imports/install widening in Gemma, eager optional SDK imports in shared entry/neutral composition, no test patches to removed eager aliases, no model/GPU/provider/network/live work in this sandbox, no canonical evidence edits or credential inspection, no old metric mutants/E1 rework or image renders, no cleanup bypass, no commit/push by this implementer.
+- **Lessons learned:** monolithic CLI import tests in the richest environment conceal deployment-profile defects. Fresh subprocess blockers must derive the actual profile closure and exercise real handlers/composition. Type-only imports must not be shadowed by local runtime names. Keep strict mypy test-double signatures explicit. The PM may transfer these lessons centrally; this task did not edit central notes/status/plans.
+
+### Final cleanup and repository state
+
+Automatic approval review rejected removal of this fix's own .tmp/e3fix3/mypy and Ruff caches as **blocked by policy**. No deletion retry, alternate method or escalation was attempted. **0 bytes reclaimed; 185,675,760 visible bytes left in 873 files**, including 137,174 report bytes. The read-only size walker refused links/junctions and credential-tree traversal before inspecting entries; 260 test-owned credential directory entries were excluded (their byte size is not measured), 0 links excluded. The visible-byte total is therefore a lower bound, not an invented total for excluded trees. Previous e3/e3fix/e3fix2 scratch and all canonical runs/models/venvs were untouched. No owned server or pytest/check subprocess remains running. All labelled compositions closed.
+
+Final Git branch r3-a2-digest-v2-20261007, HEAD 10bdd98; intended 16-path delta unstaged, index unchanged. No commit/push. git diff --check and parser/argument AST equality were inspected at handoff. Static rerun remains not_run as documented above. **Current status:** REVIEWING; **What was already done:** scoped implementation, CPU/probe/mutant evidence and honest cleanup/static limits; **What the next agent must do:** final static verification, delta review and canonical run; **What must not be repeated:** cleanup bypass or eager cross-profile imports.

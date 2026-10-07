@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -71,8 +71,6 @@ from image_correction.external_openai_services import (
 from image_correction.flux2_editor import FLUX2_BACKEND_ID
 from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
-from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
-from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.managed_service_server import (
     ManagedServiceServerError,
@@ -116,6 +114,9 @@ from image_correction.support_assembly import SamSupportExecutor, SupportAssembl
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import run_listener
+
+if TYPE_CHECKING:
+    from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
@@ -332,7 +333,9 @@ def correction_production_from_settings(
             )
         else:
             # The refusal above admits only the two protocols this loop builds.
-            executor = GeminiCorrectionRouteExecutor(
+            from image_correction import gemini_correction_route
+
+            executor = gemini_correction_route.GeminiCorrectionRouteExecutor(
                 resolved=resolved,
                 service_id=service_id,
                 capabilities=capabilities,
@@ -899,6 +902,8 @@ def _load_route_capabilities(
                     "gemini_reference_evidence",
                     component_key=f"editor_route:{service_id}:gemini_reference_evidence",
                 )
+            from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
+
             capabilities = gemini_editor_capabilities_from_settings(
                 resolved,
                 mask_transport=cast(

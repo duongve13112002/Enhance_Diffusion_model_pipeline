@@ -41,6 +41,7 @@ from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     assemble_knowledge_runtime_settings,
 )
+from image_correction.managed_embeddings import ManagedEmbeddingBackend, ManagedEmbeddingSettings
 
 GEMMA_EXAMPLE = "configs/services/embedding-gemma2.example.yaml"
 KNOWLEDGE_EXAMPLE = "configs/services/knowledge.example.yaml"
@@ -501,7 +502,9 @@ def test_in_process_managed_embedding_refuses_embeddinggemma2(project_root: Path
     )
 
     class NeverFactory:
-        async def __call__(self, *_args: object, **_kwargs: object) -> object:
+        async def __call__(
+            self, settings: ManagedEmbeddingSettings, *, device_id: str
+        ) -> ManagedEmbeddingBackend:
             raise AssertionError("the refusal must precede any backend")
 
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="supports only qwen3_embedding"):
@@ -545,7 +548,9 @@ def test_embedding_serve_refuses_the_gemma_profile_outside_its_environment(
     def serve(_resolved: object) -> None:
         raise AssertionError("the environment check must refuse before serving")
 
-    monkeypatch.setattr(cli_module, "serve_managed_embedding_service", serve)
+    import image_correction.embedding_server as embedding_server
+
+    monkeypatch.setattr(embedding_server, "serve_managed_embedding_service", serve)
     # This suite runs from the project .venv, never from .venv-embedding-gemma2.
     assert Path(sys.prefix).resolve().name != ".venv-embedding-gemma2"
 
@@ -575,8 +580,11 @@ def test_embedding_bootstrap_dispatches_to_the_family_manifest(
         return SimpleNamespace(manifest_sha256="c" * 64, downloaded=False)
 
     monkeypatch.setattr(cli_module, "_require_embedding_environment", lambda _resolved: None)
-    monkeypatch.setattr(cli_module, "bootstrap_qwen3_embedding_snapshot", qwen)
-    monkeypatch.setattr(cli_module, "bootstrap_embeddinggemma2_snapshot", gemma)
+    import image_correction.embedding_gemma2_artifacts as gemma_artifacts
+    import image_correction.qwen_embedding_artifacts as qwen_artifacts
+
+    monkeypatch.setattr(qwen_artifacts, "bootstrap_qwen3_embedding_snapshot", qwen)
+    monkeypatch.setattr(gemma_artifacts, "bootstrap_embeddinggemma2_snapshot", gemma)
     arguments = ["embedding-bootstrap", "--project-root", str(project_root), "--config"]
 
     result = main([*arguments, GEMMA_EXAMPLE])
@@ -596,7 +604,9 @@ def test_embedding_bootstrap_dispatches_to_the_family_manifest(
     def failing(_settings: object, **_kwargs: object) -> object:
         raise EmbeddingGemma2ArtifactError()
 
-    monkeypatch.setattr(cli_module, "bootstrap_embeddinggemma2_snapshot", failing)
+    import image_correction.embedding_gemma2_artifacts as gemma_artifacts
+
+    monkeypatch.setattr(gemma_artifacts, "bootstrap_embeddinggemma2_snapshot", failing)
     assert main([*arguments, GEMMA_EXAMPLE]) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "embedding_artifact_setup"
     assert len(observed) == 1

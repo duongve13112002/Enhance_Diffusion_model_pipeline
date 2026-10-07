@@ -39,6 +39,7 @@ from wp12_tls_material import (
 )
 
 import image_correction
+import image_correction.secrets as _cli_secrets
 from image_correction import config as cfg
 from image_correction.config import (
     ConfigurationError,
@@ -1367,7 +1368,15 @@ def test_p6_cli_bootstraps_refuse_before_any_credential_or_acquisition(
 ) -> None:
     import argparse
 
-    from image_correction import cli
+    from image_correction import (
+        cli,
+        editor_artifacts,
+        flux2_artifacts,
+        llama_build,
+        model_artifacts,
+        qwen_embedding_artifacts,
+        sam3_artifacts,
+    )
 
     _root(tmp_path, "b3-one")
     kind = {"qwen": "vlm", "sam3": "sam3", "embedding": "embedding", "editor": "editor"}[command]
@@ -1389,17 +1398,16 @@ def test_p6_cli_bootstraps_refuse_before_any_credential_or_acquisition(
 
     monkeypatch.setattr(cli, "load_runtime_settings", lambda *_a, **_k: resolved)
     monkeypatch.setattr(cli, "_require_project_environment", lambda *_a, **_k: None)
-    monkeypatch.setattr(cli, "SecretLoader", forbidden("SecretLoader"))
-    for name in (
-        "ArtifactBootstrapper",
-        "bootstrap_sam3_snapshot",
-        "bootstrap_qwen3_embedding_snapshot",
-        "bootstrap_flux2_artifact_bundle",
-        "bootstrap_sdxl_inpaint_snapshot",
-        "LlamaSourceBuilder",
+    monkeypatch.setattr(_cli_secrets, "SecretLoader", forbidden("SecretLoader"))
+    for module, name in (
+        (model_artifacts, "ArtifactBootstrapper"),
+        (sam3_artifacts, "bootstrap_sam3_snapshot"),
+        (qwen_embedding_artifacts, "bootstrap_qwen3_embedding_snapshot"),
+        (flux2_artifacts, "bootstrap_flux2_artifact_bundle"),
+        (editor_artifacts, "bootstrap_sdxl_inpaint_snapshot"),
+        (llama_build, "LlamaSourceBuilder"),
     ):
-        if hasattr(cli, name):
-            monkeypatch.setattr(cli, name, forbidden(name))
+        monkeypatch.setattr(module, name, forbidden(name))
     args = argparse.Namespace(
         config=Path("configs/x.yaml"),
         project_root=tmp_path,

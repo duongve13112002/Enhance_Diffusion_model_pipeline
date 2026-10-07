@@ -33,6 +33,7 @@ from test_reference_pipeline import _binding
 from test_support_assembly import _capabilities, _png
 
 import image_correction.cli as cli_module
+import image_correction.correction_production as _cli_correction_production
 import image_correction.correction_review_operator as operator_module
 from image_correction.audit_service import QwenAuditService
 from image_correction.config import (
@@ -771,7 +772,9 @@ async def test_reviewed_forks_bind_route_and_reference_variants(
         )
         monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_: h.resolved)
         monkeypatch.setattr(
-            cli_module, "correction_production_from_settings", lambda *_: h.composition
+            _cli_correction_production,
+            "correction_production_from_settings",
+            lambda *_: h.composition,
         )
         args = Namespace(
             project_root=h.root,
