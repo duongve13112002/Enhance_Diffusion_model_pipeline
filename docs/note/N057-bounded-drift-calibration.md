@@ -318,9 +318,24 @@ Reports, `<worktree>/.tmp/calibration/`:
 - A test keeps every manifest's NumPy pin equal to it.
 - `requirements.lock` (the historical foundation snapshot) was not hand-edited.
 
+## 2026-10-07 correction: preservation labels v3
+
+The user labelled the original 36-item package, but its page omitted the edit request and a clear approved-region overlay. Those labels judged overall image quality. They are retained **only as quality-review evidence and must never enter preservation calibration**, even if the item/image digests match. The earlier package and its hashes above are historical evidence; it is superseded for preservation labelling.
+
+The replacement package uses `bounded-drift-label-package-v3` and browser key `preservation-labels-v3:<labels.csv SHA-256>`. It retains all 36 image identities and held-out flags, and adds:
+
+- The exact row's recorded reviewed edit instructions from its report/job-bound authorization artifact, with the artifact path and SHA-256. Missing context displays `edit request not recorded` and retains the item; corrupt/mismatched context refuses the build.
+- Source and output side by side, with the same outline derived only from the approved support mask. The absolute-difference toggle shows unaligned, unamplified absolute RGB differences; it changes no evidence pixels.
+- Exactly one local question: “Outside the outlined region, did anything change noticeably compared with the source?” Answers are “no visible change” (`good`), “changed” (`bad`), “unsure”, with an optional note.
+- No-mask items state `global edit: the whole image may change` and ask whether scene identity and layout were kept. “kept” stores `good`; “changed” stores `bad`. These items carry `global_edit=yes` and `label_question=global-scene-identity-layout-v3`. Local items use `outside-support-noticeable-change-v3`.
+
+The sheet digest changes with these new columns, giving a new package identity. Saved entries require both the output digest and question ID to match; v2 storage is never read or migrated. The export carries `package_id` and `label_question`. The future N3 ingestion must reject missing/old question IDs, compare every non-label field with this new sheet, and revalidate all bound image/request files before scoring. Global items must be scored separately. No ingestion, relabelling or calibration was performed by this fix.
+
+Output is in `<worktree>/.tmp/r3p-labels-v3/`, inside the session's writable boundary; the images remain relative links into canonical read-only `runs/` evidence. The [task handoff](../../tasks/R3_BOUNDED_DRIFT_TASK.md#2026-10-07-preservation-label-page-v3-fix-sol-61-tier-2) records research, audits, commands, hashes and targeted mutations. CPU tests execute the generated page with a labelled Node DOM/storage double. Browser rendering is `not_run` because no browser is connected. Independent high-risk review is pending.
+
 ## Validation still required
 
 - The user's choice among the options above; any new calibration is pre-registered first.
-- Under option 1 (chosen): the user's labels for the attempt-3 package, the PM's decision on the Qwen matched-canvas fix with its GPU rerun, and the test-split GPU batch.
+- Under option 1 (chosen): new preservation labels for the v3 package (the old labels are quality-only), the PM's decision on the Qwen matched-canvas fix with its GPU rerun, and the test-split GPU batch.
 - The profile flip (phase A) and the decision 156 profile strategies. These are blocked on calibrated thresholds. The NumPy runtime pin was added in attempt 3 (decision 159c), pending review.
 - Linux determinism of the metrics: Ubuntu CI. The golden report digest was regenerated for report schema v2 on Windows only.

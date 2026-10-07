@@ -1,5 +1,13 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-07 R3-P preservation label-page v3 fix
+
+1. Read each row's report/job-bound reviewed authorization for edit instructions; retain missing-request items explicitly and fail on corrupt or mismatched recorded evidence.
+2. Extend LabelItem/CSV/manifest with request evidence, global scope and stable question IDs. Generate approved-mask outlines and unscaled absolute RGB differences from digest-checked bytes, bounded by the CLI pixel budget.
+3. Render source/output side by side with matching outlines, one scope-specific question and optional note. Isolate v3 browser storage, validate saved digest/question/answer shapes, and export package/question binding. Preserve hostile text as data.
+4. Test metadata, masks including holes/frame edges, signed differences, global/missing request paths, v2 exclusion and export behaviour. Run affected CPU tests and static checks; run 3-10 changed-line mutants with copied-source origin assertions.
+5. Build the 36-item package create-only under the writable worktree `.tmp/r3p-labels-v3/`, verify its identities and hashes, record the configuration audit and handoff, clean owned scratch, and attempt the explicitly requested local commit. PM owns independent high-risk review and ingestion/calibration.
+
 ## 2026-10-03 R2 WP8 code accepted (CPU scope)
 
 Attempt 3 code is accepted in CPU/source scope after Sol and Gemini READY delta reviews and the single final Opus review; its one integration finding (the N1 placement code missing from the WP8 wire-code copy) was fixed in the merge commit. See [acceptance and residuals](R2_P7_WP8_HARNESS_TASK.md#acceptance). Under decision 113 the documentation update is made once here; no runtime/test/config changes or new configuration impact are introduced.

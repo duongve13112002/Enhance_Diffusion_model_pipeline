@@ -10,7 +10,8 @@ Commands:
   qualification run's source and candidate).
 * ``label-package`` writes a labelling sheet for the user (``labels.csv``, a local
   ``index.html`` contact sheet and ``manifest.json``) from the stored candidates of one
-  or more runs. Images are referenced by path and bound by SHA-256, never copied. Items
+  or more runs. Evidence images are linked by path and bound by SHA-256; outline and
+  absolute-difference PNG previews are embedded in the page. Items
   the ``--held-out-report`` measured are flagged and kept out of any future test split.
 
 Inputs are read only; outputs are created (never overwritten) under the project's
@@ -26,6 +27,7 @@ Usage:
   python scripts/bounded_drift_realdata.py label-package --project-root <root>
       --run runs/<run> [--run ...] --held-out-report .tmp/<held-out>.json
       --group NAME=ROUTE:ROLE [--group ...] --output-dir .tmp/<dir>
+      [--max-image-pixels N]
 """
 
 from __future__ import annotations
@@ -118,6 +120,7 @@ def _parser() -> _Parser:
     labels.add_argument("--group", action="append", required=True)
     labels.add_argument("--output-dir", required=True)
     labels.add_argument("--max-per-group", type=int, default=DEFAULT_MAX_PER_GROUP)
+    labels.add_argument("--max-image-pixels", type=int, default=DEFAULT_MAX_IMAGE_PIXELS)
     return parser
 
 
@@ -261,6 +264,8 @@ def _label_package(root: Path, arguments: argparse.Namespace) -> dict[str, Any]:
         raise UsageError("the label package already exists; outputs are create-only")
     if arguments.max_per_group < 1:
         raise UsageError("--max-per-group must be positive")
+    if arguments.max_image_pixels < 1:
+        raise UsageError("--max-image-pixels must be positive")
     try:
         groups = [GroupSpec.parse(value) for value in arguments.group]
     except ValueError as error:
@@ -278,7 +283,13 @@ def _label_package(root: Path, arguments: argparse.Namespace) -> dict[str, Any]:
         raise CalibrationError("no stored candidate matches any group")
     sheet = labels_csv(items)
     sheet_sha256 = hashlib.sha256(sheet.encode("utf-8")).hexdigest()
-    page = contact_sheet_html(items, root=root, sheet_dir=directory, package_id=sheet_sha256)
+    page = contact_sheet_html(
+        items,
+        root=root,
+        sheet_dir=directory,
+        package_id=sheet_sha256,
+        max_image_pixels=arguments.max_image_pixels,
+    )
     manifest = label_manifest(
         items,
         groups,

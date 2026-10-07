@@ -1,5 +1,14 @@
 # Project Context Snapshot
 
+## 2026-10-07 R3-P preservation label-page v3
+
+- **Objective/state:** REVIEWING the high-risk page fix; branch `r3-bounded-drift-20261006`, base `2811e7a`. Original 36-item labels are quality-review evidence only and permanently excluded from preservation calibration.
+- **Completed:** recorded request text/provenance, approved-mask outlines on source/output, absolute-difference toggle, one scope-specific question, v3 storage isolation, question-aware export and bounded preview decoding. All 36 image identities retained; 33 local and 3 global; no evidence writes or calibration.
+- **Affected files:** offline realdata module/CLI/tests, N057/index, task audit and continuity records. Package: this worktree's `.tmp/r3p-labels-v3/`; canonical images are linked read-only.
+- **Risks/next agent:** fresh independent high-risk review, real browser QA (no browser available here), obtain new preservation labels, then N3 ingestion with exact CSV/manifest/image/request/question binding and separate global scoring. No threshold adoption or profile flip.
+- **Do not repeat:** never migrate/import old labels as preservation labels; do not regenerate WP8 evidence or rerun diagnosis/calibration/unchanged mutants. Full validation and artifact hashes live in the task handoff.
+- **Execution blockers:** canonical Git metadata denies `index.lock`, leaving ten intended files unstaged/uncommitted. Approval policy rejects owned scratch deletion; `.tmp/r3p-label-fix/` remains (81655600 bytes, zero reparse points). PM must clean that exact tree and stage/commit; package and pre-existing temp/evidence remain intact.
+
 ## 2026-10-04 F4 code accepted in CPU scope; final Opus pending
 
 - **Objective/state:** REVIEWING final integration. F4 Attempt 1 accepted under decisions 137/138 after Sol 6.1 READY and Gemini READY; single final Opus review pending. Worktree `f4-20261003` stays at `6283edd`, with no commit or push by this docs task.

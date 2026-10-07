@@ -3907,3 +3907,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - (b) An approved global edit may pass automatically when the visual verifier confirms the target and the structural metrics (edge agreement, largest changed component) show no lost or added object; colour metrics are exempt for it.
   - (c) Start now on its own worktree branch, in parallel with R2 completion; it merges in the R3 batch.
   - The user's reasoning: the corrected images are themselves generated, so users never see the original pixels and care about the output matching the prompt with content not changing much.
+## 2026-10-07 R3-P label-page fix: REVIEWING
+
+v2 labels are quality-review evidence only and must never calibrate preservation. The new preservation-labels-v3 package contains all 36 identities, recorded edit requests, approved support outlines, absolute difference views and scope-specific question IDs. Canonical WP8 evidence stays read-only; output is inside the writable worktree `.tmp/r3p-labels-v3/`. Validation: 43 affected tests passed, 8/8 targeted mutants killed; Ruff/format/Flake8/mypy clean. Browser rendering is not_run (no connected browser). Independent high-risk review and label ingestion remain PM-owned; package hashes and Git outcome are in the task handoff.
+
+Git staging is blocked by canonical `index.lock` permission denial, so all ten changes remain unstaged and no commit was made. Cleanup approval rejected even narrower native PowerShell deletion (`blocked by policy`): task-owned `.tmp/r3p-label-fix/` remains, 81655600 bytes, zero links/reparse points. PM must remove it and stage/commit from an authorized environment. Do not delete pre-existing temp/evidence trees or the final v3 package.

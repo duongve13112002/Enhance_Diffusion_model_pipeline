@@ -23,6 +23,7 @@ much of a route's drift a declared registration step could explain.
 
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
 import html
@@ -37,6 +38,7 @@ from typing import Any, Final
 
 import numpy as np
 import numpy.typing as npt
+from PIL import Image
 
 from image_correction.bounded_drift_calibration import (
     CalibrationError,
@@ -54,7 +56,15 @@ FloatArray = npt.NDArray[np.float64]
 ComplexArray = npt.NDArray[np.complex128]
 
 DISPLACEMENT_SCHEMA_VERSION: Final = "bounded-drift-displacement-v1"
-LABEL_PACKAGE_SCHEMA_VERSION: Final = "bounded-drift-label-package-v1"
+LABEL_PACKAGE_SCHEMA_VERSION: Final = "bounded-drift-label-package-v3"
+LOCAL_LABEL_QUESTION: Final = "outside-support-noticeable-change-v3"
+GLOBAL_LABEL_QUESTION: Final = "global-scene-identity-layout-v3"
+LABEL_QUESTIONS: Final = {
+    LOCAL_LABEL_QUESTION: "Outside the outlined region, did anything change noticeably "
+    "compared with the source?",
+    GLOBAL_LABEL_QUESTION: "Were the scene identity and layout kept compared with the source?",
+}
+MISSING_EDIT_REQUEST: Final = "edit request not recorded"
 
 # Method constants (protocol-bound for this diagnosis; N057 attempt 3 records them).
 # Sub-pixel refinement evaluates the inverse DFT of the normalised cross-power spectrum on
@@ -88,6 +98,11 @@ CSV_COLUMNS: Final = (
     "case",
     "route",
     "role",
+    "edit_request",
+    "edit_request_evidence_path",
+    "edit_request_evidence_sha256",
+    "global_edit",
+    "label_question",
     "output_path",
     "output_sha256",
     "source_path",
@@ -103,12 +118,14 @@ CSV_COLUMNS: Final = (
 )
 LABEL_INSTRUCTIONS: Final = (
     "Judge preservation only, not whether the edit succeeded.",
-    "For a local item, look outside the white area of the mask: label 'bad' if anything "
-    "there changed in a way you would not accept (an object lost, added or moved, changed "
-    "text, a visible seam, halo or ghost, a colour or texture change, or the whole picture "
-    "shifted). Label 'good' if you would accept that area as unchanged.",
-    "For a global item (no mask), ignore the intended lighting or colour change and judge "
-    "whether the scene keeps its objects, layout and text.",
+    "Read the edit request. The outlined region is approved to change; judge only outside "
+    "it, comparing the output with the source. 'no visible change' stores good; "
+    "'changed' stores bad.",
+    "For a global item (no mask), the whole image may change. Judge whether the scene "
+    "identity and layout were kept. 'kept' stores good; 'changed' stores bad.",
+    "Absolute difference shows unaligned absolute RGB differences without amplification. "
+    "It is a viewing aid, not an automatic verdict.",
+    "Earlier v2 labels are quality-review evidence only, never preservation calibration labels.",
     "Use 'unsure' when you cannot decide; unsure items are left out of the calibration.",
 )
 
@@ -679,6 +696,17 @@ class LabelItem:
     raw_sha256: str
     held_out_3_seen: bool
     also_in: tuple[str, ...]
+    edit_request: str
+    edit_request_evidence_path: str
+    edit_request_evidence_sha256: str
+
+    @property
+    def global_edit(self) -> bool:
+        return not self.mask_path
+
+    @property
+    def label_question(self) -> str:
+        return GLOBAL_LABEL_QUESTION if self.global_edit else LOCAL_LABEL_QUESTION
 
     @property
     def split(self) -> str:
@@ -692,6 +720,11 @@ class LabelItem:
             "case": self.case,
             "route": self.route,
             "role": self.role,
+            "edit_request": self.edit_request,
+            "edit_request_evidence_path": self.edit_request_evidence_path,
+            "edit_request_evidence_sha256": self.edit_request_evidence_sha256,
+            "global_edit": "yes" if self.global_edit else "no",
+            "label_question": self.label_question,
             "output_path": self.output_path,
             "output_sha256": self.output_sha256,
             "source_path": self.source_path,
@@ -736,6 +769,54 @@ def seen_identities(
 
 def _relative(root: Path, path: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
+
+
+def _recorded_edit_request(item: StoredCandidate, root: Path) -> tuple[str, str, str]:
+    """Read the exact row's reviewed instructions; never guess from a case or rerun.
+
+    The artifact filename binds its bytes, and the authorization job and both source
+    bindings must agree. Missing recorded context is explicit; corrupt context refuses.
+    This is read-only provenance for a review page, not execution authorization.
+    """
+    reports = sorted(item.raw_path.parent.glob("final_report-*.json"))
+    if len(reports) != 1:
+        raise CalibrationError("edit request needs exactly one row report")
+    report = json.loads(reports[0].read_bytes())
+    job_id = report.get("job_id")
+    if job_id is None:
+        return MISSING_EDIT_REQUEST, "", ""
+    if not isinstance(job_id, str) or not job_id or Path(job_id).name != job_id:
+        raise CalibrationError("invalid edit request job identity")
+    run_root = item.raw_path.parent.parent.parent
+    directory = (run_root / "store" / "artifacts" / job_id).resolve()
+    if not directory.is_relative_to((run_root / "store" / "artifacts").resolve()):
+        raise CalibrationError("edit request artifact escapes the run store")
+    paths = sorted(directory.glob("reviewed_authorization-*.blob"))
+    if not paths:
+        return MISSING_EDIT_REQUEST, "", ""
+    if len(paths) != 1:
+        raise CalibrationError("multiple recorded edit requests for a job")
+    path = paths[0]
+    digest = path.stem.removeprefix("reviewed_authorization-")
+    try:
+        payload = json.loads(_read_verified(path, digest))
+        support = payload["support_request"]
+        reviewed = support["reviewed_plan"]
+        if (
+            payload["job_id"] != job_id
+            or reviewed["provenance"]["source_sha256"] != item.source_sha256
+            or support["evidence"]["source_sha256"] != item.source_sha256
+        ):
+            raise CalibrationError("edit request job/source binding mismatch")
+        edits = reviewed["plan"]["edits"]
+        if not isinstance(edits, list):
+            raise CalibrationError("recorded edit instructions must be a list")
+        instructions = [edit["change_instruction"] for edit in edits]
+        if any(not isinstance(text, str) or not text.strip() for text in instructions):
+            raise CalibrationError("recorded edit instruction must be non-empty text")
+    except (ValueError, KeyError, TypeError) as error:
+        raise CalibrationError(f"invalid recorded edit request: {path.name}") from error
+    return "\n".join(instructions) or MISSING_EDIT_REQUEST, _relative(root, path), digest
 
 
 def build_label_items(
@@ -795,6 +876,7 @@ def build_label_items(
             if item.support_path is not None and item.support_sha256 is not None:
                 _read_verified(item.support_path, item.support_sha256)
                 mask_path, mask_sha = _relative(root, item.support_path), item.support_sha256
+            request, request_path, request_sha = _recorded_edit_request(item, root)
             items.append(
                 LabelItem(
                     item_id=f"{group.name}-{number:02d}",
@@ -814,6 +896,9 @@ def build_label_items(
                     raw_sha256=item.raw_sha256,
                     held_out_3_seen=identity in seen,
                     also_in=tuple(duplicates),
+                    edit_request=request,
+                    edit_request_evidence_path=request_path,
+                    edit_request_evidence_sha256=request_sha,
                 )
             )
     return items, omitted
@@ -829,10 +914,14 @@ def labels_csv(items: Sequence[LabelItem]) -> str:
 
 
 def contact_sheet_html(
-    items: Sequence[LabelItem], *, root: Path, sheet_dir: Path, package_id: str
+    items: Sequence[LabelItem],
+    *,
+    root: Path,
+    sheet_dir: Path,
+    package_id: str,
+    max_image_pixels: int,
 ) -> str:
-    """A self-contained local page: source, output and mask per item, a flicker toggle,
-    good/bad/unsure buttons and a CSV export. Images are linked by relative path only.
+    """A local preservation page with approved outlines and absolute differences.
 
     ``package_id`` is the sha256 of the package's ``labels.csv``. Item ids repeat across
     packages (``flux_native-01``) and every ``file://`` page can share one browser
@@ -841,6 +930,10 @@ def contact_sheet_html(
     never carried over, and the export names the package it belongs to."""
     if len(package_id) != 64 or any(c not in "0123456789abcdef" for c in package_id):
         raise CalibrationError("label package id must be a lowercase sha256 hex digest")
+    if len({item.item_id for item in items}) != len(items):
+        raise CalibrationError("label item ids must be unique")
+    if type(max_image_pixels) is not int or max_image_pixels < 1:
+        raise CalibrationError("max_image_pixels must be positive")
 
     def link(project_path: str) -> str:
         if not project_path:
@@ -848,24 +941,62 @@ def contact_sheet_html(
         target = (root / project_path).resolve()
         return Path(os.path.relpath(target, sheet_dir.resolve())).as_posix()
 
-    records = [
-        {
-            **item.csv_row(),
-            "source_link": link(item.source_path),
-            "output_link": link(item.output_path),
-            "mask_link": link(item.mask_path),
-        }
-        for item in items
-    ]
+    records = []
+    for item in items:
+        outline, difference = _label_views(item, root, max_image_pixels=max_image_pixels)
+        records.append(
+            {
+                **item.csv_row(),
+                "source_link": link(item.source_path),
+                "output_link": link(item.output_path),
+                "mask_outline_data": outline,
+                "absolute_difference_data": difference,
+            }
+        )
     data = json.dumps(records, sort_keys=True).replace("</", "<\\/")
     instructions = "".join(f"<li>{html.escape(text)}</li>" for text in LABEL_INSTRUCTIONS)
     columns = json.dumps(list(CSV_COLUMNS))
     return (
         _PAGE.replace("__INSTRUCTIONS__", instructions)
-        .replace("__DATA__", data)
         .replace("__COLUMNS__", columns)
         .replace("__PACKAGE__", json.dumps(package_id))
+        .replace("__QUESTIONS__", json.dumps(LABEL_QUESTIONS))
+        .replace("__DATA__", data)
     )
+
+
+def _png_data(pixels: UInt8Array) -> str:
+    buffer = io.BytesIO()
+    with Image.fromarray(pixels) as image:
+        image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _label_views(item: LabelItem, root: Path, *, max_image_pixels: int) -> tuple[str, str]:
+    source = decode_rgb(
+        _read_verified(root / item.source_path, item.source_sha256),
+        max_image_pixels=max_image_pixels,
+    )
+    output = decode_rgb(
+        _read_verified(root / item.output_path, item.output_sha256),
+        max_image_pixels=max_image_pixels,
+    )
+    if source.shape != output.shape:
+        raise CalibrationError("label source and output geometry differ")
+    difference = np.abs(output.astype(np.int16) - source.astype(np.int16)).astype(np.uint8)
+    outline_data = ""
+    if item.mask_path:
+        height, width = source.shape[:2]
+        mask = decode_mask(
+            _read_verified(root / item.mask_path, item.mask_sha256), width=width, height=height
+        )
+        # A 4-neighbour inner boundary retains holes and support touching frame edges.
+        padded = np.pad(mask, 1, constant_values=False)
+        interior = padded[:-2, 1:-1] & padded[2:, 1:-1] & padded[1:-1, :-2] & padded[1:-1, 2:]
+        outline = np.zeros((height, width, 4), dtype=np.uint8)
+        outline[mask & ~interior] = (255, 0, 255, 255)
+        outline_data = _png_data(outline)
+    return outline_data, _png_data(difference)
 
 
 _PAGE = """<!doctype html>
@@ -894,13 +1025,15 @@ header {
   border-bottom: 1px solid var(--line); padding: 8px 0;
 }
 section { border-bottom: 1px solid var(--line); padding: 16px 0; }
-.frames { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
-figure { margin: 0; max-width: 100%; }
-figure img {
-  display: block; max-width: min(46vw, 640px); max-height: 70vh;
-  border: 1px solid var(--line);
+.frames { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 1300px; }
+figure { margin: 0; min-width: 0; }
+.image-stack { position: relative; }
+.image-stack img { display: block; width: 100%; }
+.image-stack .outline {
+  position: absolute; inset: 0; height: 100%; pointer-events: none;
+  filter: drop-shadow(0 0 1px white) drop-shadow(0 0 1px black);
 }
-figure.mask img { max-width: min(20vw, 240px); }
+.request { white-space: pre-wrap; }
 figcaption, .meta { color: var(--muted); font-size: 13px; }
 button {
   font: inherit; padding: 4px 12px; margin-right: 6px; border: 1px solid var(--line);
@@ -918,23 +1051,29 @@ input[type=text] { font: inherit; width: min(560px, 90vw); }
 <strong>Preservation labels</strong> <span id="count"></span>
 <button id="export">Export labels CSV</button>
 <details><summary>How to label</summary><ol>__INSTRUCTIONS__</ol>
-<p class="meta">Flicker shows the source and the output in one frame, so a shift or a
-change stands out. Labels are kept in this browser only; export the CSV and give it
-to the PM.</p></details>
+<p class="meta">Compare source and output side by side. The same approved mask outline
+is on both. Toggle absolute difference to inspect changes. Labels are kept in this
+browser only; export the CSV and give it to the PM.</p></details>
 </header>
 <main id="items"></main>
 <script>
 const items = __DATA__;
 const columns = __COLUMNS__;
 const PACKAGE = __PACKAGE__;
-const KEY = "preservation-labels-v2:" + PACKAGE;
+const questions = __QUESTIONS__;
+const KEY = "preservation-labels-v3:" + PACKAGE;
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
-if (saved === null || typeof saved !== "object") saved = {};
-// A saved label counts only for the exact output bytes it was given for.
+if (saved === null || typeof saved !== "object" || Array.isArray(saved)) saved = {};
+function owns(st, item) {
+  return st && typeof st === "object" && !Array.isArray(st)
+    && st.output_sha256 === item.output_sha256 && st.label_question === item.label_question
+    && ["", "good", "bad", "unsure"].includes(st.label) && typeof st.note === "string";
+}
+// A saved label counts only for the exact output bytes and preservation question.
 for (const item of items) {
   const st = saved[item.item_id];
-  if (st && st.output_sha256 !== item.output_sha256) delete saved[item.item_id];
+  if (!owns(st, item)) delete saved[item.item_id];
 }
 function persist() { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {} }
 function count() {
@@ -947,6 +1086,7 @@ for (const item of items) {
   const s = document.createElement("section");
   const state = saved[item.item_id] || {label: "", note: ""};
   state.output_sha256 = item.output_sha256;
+  state.label_question = item.label_question;
   saved[item.item_id] = state;
   const title = document.createElement("h3");
   title.textContent = item.item_id + " (" + [item.case, item.route, item.role].join(", ") + ")";
@@ -957,39 +1097,48 @@ for (const item of items) {
   const frames = document.createElement("div");
   frames.className = "frames";
   const choice = document.createElement("p");
-  s.append(title, meta, frames, choice);
-  const figure = (src, caption, cls) => {
+  const request = document.createElement("p");
+  request.className = "request"; request.textContent = "Edit request: " + item.edit_request;
+  const scope = document.createElement("p");
+  scope.textContent = item.global_edit === "yes"
+    ? "global edit: the whole image may change" : "The outlined region is approved to change.";
+  const question = document.createElement("p");
+  question.className = "question"; question.textContent = questions[item.label_question];
+  s.append(title, meta, request, scope, frames, question, choice);
+  const figure = (src, caption) => {
     const f = document.createElement("figure");
-    if (cls) f.className = cls;
+    const stack = document.createElement("div"); stack.className = "image-stack";
     const img = document.createElement("img");
     img.loading = "lazy"; img.src = src; img.alt = caption;
+    stack.append(img);
+    if (item.mask_outline_data) {
+      const outline = document.createElement("img");
+      outline.src = item.mask_outline_data; outline.alt = "approved support outline";
+      outline.className = "outline"; stack.append(outline);
+    }
     const c = document.createElement("figcaption");
     c.textContent = caption;
-    f.append(img, c); frames.append(f); return img;
+    f.append(stack, c); frames.append(f); return {img, caption: c};
   };
   figure(item.source_link, "source");
   const out = figure(item.output_link, "output");
-  if (item.mask_link) figure(item.mask_link, "edit mask (white = allowed to change)", "mask");
-  let timer = null;
-  const flick = document.createElement("button");
-  flick.textContent = "Flicker";
-  flick.onclick = () => {
-    if (timer) {
-      clearInterval(timer); timer = null;
-      out.src = item.output_link; flick.textContent = "Flicker";
-      return;
-    }
-    let showSource = false;
-    timer = setInterval(() => {
-      showSource = !showSource;
-      out.src = showSource ? item.source_link : item.output_link;
-    }, 600);
-    flick.textContent = "Stop";
+  let showDifference = false;
+  const diff = document.createElement("button");
+  diff.textContent = "Show absolute difference";
+  diff.onclick = () => {
+    showDifference = !showDifference;
+    out.img.src = showDifference ? item.absolute_difference_data : item.output_link;
+    out.caption.textContent = showDifference
+      ? "absolute RGB difference (no amplification)" : "output";
+    diff.textContent = showDifference ? "Show output" : "Show absolute difference";
   };
-  choice.append(flick);
+  choice.append(diff);
+  const answers = item.global_edit === "yes"
+    ? {good: "kept", bad: "changed", unsure: "unsure"}
+    : {good: "no visible change", bad: "changed", unsure: "unsure"};
   for (const v of ["good", "bad", "unsure"]) {
     const b = document.createElement("button");
-    b.dataset.v = v; b.textContent = v;
+    b.dataset.v = v; b.textContent = answers[v];
     if (state.label === v) b.classList.add("on");
     b.onclick = () => {
       state.label = state.label === v ? "" : v;
@@ -1009,14 +1158,14 @@ for (const item of items) {
 count();
 function cell(v) {
   v = String(v == null ? "" : v);
-  return /[",\\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  return /[",\\r\\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
 }
 document.getElementById("export").onclick = () => {
   const exported = columns.concat(["package_id"]);
   const lines = [exported.join(",")];
   for (const item of items) {
     const st = saved[item.item_id] || {};
-    const own = st.output_sha256 === item.output_sha256;
+    const own = owns(st, item);
     const row = Object.assign({}, item, {
       label: own ? st.label || "" : "", note: own ? st.note || "" : "", package_id: PACKAGE
     });
@@ -1025,6 +1174,7 @@ document.getElementById("export").onclick = () => {
   const blob = new Blob([lines.join("\\n") + "\\n"], {type: "text/csv"});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = "labels-filled.csv"; a.click();
+  URL.revokeObjectURL(a.href);
 };
 </script>
 </body>
@@ -1058,6 +1208,9 @@ def label_manifest(
         "per_group": per_group,
         "omitted_by_cap": dict(omitted),
         "labels_csv_sha256": csv_sha256,
+        "package_id": csv_sha256,
+        "label_questions": dict(LABEL_QUESTIONS),
+        "excluded_label_kinds": ["preservation-labels-v2 (quality-review evidence only)"],
         "label_values": list(LABEL_VALUES),
         "instructions": list(LABEL_INSTRUCTIONS),
         "items": [
@@ -1069,6 +1222,11 @@ def label_manifest(
                 "source_sha256": item.source_sha256,
                 "mask_sha256": item.mask_sha256 or None,
                 "raw_sha256": item.raw_sha256,
+                "edit_request": item.edit_request,
+                "edit_request_evidence_path": item.edit_request_evidence_path,
+                "edit_request_evidence_sha256": item.edit_request_evidence_sha256 or None,
+                "global_edit": item.global_edit,
+                "label_question": item.label_question,
                 "held_out_3_seen": item.held_out_3_seen,
                 "split": item.split,
                 "also_in": list(item.also_in),

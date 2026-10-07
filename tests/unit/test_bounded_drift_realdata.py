@@ -9,6 +9,7 @@ a future test split.
 
 from __future__ import annotations
 
+import base64
 import csv
 import dataclasses
 import hashlib
@@ -16,9 +17,12 @@ import importlib.util
 import io
 import json
 import re
+import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -34,6 +38,9 @@ from image_correction.bounded_drift_calibration import (
 )
 from image_correction.bounded_drift_realdata import (
     CSV_COLUMNS,
+    GLOBAL_LABEL_QUESTION,
+    LOCAL_LABEL_QUESTION,
+    MISSING_EDIT_REQUEST,
     DisplacementSettings,
     GroupSpec,
     TileShift,
@@ -393,7 +400,11 @@ def test_contact_sheet_links_images_relatively_and_escapes_its_data(tmp_path: Pa
     sheet_dir = tmp_path / ".tmp" / "labels"
     hostile = dataclasses.replace(items[0], case="</script><b>x</b>")
     page = contact_sheet_html(
-        [hostile, *items[1:]], root=tmp_path, sheet_dir=sheet_dir, package_id="a" * 64
+        [hostile, *items[1:]],
+        root=tmp_path,
+        sheet_dir=sheet_dir,
+        package_id="a" * 64,
+        max_image_pixels=100_000,
     )
     data = json.loads(page.split("const items = ", 1)[1].split(";\nconst columns", 1)[0])
     for record in data:
@@ -411,23 +422,27 @@ def test_saved_labels_are_bound_to_the_package_and_the_output_bytes(tmp_path: Pa
         _candidates(tmp_path), GROUPS, set(), root=tmp_path, max_per_group=5
     )
     sheet_dir = tmp_path / ".tmp" / "labels"
-    first = contact_sheet_html(items, root=tmp_path, sheet_dir=sheet_dir, package_id="a" * 64)
-    second = contact_sheet_html(items, root=tmp_path, sheet_dir=sheet_dir, package_id="b" * 64)
+    first = contact_sheet_html(
+        items, root=tmp_path, sheet_dir=sheet_dir, package_id="a" * 64, max_image_pixels=100_000
+    )
+    second = contact_sheet_html(
+        items, root=tmp_path, sheet_dir=sheet_dir, package_id="b" * 64, max_image_pixels=100_000
+    )
     assert 'const PACKAGE = "' + "a" * 64 + '";' in first
-    assert 'const KEY = "preservation-labels-v2:" + PACKAGE;' in first
+    assert 'const KEY = "preservation-labels-v3:" + PACKAGE;' in first
     assert first.replace("a" * 64, "b" * 64) == second
     assert "preservation-labels-v1" not in first
     # A saved label is dropped unless it was given for the item's exact output digest,
     # each new label records that digest, and the export carries the package id.
-    assert "if (st && st.output_sha256 !== item.output_sha256) delete saved[item.item_id];" in (
-        first
-    )
+    assert "if (!owns(st, item)) delete saved[item.item_id];" in first
     assert "state.output_sha256 = item.output_sha256;" in first
     assert 'const exported = columns.concat(["package_id"]);' in first
     assert "own ? st.label" in first and "package_id: PACKAGE" in first
     for bad in ("", "A" * 64, "a" * 63, "g" * 64, "a" * 64 + "\n"):
         with pytest.raises(CalibrationError, match="package id"):
-            contact_sheet_html(items, root=tmp_path, sheet_dir=sheet_dir, package_id=bad)
+            contact_sheet_html(
+                items, root=tmp_path, sheet_dir=sheet_dir, package_id=bad, max_image_pixels=100_000
+            )
 
 
 def _script() -> ModuleType:
@@ -438,6 +453,322 @@ def _script() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _request(root: Path, *, job: str = "job", source_digest: str | None = None) -> Path:
+    """Synthetic recorded request, bound to the same row/job/source as WP8."""
+    run = root / "runs" / "run-a"
+    report_path = next((run / "candidates").glob("*C01*/final_report-*.json"))
+    report = json.loads(report_path.read_bytes())
+    report["job_id"] = job
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    source = source_digest or report["technical_report"]["source_sha256"]
+    payload = {
+        "job_id": job,
+        "support_request": {
+            "evidence": {"source_sha256": source},
+            "reviewed_plan": {
+                "provenance": {"source_sha256": source},
+                "plan": {
+                    "edits": [
+                        {
+                            "change_instruction": 'Add "a sun".\nKeep the rest. '
+                            "</script> __PACKAGE__"
+                        },
+                        {"change_instruction": "Use gold."},
+                    ]
+                },
+            },
+        },
+    }
+    data = json.dumps(payload).encode()
+    directory = run / "store" / "artifacts" / job
+    directory.mkdir(exist_ok=True)
+    path = directory / f"reviewed_authorization-{_sha(data)}.blob"
+    path.write_bytes(data)
+    return path
+
+
+def _page(root: Path) -> str:
+    items, _ = build_label_items(_candidates(root), GROUPS, set(), root=root, max_per_group=5)
+    return contact_sheet_html(
+        items,
+        root=root,
+        sheet_dir=root / ".tmp" / "labels",
+        package_id=_sha(labels_csv(items).encode()),
+        max_image_pixels=100_000,
+    )
+
+
+def _page_records(page: str) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = json.loads(
+        page.split("const items = ", 1)[1].split(";\nconst columns", 1)[0]
+    )
+    return records
+
+
+def _data_pixels(data: str) -> UInt8Array:
+    with Image.open(io.BytesIO(base64.b64decode(data.split(",", 1)[1]))) as image:
+        return np.asarray(image).copy()
+
+
+def test_label_request_question_scope_and_outline_data_are_bound(tmp_path: Path) -> None:
+    data = _project(tmp_path)
+    request = _request(tmp_path)
+    page = _page(tmp_path)
+    records = {record["item_id"]: record for record in _page_records(page)}
+    local = records["a_native-01"]
+    assert local["edit_request"] == 'Add "a sun".\nKeep the rest. </script> __PACKAGE__\nUse gold.'
+    assert local["edit_request_evidence_path"] == request.relative_to(tmp_path).as_posix()
+    assert local["edit_request_evidence_sha256"] == _sha(request.read_bytes())
+    assert local["global_edit"] == "no" and local["label_question"] == LOCAL_LABEL_QUESTION
+    assert records["a_final-01"]["edit_request"] == local["edit_request"]
+    assert page.count("</script>") == 1
+    outline = _data_pixels(local["mask_outline_data"])
+    expected = np.zeros((128, 192), dtype=bool)
+    expected[32, 64:128] = expected[95, 64:128] = True
+    expected[32:96, 64] = expected[32:96, 127] = True
+    assert np.array_equal(outline[..., 3] > 0, expected)
+    assert np.all(outline[expected] == (255, 0, 255, 255))
+    with (
+        Image.open(io.BytesIO(data["source"])) as source,
+        Image.open(io.BytesIO(data["raw"])) as raw,
+    ):
+        difference = np.abs(np.asarray(raw).astype(np.int16) - np.asarray(source).astype(np.int16))
+    assert np.array_equal(_data_pixels(local["absolute_difference_data"]), difference)
+    global_item = records["any_global-01"]
+    assert global_item["edit_request"] == MISSING_EDIT_REQUEST
+    assert global_item["global_edit"] == "yes"
+    assert global_item["label_question"] == GLOBAL_LABEL_QUESTION
+    assert global_item["mask_outline_data"] == ""
+    # A composite changes only inside the support; no source pixels are pasted for display.
+    final_difference = _data_pixels(records["a_final-01"]["absolute_difference_data"])
+    assert not final_difference[:32].any()
+
+
+def test_mask_outline_retains_holes_and_frame_edges(tmp_path: Path) -> None:
+    data = _project(tmp_path)
+    mask = np.ones((128, 192), dtype=np.uint8) * 255
+    mask[40:60, 50:70] = 0
+    buffer = io.BytesIO()
+    Image.fromarray(mask).save(buffer, format="PNG")
+    path = tmp_path / "runs" / "mask.png"
+    path.write_bytes(buffer.getvalue())
+    items, _ = build_label_items(
+        _candidates(tmp_path), GROUPS, set(), root=tmp_path, max_per_group=5
+    )
+    item = dataclasses.replace(
+        items[0], mask_path="runs/mask.png", mask_sha256=_sha(path.read_bytes())
+    )
+    page = contact_sheet_html(
+        [item],
+        root=tmp_path,
+        sheet_dir=tmp_path / ".tmp",
+        package_id=_sha(data["source"]),
+        max_image_pixels=100_000,
+    )
+    outline = _data_pixels(_page_records(page)[0]["mask_outline_data"])[..., 3] > 0
+    assert outline[0].all() and outline[-1].all() and outline[:, 0].all() and outline[:, -1].all()
+    assert outline[39, 50:70].all() and outline[60, 50:70].all()
+    assert not outline[40:60, 50:70].any() and not outline[20:30, 20:30].any()
+
+
+@pytest.mark.parametrize("failure", ["digest", "source", "job", "multiple"])
+def test_recorded_edit_request_refuses_unbound_evidence(tmp_path: Path, failure: str) -> None:
+    _project(tmp_path)
+    path = _request(tmp_path, source_digest="f" * 64 if failure == "source" else None)
+    if failure == "digest":
+        path.write_bytes(path.read_bytes() + b" ")
+    elif failure == "job":
+        payload = json.loads(path.read_bytes())
+        payload["job_id"] = "different-job"
+        path.unlink()
+        data = json.dumps(payload).encode()
+        path = path.with_name(f"reviewed_authorization-{_sha(data)}.blob")
+        path.write_bytes(data)
+    elif failure == "multiple":
+        path.with_name("reviewed_authorization-other.blob").write_bytes(path.read_bytes())
+    with pytest.raises(CalibrationError):
+        _page(tmp_path)
+
+
+def test_contact_sheet_refuses_duplicate_ids_and_bad_pixel_budget(tmp_path: Path) -> None:
+    _project(tmp_path)
+    items, _ = build_label_items(
+        _candidates(tmp_path), GROUPS, set(), root=tmp_path, max_per_group=5
+    )
+    for chosen, pixels, reason in (
+        ([items[0], items[0]], 100_000, "unique"),
+        (items, 0, "positive"),
+    ):
+        with pytest.raises(CalibrationError, match=reason):
+            contact_sheet_html(
+                chosen,
+                root=tmp_path,
+                sheet_dir=tmp_path / ".tmp",
+                package_id="a" * 64,
+                max_image_pixels=pixels,
+            )
+
+
+# Labelled DOM/storage double: execute the actual generated script, without a browser,
+# network, file writes by JS, or evaluating hostile item text as markup.
+_DOM_PROBE = r"""
+const vm = require("node:vm");
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", chunk => input += chunk);
+process.stdin.on("end", () => {
+  const {script, seed, select, tamper} = JSON.parse(input);
+  class Element {
+    constructor(tag) {
+      this.tag = tag; this.children = []; this.dataset = {}; this.textContent = "";
+      this.className = ""; this.value = "";
+      this.classList = {add() {}, toggle() {}};
+    }
+    append(...children) { this.children.push(...children); }
+    querySelectorAll(selector) {
+      return this.children.filter(x => x.tag === "button" && x.dataset.v);
+    }
+    click() { if (this.onclick) this.onclick(); }
+  }
+  const dom = {items: new Element("main"), count: new Element("span"),
+    export: new Element("button")};
+  const storage = {...seed}, reads = [];
+  let exported = "";
+  const context = vm.createContext({
+    document: {getElementById: id => dom[id], createElement: tag => new Element(tag)},
+    localStorage: {
+      getItem: key => {reads.push(key); return storage[key] || null;},
+      setItem: (key, value) => storage[key] = value
+    },
+    Blob: class {constructor(parts) {exported = parts.join("");}},
+    URL: {createObjectURL: () => "blob:test", revokeObjectURL() {}}
+  });
+  vm.runInContext(script, context);
+  if (select) {
+    for (const section of dom.items.children) {
+      const choice = section.children.at(-1);
+      choice.children.find(x => x.dataset.v === "good").click();
+      const note = choice.children.at(-1);
+      note.value = 'note, with "quotes"\rand\nnewlines'; note.oninput();
+    }
+  }
+  if (tamper) vm.runInContext('saved[items[0].item_id].output_sha256 = "changed";', context);
+  dom.export.click();
+  const sections = dom.items.children.map(section => {
+    const frames = section.children.find(x => x.className === "frames");
+    const choice = section.children.at(-1);
+    const output = frames.children[1].children[0].children[0];
+    const before = output.src;
+    choice.children[0].click(); const diff = output.src;
+    choice.children[0].click();
+    return {
+      questions: section.children.filter(x => x.className === "question").map(x => x.textContent),
+      request: section.children.find(x => x.className === "request").textContent,
+      scope: section.children[3].textContent,
+      answers: choice.children.filter(x => x.dataset.v).map(x => x.textContent),
+      outlines: frames.children.map(f => f.children[0].children
+        .filter(x => x.className === "outline").map(x => x.src)),
+      toggle: before !== diff && diff.startsWith("data:image/png;base64,") && output.src === before
+    };
+  });
+  process.stdout.write(JSON.stringify({exported, reads, count: dom.count.textContent, sections}));
+});
+"""
+
+
+def _probe(
+    page: str, seed: dict[str, str], *, select: bool = False, tamper: bool = False
+) -> dict[str, Any]:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node unavailable: generated JavaScript behavioural probe not_run")
+    script = page.split("<script>\n", 1)[1].split("</script>", 1)[0]
+    result = subprocess.run(
+        [node, "-e", _DOM_PROBE],
+        input=json.dumps({"script": script, "seed": seed, "select": select, "tamper": tamper}),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+        cwd=ROOT,
+    )
+    payload: dict[str, Any] = json.loads(result.stdout)
+    return payload
+
+
+def test_page_behaviour_question_answers_outlines_toggle_and_export(tmp_path: Path) -> None:
+    _project(tmp_path)
+    _request(tmp_path)
+    page = _page(tmp_path)
+    result = _probe(page, {}, select=True)
+    rows = list(csv.DictReader(io.StringIO(result["exported"])))
+    assert len(rows) == 4 and all(row["label"] == "good" for row in rows)
+    assert all(row["note"] == 'note, with "quotes"\rand\nnewlines' for row in rows)
+    assert {row["label_question"] for row in rows} == {LOCAL_LABEL_QUESTION, GLOBAL_LABEL_QUESTION}
+    assert {row["package_id"] for row in rows} == {result["reads"][0].split(":")[1]}
+    for section, row in zip(result["sections"], rows, strict=True):
+        assert len(section["questions"]) == 1 and section["toggle"]
+        if row["global_edit"] == "yes":
+            assert section["scope"] == "global edit: the whole image may change"
+            assert section["questions"] == [
+                "Were the scene identity and layout kept compared with the source?"
+            ]
+            assert section["answers"] == ["kept", "changed", "unsure"]
+            assert section["outlines"] == [[], []]
+        else:
+            assert section["questions"] == [
+                "Outside the outlined region, did anything change noticeably "
+                "compared with the source?"
+            ]
+            assert section["answers"] == ["no visible change", "changed", "unsure"]
+            assert len(section["outlines"][0]) == 1
+            assert section["outlines"][0] == section["outlines"][1]
+
+
+def test_page_rejects_v2_labels_wrong_questions_digests_and_saved_shapes(tmp_path: Path) -> None:
+    _project(tmp_path)
+    page = _page(tmp_path)
+    item = _page_records(page)[0]
+    package = _sha(
+        labels_csv(
+            build_label_items(_candidates(tmp_path), GROUPS, set(), root=tmp_path, max_per_group=5)[
+                0
+            ]
+        ).encode()
+    )
+    state = {
+        "output_sha256": item["output_sha256"],
+        "label_question": item["label_question"],
+        "label": "good",
+        "note": "previous",
+    }
+    key = "preservation-labels-v3:" + package
+    valid = json.dumps({item["item_id"]: state})
+    assert _probe(page, {key: valid})["count"] == "1 / 4 labelled"
+    seeds = [
+        {"preservation-labels-v2:" + package: valid},
+        {"preservation-labels-v3:" + "b" * 64: valid},
+        {key: json.dumps({item["item_id"]: {**state, "output_sha256": "wrong"}})},
+        {key: json.dumps({item["item_id"]: {**state, "label_question": "quality-v2"}})},
+        {
+            key: json.dumps(
+                {item["item_id"]: {k: v for k, v in state.items() if k != "label_question"}}
+            )
+        },
+        *[{key: value} for value in ("null", "[]", '"text"', "false", "broken")],
+        {key: json.dumps({item["item_id"]: "wrong type"})},
+        {key: json.dumps({item["item_id"]: {**state, "label": "excellent quality"}})},
+    ]
+    for seed in seeds:
+        result = _probe(page, seed)
+        assert result["reads"] == [key]
+        assert result["count"] == "0 / 4 labelled"
+        assert all(not row["label"] for row in csv.DictReader(io.StringIO(result["exported"])))
+    tampered = _probe(page, {key: valid}, tamper=True)
+    row = next(csv.DictReader(io.StringIO(tampered["exported"])))
+    assert row["label"] == row["note"] == ""
 
 
 def _main() -> Callable[..., int]:
@@ -544,12 +875,22 @@ def test_cli_label_package_writes_three_bound_files_once(
         (tmp_path / ".tmp" / "held-out.json").read_bytes()
     )
     assert manifest["items"][0]["output_sha256"] == _sha(data["raw"])
+    assert manifest["schema_version"] == "bounded-drift-label-package-v3"
+    assert manifest["package_id"] == _sha(sheet)
+    assert manifest["items"][0]["label_question"] == LOCAL_LABEL_QUESTION
+    assert manifest["items"][1]["global_edit"] is True
+    assert manifest["items"][1]["label_question"] == GLOBAL_LABEL_QUESTION
     page = (directory / "index.html").read_text(encoding="utf-8")
     assert 'const PACKAGE = "' + _sha(sheet) + '";' in page
     # Create-only: a second run refuses; a cap of one leaves nothing out here.
     assert main(command) == 2
     capped = [*command[:-1], ".tmp/labels-2", "--max-per-group", "1"]
     assert main(capped) == 0
+    tiny = [*command[:-1], ".tmp/tiny-labels", "--max-image-pixels", "1000"]
+    assert main(tiny) == 1
+    assert not (tmp_path / ".tmp" / "tiny-labels").exists()
+    override = [*command[:-1], ".tmp/override-labels", "--max-image-pixels", "24576"]
+    assert main(override) == 0
     capsys.readouterr()
 
 
@@ -561,6 +902,7 @@ def test_cli_label_package_writes_three_bound_files_once(
         ["--group", "x=route-a:other_role"],
         ["--group", "a_native=route-a:native_raw"],
         ["--max-per-group", "0"],
+        ["--max-image-pixels", "0"],
     ],
 )
 def test_cli_label_package_refuses_bad_arguments(
@@ -574,6 +916,7 @@ def test_cli_label_package_refuses_bad_arguments(
         "--held-out-report": ".tmp/held-out.json",
         "--output-dir": ".tmp/labels",
         "--max-per-group": "20",
+        "--max-image-pixels": "16777216",
     }
     groups = ["--group", "a_native=route-a:native_raw"]
     if change[0] in base:

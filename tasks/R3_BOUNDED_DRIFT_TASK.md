@@ -1094,3 +1094,131 @@ The verdict is ACCEPT WITH RESIDUALS (`tasks/R3P_ATTEMPT3_REREVIEW.md`). F1 to F
 - **N4.** The `__PACKAGE__` sentinel is replaced after the item data is inserted; this fails closed as a blank page.
 
 The next R3-P step is to receive the user's labels, then build the N3 ingestion, then follow the pre-registration.
+
+## 2026-10-07 preservation label-page v3 fix (Sol 6.1, tier 2)
+
+The following copied task template is completed by the task-specific brief and audit below. Parent AGENTS.md release 0.21 applies; the worktree's 0.20 rules remain byte-identical to CLAUDE.md and are not rewritten by this scoped task.
+
+### Completed brief before runtime changes
+
+- **Task name / role / model:** R3-P preservation label-page fix; Developer/AI Engineer; user-assigned GPT-6.1 Sol, tier 2, high-risk evidence binding. No model override or delegated implementation.
+- **Objective:** show recorded edit context and approved support outlines, ask one preservation question per item, and isolate v3 labels from the invalid quality-only v2 labels.
+- **Current status:** PLANNING, base `2811e7aa3c14dabf8c2a73ed4659c659d9087a3e`, branch `r3-bounded-drift-20261006`.
+- **Already done:** task, related source/caller/tests, N057, lessons and parent 0.21 rules read; canonical interpreter, pip and worktree import origin verified.
+- **Scope:** offline module, CLI, affected unit tests, N057/index and task continuity documents. No runtime policy, thresholds or services changed.
+- **Expected output:** three create-only package files in this worktree's `.tmp/r3p-labels-v3/`, tests/static checks, 3-10 focused copied-source mutants, task handoff, local commit or staged changes if Git is blocked.
+- **Acceptance:** all 36 existing identities retained; request text or explicit missing marker; exact source/output outlines and absolute RGB difference; local/global question IDs in CSV/manifest; old storage never read and old saved entries rejected; package/output digest checks and hostile text safety preserved.
+- **Constraints:** no GPU, installs, network, secrets or evidence writes. Canonical venv read-only; owned temp/cache trees only, removed after checks. Package is inside the writable worktree because canonical `.tmp/r3p-labels-v3/` lies outside this session's write boundary.
+- **Do not repeat:** WP8 inference, displacement diagnosis, calibration, original labels or old mutants. Existing `.tmp/r3p-labels/` labels are quality-review evidence only, never calibration input.
+
+### Research required before code
+
+Locate the row-specific recorded request and its digest/source binding; verify installed image encoding APIs; inspect current package/export protocol and v2 isolation. No new external service/library or dependency is introduced.
+
+### Configuration impact (completed before runtime edits)
+
+No model/provider/device/worker/inference/deadline/lifecycle settings change: this is offline CPU package tooling. Existing CLI `--project-root`, `--run`, `--held-out-report`, `--group`, `--max-per-group`, and `--output-dir` remain validated by the existing parser/path resolver. Add `--max-image-pixels` to `label-package` with the existing CLI default 16,777,216 and a positive validation, to bound preview decoding. The sheet schema, question IDs, v3 storage prefix, outline rendering and exact unscaled difference are protocol-bound presentation/evidence semantics. No deployment profiles apply. Each item adds request text/provenance, `global_edit` and `label_question`; CSV changes force a new digest/package identity.
+
+### Research evidence (before first code change)
+
+| Question | Source and version | Read | Finding | Class |
+|---|---|---|---|---|
+| Which request belongs to a candidate? | WP8 `wp8-final-e` C01 final report and its job's `reviewed_authorization-*.blob`; repository `2811e7a` | raw | Report `job_id` selects the job artifact; `support_request.reviewed_plan.plan.edits[].change_instruction` records reviewed edit instructions. Both reviewed-plan provenance and support evidence name the source digest. Read the exact row, never infer an instruction from the case name. | source-verified |
+| Which pixels may change? | `bounded_drift_calibration.py:discover_candidates`, `decode_rgb`, `decode_mask`, repository `2811e7a`; N057 attempt 3 | raw | StoredCandidate binds source/raw/support/final digests. Decode the approved support, never derive it from candidate differences. | source-verified |
+| Can installed Pillow encode RGBA outlines and RGB differences? | Installed Pillow 12.3.0 `PIL/Image.py:fromarray`; existing test `_png`, NumPy 2.5.3 | raw | `fromarray` consumes uint8 arrays; `save` encodes PNG to BytesIO. Use signed int16 subtraction before absolute difference, then uint8; no alignment or amplification. | source-verified |
+| Existing package binding and old-label isolation? | `contact_sheet_html`, CLI `_label_package`, tests; PM fix and delta re-review in this task at `2811e7a` | raw | Package id is CSV SHA-256; old v2 storage keyed by package and output digest. v3 must use a new namespace plus question binding and export a question ID. Existing labels lack this preservation context and are quality-only. | source-verified; user requirement |
+
+### Completion report
+
+- **Work completed:** row/job/source-bound recorded edit requests; approved-mask inner outlines on both images; exact absolute RGB difference toggle; one local/global question per item; v3 storage and export identity. No mask or image is inferred from the edit intent, and no source pixels are pasted onto an output.
+- **Important changes and reasons:** v2 user labels are quality-review evidence only, permanently excluded from preservation calibration. New CSV columns change the sheet digest; new storage namespace and question-aware saved-state validation prevent old labels from prefill. Export carries package ID, per-item output digest and local/global question ID. No CSV import is provided; the PM-owned ingestion step must allowlist these IDs and reject old/missing question IDs.
+- **Problems/remaining work:** connected browsers are unavailable (`chrome` unavailable, browser inventory empty), so visual/file-browser QA is `not_run`. CPU tests use a labelled Node DOM/storage double; they prove execution and data/controls, not browser rendering or image quality. Independent high-risk review and all ingestion/calibration remain pending.
+- **Environment:** Windows, canonical Python 3.12.10, NumPy 2.5.3, Pillow 12.3.0, pip 25.0.1; canonical environment unchanged. Parent and copied-source import origins asserted. No installs, GPU, provider/network calls, secrets access or `runs/` writes.
+- **Skills:** the computer-use skill was read for optional browser QA; the available browser tool reported no browsers. Config-audit/handoff obligations are fulfilled in this task template; no claim of loading unavailable skills.
+
+### Checks and commands
+
+Every Python command uses `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src`, `TMP=TEMP=<worktree>/.tmp/r3p-label-fix`, and local Ruff, mypy and Hypothesis cache roots.
+
+| Check | Command/scope | Result |
+|---|---|---|
+| Affected CPU tests | `-m pytest tests/unit/test_bounded_drift_realdata.py -n 2 -o pythonpath=<worktree>/src --basetemp=.tmp/r3p-label-fix/pytest -p no:cacheprovider` | 43 passed (first implementation check); final validation recorded below |
+| Static checks | `-m ruff check`, `-m ruff format --check`, `-m flake8`, `-m mypy --cache-dir .tmp/r3p-label-fix/mypy`, all three changed Python files | Initial lint found five long lines, corrected; final validation recorded below |
+| Targeted mutations | copied `src` under task-owned scratch; each child asserts package/module origin and uses `-o pythonpath=<copy>/src`; one focused test, no parallel workers | 8/8 killed, details below |
+| Browser | computer-use browser creation/inventory | `not_run`: no browser available; no tab/server started |
+| Full suite/Linux/GPU/live/quality/performance | Outside this offline page task | `not_run` |
+
+| Mutant | Changed behaviour | Focused regression | Result |
+|---|---|---|---|
+| M1 | Read v2 storage | `test_page_rejects_v2_labels_wrong_questions_digests_and_saved_shapes` | killed |
+| M2 | Ignore output digest | same | killed |
+| M3 | Ignore question identity | same | killed |
+| M4 | Treat global as local | `test_label_request_question_scope_and_outline_data_are_bound` | killed |
+| M5 | Fill support instead of outline | same | killed |
+| M6 | Subtract uint8 (wraparound) | same | killed |
+| M7 | Ignore authorization job binding | `test_recorded_edit_request_refuses_unbound_evidence[job]` | killed (`DID NOT RAISE`) |
+| M8 | Hide recorded instructions as missing | `test_label_request_question_scope_and_outline_data_are_bound` | killed |
+
+The mutation harness initially recognized only `AssertionError`, so it misclassified M7's expected `DID NOT RAISE` failure as not killed. The saved failure was inspected and classified correctly; M1-M7 were not replayed. M8 then ran separately. No setup/collection failure is counted as a kill. All scratch logs are removed after these outcomes are recorded here.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Preview pixel budget | `label-package --max-image-pixels`, CLI and `contact_sheet_html` | positive integer; existing bounded RGB decoder rejects oversized inputs | package command uses 16777216 | CLI test overrides 24576; 1000 refuses with no output; 0 refuses; direct-page budget test | configurable |
+| Output/package location | existing `--project-root`, `--output-dir` | resolved under project `.tmp`, create-only | this worktree `.tmp/r3p-labels-v3` with canonical read-only run inputs | existing CLI wrong-directory and repeat-output refusal tests | configurable |
+| Package schema v3 and sheet digest | `LABEL_PACKAGE_SCHEMA_VERSION`, manifest `package_id`, CSV SHA-256 | lowercase 64-hex package ID; source/output/raw/mask digests rechecked | generated manifest/page | CLI three-bound-files test; saved-state test; bad-ID and tamper sweeps | protocol-bound |
+| Request text | `LabelItem.edit_request` from exact report job authorization | reviewed instruction list of nonempty strings; empty/missing records remain explicit | CSV/manifest per item | request/scope/outline test; missing global context fixture | protocol-bound |
+| Request evidence path | `edit_request_evidence_path` | row report job id, store containment, exactly one artifact, root-relative path | CSV/manifest per item | unbound-evidence `[job,multiple]` tests | protocol-bound |
+| Request evidence digest | `edit_request_evidence_sha256` | artifact bytes match SHA-256 filename; both source digests match item | CSV/manifest per item | unbound-evidence `[digest,source]` tests | protocol-bound |
+| Global edit flag | `LabelItem.global_edit`, CSV/manifest | no approved mask => global question; approved global discovery still enforced | three real global rows | metadata and behavioral global-path tests; M4 | protocol-bound |
+| Question ID and text | `LOCAL_LABEL_QUESTION`, `GLOBAL_LABEL_QUESTION`, `LABEL_QUESTIONS` | scope-derived allowlist; stored/exported question must match item | CSV, manifest question registry, page | one-question/export probe and wrong/missing-question rejection; M3 | protocol-bound |
+| Answer mapping and note | `LABEL_VALUES`, page answers | local no-visible-change/global-kept => good; changed => bad; unsure; note string | page/export | behavioral answer/note CSV quoting test; bad saved label/type probes | protocol-bound |
+| Storage namespace | `preservation-labels-v3:<CSV digest>` | no v2 lookup/migration; saved output/question/shape validation | page script | v2, other-package, wrong-digest/question and malformed-state behavioral sweep; M1-M3 | protocol-bound |
+| Mask-outline preview | page `mask_outline_data` | decode only verified support at source geometry; 4-neighbour inner boundary, holes/frame edges retained | same RGBA PNG overlay on source and output | exact outline and holes/frame-edges tests; behavioral same-outline check; M5 | protocol-bound |
+| Absolute-difference preview | page `absolute_difference_data` | verified equal-size RGB; signed int16 absolute difference, no alignment/amplification | embedded PNG, toggle on output frame | exact array comparison and behavioral toggle; M6 | protocol-bound |
+
+**Retained literal classification:** all new schema/field/question/answer/storage/export strings, missing-request marker, instructions, PNG/RGBA/RGB encoding identities, signed difference arithmetic, 4-neighbour boundary indices, magenta RGBA values and CSS/layout/filter values are protocol-bound data or presentation constants, with no effect on calibration thresholds or approved edit scope. Root/store containment, exact-one-artifact/id rules, saved-byte/question consistency, and positive pixel validation are safety-bound fail-closed invariants. Existing displacement/Qwen constants and unchanged CLI defaults retain the earlier task audit's protocol/artifact/configurable classifications. Synthetic shapes, text, digests, DOM/storage/Blob doubles, Node probe timeout and fixture budgets are test-only. No new deployment profile, service, material hidden default or unclassified literal.
+
+### Self-review and handoff
+
+- **Current status:** REVIEWING; implementation and CPU validation complete, independent review pending. Package hashes and Git outcome are recorded below.
+- **What was already done:** all requested page behaviour, protocol separation, bound 36-item package and focused tests/mutants; review checked correctness, corrupt/missing inputs, evidence binding, hostile text/sentinels, settings, lifecycle and docs. Duplicate item IDs now refuse; sentinels are replaced before data insertion; saved arrays/invalid values fail closed. N057 records the invalid-label discovery.
+- **What the next agent must do:** review this high-risk delta; visually inspect the file page when a browser is available; obtain new preservation labels; implement N3 ingestion with exact manifest/CSV package binding, non-label equality, file digest revalidation and explicit per-item question-ID allowlist. Keep global scoring separate. PM can rebuild the package create-only at canonical `.tmp/r3p-labels-v3/` if needed; link paths depend on output location, so do not simply move the HTML.
+- **What must not be repeated:** never import, migrate, prefill or calibrate from v2 labels; preserve them only as quality-review evidence. Do not modify/regenerate WP8 runs, replay diagnosis/calibration or unchanged mutants, adopt thresholds, flip profiles or promote unit/DOM evidence to live/visual quality acceptance.
+
+### Final validation, package and blockers
+
+Final checks: **43 passed in 8.29 s**, two workers; Ruff check and format check, Flake8 and mypy passed on all three changed Python files. Mypy printed only existing unused-override notes. `git diff --check` passed. AGENTS.md and CLAUDE.md were verified byte-identical and remain unchanged. The configured Git identity was read as `duongve13112002 <71595470+duongve13112002@users.noreply.github.com>`; no hooks or attribution changes were made.
+
+The package command used:
+
+```text
+python scripts/bounded_drift_realdata.py label-package
+  --project-root D:/Project_github/Enhance_Diffusion_model_pipeline
+  --run runs/r2-editor-comparison/wp8-final-e
+  --run runs/r2-editor-comparison/wp8-final-q
+  --run runs/r2-editor-comparison/wp8-final-d
+  --run runs/r2-editor-comparison/wp8-final-c
+  --held-out-report .tmp/worktrees/r3-bounded-drift/.tmp/calibration/held-out-3.json
+  --group sdxl_composite=sdxl-images-edit:composite_final
+  --group flux_native=flux2-klein-images-edit:native_raw
+  --group qwen_native=qwen-image-images-edit:native_raw
+  --group global_relight=*:global_raw
+  --group sdxl_native=sdxl-images-edit:native_raw
+  --output-dir .tmp/worktrees/r3-bounded-drift/.tmp/r3p-labels-v3
+  --max-image-pixels 16777216
+```
+
+The executable/environment are the canonical ones recorded above. The final package was rebuilt create-only after deleting only its three task-owned draft files; no canonical package/evidence files were changed. A read-only verification compared all original non-label identity columns across 36 rows, rehashed every source/output/raw/mask/request artifact, checked LF output, page links and embedded views, schema/package digest and global question counts. All 36 have recorded requests; all retain `held_out_3_seen=yes`, `split=calibration`; labels and notes start empty. No item was omitted. Embedded full-resolution difference PNGs make the HTML approximately 87.4 MiB; browser load/render performance has not been measured.
+
+| File under this worktree `.tmp/r3p-labels-v3/` | Bytes | SHA-256 |
+|---|---|---|
+| `index.html` | 91685745 | `4454a35cb1dc7e79d875218c4f688cc35a491019cf7965057b020a5a359dd0be` |
+| `labels.csv` | 49800 | `56689ea2f4c045cab516249e70cfb723a9b1ed4c4f465b019220d26259210592` |
+| `manifest.json` | 46762 | `4cfceb5ef316e520152f34dfb07a2ad20f0676757199bbab4dac3ddf42df9b22` |
+
+- **Git outcome:** `git add --` of the ten intended changed files failed: `Unable to create 'D:/Project_github/Enhance_Diffusion_model_pipeline/.git/worktrees/r3-bounded-drift/index.lock': Permission denied`. Canonical Git metadata is read-only to this sandbox. No staging or commit occurred; there is no staged diff. Commit is `not_run` because staging is blocked. Branch/HEAD remain `r3-bounded-drift-20261006` / `2811e7aa3c14dabf8c2a73ed4659c659d9087a3e`. Push is `not_run` (not requested).
+- **Cleanup outcome:** the only new scratch tree is `.tmp/r3p-label-fix/`, **81655600 bytes**, verified under the worktree with zero reparse points. Tool approval policy rejected both containment-checked and narrower native PowerShell deletion with only `blocked by policy`; elevation/approval is unavailable. **0 bytes reclaimed** from that tree; it remains for the PM to remove. Final `.tmp/r3p-labels-v3/` is retained intentionally. Pre-existing `.tmp/calibration`, `.tmp/mutants`, `.tmp/r3p-att3` are not owned by this task and are untouched. No running process remains.
+- **PM completion steps:** stage/commit the ten intended files from an authorized Git environment; remove only `.tmp/r3p-label-fix/`; independent review and browser inspection; acquire new preservation labels and implement bound ingestion before calibration. The page fix is ready for CPU/source review, but Git and cleanup requirements are blocked by this execution environment, not declared complete.
+- **Hash-scope impact:** the offline module change alters the WP8 implementation closure; historical evidence is used read-only, never rebound or requalified by this task.
