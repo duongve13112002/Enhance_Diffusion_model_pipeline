@@ -7,10 +7,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import pytest
 import yaml
@@ -19,7 +20,12 @@ from hypothesis import strategies as st
 
 import image_correction.sam3_service as sam_module
 import image_correction.wp8_live_runtime as runtime
-from image_correction.concurrency import ConcurrentBatchScheduler, raise_cleanup_failures
+from image_correction.concurrency import (
+    ConcurrentBatchScheduler,
+    ServiceDeadlineError,
+    _Pending,
+    raise_cleanup_failures,
+)
 from image_correction.gpu_lease import GpuLease
 from image_correction.sam3_adapter import Sam3AdapterError
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
@@ -1079,8 +1085,11 @@ def test_wp8_native_port_wait_floor_cannot_renew_exhausted_budget(
     assert probes == [0.0, 0.0] and now[0] == 17.25
 
 
-# Attempt 4: exception-graph interrupt precedence (A3-S2), stale-consumer removal
-# (A3-S1), failed Thread.start() ownership (O-P3-1) and nested causes (O-P3-2).
+# Attempts 4-5: exception-graph interrupt precedence (A3-S2), stale-consumer removal
+# (A3-S1), nested causes (O-P3-2) and start-failure ownership. Ownership is an
+# allowlist: only the owned work's own completion signal releases a record, a
+# start() failure of any type keeps it, and every owner failure (construction, start,
+# wait, operation, join) is collected per owner and flattened in owner order.
 
 
 @pytest.mark.parametrize("link", ["cause", "context"])
@@ -1387,14 +1396,19 @@ class StartFaultThread(threading.Thread):
         raise self._error  # The wait for the started thread was interrupted.
 
 
-def faulted_cleanup_class(mode: str, error: BaseException) -> type[sam_module._AdapterCleanup]:
-    armed = [True]
+def faulted_cleanup_class(
+    mode: str, error: BaseException, *, nth: int = 0
+) -> type[sam_module._AdapterCleanup]:
+    """Fault the start() of the nth operation constructed through the patched class."""
+
+    constructed = [0]
 
     class FaultedStart(sam_module._AdapterCleanup):
         def __init__(self, operation: Callable[[], None]) -> None:
             super().__init__(operation)
-            if armed:
-                armed.clear()
+            index = constructed[0]
+            constructed[0] += 1
+            if index == nth:
                 self.thread = StartFaultThread(
                     mode=mode,
                     error=error,
@@ -1406,7 +1420,59 @@ def faulted_cleanup_class(mode: str, error: BaseException) -> type[sam_module._A
     return FaultedStart
 
 
-def test_sam_native_start_failure_drops_the_operation_so_cleanup_can_recover(
+class PreIdentGate:
+    """One real thread that is launched but blocked before CPython sets its ident.
+
+    The real ``Thread.start()`` runs; its acknowledgement wait raises ``error`` once the
+    native thread demonstrably exists, so ``ident`` is still ``None`` at the raise. This
+    uses the CPython 3.12 internals ``_bootstrap_inner`` and ``_started``; the recorded
+    launch and ident observations make any other layout fail loudly, not pass vacuously.
+    """
+
+    def __init__(self, thread: threading.Thread, error: BaseException) -> None:
+        self.thread = thread
+        self.error = error
+        self.launched = threading.Event()
+        self.release = threading.Event()
+        self.finished = threading.Event()
+        self.ident_at_raise: list[int | None] = []
+        real_bootstrap = threading.Thread.__dict__["_bootstrap_inner"]
+        gate = self
+
+        class RaisingStarted(threading.Event):
+            def wait(self, timeout: float | None = None) -> bool:
+                gate.launched.wait(timeout=5.0)
+                gate.ident_at_raise.append(gate.thread.ident)
+                raise gate.error
+
+        def bootstrap_inner() -> None:
+            gate.launched.set()
+            gate.release.wait(timeout=10.0)
+            try:
+                real_bootstrap(thread)
+            finally:
+                gate.finished.set()
+
+        thread.__dict__.update(_bootstrap_inner=bootstrap_inner, _started=RaisingStarted())
+
+    def settle(self) -> None:
+        self.release.set()
+        assert self.finished.wait(timeout=5.0)
+
+
+def pre_ident_cleanup_class(
+    error: BaseException, gates: list[PreIdentGate]
+) -> type[sam_module._AdapterCleanup]:
+    class PreIdentCleanup(sam_module._AdapterCleanup):
+        def __init__(self, operation: Callable[[], None]) -> None:
+            super().__init__(operation)
+            if not gates:
+                gates.append(PreIdentGate(self.thread, error))
+
+    return PreIdentCleanup
+
+
+def test_sam_native_start_failure_keeps_the_record_and_close_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     error = RuntimeError("can't start new thread")
@@ -1414,16 +1480,24 @@ def test_sam_native_start_failure_drops_the_operation_so_cleanup_can_recover(
     with monkeypatch.context() as patch:
         patch.setattr(sam_module, "_AdapterCleanup", faulted_cleanup_class("native", error))
         with pytest.raises(RuntimeError) as caught:
-            service._unload_all()
-        assert error in failure_graph(caught.value)
-        assert not service._adapter_cleanup
-        assert len(service._adapter_dirty) == 1  # The other owner was still attempted.
-    service._unload_all()
-    assert not service._adapter_dirty and not service._adapter_cleanup
+            service._unload_all(deadline=time.monotonic() + 0.05)
+    assert error in failure_graph(caught.value)
+    retained = service._adapter_cleanup[("unload", 0)]
+    assert retained.thread.ident is None and not retained.done.is_set()
+    assert service._adapter_dirty == {0}  # The other owner was still attempted.
+    # Nothing proves the operation owns no work, so cleanup never reports success.
+    with pytest.raises(RuntimeError) as closed:
+        service.close(timeout_seconds=0.05)
+    assert any("unverified" in str(item) for item in failure_graph(closed.value))
+    assert service._adapter_cleanup[("unload", 0)] is retained
+    assert service._adapter_dirty == {0}
+    # Test-owned teardown of the never-started double record.
+    del service._adapter_cleanup[("unload", 0)]
     service.close(timeout_seconds=2.0)
+    assert not service._adapter_dirty and not service._adapter_cleanup
 
 
-def test_sam_interrupt_while_start_waits_keeps_the_started_operation(
+def test_sam_interrupt_while_start_waits_keeps_the_record_until_its_own_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     release = threading.Event()
@@ -1445,15 +1519,21 @@ def test_sam_interrupt_while_start_waits_keeps_the_started_operation(
         assert caught.value is interrupt
         retained = service._adapter_cleanup[("unload", 0)]  # Still owned and running.
         assert not retained.done.is_set() and service._adapter_dirty == {0}
+        with pytest.raises(RuntimeError) as closed:
+            service.close(timeout_seconds=0.05)
+        assert any("unverified" in str(item) for item in failure_graph(closed.value))
+        assert service._adapter_cleanup[("unload", 0)] is retained
     finally:
         release.set()
+    # Only the operation's own completion signal releases ownership.
     service._unload_all(deadline=time.monotonic() + 2.0)
-    assert not service._adapter_dirty and not service._adapter_cleanup
+    assert not service._adapter_dirty and ("unload", 0) not in service._adapter_cleanup
     service.close(timeout_seconds=2.0)
+    assert not service._adapter_cleanup
 
 
 @pytest.mark.parametrize("failure", ["native", "interrupt"])
-def test_scheduler_start_failure_withdraws_the_request_and_recovers(
+def test_scheduler_start_failure_withdraws_the_request_and_keeps_the_worker_record(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     real_start = threading.Thread.start
@@ -1463,6 +1543,11 @@ def test_scheduler_start_failure_withdraws_the_request_and_recovers(
         else KeyboardInterrupt("interrupted start wait")
     )
     armed = [True]
+    processed: list[tuple[int, ...]] = []
+
+    def process(items: tuple[int, ...]) -> tuple[int, ...]:
+        processed.append(items)
+        return items
 
     def start(self: threading.Thread) -> None:
         if self.name.startswith("inference-batch") and armed:
@@ -1475,7 +1560,7 @@ def test_scheduler_start_failure_withdraws_the_request_and_recovers(
 
     monkeypatch.setattr(threading.Thread, "start", start)
     scheduler = ConcurrentBatchScheduler[int, int, int](
-        lambda items: items, max_queue_size=2, max_batch_size=1, batch_window_seconds=0.0
+        process, max_queue_size=2, max_batch_size=1, batch_window_seconds=0.0
     )
     try:
         with pytest.raises(type(error)) as caught:
@@ -1484,14 +1569,29 @@ def test_scheduler_start_failure_withdraws_the_request_and_recovers(
         snapshot = scheduler.snapshot()
         assert snapshot.queue_depth == 0 and snapshot.rejected == 1
         if failure == "native":
-            assert snapshot.worker_count == 0  # No owner was recorded for the failed start.
-        assert scheduler.submit(2, key=0, timeout_seconds=2.0) == 2
+            assert snapshot.worker_count == 1  # An unproven start keeps its record.
+            # The retained record refuses work: nothing can ever run a later request.
+            with pytest.raises(ServiceDeadlineError):
+                scheduler.submit(2, key=0, timeout_seconds=0.1)
+            with pytest.raises(RuntimeError):
+                scheduler.close(timeout_seconds=0.1)
+            assert scheduler.snapshot().worker_count == 1
+            assert processed == []
+        else:
+            # The started worker proves completion itself, then the scheduler recovers.
+            assert scheduler.submit(2, key=0, timeout_seconds=2.0) == 2
     finally:
+        if failure == "native":
+            # Test-owned teardown of the never-started double record.
+            with scheduler._condition:
+                scheduler._workers.clear()
+                scheduler._unverified_workers.clear()
+                scheduler._worker_done.clear()
         scheduler.close(timeout_seconds=2.0)
     assert scheduler.snapshot().worker_count == 0
 
 
-def test_scheduler_start_ownership_records_only_threads_that_may_run(
+def test_scheduler_start_ownership_keeps_every_record_until_its_own_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     real_start = threading.Thread.start
@@ -1507,15 +1607,317 @@ def test_scheduler_start_ownership_records_only_threads_that_may_run(
 
     monkeypatch.setattr(threading.Thread, "start", start)
     scheduler = ConcurrentBatchScheduler[int, int, int](
-        lambda items: items, max_queue_size=2, max_batch_size=1, batch_window_seconds=0.0
+        lambda items: items,
+        max_queue_size=2,
+        max_batch_size=1,
+        batch_window_seconds=0.0,
+        worker_count=2,
     )
     with scheduler._condition:  # Hold the lock so a started worker cannot finish early.
         with pytest.raises(RuntimeError):
             scheduler._ensure_workers_locked()
-        assert not scheduler._workers and not scheduler._worker_done
+        assert len(scheduler._workers) == 1 and len(scheduler._worker_done) == 1
+        (never_started,) = scheduler._workers
+        assert never_started.ident is None
         mode.append("interrupt")
         with pytest.raises(KeyboardInterrupt):
             scheduler._ensure_workers_locked()
-        assert len(scheduler._workers) == 1 and len(scheduler._worker_done) == 1
-    scheduler.close(timeout_seconds=2.0)
+        assert len(scheduler._workers) == 2 and len(scheduler._worker_done) == 2
+    try:
+        with pytest.raises(RuntimeError):
+            scheduler.close(timeout_seconds=0.2)
+        # The started worker signalled completion itself; the never-started one is owned.
+        assert scheduler._workers == {never_started}
+        assert scheduler.snapshot().worker_count == 1
+    finally:
+        with scheduler._condition:  # Test-owned teardown of the never-started double.
+            scheduler._workers.clear()
+            scheduler._unverified_workers.clear()
+            scheduler._worker_done.clear()
+        scheduler.close(timeout_seconds=2.0)
     assert scheduler.snapshot().worker_count == 0
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, MemoryError, OSError])
+def test_scheduler_pre_ident_start_wait_error_keeps_the_launched_worker_record(
+    monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    # A4-S1: an ordinary exception from the start wait follows a real native launch, so a
+    # missing ident is no evidence of a failed launch and must not release the record.
+    error = error_type("ordinary start-wait failure")
+    real_start = threading.Thread.start
+    gates: list[PreIdentGate] = []
+    processed: list[tuple[int, ...]] = []
+
+    def process(items: tuple[int, ...]) -> tuple[int, ...]:
+        processed.append(items)
+        return items
+
+    def start(self: threading.Thread) -> None:
+        if self.name.startswith("inference-batch") and not gates:
+            gates.append(PreIdentGate(self, error))
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    scheduler = ConcurrentBatchScheduler[int, int, int](
+        process, max_queue_size=2, max_batch_size=1, batch_window_seconds=0.0
+    )
+    try:
+        with pytest.raises(BaseException) as caught:
+            scheduler.submit(1, key=0, timeout_seconds=1.0)
+        assert caught.value is error
+        assert gates and gates[0].launched.is_set() and gates[0].ident_at_raise == [None]
+        snapshot = scheduler.snapshot()
+        assert snapshot.queue_depth == 0 and snapshot.rejected == 1
+        assert snapshot.worker_count == 1  # The launched, pre-ident worker is still owned.
+        with pytest.raises(BaseException) as closed:
+            scheduler.close(timeout_seconds=0.1)
+        assert isinstance(closed.value, RuntimeError)
+        assert scheduler.snapshot().worker_count == 1 and processed == []
+    finally:
+        for gate in gates:
+            gate.settle()
+        scheduler.close(timeout_seconds=2.0)
+    assert scheduler.snapshot().worker_count == 0
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, MemoryError, OSError])
+def test_sam_pre_ident_start_wait_error_keeps_the_record_and_the_late_interrupt(
+    monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    # A4-S1 at the SAM site, including the late interrupt the launched operation raises.
+    error = error_type("ordinary start-wait failure")
+    late = SystemExit("late failure of the launched close operation")
+    closes: list[int] = []
+
+    class LateClosing(Adapter):
+        def close(self) -> None:
+            closes.append(1)
+            if len(closes) == 1:
+                raise late
+
+    service = service_for({0: LateClosing()})
+    gates: list[PreIdentGate] = []
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(sam_module, "_AdapterCleanup", pre_ident_cleanup_class(error, gates))
+            with pytest.raises(BaseException) as first:
+                service.close(timeout_seconds=0.3)
+        assert not isinstance(first.value, (KeyboardInterrupt, SystemExit))
+        assert error in failure_graph(first.value)
+        gate = gates[0]
+        assert gate.launched.is_set() and gate.ident_at_raise == [None]
+        record = service._adapter_cleanup[("close", 0)]
+        assert record.thread is gate.thread and not record.done.is_set()
+        with pytest.raises(BaseException) as second:
+            service.close(timeout_seconds=0.1)
+        assert isinstance(second.value, RuntimeError)
+        assert service._adapter_cleanup[("close", 0)] is record and not closes
+        gate.settle()
+        assert record.done.is_set() and record.error is late
+        with pytest.raises(BaseException) as late_close:
+            service.close(timeout_seconds=2.0)
+        assert late_close.value is late  # The lost interrupt surfaces by identity.
+        assert not service._adapter_cleanup
+        service.close(timeout_seconds=2.0)
+    finally:
+        for gate in gates:
+            gate.settle()
+
+
+@pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])
+def test_sam_public_close_first_owner_interrupt_wins_over_a_later_start_failure(
+    monkeypatch: pytest.MonkeyPatch, interrupt_type: type[BaseException]
+) -> None:
+    # A4-S2: owner 0 fails with an interrupt, owner 1's start fails with an exception that
+    # carries a different interrupt; collection phase must not change owner order.
+    other_type = SystemExit if interrupt_type is KeyboardInterrupt else KeyboardInterrupt
+    first = interrupt_type("owner 0 close interrupt")
+    second = other_type("interrupt carried by owner 1 start failure")
+    start_failure = RuntimeError("can't start new thread")
+    start_failure.__cause__ = second
+    closes: list[int] = []
+
+    class InterruptedClose(Adapter):
+        def close(self) -> None:
+            closes.append(1)
+            if len(closes) == 1:
+                raise first
+
+    service = service_for({0: InterruptedClose(), 1: Adapter()})
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sam_module, "_AdapterCleanup", faulted_cleanup_class("native", start_failure, nth=1)
+        )
+        with pytest.raises(BaseException) as caught:
+            service.close(timeout_seconds=0.3)
+    try:
+        assert caught.value is first
+        graph = failure_graph(first)
+        assert start_failure in graph and second in graph
+        assert service._adapter_cleanup[("close", 1)].thread.ident is None
+    finally:
+        service._adapter_cleanup.pop(("close", 1), None)  # Test-owned never-started double.
+    service.close(timeout_seconds=2.0)
+
+
+@pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])
+def test_sam_public_close_first_owner_interrupt_wins_over_a_later_construction_failure(
+    monkeypatch: pytest.MonkeyPatch, interrupt_type: type[BaseException]
+) -> None:
+    # Sibling of A4-S2: a construction failure is observed before any wait, yet it must
+    # not outrank an earlier owner's operation interrupt.
+    other_type = SystemExit if interrupt_type is KeyboardInterrupt else KeyboardInterrupt
+    first = interrupt_type("owner 0 close interrupt")
+    later = other_type("owner 1 construction interrupt")
+    closes: list[int] = []
+    constructed = [0]
+
+    class InterruptedClose(Adapter):
+        def close(self) -> None:
+            closes.append(1)
+            if len(closes) == 1:
+                raise first
+
+    class FaultedConstruction(sam_module._AdapterCleanup):
+        def __init__(self, operation: Callable[[], None]) -> None:
+            constructed[0] += 1
+            if constructed[0] == 2:
+                raise later
+            super().__init__(operation)
+
+    service = service_for({0: InterruptedClose(), 1: Adapter()})
+    with monkeypatch.context() as patch:
+        patch.setattr(sam_module, "_AdapterCleanup", FaultedConstruction)
+        with pytest.raises(BaseException) as caught:
+            service.close(timeout_seconds=0.3)
+    assert caught.value is first and later in failure_graph(first)
+    service.close(timeout_seconds=2.0)
+
+
+COLLECTOR_KINDS = [
+    "ok",
+    "op_ordinary",
+    "op_keyboard",
+    "op_exit",
+    "native_keyboard",
+    "native_exit",
+    "construction_keyboard",
+    "construction_exit",
+]
+
+
+class SettlingThread(threading.Thread):
+    """Labelled double: real start, then its instantaneous owned operation settles."""
+
+    def __init__(self, settled: threading.Event, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._settled = settled
+
+    def start(self) -> None:
+        super().start()
+        self._settled.wait(timeout=5.0)
+
+
+@given(st.lists(st.sampled_from(COLLECTOR_KINDS), min_size=1, max_size=4))
+def test_production_collector_flattens_every_owner_failure_in_owner_order(
+    kinds: list[str],
+) -> None:
+    injected: list[BaseException | None] = []
+    interrupts: list[BaseException | None] = []
+    operations: list[tuple[int, Callable[[], None]]] = []
+    for slot, kind in enumerate(kinds):
+        interrupt: BaseException | None = None
+        if kind.endswith("keyboard"):
+            interrupt = KeyboardInterrupt(slot)
+        elif kind.endswith("exit"):
+            interrupt = SystemExit(slot)
+        error: BaseException | None
+        if kind == "ok":
+            error = None
+        elif kind == "op_ordinary":
+            error = OSError(slot)
+        elif kind.startswith("native"):
+            error = RuntimeError(slot)
+            error.__cause__ = interrupt
+        else:
+            error = interrupt
+        injected.append(error)
+        interrupts.append(interrupt)
+
+        def operation(error: BaseException | None = error, kind: str = kind) -> None:
+            if kind.startswith("op_") and error is not None:
+                raise error
+
+        operations.append((slot, operation))
+
+    constructed = [0]
+
+    class FaultedCleanup(sam_module._AdapterCleanup):
+        def __init__(self, operation: Callable[[], None]) -> None:
+            index = constructed[0]
+            constructed[0] += 1
+            kind, error = kinds[index], injected[index]
+            if kind.startswith("construction"):
+                assert error is not None
+                raise error
+            super().__init__(operation)
+            if kind.startswith("native"):
+                assert error is not None
+                self.thread = StartFaultThread(
+                    mode="native", error=error, target=self._run, args=(operation,)
+                )
+            else:
+                self.thread = SettlingThread(self.done, target=self._run, args=(operation,))
+
+    service = service_for({slot: Adapter() for slot in range(len(kinds))})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sam_module, "_AdapterCleanup", FaultedCleanup)
+        errors = service._cleanup_operations("close", operations, time.monotonic() + 0.02)
+    graph = [item for error in errors for item in failure_graph(error)]
+    for error in injected:
+        assert error is None or any(error is item for item in graph)
+    expected = next((item for item in interrupts if item is not None), None)
+    if expected is None:
+        assert not any(isinstance(item, (KeyboardInterrupt, SystemExit)) for item in graph)
+    else:
+        with pytest.raises(BaseException) as caught:
+            raise_cleanup_failures(errors, RuntimeError("cleanup"))
+        assert caught.value is expected
+    for key, record in tuple(service._adapter_cleanup.items()):
+        assert record.thread.ident is None  # Only never-started doubles stay owned.
+        del service._adapter_cleanup[key]
+
+
+def test_worker_restart_failure_still_completes_ownership_and_notifies_waiters() -> None:
+    restart_error = RuntimeError("worker restart failed")
+    scheduler = ConcurrentBatchScheduler[int, int, int](
+        lambda items: items, max_queue_size=2, max_batch_size=1, batch_window_seconds=0.0
+    )
+
+    def failing_restart() -> None:
+        raise restart_error
+
+    # Labelled doubles: no worker body runs, a queued request makes the exit restart.
+    scheduler._worker = lambda: None  # type: ignore[method-assign]
+    scheduler._ensure_workers_locked = failing_restart  # type: ignore[method-assign]
+    scheduler._pending.append(_Pending[int, int, int](1, 0, 0.0, 10.0, Future[int]()))
+    waiting = threading.Event()
+    woken: list[bool] = []
+
+    def waiter() -> None:
+        with scheduler._condition:
+            waiting.set()
+            woken.append(scheduler._condition.wait(timeout=3.0))
+
+    thread = threading.Thread(target=waiter)
+    thread.start()
+    try:
+        assert waiting.wait(timeout=2.0)
+        done = threading.Event()
+        with pytest.raises(RuntimeError) as caught:
+            scheduler._run_worker(done)
+        assert caught.value is restart_error and done.is_set()
+    finally:
+        thread.join(timeout=5.0)
+    assert woken == [True]  # Notified by the failing restart, not by the wait timeout.

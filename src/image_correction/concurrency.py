@@ -375,17 +375,10 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             )
             self._workers.add(worker)
             self._worker_done[worker] = done
-            try:
-                worker.start()
-            except Exception:
-                # A native start failure leaves the thread unstarted (no ident): it owns
-                # no work, and keeping its record would block every later submit and
-                # close. Interrupts and a started thread keep the record until the
-                # worker signals completion itself.
-                if worker.ident is None:
-                    self._workers.discard(worker)
-                    del self._worker_done[worker]
-                raise
+            # A start() failure of any type keeps the record: a missing ident does not
+            # prove that no native thread was launched. Only the worker's own completion
+            # signal releases it, so close fails closed after an unproven start.
+            worker.start()
 
     def _prune_workers_locked(self) -> None:
         # Only the owned worker's final completion signal can release ownership.

@@ -477,55 +477,46 @@ class Sam3ManagedService:
         operations: Sequence[tuple[int, Callable[[], None]]],
         deadline: float,
     ) -> list[BaseException]:
-        errors: list[BaseException] = []
-        attempts: list[tuple[tuple[str, int], _AdapterCleanup, BaseException | None]] = []
+        # One bucket per owner, reserved before any fallible step, so every failure of
+        # an owner (construction, start, wait, operation, join) is flattened in owner
+        # order and the first owner's interrupt wins whichever phase observed it.
+        buckets: list[list[BaseException]] = [[] for _ in operations]
+        attempts: list[tuple[list[BaseException], tuple[str, int], _AdapterCleanup]] = []
         # Start every independent owner before waiting for any bounded completion.
-        for slot, operation in operations:
+        for bucket, (slot, operation) in zip(buckets, operations, strict=True):
             key = (phase, slot)
             try:
                 with self._lifecycle_lock:
                     attempt = self._adapter_cleanup.get(key)
-                    start_error: BaseException | None = None
                     if attempt is None:
                         attempt = _AdapterCleanup(operation)
                         self._adapter_cleanup[key] = attempt
                         try:
                             attempt.thread.start()
-                        except Exception as error:
-                            if attempt.thread.ident is None:
-                                # Native start failure: the operation never ran, so it
-                                # owns nothing. Drop the record so a later cleanup can
-                                # retry; the slot stays dirty and the error is reported.
-                                del self._adapter_cleanup[key]
-                                errors.append(error)
-                                continue
-                            start_error = error
                         except BaseException as error:
-                            # An interrupt may follow a real start: keep the record
-                            # until the operation proves completion itself.
-                            start_error = error
-                attempts.append((key, attempt, start_error))
+                            # A start() failure of any type keeps the record: a missing
+                            # ident does not prove that no native thread was launched.
+                            # Only the operation's own completion signal releases it.
+                            bucket.append(error)
+                attempts.append((bucket, key, attempt))
             except BaseException as error:
-                errors.append(error)
-        for key, attempt, start_error in attempts:
-            # Only the call that started the operation reports its start failure.
-            if start_error is not None:
-                errors.append(start_error)
+                bucket.append(error)
+        for bucket, key, attempt in attempts:
             try:
                 attempt.done.wait(timeout=max(0.0, deadline - time.monotonic()))
             except BaseException as error:
-                errors.append(error)
+                bucket.append(error)
             # Even an interrupted wait cannot hide a failure already produced by
             # completed work. Unknown work stays retained for a later close.
             if not attempt.done.is_set():
-                errors.append(RuntimeError("SAM 3 adapter cleanup is unverified"))
+                bucket.append(RuntimeError("SAM 3 adapter cleanup is unverified"))
                 continue
             if attempt.error is not None:
-                errors.append(attempt.error)
+                bucket.append(attempt.error)
             try:
                 attempt.thread.join(timeout=max(0.0, deadline - time.monotonic()))
             except BaseException as error:
-                errors.append(error)
+                bucket.append(error)
             finally:
                 with self._lifecycle_lock:
                     # Remove only the record this call consumed; a newer operation
@@ -533,7 +524,7 @@ class Sam3ManagedService:
                     # one stays retained.
                     if self._adapter_cleanup.get(key) is attempt:
                         del self._adapter_cleanup[key]
-        return errors
+        return [error for bucket in buckets for error in bucket]
 
     def _unload_all(self, *, deadline: float | None = None) -> None:
         if deadline is None:

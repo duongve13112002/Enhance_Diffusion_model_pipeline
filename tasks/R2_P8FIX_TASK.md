@@ -570,3 +570,71 @@ Residuals (no attempt cost): O-P3-1 as above; Opus N1 (`__context__` overwrite i
 - **Configuration impact:** none; no setting, default or literal outside safety-bound or protocol-bound text.
 - **Acceptance:** all tests in the three delta files pass; every new regression fails on 9893587; ruff, ruff format --check, flake8, strict mypy clean; handoff with Research evidence, Configuration audit, sibling sweep, `not_run` and four labels in this file.
 - **Constraints:** as attempt 4 (canonical `.venv` read-only, `-o pythonpath=<src under test>` and import origin asserted inside pytest, `-n` at most 2, basetemp `<worktree>/.tmp/r2-p8fix-a5/`, no full suite, no GPU, provider or network calls, no `.secrets/`, no commit, delete scratch).
+
+## Attempt 5 (Sonnet 5.5, 2026-10-07)
+
+Implementer: Claude Code, Sonnet 5.5 (`claude-sonnet-5-5`), `sonnet-implementer-high`, high effort; skills `config-audit`, `handoff-report`. Branch `r2-p8fix-20261007`, HEAD `4a35ad8`; the new tests were run against `9893587` source copied from `git show`. Changed: `concurrency.py`, `sam3_service.py`, `tests/unit/test_multi_owner_cleanup.py`, this file. `sam3_process.py`, WP8, shared docs untouched.
+
+**Invariant (allowlist):** only the owned work's own completion signal releases ownership; a `start()` failure of any type never releases a record; every failure of an owner (construction, start, wait, operation, join) goes into that owner's bucket and the buckets are flattened in owner order, so the exact first owner's interrupt wins.
+
+### Research evidence
+
+Reused: the attempt 4 table (CPython 3.12.10 `Thread.start`, `_bootstrap_inner`, exception semantics). One new executed observation, same interpreter.
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Can a launched thread still have `ident is None` and an ordinary exception come from `start()`? | Installed `threading.Thread._bootstrap`, `_bootstrap_inner`, `start`, `join` source printed by `inspect.getsource` (3.12.10); executed by the A4-S1 regressions with a real launch | Raw | `_set_ident` and `_started.set()` run only inside the launched thread; `start()` ends in `self._started.wait()`, so an exception there follows a real launch with `ident is None`. `join()` of such a thread raises `RuntimeError("cannot join thread before it is started")` until `_started` is set. `self._bootstrap_inner()` is looked up on the instance, so a per-instance override can hold the native thread before it sets its ident. | source-verified, executed |
+
+### Changes
+
+- `concurrency.py` `_ensure_workers_locked`: the `except Exception` drop branch is removed; `worker.start()` failure of any type leaves the worker in `_workers` and `_worker_done`. Kept from attempt 4: submit withdraws its own request (counted rejected), identity-checked removals, chain traversal, `_run_worker` notify in `finally`.
+- `sam3_service.py` `_cleanup_operations`: both drop branches and the first-loop `continue` are removed. One result bucket per owner is reserved before any fallible step; construction, start, wait, operation and join failures append to it; the return flattens buckets in owner order. The start error is no longer a tuple element; the record is retained on any start failure and later closes see it unverified until the operation's own `done` is set.
+- Tests: the four start tests are rewritten to assert retention and fail-closed `close()` (native failure and interrupt-after-start, both sites; a never-started test double is removed by the test itself in teardown). New: A4-S1 at both sites (3 exception types each, real CPython `start()`, native thread held before `ident`, late `SystemExit` surfacing by identity at SAM); A4-S2 public close (both interrupt types); sibling of A4-S2 for construction failures (both interrupt types); Hypothesis property over the production `_cleanup_operations` collector (8 outcome kinds, up to 4 owners); MC killer (a waiter on the scheduler condition must be notified when the worker restart fails).
+
+### Configuration impact and audit
+
+None: no new setting, default or literal. The diff adds no numeric or message literal (the one `+` line with a string is the unchanged `"SAM 3 adapter cleanup is unverified"` text moved into the bucket). Unchanged settings: `service_stop_timeout_seconds`, `Sam3ServiceConfig.shutdown_timeout_seconds`, scheduler `close(timeout_seconds)`, worker counts, queue and batch limits, paths, models, endpoints.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Failure/override test | Class |
+|---|---|---|---|---|---|
+| Scheduler worker record release | None (internal `_workers`, `_worker_done`) | Only `done.is_set()` releases (`_prune_workers_locked`, `_run_worker`); any `start()` failure keeps it | None | `test_scheduler_start_failure_withdraws_the_request_and_keeps_the_worker_record` (2), `test_scheduler_start_ownership_keeps_every_record_until_its_own_completion`, `test_scheduler_pre_ident_start_wait_error_keeps_the_launched_worker_record` (3) | safety-bound |
+| SAM cleanup record release and start failure | None (internal `_adapter_cleanup`) | Identity-checked removal after `attempt.done.is_set()`; any `start()` failure keeps the record | None | `test_sam_native_start_failure_keeps_the_record_and_close_fails_closed`, `test_sam_interrupt_while_start_waits_keeps_the_record_until_its_own_completion`, `test_sam_pre_ident_start_wait_error_keeps_the_record_and_the_late_interrupt` (3) | safety-bound |
+| Per-owner failure order of the SAM collector | None | One bucket per owner, flattened in owner order | None | `test_sam_public_close_first_owner_interrupt_wins_over_a_later_start_failure` (2), `..._later_construction_failure` (2), `test_production_collector_flattens_every_owner_failure_in_owner_order` (property) | safety-bound |
+| Worker restart notification | None | `notify_all` in `finally` after `done.set()` | None | `test_worker_restart_failure_still_completes_ownership_and_notifies_waiters` | safety-bound |
+| Deadlines, workers, queue, batch, paths | Existing settings above | Unchanged | Unchanged | Existing tests pass | configurable (unchanged) |
+
+### Checks
+
+Canonical read-only `.venv` (CPython 3.12.10); `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `CUDA_VISIBLE_DEVICES=-1`, `PYTHONPATH=<src under test>;<scratch>`, TEMP/TMP/PIP_CACHE_DIR and basetemp under `.tmp/r2-p8fix-a5/`, `-p no:cacheprovider`, `-o pythonpath=<src under test>`, `--hypothesis-profile=ci`. A scratch pytest plugin (`-p origin_guard`) asserted the `image_correction`, `concurrency` and `sam3_service` import origins in the controller and both xdist workers for every run, including each copied-source mutant and the `9893587` copy. No install.
+
+| Check | Result | Class |
+|---|---|---|
+| Three delta files (`test_multi_owner_cleanup`, `test_concurrency`, `test_sam3_service`), `-n 2`, final bytes, three runs | 106 passed each (94 before: 12 new cases in 6 new test functions, plus 5 rewritten cases), 0 skipped, about 8.5 s | unit / mock_contract |
+| New tests against the copied `9893587` source, one `-k` run each, `-n 0` | Fail there: native scheduler start (1), native SAM start (1), scheduler ownership (1), scheduler pre-ident A4-S1 (3), SAM pre-ident A4-S1 (3), A4-S2 start failure (2), construction sibling (2), collector property (1). Pass there (coverage, not regressions): SAM interrupt-after-start, scheduler interrupt-after-start, MC notify test (proven by mutant M4). No session abort | unit / fault injection |
+| Extra: Hypothesis `explore` profile on the collector and the attempt 4 ordered property | 2 passed (profile `max_examples=2000`), 44 s | unit |
+| `ruff check`, `ruff format --check`, flake8, strict mypy on the three changed files | passed | static |
+| `git diff --check`; LF endings | clean; 0 CR in the three files | integrity |
+
+Mutants (copied source, only focused tracked tests, `-n 0`, origin asserted): M1 re-add the scheduler drop (killed, 3 pre-ident tests plus native tests); M2 re-add the SAM drop (killed, 3 pre-ident tests); M3 start error appended before the waits (killed, A4-S2 x2 and the property); M4 notify outside `finally` (killed by the MC test); M5 flatten owners in reverse order (killed, construction x2 and the property); M6 construction errors appended before the waits (killed, x2 and the property); M7 swallow the start error (killed, pre-ident SAM and the property). 7 of 7 killed.
+
+Final SHA256: `concurrency.py=c70c29b369cc6922e6f1679dffceca94f0f634ad2135b944dbe836645840fe6a`; `sam3_service.py=8b24a769bc92221f94c3c1624f3b54015e9ece4004bb6d5a52d7790c684617d8`; `test_multi_owner_cleanup.py=0fe7c7bd2177b9e339e5385475b18a528c9304f8c787a98c5a79be97d727b593`. Attempt 4 hashes of the three files are stale.
+
+### Fix summary and sibling sweep
+
+- **A4-S1 (launched pre-ident thread released):** the negative identity observation is gone at both sites; `start()` failure of any type keeps the record, and only `done` releases it. Sweep: scheduler and SAM, native failure, interrupt after start, ordinary exception types (`RuntimeError`, `MemoryError`, `OSError`) after a real launch, late `SystemExit` of the launched SAM operation (surfaces by identity on a later close), scheduler partial start with two workers (one never started, one started), join of a launched-but-not-yet-started thread fails closed. Other `Thread` start sites in `src/`: `sam3_process.py:442` and `editor_process.py:674` assign `_io_thread` before `start()` (the recorded fail-closed residual, unchanged); `owned_service_diagnostics.py:133` joins a reader only when `ident` is set, which is a positive-only join decision, not a release; the remaining sites are test-style smoke callers with their own joins and are out of scope.
+- **A4-S2 (phase order replaced owner order):** the whole collector now uses per-owner buckets, which also fixes the sibling that Sol left uncharged (construction errors appended before earlier owners' operation failures, Opus N4). The production collector has a property test (owner order, every injected failure reachable, exact first interrupt). The `_unload_all` and `close` callers only extend or re-raise the flattened list, so no other call site orders errors.
+- **Kept:** identity-checked removal (A3-S1), chain traversal (A3-S2), nested-cause test, submit withdrawal, SAM start error owned by the starting call (now the owner's bucket), `_run_worker` notify in `finally`.
+
+### Residuals and `not_run`
+
+- Residual (recorded fail-closed, replaces O-P3-1): after a native `start()` failure the scheduler keeps the unstarted worker, a later submit waits to its own deadline (no worker will run it) and `close()` fails closed with the join and completion errors; the SAM service keeps the unstarted operation and every later close reports it unverified, so both need a process restart. `close()` of a never-started SAM operation also waits the remaining shared deadline before reporting unverified. The unchanged `sam3_process.py:442-445` and `editor_process.py:674` `_io_thread` start residual, inherited `errors[0]` aggregators, `owned_services` Ctrl-C wrapping and Opus N1/N2 are unchanged.
+- `PreIdentGate` uses the CPython 3.12 internals `_bootstrap_inner` and `_started` on one test thread; any other layout fails its own launch and ident assertions loudly, never silently.
+- `not_run`: full suite; the SAM process adapter, editor service, managed server and WP8 test files (no delta there); real OS signals, native Windows/Linux process or GPU lifecycle; any model, provider, network or GPU call; hosted CI; independent QA; Git staging and commit. No secrets path was opened.
+- Cleanup: removed `.tmp/r2-p8fix-a5` (228,279,483 bytes, 1,407 files, no reparse point), the three empty-root `.tmp/tests/62dd5370dd8b-*` directories my SAM factory-refusal test created (25a66163, 50c14c10, 67cf60cf; `4211222b` is Sol's and was left) and the empty `.tmp/hypothesis` directory my first run created. `.tmp/r2-p8fix-a3`, `.tmp/sol-a3-review` and `.tmp/sol-a4-review` were left untouched. No server, worker, child or GPU allocation was started; every test gate thread was released and joined.
+
+### Attempt 5 handoff
+
+- **Current status:** REVIEWING; implementation and scoped CPU validation complete; independent review and integration pending the PM.
+- **What was already done:** both `ident is None` drop branches are removed; the SAM collector uses per-owner buckets; the four start tests assert retention; A4-S1 (both sites), A4-S2, a construction-order sibling, a production-collector property and the MC killer are tracked; 106 tests pass in the three delta files; the new regressions fail on `9893587`; 7 of 7 mutants killed; static checks clean. Changes are uncommitted in the worktree: three files plus this record.
+- **What the next agent must do:** review only the delta against `4a35ad8` (the two source sites and the test file): confirm retention at both sites, owner-order flattening, no regression of A3-S1/A3-S2/O-P3-2. The PM records the O-P3-1 residual above, updates shared docs once and commits.
+- **What must not be repeated:** full suite, explore-profile runs (one extra run passed), unchanged mutant replay, attempt 1-4 reviewer probes now tracked, secrets or provider access, historical evidence rebinding, claims of OS-signal, native process or GPU lifecycle qualification.
