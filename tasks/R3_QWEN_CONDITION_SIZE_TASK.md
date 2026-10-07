@@ -302,3 +302,21 @@ Canonical interpreter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv
 | M5 | defer observer mismatch until after encoder | `test_observer_rejects_mismatch_before_encoder_runs` | killed |
 | M6 | permit production B | `test_atk_fail_04_preservation_evaluator_rejects_diagnostic_b_output` | killed |
 | M7 | retain observer after exception | `test_atk_conc_02_observers_unconditionally_restored_on_exception` | killed |
+
+## PM triage of phase 2 review round 1 (2026-10-08)
+
+- Reviews: Gemini READY (`tasks/R3_QCS_REVIEW_1_GEMINI.md`); Sol 6.1 FAIL (`tasks/R3_QCS_REVIEW_1_SOL.md`).
+- Accepted, both reproduced:
+  - **F1 (P2)** incomplete propagation of the mandatory sizing plan: the production correction executor's final pre-dispatch recount (`openai_images_correction_route.py:482`) calls the shared prompt counter without `sizing_plan`, so a valid `match_output` request is refused `qwen_prompt_budget_unsupported` before transport.
+  - **F2 (P2)** evidence retention after cleanup: `scripts/qwen21_condition_size_compare.py:263-297` publishes the completed raw candidate, hashes and observations only after close, GPU return and probes succeed; an exception there loses them.
+- Not a defect: six Windows lifecycle tests fail before launch because the worktree has no `.venv` (unchanged `resolve_project_path(root, ".venv", require_exists=True)`); record `not_run`, do not work around.
+- Reviewer note kept as a non-blocking observation: `images_edit_response` helper can relabel references if upstream validation is bypassed; production gates at `editor_service.py:630` and `editor_process.py:616` stop it.
+
+## Phase 2 attempt 2 brief (Sol 6.1, tier 2 attempt 2)
+
+- **Objective:** fix F1 and F2 as classes in one attempt, nothing else.
+- **F1 class:** every caller of the shared Qwen prompt counter and every pre-dispatch recount uses one shared plan builder bound to the request (policy, effective resolution, ordered input sizes, target). Sweep all callers (`correction_production.py:669`, `openai_images_editor.py:1125`, `openai_images_correction_route.py:482` and any other) and record the sweep. Default policy calls and bytes stay unchanged. Tracked regression: the production executor reaches a labelled transport for a valid A request and refuses dynamic RoPE overflow before transport.
+- **F2 class:** once `adapter.run` returns a validated result, retain it at once with exclusive writes (raw PNG, candidate hash, observations, timings); then run cleanup and baseline checks and append their outcomes; keep failure classification and the A-before-B stop. Tracked regressions for exceptions from close, GPU return, board and port probes (both arms by the shared body), asserting retention and B `not_run`. Retention never marks cleanup, qualification or preservation as passed.
+- **Configuration impact:** none expected (no new setting); if a literal is added, classify it.
+- **Checks:** ruff, format, mypy once; affected test files only (`test_qwen_condition_size.py`, `test_openai_images_editor.py`, `test_qwen_prompt_preflight.py`, the correction route tests and the compare script tests) with `-o pythonpath=<worktree>/src`, `-n` at most 2, worktree basetemp; 3-10 mutants on the changed lines.
+- **Must not repeat:** full suite, broad mutation replay, default changes, B production enablement, evidence rebinding, network, GPU or provider calls, worktree `.venv` workarounds.
