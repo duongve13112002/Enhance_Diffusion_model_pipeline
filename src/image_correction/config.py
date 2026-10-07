@@ -4724,6 +4724,11 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     call may carry beside its source or candidate image; ``max_keywords`` bounds one
     bundle request.
 
+    ``use_lease_ttl_seconds`` bounds one consumer dispatch, further capped by the
+    current bundle and execution authorization expiry. ``expiry_safety_margin_seconds``
+    is subtracted from that deadline. Both are explicit profile values and use the
+    same registry clock; neither extends rights or changes off-mode serialization.
+
     Plan synthesis (R3-A3 attempt 2, T1): ``synthesize_mismatch_edits`` lets a keyword
     that the reference audit finds present but wrong, with no planned edit, get one
     system-composed ``mismatch_edit_operation`` edit before the review bundle is frozen.
@@ -4744,6 +4749,10 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     mismatch_edit_operation: Literal["replace", "attribute"]
     synthesize_absent_add: StrictBool
     retention_sweep_interval_seconds: StrictFloat = Field(gt=0, le=60, allow_inf_nan=False)
+    expiry_safety_margin_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    use_lease_ttl_seconds: StrictFloat = Field(
+        gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
     knowledge: CorrectionReferenceKnowledgeSettings | None
 
     @model_validator(mode="before")
@@ -4757,6 +4766,8 @@ class CorrectionReferenceSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_mode(self) -> CorrectionReferenceSettings:
+        if self.use_lease_ttl_seconds <= self.expiry_safety_margin_seconds:
+            raise ValueError("reference lease TTL must exceed the expiry safety margin")
         if self.mode == "off":
             if self.knowledge is not None:
                 raise ValueError("references mode off cannot claim a knowledge client")

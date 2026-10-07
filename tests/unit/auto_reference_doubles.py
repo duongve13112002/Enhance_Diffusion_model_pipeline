@@ -115,7 +115,9 @@ class Ref:
     editor: RightsDecision = RightsDecision.GRANTED
     expires_at: datetime | None = None
     transfers: frozenset[str] = frozenset({"geometry"})
-    # Served bytes; the frozen blob still claims a 4x4 PNG (for integrity tests).
+    width: int = 4
+    height: int = 4
+    # Served bytes may deliberately differ from the declared geometry (integrity tests).
     data: bytes | None = None
 
 
@@ -123,7 +125,7 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
     seed = ref.seed
     if seed is None:
         seed = int(hashlib.sha256(ref.record_id.encode()).hexdigest()[:6], 16)
-    data = png(seed) if ref.data is None else ref.data
+    data = png(seed, ref.width, ref.height) if ref.data is None else ref.data
     sha = hashlib.sha256(data).hexdigest()
     policy = RightsPolicy(
         policy_id=f"rights-{ref.record_id}",
@@ -307,18 +309,20 @@ def build_bundle(
     for requirement_id, query, refs in keywords:
         built = [_record(ref) for ref in refs]
         data_by_record = {record.record_id: data for record, data, _ in built}
+        sizes_by_record = {ref.record_id: (ref.width, ref.height) for ref in refs}
 
         def verdict(
             record: RetrievalRecord,
             asset: ReferenceAsset,
             data_by_record: Mapping[str, bytes] = data_by_record,
+            sizes_by_record: Mapping[str, tuple[int, int]] = sizes_by_record,
         ) -> AutoBundleBlob:
             data = data_by_record[record.record_id]
             return AutoBundleBlob(
                 blob_id=record.candidate.reference_sha256,
                 media_type="image/png",
-                width=4,
-                height=4,
+                width=sizes_by_record[record.record_id][0],
+                height=sizes_by_record[record.record_id][1],
                 byte_size=len(data),
             )
 
@@ -581,3 +585,25 @@ class ScriptedJudge:
                 "response_validation_failed", (JudgeReply(sha256=digest, content=content),)
             )
         return content, digest
+
+
+def blob_references(built: BuiltBundle):
+    """Test-only locators for pure allocation tests; these confer no store authority."""
+    from image_correction.auto_reference_access import AutoReferenceBlob
+
+    return {
+        entry.blob.blob_id: AutoReferenceBlob(
+            built.bundle.job_id,
+            built.bundle.bundle_id,
+            "test-artifact-" + entry.blob.blob_id,
+            entry.blob.blob_id,
+            entry.blob.media_type,
+            entry.blob.width,
+            entry.blob.height,
+            len(built.blobs[entry.blob.blob_id]),
+            "test-authorization",
+            "route-local",
+        )
+        for keyword in built.bundle.keywords
+        for entry in keyword.entries
+    }

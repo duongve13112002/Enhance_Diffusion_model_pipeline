@@ -54,7 +54,7 @@ def populate(job_store: Any, job_id: str = "job-1") -> tuple[Any, Any, Any]:
 def test_terminal_purge_keeps_metadata_and_other_artifacts(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     job, bundle, blob = populate(job_store)
-    path = job_store.artifact_path(blob.artifact_id)
+    path = job_store._artifact_root / blob.relative_path
     source, _ = job_store.add_artifact(job.job_id, Kind.SOURCE_IMAGE, "image/png", b"source")
     ended = job_store.transition(
         job.job_id, CorrectionJobState.FAILED, expected_etag=job.etag, reason_code="test_failure"
@@ -111,7 +111,7 @@ def test_failed_revocation_purge_is_durable_and_retried_before_expiry(
 ) -> None:
     job_store = store(project_tmp)
     _, _, blob = populate(job_store)
-    target = job_store.artifact_path(blob.artifact_id)
+    target = job_store._artifact_root / blob.relative_path
     original = Path.unlink
 
     def refuse(path: Path, *args: Any, **kwargs: Any) -> None:
@@ -211,7 +211,7 @@ async def test_active_service_sweep_repeats_and_drains_on_stop(
 def test_purge_refuses_changed_file_and_preserves_fail_closed_marker(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     _, _, blob = populate(job_store)
-    target = job_store.artifact_path(blob.artifact_id)
+    target = job_store._artifact_root / blob.relative_path
     target.write_bytes(b"x" * blob.size_bytes)
     with pytest.raises(AutoReferencePurgeError):
         job_store.purge_auto_reference_images("job-1", reason="rights_revoked")
@@ -233,7 +233,7 @@ def test_revocation_endpoint_owner_and_etag_guards(project_tmp: Path) -> None:
         _revoke_owned_auto_references(job_store, job.job_id, "other-owner", job.etag)
     with pytest.raises(CorrectionJobConflictError):
         _revoke_owned_auto_references(job_store, job.job_id, job.actor_id, "0" * 64)
-    assert job_store.read_artifact(blob.artifact_id)
+    assert (job_store._artifact_root / blob.relative_path).is_file()
     _revoke_owned_auto_references(job_store, job.job_id, job.actor_id, job.etag)
     with pytest.raises(CorrectionJobStoreError, match="purged"):
         job_store.read_artifact(blob.artifact_id)
@@ -265,7 +265,7 @@ async def test_revocation_route_authenticates_owner_and_purges(project_tmp: Path
         payload = {"expected_etag": job.etag}
         rejected = await client.post(url, headers={"x-actor": "other"}, json=payload)
         assert rejected.status_code == 403
-        assert runtime.store.read_artifact(blob.artifact_id)
+        assert (runtime.store._artifact_root / blob.relative_path).is_file()
         accepted = await client.post(url, headers={"x-actor": job.actor_id}, json=payload)
         assert accepted.status_code == 204
         with pytest.raises(CorrectionJobStoreError, match="purged"):

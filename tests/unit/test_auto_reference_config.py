@@ -62,6 +62,8 @@ def _references(**updates: Any) -> dict[str, Any]:
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,
         "retention_sweep_interval_seconds": 1.0,
+        "expiry_safety_margin_seconds": 1.0,
+        "use_lease_ttl_seconds": 300.0,
         "knowledge": _client(),
     }
     block.update(updates)

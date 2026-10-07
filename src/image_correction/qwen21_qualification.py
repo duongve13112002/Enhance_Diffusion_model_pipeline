@@ -318,6 +318,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "audit_plan.py",
     "audit_service.py",
     # R3-A3: correction-side automatic reference retrieval.
+    "auto_reference_access.py",
     "auto_reference_artifacts.py",
     "auto_reference_audit.py",
     "auto_reference_client.py",

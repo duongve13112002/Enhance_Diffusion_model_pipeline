@@ -63,6 +63,7 @@ from tests.unit.auto_reference_doubles import (
     BuiltBundle,
     Ref,
     ScriptedJudge,
+    blob_references,
     build_bundle,
     capabilities_double,
     plan_double,
@@ -226,7 +227,9 @@ def _material(
 ) -> AutoReferenceMaterial:
     if built is None:
         return AutoReferenceMaterial(evidence=evidence, bundle=None)
-    return AutoReferenceMaterial(evidence=evidence, bundle=built.bundle, blobs=built.blobs)
+    return AutoReferenceMaterial(
+        evidence=evidence, bundle=built.bundle, blobs=blob_references(built)
+    )
 
 
 def _allocate(
@@ -378,7 +381,7 @@ def test_allocation_sends_tops_then_same_identity_extras_within_the_cap() -> Non
     assert set(prepared.images) == {"asset-hat-1", "asset-hat-2", "asset-cat-1"}
     for asset_id, image in prepared.images.items():
         assert image.image_id == editor_reference_image_id(asset_id)
-        assert hashlib.sha256(image.data).hexdigest() in BUILT.blobs
+        assert image.image.blob.sha256 in BUILT.blobs
     assert [binding.requirement_id for binding in prepared.bindings] == [
         "req-hat",
         "req-cat",
@@ -536,7 +539,7 @@ def test_unsafe_curator_transfer_text_is_never_sent() -> None:
 def test_material_integrity_is_checked_i5() -> None:
     _plan, evidence = _edited()
     _material(evidence)
-    blobs = dict(BUILT.blobs)
+    blobs = blob_references(BUILT)
     first = sorted(blobs)[0]
     for broken, message in (
         ({key: value for key, value in blobs.items() if key != first}, "members"),
@@ -547,7 +550,7 @@ def test_material_integrity_is_checked_i5() -> None:
             AutoReferenceMaterial(evidence=evidence, bundle=BUILT.bundle, blobs=broken)
     other = build_bundle([("req-hat", "red hat", [Ref("hat-1")])])
     with pytest.raises(AutoReferenceIntegrityError, match="bundle identity"):
-        AutoReferenceMaterial(evidence=evidence, bundle=other.bundle, blobs=other.blobs)
+        AutoReferenceMaterial(evidence=evidence, bundle=other.bundle, blobs=blob_references(other))
     with pytest.raises(AutoReferenceIntegrityError, match="presence"):
         AutoReferenceMaterial(evidence=evidence, bundle=None)
     drifted = evidence.model_copy(
@@ -559,7 +562,7 @@ def test_material_integrity_is_checked_i5() -> None:
         }
     )
     with pytest.raises(AutoReferenceIntegrityError, match="keyword outcome"):
-        AutoReferenceMaterial(evidence=drifted, bundle=BUILT.bundle, blobs=BUILT.blobs)
+        AutoReferenceMaterial(evidence=drifted, bundle=BUILT.bundle, blobs=blob_references(BUILT))
 
 
 # Hypothesis properties for allocation (task acceptance criterion 13).
@@ -926,3 +929,25 @@ def test_every_received_identity_reply_is_stored_before_the_record_names_it_t9()
     calls: list[object] = []
     _finalize(_passed(), prepared, None, record_replies=calls.append)
     assert calls == []
+
+
+@pytest.fixture(autouse=True)
+def labelled_identity_materializer(monkeypatch):
+    """Pure finalization tests use a labelled byte double, not store authority evidence.
+
+    Real accessor/registry behavior is covered in execution/one-door tests.
+    """
+    from image_correction.auto_reference_audit import JudgedItem
+    from image_correction.auto_references import DeferredIdentityItem, inline_reference
+
+    def materialize(item):
+        return JudgedItem(
+            keyword_id=item.keyword_id,
+            description=item.description,
+            reference=inline_reference(
+                item.entry, BUILT.blobs[item.image.blob.sha256], keyword_id=item.keyword_id
+            ),
+            stated_attributes=item.stated_attributes,
+        )
+
+    monkeypatch.setattr(DeferredIdentityItem, "materialize", materialize)

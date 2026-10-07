@@ -30,6 +30,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.config import (
     EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     FLUX_IMAGES_MODEL_VARIANTS,
@@ -1167,7 +1168,7 @@ class AsyncOpenAIImagesEditorAdapter:
             except FluxPromptTokenizerError:
                 return "openai_images_" + PROMPT_TOKENIZER_SETUP_CODE
 
-        input_images = [request.source]
+        input_images: list[ImagePayload | AutomaticReferenceImage] = [request.source]
         input_images.extend(reference.image for reference in request.references)
         if request.native_mask is not None:
             input_images.append(request.native_mask.image)
@@ -1765,7 +1766,7 @@ def _mask_filename() -> str:
     return "000-native-mask.png"
 
 
-def _multipart_file(image: ImagePayload, *, order: int) -> MultipartFile:
+def _multipart_file(image: ImagePayload | AutomaticReferenceImage, *, order: int) -> MultipartFile:
     suffix = {
         ImageMediaType.PNG: "png",
         ImageMediaType.JPEG: "jpg",

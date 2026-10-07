@@ -17,6 +17,7 @@ import sqlite3
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -43,6 +44,26 @@ if TYPE_CHECKING:
 
 # Construction is necessary but insufficient: the live issuer must also register identity.
 _AUTO_REFERENCE_MINT = object()
+_AUTO_REFERENCE_DISPATCH: ContextVar[object | None] = ContextVar(
+    "automatic_reference_dispatch_owner", default=None
+)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class AutoReferenceLease:
+    """Store-owned dispatch capability; identity membership is checked on every read."""
+
+    job_id: str
+    bundle_id: str
+    blob_sha256s: frozenset[str]
+    consumer: Callable[..., object]
+    route: str
+    authorization_id: str
+    deadline: datetime
+    now: Callable[[], datetime]
+    recheck: Callable[[], object]
+    use: AutoReferenceUse
+
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
@@ -436,6 +457,7 @@ class CorrectionJobStore:
             raise TypeError("limits must be CorrectionStoreLimits")
         self._project_root = resolve_project_root(project_root)
         self._limits = limits
+        self._auto_reference_leases: set[AutoReferenceLease] = set()
         try:
             self._database_path = resolve_project_path(
                 self._project_root,
@@ -1476,11 +1498,13 @@ class CorrectionJobStore:
                 raise AutoReferenceRevokedError(
                     "automatic reference derived artifacts were revoked"
                 )
-        if (
-            record.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
-            and self.auto_reference_purge_state(record.job_id) != "none"
-        ):
-            raise CorrectionJobStoreError("automatic reference images were purged")
+        if record.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE:
+            if self.auto_reference_purge_state(record.job_id) != "none":
+                raise AutoReferenceRevokedError("automatic reference images were purged")
+            raise AutoReferenceRevokedError("automatic reference read requires a bound lease")
+        return self._read_artifact_record(record)
+
+    def _read_artifact_record(self, record: CorrectionArtifactRecord) -> bytes:
         self._validate_artifact_root()
         try:
             path = resolve_project_path(
@@ -1497,6 +1521,128 @@ class CorrectionJobStore:
         if len(data) != record.size_bytes or hashlib.sha256(data).hexdigest() != record.sha256:
             raise CorrectionJobStoreError("correction artifact integrity validation failed")
         return data
+
+    def read_auto_reference_image(
+        self,
+        artifact_id: str,
+        *,
+        lease: AutoReferenceLease,
+        job_id: str,
+        bundle_id: str,
+        blob_sha256: str,
+        consumer: Callable[..., object],
+        route: str,
+        authorization_id: str,
+    ) -> bytes:
+        """One door for automatic bytes: exact capability, subject and fresh authority."""
+        if (
+            type(lease) is not AutoReferenceLease
+            or lease not in self._auto_reference_leases
+            or lease.job_id != job_id
+            or lease.bundle_id != bundle_id
+            or blob_sha256 not in lease.blob_sha256s
+            or lease.consumer is not consumer
+            or lease.route != route
+            or lease.authorization_id != authorization_id
+            or lease.now() >= lease.deadline
+        ):
+            raise AutoReferenceRevokedError("automatic reference lease binding differs or expired")
+        # The callback is not authority. Resolve the issuer and durable grant afresh
+        # at the store boundary as well, including for callers of the lease API.
+        validate_auto_reference_subject(lease.use, job_id, self)
+        issuer = AutoReferenceUse._registry(lease.use)
+        grant = issuer._auto_reference_grant(lease.use)
+        if (
+            grant.authorization.authorization_id != authorization_id
+            or grant.authorization.service_id != route
+            or grant.material.bundle is None
+            or grant.material.bundle.bundle_id != bundle_id
+            or blob_sha256 not in grant.material.blobs
+        ):
+            raise AutoReferenceRevokedError("automatic reference lease authority differs")
+        lease.recheck()
+        if self.auto_reference_purge_state(job_id) != "none":
+            raise AutoReferenceRevokedError("automatic reference authority revoked")
+        records = [
+            item for item in self.artifacts_for_job(job_id) if item.artifact_id == artifact_id
+        ]
+        if len(records) != 1 or (
+            records[0].kind is not CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
+            or records[0].sha256 != blob_sha256
+        ):
+            raise AutoReferenceRevokedError("automatic reference artifact binding differs")
+        data = self._read_artifact_record(records[0])
+        lease.recheck()
+        if lease.now() >= lease.deadline:
+            raise AutoReferenceRevokedError("automatic reference lease expired during read")
+        return data
+
+    @contextmanager
+    def bound_auto_reference_lease(
+        self,
+        *,
+        job_id: str,
+        bundle_id: str,
+        bundle_artifact_sha256: str,
+        blob_sha256s: frozenset[str],
+        consumer: Callable[..., object],
+        route: str,
+        authorization_id: str,
+        deadline: datetime,
+        use: AutoReferenceUse,
+    ) -> Iterator[AutoReferenceLease]:
+        validate_auto_reference_subject(use, job_id, self)
+        issuer = AutoReferenceUse._registry(use)
+        grant = issuer._auto_reference_grant(use)
+        current_expiry = issuer._check_auto_reference_grant(use)
+        if (
+            not grant.active.locked()
+            or grant.dispatch_owner != [_AUTO_REFERENCE_DISPATCH.get()]
+            or grant.material.bundle is None
+            or grant.material.bundle.bundle_id != bundle_id
+            or grant.bundle_sha256 != bundle_artifact_sha256
+            or frozenset(grant.material.blobs) != blob_sha256s
+            or grant.authorization.authorization_id != authorization_id
+            or grant.authorization.service_id != route
+            or deadline > current_expiry
+            or deadline
+            > issuer.auto_reference_now()
+            + timedelta(
+                seconds=grant.settings.use_lease_ttl_seconds
+                - grant.settings.expiry_safety_margin_seconds
+            )
+        ):
+            raise AutoReferenceRevokedError("automatic reference lease mint binding differs")
+        # Neither the clock nor the resolver is supplied by the lease requester.
+        now = issuer.auto_reference_now
+
+        def recheck() -> object:
+            return issuer._check_auto_reference_grant(use)
+
+        with self.auto_reference_use(
+            job_id,
+            bundle_artifact_sha256=bundle_artifact_sha256,
+            expires_at=deadline,
+            now=now,
+            recheck=recheck,
+        ):
+            lease = AutoReferenceLease(
+                job_id,
+                bundle_id,
+                blob_sha256s,
+                consumer,
+                route,
+                authorization_id,
+                deadline,
+                now,
+                recheck,
+                use,
+            )
+            self._auto_reference_leases.add(lease)
+            try:
+                yield lease
+            finally:
+                self._auto_reference_leases.discard(lease)
 
     def artifact_path(self, artifact_id: str) -> Path:
         """Return a contained artifact path after rechecking immutable bytes."""
@@ -3208,10 +3354,15 @@ class AutoReferenceUse:
         grant = issuer._auto_reference_grant(self)
         if not grant.active.acquire(blocking=False):
             raise AutoReferenceUseNestedError("automatic reference use cannot nest")
+        owner = object()
+        context_token = _AUTO_REFERENCE_DISPATCH.set(owner)
+        grant.dispatch_owner.append(owner)
         try:
-            with issuer._dispatch_auto_reference_grant(self):
+            with issuer._dispatch_auto_reference_grant(self, consumer):
                 return consumer(*args, **kwargs)
         finally:
+            grant.dispatch_owner.clear()
+            _AUTO_REFERENCE_DISPATCH.reset(context_token)
             grant.active.release()
 
 

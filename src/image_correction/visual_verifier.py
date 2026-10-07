@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     Field,
+    InstanceOf,
     JsonValue,
     StrictBool,
     StrictFloat,
@@ -22,6 +23,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
@@ -96,7 +98,7 @@ class VerificationReference(VerificationModel):
     """One ordered reference explicitly assigned to verification obligations."""
 
     reference_id: RegistryId
-    image: ImagePayload
+    image: ImagePayload | InstanceOf[AutomaticReferenceImage]
     role_description: str = Field(min_length=1, max_length=2_048)
     requirement_ids: Annotated[tuple[RegistryId, ...], Field(max_length=512)] = ()
     preservation_ids: Annotated[tuple[RegistryId, ...], Field(max_length=512)] = ()
@@ -631,7 +633,7 @@ def _attachments(request: VisualVerificationRequest) -> tuple[VisualImageAttachm
 def _attachment(
     order: int,
     label: str,
-    image: ImagePayload,
+    image: ImagePayload | AutomaticReferenceImage,
     *,
     role_description: str | None = None,
     requirement_ids: tuple[str, ...] = (),

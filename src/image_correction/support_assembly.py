@@ -25,6 +25,7 @@ from .audit_plan import (
     RegionSelection,
     RequirementStatus,
 )
+from .auto_reference_access import AutomaticReferenceEvidence
 from .auto_reference_evidence import AutoReferenceOverlay
 from .config import SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
@@ -155,7 +156,9 @@ class SupportAssemblyEvidence:
     protected_masks: tuple[bytes, ...] = ()
     protected_evidence_complete: bool = False
     reference_bindings: tuple[ReferenceBinding, ...] = ()
-    reference_images: Mapping[str, ReferenceImageEvidence] = MappingProxyType({})
+    reference_images: Mapping[
+        str, ReferenceImageEvidence | InstanceOf[AutomaticReferenceEvidence]
+    ] = MappingProxyType({})
     plural_candidates: Mapping[str, PluralCandidateApproval] = MappingProxyType({})
     preview_artifact_id: str | None = None
     preview_sha256: str | None = None
@@ -1010,7 +1013,12 @@ def _reference_bindings(
         image_evidence = request.evidence.reference_images.get(asset_id)
         if image_evidence is None:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_bytes_missing")
-        if hashlib.sha256(image_evidence.data).hexdigest() != binding.reference_sha256:
+        image_digest = (
+            image_evidence.image.blob.sha256
+            if isinstance(image_evidence, AutomaticReferenceEvidence)
+            else hashlib.sha256(image_evidence.data).hexdigest()
+        )
+        if image_digest != binding.reference_sha256:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_hash_mismatch")
         edit_ids = tuple(edit.id for edit in plan.edits if asset_id in effective[edit.id])
         accepted_requirement_ids = {item.requirement_id for item in candidates}
@@ -1029,11 +1037,19 @@ def _reference_bindings(
             )
         )
         try:
-            payload = _image_payload(
-                image_evidence.image_id,
-                ImageRole.REFERENCE,
-                image_evidence.data,
-                request.max_image_pixels,
+            if isinstance(image_evidence, AutomaticReferenceEvidence):
+                size = image_evidence.image.descriptor.size
+                if size.width * size.height > request.max_image_pixels:
+                    raise ValueError("automatic reference exceeds the configured image bound")
+            payload = (
+                image_evidence.image
+                if isinstance(image_evidence, AutomaticReferenceEvidence)
+                else _image_payload(
+                    image_evidence.image_id,
+                    ImageRole.REFERENCE,
+                    image_evidence.data,
+                    request.max_image_pixels,
+                )
             )
         except ValueError:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_image_invalid")

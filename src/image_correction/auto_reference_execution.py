@@ -3,9 +3,9 @@
 The planning-time evidence and the frozen bundle are stored with the job; nothing is
 allocated at review time. Each route attempt:
 
-1. loads the evidence (from the hash-bound review bundle), the stored bundle bytes, the
-   stored member blobs and the stored audit and placement replies, rechecking every
-   digest; purged or expired images fail closed (``ReviewedExecutionRegistry``);
+1. resolves registered execution authority, reviewed evidence, bundle metadata, member
+   locators and stored audit/placement replies; image bytes are read and hash-checked
+   only inside the consumer's fully bound dispatch lease;
 2. allocates the bundle to this route (``allocate_references``) and adds the sent
    references to the reviewed support evidence, so support assembly binds them exactly
    like reviewed references, and the A1 compiler indexes them from the final sent list;
@@ -24,7 +24,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from image_correction.auto_reference_audit import JudgeCallable, JudgeReply
@@ -59,7 +59,6 @@ def prepare_auto_reference_support(
     service_id: str,
     capabilities: EditorCapabilities,
     deadline_monotonic: float,
-    now: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: Callable[[], float] = time.monotonic,
 ) -> tuple[SupportAssemblyRequest, PreparedAutoReferences | None]:
     """Return the route's support request with its allocated automatic references."""
@@ -75,8 +74,17 @@ def prepare_auto_reference_support(
         return support, None
     if support.job_id != authorization.job_id:
         raise AutoReferenceRevokedError("automatic reference support job differs")
+    if (
+        service_id != authorization.service_id
+        or capabilities.capability_id != authorization.capability_id
+        or support.reviewed_plan != authorization.support_request.reviewed_plan
+        or support.policy != authorization.support_request.policy
+    ):
+        raise AutoReferenceRevokedError("automatic reference route or reviewed support differs")
     # A reference whose rights end before this attempt's deadline is never sent (D4).
-    horizon = now() + timedelta(seconds=max(0.0, deadline_monotonic - monotonic()))
+    horizon = registry.auto_reference_now() + timedelta(
+        seconds=max(0.0, deadline_monotonic - monotonic())
+    )
     prepared = allocate_references(
         material,
         support.reviewed_plan.plan,
@@ -89,6 +97,8 @@ def prepare_auto_reference_support(
         horizon=horizon,
     )
     prepared = replace(prepared, use=registry.auto_reference_use(authorization, material))
+    if prepared.use is not None:
+        registry.bind_auto_reference_allocation(prepared.use, prepared)
     evidence = support.evidence
     if prepared.bindings:
         if evidence is None:
@@ -153,6 +163,8 @@ def finalize_auto_reference_result(
         raise AutoReferenceRevokedError("automatic references require current use authority")
     if carries_references or use is not None:
         validate_auto_reference_subject(use, result.job_id, registry.store)
+        assert use is not None
+        registry.validate_auto_reference_prepared(use, prepared)
         if support.job_id != result.job_id or authorization.job_id != result.job_id:
             raise AutoReferenceRevokedError("automatic reference finalization job differs")
 

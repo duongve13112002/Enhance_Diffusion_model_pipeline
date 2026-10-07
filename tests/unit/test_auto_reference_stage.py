@@ -74,6 +74,8 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,
         "retention_sweep_interval_seconds": 1.0,
+        "expiry_safety_margin_seconds": 1.0,
+        "use_lease_ttl_seconds": 300.0,
         "knowledge": knowledge_settings().model_dump(mode="python"),
     }
     values.update(updates)

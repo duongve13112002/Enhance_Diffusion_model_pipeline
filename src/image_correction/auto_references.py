@@ -23,6 +23,11 @@ from datetime import datetime
 from types import MappingProxyType
 
 from image_correction.audit_plan import AuditPlan, RequirementKind
+from image_correction.auto_reference_access import (
+    AutomaticReferenceEvidence,
+    AutomaticReferenceImage,
+    AutoReferenceBlob,
+)
 from image_correction.auto_reference_audit import (
     JudgeCallable,
     JudgedItem,
@@ -54,14 +59,20 @@ from image_correction.auto_reference_synthesis import (
     PlannedKeyword,
     covering_edit_ids,
 )
-from image_correction.contracts import CorrectionPolicy
+from image_correction.contracts import CorrectionPolicy, ImageSize
 from image_correction.correction_jobs import AutoReferenceUse
 from image_correction.correction_pipeline import (
     MAX_PIPELINE_REASONS,
     CorrectionPipelineResult,
     PipelineStatus,
 )
-from image_correction.editor_contracts import EditorCapabilities, ReferenceSupport
+from image_correction.editor_contracts import (
+    EditorCapabilities,
+    ImageDescriptor,
+    ImageMediaType,
+    ImageRole,
+    ReferenceSupport,
+)
 from image_correction.knowledge_auto_bundles import (
     AutoBundleEntry,
     AutoProjectionEntry,
@@ -76,7 +87,6 @@ from image_correction.references import (
     ReferenceRole,
 )
 from image_correction.result_gate import FinalResultDecision, FinalResultStatus
-from image_correction.support_assembly import ReferenceImageEvidence
 
 # Safety-bound: a verifier-projection entry shows the wanted identity only with one of
 # these strengths, and never as a negative example or context.
@@ -98,7 +108,7 @@ class AutoReferenceMaterial:
 
     evidence: AutoReferenceEvidence
     bundle: AutoReferenceBundle | None
-    blobs: Mapping[str, bytes] = field(default_factory=lambda: MappingProxyType({}))
+    blobs: Mapping[str, AutoReferenceBlob] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         bundle = self.bundle
@@ -121,7 +131,7 @@ class AutoReferenceMaterial:
         if set(self.blobs) != members:
             raise AutoReferenceIntegrityError("stored blobs differ from the bundle members")
         for blob_id, data in self.blobs.items():
-            if type(data) is not bytes or hashlib.sha256(data).hexdigest() != blob_id:
+            if type(data) is not AutoReferenceBlob or data.sha256 != blob_id:
                 raise AutoReferenceIntegrityError("stored blob digest differs")
         resolutions = {item.requirement_id: item for item in bundle.keywords}
         for outcome in self.evidence.keywords:
@@ -317,15 +327,46 @@ def aggregate_reference_audit(
 
 @dataclass(frozen=True, slots=True)
 class PreparedAutoReferences:
-    """One route attempt's allocation, its bindings and bytes, and identity items."""
+    """One route attempt's metadata and locators; never automatic-reference bytes."""
 
     overlay: AutoReferenceOverlay
     evidence: AutoReferenceEvidence
     bindings: tuple[ReferenceBinding, ...]
-    images: Mapping[str, ReferenceImageEvidence]
-    identity_items: tuple[JudgedItem, ...]
+    images: Mapping[str, AutomaticReferenceEvidence]
+    identity_items: tuple[DeferredIdentityItem, ...]
     # Registry-minted dispatch authority for these bytes; None only without a bundle.
     use: AutoReferenceUse | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DeferredIdentityItem:
+    keyword_id: str
+    description: str
+    entry: AutoBundleEntry
+    image: AutomaticReferenceImage
+    stated_attributes: tuple[str, ...]
+
+    def materialize(self) -> JudgedItem:
+        return JudgedItem(
+            keyword_id=self.keyword_id,
+            description=self.description,
+            reference=inline_reference(self.entry, self.image.data, keyword_id=self.keyword_id),
+            stated_attributes=self.stated_attributes,
+        )
+
+
+def _reference_image(blob: AutoReferenceBlob, image_id: str) -> AutomaticReferenceImage:
+    return AutomaticReferenceImage(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=ImageRole.REFERENCE,
+            sha256=blob.sha256,
+            media_type=ImageMediaType(blob.media_type),
+            size=ImageSize(width=blob.width, height=blob.height),
+            byte_count=blob.byte_count,
+        ),
+        blob=blob,
+    )
 
 
 @dataclass(slots=True)
@@ -363,7 +404,7 @@ def allocate_references(
     sent: dict[str, _Sent] = {}
     keyword_assets: dict[str, list[str]] = {item.keyword_id: [] for item in edited}
     identity_targets: list[AutoIdentityTarget] = []
-    identity_items: list[JudgedItem] = []
+    identity_items: list[DeferredIdentityItem] = []
     if edited and bundle is None:
         raise AutoReferenceIntegrityError("a reference edit needs its bundle")
     whole_set_drop: str | None = None
@@ -394,11 +435,13 @@ def allocate_references(
                 )
             )
             identity_items.append(
-                JudgedItem(
+                DeferredIdentityItem(
                     keyword_id=outcome.keyword_id,
                     description=outcome.query,
-                    reference=inline_reference(
-                        entry, material.blobs[entry.blob.blob_id], keyword_id=outcome.keyword_id
+                    entry=entry,
+                    image=_reference_image(
+                        material.blobs[entry.blob.blob_id],
+                        editor_reference_image_id(entry.binding.reference_asset_id),
                     ),
                     stated_attributes=outcome.stated_attributes,
                 )
@@ -547,10 +590,12 @@ def allocate_references(
     bindings = tuple(binding for item in sent.values() for binding in item.bindings)
     images = MappingProxyType(
         {
-            asset_id: ReferenceImageEvidence(
+            asset_id: AutomaticReferenceEvidence(
                 reference_asset_id=asset_id,
                 image_id=editor_reference_image_id(asset_id),
-                data=material.blobs[item.blob_id],
+                image=_reference_image(
+                    material.blobs[item.blob_id], editor_reference_image_id(asset_id)
+                ),
             )
             for asset_id, item in sent.items()
         }
@@ -606,7 +651,7 @@ def finalize_result(
             run = run_identity_judgement(
                 judge,
                 candidate=delivered,
-                items=prepared.identity_items,
+                items=tuple(item.materialize() for item in prepared.identity_items),
                 max_references_per_call=max_identity_reference_images,
                 max_extra_calls=max_extra_calls,
                 owner_run_id=owner_run_id,

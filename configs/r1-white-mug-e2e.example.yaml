@@ -669,6 +669,8 @@ correction:
     synthesize_absent_add: false
     # Maximum active-service delay before expired reference bytes are purged.
     retention_sweep_interval_seconds: 1.0
+    expiry_safety_margin_seconds: 1.0
+    use_lease_ttl_seconds: 300.0
     knowledge: null
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

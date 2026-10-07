@@ -41,6 +41,7 @@ from image_correction.auto_references import (
 )
 from image_correction.contracts import CorrectionRequest
 from image_correction.correction_jobs import (
+    AutoReferenceRevokedError,
     CorrectionArtifactKind,
     CorrectionJobStore,
     CorrectionStoreLimits,
@@ -49,15 +50,20 @@ from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.reviewed_authorizations import (
+    _REGISTRY_RESOLUTION_KEY,
+    RegistryResolvedReview,
     ReviewedAuthorizationError,
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
+    _authorization_index,
+    encode_reviewed_execution_authorization,
 )
 from image_correction.support_assembly import (
     ReferenceImageEvidence,
     SupportAssemblyRequest,
     assemble_correction_pipeline_input,
 )
+from image_correction.visual_composition import ReviewedVisualContext
 from tests.registry_authority_fixtures import (
     request_artifacts as untyped_request_artifacts,
 )
@@ -133,6 +139,7 @@ class Stored:
         verdict: str = "absent",
         store_artifacts: bool = True,
         forge: Callable[[AutoReferenceEvidence], AutoReferenceEvidence] | None = None,
+        authorization_expires_at: datetime | None = None,
     ) -> None:
         plan = support.reviewed_plan
         context = review_context().model_copy(update={"policy": support.policy})
@@ -232,12 +239,46 @@ class Stored:
             self.store,
             config_sha256=plan.provenance.config_sha256,
             now=lambda: NOW,
+            reference_settings=_references(),
         )
-        self.authorization = cast(
-            Any,
-            SimpleNamespace(
-                job_id="job-1", audit_context=context, review_bundle_sha256=record.sha256
+        # Test-owned durable setup uses the store registration API so negative fixtures
+        # can contain deliberately invalid evidence. Every use still resolves and
+        # validates that evidence through the real registry, without a resolver double.
+        authority = RegistryResolvedReview(
+            job_id="job-1",
+            actor_id="reviewer",
+            config_sha256=plan.provenance.config_sha256,
+            review_bundle_sha256=record.sha256,
+            audit_plan_sha256=plan.provenance.plan_sha256,
+            _key=_REGISTRY_RESOLUTION_KEY,
+        )
+        assert support.capabilities is not None
+        self.authorization = ReviewedExecutionAuthorization(
+            authorization_id="authorization-1",
+            actor_id="reviewer",
+            job_id="job-1",
+            request_sha256=request_digest(request_bytes, source),
+            review_bundle_sha256=record.sha256,
+            config_sha256=plan.provenance.config_sha256,
+            service_id="route-local",
+            capability_id=support.capabilities.capability_id,
+            expires_at=authorization_expires_at,
+            support_request=support,
+            visual_context=ReviewedVisualContext.from_reviewed_plan(
+                plan,
+                authority=authority,
+                original_prompt=context.original_prompt,
             ),
+            audit_context=context,
+            created_at=NOW,
+        )
+        payload = encode_reviewed_execution_authorization(self.authorization)
+        artifact, _ = add(
+            "job-1", CorrectionArtifactKind.REVIEWED_AUTHORIZATION, "application/json", payload
+        )
+        self.store.register_authorization(
+            _authorization_index(self.authorization, payload, artifact.artifact_id),
+            idempotency_key="authorization-1",
         )
 
 
@@ -268,7 +309,6 @@ def _prepare(  # type: ignore[no-untyped-def]
         "service_id": "route-local",
         "capabilities": support.capabilities,
         "deadline_monotonic": 1_000.0 + 60.0,
-        "now": lambda: NOW,
         "monotonic": lambda: 1_000.0,
     }
     values.update(kwargs)
@@ -313,13 +353,15 @@ def test_stored_material_is_reloaded_and_rechecked_i5(tmp_path: Path) -> None:
     assert material is not None
     assert material.evidence == stored.evidence
     assert material.bundle == stored.built.bundle
-    assert dict(material.blobs) == dict(stored.built.blobs)
+    assert set(material.blobs) == set(stored.built.blobs)
+    assert all(value.sha256 == key for key, value in material.blobs.items())
+    assert all(not hasattr(value, "data") for value in material.blobs.values())
     verify_stored_replies(stored.store, "job-1", {"reference_audit": (stored.reply.sha256,)})
 
 
 def test_forged_remove_binding_is_refused_on_durable_reload_t7(tmp_path: Path) -> None:
     stored = Stored(tmp_path, _support(EditOperationKind.REMOVE))
-    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+    with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
         stored.registry.auto_reference_material(stored.authorization)
 
 
@@ -353,7 +395,7 @@ def test_missing_or_extra_stored_blobs_fail_closed_d16(tmp_path: Path) -> None:
         audit_context=extra.authorization.audit_context,
         review_bundle_sha256="0" * 64,
     )
-    with pytest.raises(ReviewedAuthorizationError, match="hash changed"):
+    with pytest.raises(AutoReferenceRevokedError, match="not registered"):
         extra.registry.auto_reference_material(cast(ReviewedExecutionAuthorization, stale))
 
 
@@ -376,7 +418,7 @@ def test_durable_evidence_is_rebound_to_the_ledger_and_plan(
 ) -> None:
     support = _support()
     stored = Stored(tmp_path, support, forge=forge)
-    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+    with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
         stored.registry.auto_reference_material(stored.authorization)
 
 

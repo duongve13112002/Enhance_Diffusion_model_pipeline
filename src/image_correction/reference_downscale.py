@@ -44,6 +44,10 @@ from typing import Final
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    transformed_reference,
+)
 from image_correction.config import FLUX_REFERENCE_MAX_PIXELS
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.deterministic_composite import (
@@ -279,18 +283,26 @@ def cap_reference(
         data = downscale_reference_png(
             reference.image.data, target, max_decode_pixels=cap.max_decode_pixels
         )
-        image = ImagePayload(
-            descriptor=ImageDescriptor(
-                image_id=sent_image_id(original.image_id),
-                role=ImageRole.REFERENCE,
-                sha256=hashlib.sha256(data).hexdigest(),
-                media_type=ImageMediaType.PNG,
-                size=ImageSize(width=target[0], height=target[1]),
-                byte_count=len(data),
-            ),
-            data=data,
+        descriptor = ImageDescriptor(
+            image_id=sent_image_id(original.image_id),
+            role=ImageRole.REFERENCE,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType.PNG,
+            size=ImageSize(width=target[0], height=target[1]),
+            byte_count=len(data),
         )
-        sent = reference.model_copy(update={"image": image})
+        replacement = (
+            transformed_reference(
+                reference.image,
+                descriptor,
+                algorithm="lanczos",
+                max_decode_pixels=cap.max_decode_pixels,
+                png_compress_level=_PNG_COMPRESS_LEVEL,
+            )
+            if isinstance(reference.image, AutomaticReferenceImage)
+            else ImagePayload(descriptor=descriptor, data=data)
+        )
+        sent = reference.model_copy(update={"image": replacement})
     descriptor = sent.image.descriptor
     record = SentReferenceRecord(
         reference_id=reference.reference_id,
@@ -354,7 +366,7 @@ def cap_request_references(
         return request, records
     rebuilt = EditRequest.model_validate(
         {
-            **request.model_dump(mode="python"),
+            **{name: getattr(request, name) for name in type(request).model_fields},
             "references": tuple(reference for reference, _ in pairs),
         }
     )

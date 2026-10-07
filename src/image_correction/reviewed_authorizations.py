@@ -8,16 +8,16 @@ import json
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import MISSING, dataclass, fields, replace
 from dataclasses import field as dataclass_field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_type_hints
 from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
     from image_correction.auto_reference_audit import JudgeReply
-    from image_correction.auto_references import AutoReferenceMaterial
+    from image_correction.auto_references import AutoReferenceMaterial, PreparedAutoReferences
     from image_correction.reviewed_plan_lineage import ReviewedPlanLineage
 
 from pydantic import (
@@ -39,7 +39,12 @@ from image_correction.audit_plan import (
     RegionSelection,
     RequirementStatus,
 )
-from image_correction.config import ResolvedRuntimeSettings
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    AutoReferenceBlob,
+    materialization_scope,
+)
+from image_correction.config import CorrectionReferenceSettings, ResolvedRuntimeSettings
 from image_correction.contracts import (
     CorrectionRequest,
     CorrectionRequestV06,
@@ -295,7 +300,12 @@ class RegistryResolvedReview:
 class _AutoReferenceGrant:
     authorization: ReviewedExecutionAuthorization
     bundle_sha256: str
+    material: AutoReferenceMaterial
+    settings: CorrectionReferenceSettings
+    images: set[AutomaticReferenceImage] = dataclass_field(default_factory=set)
+    allocation: list[PreparedAutoReferences] = dataclass_field(default_factory=list)
     active: threading.Lock = dataclass_field(default_factory=threading.Lock)
+    dispatch_owner: list[object] = dataclass_field(default_factory=list)
 
 
 class ReviewedExecutionRegistry:
@@ -308,6 +318,7 @@ class ReviewedExecutionRegistry:
         config_sha256: str,
         now: Callable[[], datetime] | None = None,
         resolved: object | None = None,
+        reference_settings: CorrectionReferenceSettings | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("authorization registry store is invalid")
@@ -315,6 +326,14 @@ class ReviewedExecutionRegistry:
         self._store = store
         self._config_sha256 = config_sha256
         self._resolved = resolved
+        self._reference_settings = reference_settings
+        if (
+            isinstance(resolved, ResolvedRuntimeSettings)
+            and resolved.settings.correction is not None
+        ):
+            if reference_settings is not None:
+                raise ValueError("automatic reference settings require exactly one source")
+            self._reference_settings = resolved.settings.correction.references
         self._now = now or (lambda: datetime.now(UTC))
         self._register_lock = threading.Lock()
         self._auto_reference_uses: WeakKeyDictionary[AutoReferenceUse, _AutoReferenceGrant] = (
@@ -533,13 +552,13 @@ class ReviewedExecutionRegistry:
     def auto_reference_material(
         self, authorization: ReviewedExecutionAuthorization
     ) -> AutoReferenceMaterial | None:
-        """Reload the job's automatic evidence, frozen bundle and blobs (R3-A3).
+        """Resolve automatic evidence, frozen metadata and image locators (R3-A3).
 
         The evidence comes only from the hash-bound review bundle; the bundle, every
-        member blob and every audit and placement reply the evidence names come only
-        from this job's stored artifacts, and each is rechecked (self-hash, owner job,
-        ledger, member set, digests and media types; T9). A missing or changed
-        artifact fails closed; None means the job has no automatic evidence
+        member locator and every audit and placement reply the evidence names come
+        from this job's stored artifacts. Metadata is rechecked here (self-hash, owner,
+        ledger, member set, sizes and media types; T9). Actual image bytes are read and
+        hash-checked only inside dispatch. None means the job has no automatic evidence
         (references off). Purged images (T11) fail closed, and a bundle whose rights
         have expired is purged now and fails closed.
         """
@@ -554,6 +573,7 @@ class ReviewedExecutionRegistry:
         )
         from image_correction.auto_references import AutoReferenceMaterial
 
+        authorization = self._fresh_auto_reference_authorization(authorization)
         job_id = authorization.job_id
         binding = self._stored_review_binding(job_id, authorization.audit_context)
         if binding["sha256"] != authorization.review_bundle_sha256:
@@ -586,25 +606,36 @@ class ReviewedExecutionRegistry:
                 # T11: rights expiry purges the images before anything else reads them.
                 purge_and_report(self._store, job_id, reason="rights_expired")
                 raise ReviewedAuthorizationError("automatic reference rights have expired")
-            media = {
-                entry.blob.blob_id: entry.blob.media_type
+            members = {
+                entry.blob.blob_id: entry.blob
                 for keyword in bundle.keywords
                 for entry in keyword.entries
             }
-            blobs: dict[str, bytes] = {}
+            blobs: dict[str, AutoReferenceBlob] = {}
             for record in self._store.artifacts_for_job(job_id):
                 if record.kind is not CorrectionArtifactKind.AUTO_REFERENCE_IMAGE:
                     continue
-                data = self._store.read_artifact(record.artifact_id)
+                blob = members.get(record.sha256)
                 if (
                     record.job_id != job_id
-                    or record.sha256 != hashlib.sha256(data).hexdigest()
-                    or record.size_bytes != len(data)
                     or record.sha256 in blobs
-                    or record.media_type != media.get(record.sha256)
+                    or blob is None
+                    or record.media_type != blob.media_type
+                    or record.size_bytes != blob.byte_size
                 ):
                     raise ValueError("stored automatic reference image changed")
-                blobs[record.sha256] = data
+                blobs[record.sha256] = AutoReferenceBlob(
+                    job_id,
+                    bundle.bundle_id,
+                    record.artifact_id,
+                    record.sha256,
+                    record.media_type,
+                    blob.width,
+                    blob.height,
+                    record.size_bytes,
+                    authorization.authorization_id,
+                    authorization.service_id,
+                )
             # The material rechecks the evidence identity and the exact member set.
             return AutoReferenceMaterial(
                 evidence=evidence, bundle=bundle, blobs=MappingProxyType(blobs)
@@ -617,6 +648,29 @@ class ReviewedExecutionRegistry:
             ValueError,
         ) as error:
             raise ReviewedAuthorizationError("automatic reference material changed") from error
+
+    def _fresh_auto_reference_authorization(
+        self,
+        claim: ReviewedExecutionAuthorization,
+    ) -> ReviewedExecutionAuthorization:
+        if type(claim) is not ReviewedExecutionAuthorization:
+            raise AutoReferenceRevokedError("automatic reference authorization is not registered")
+        try:
+            self.auto_reference_now()
+            current = self.resolve(claim.authorization_id, actor_id=claim.actor_id)
+            if current is None or current != claim:
+                raise ValueError("authorization differs")
+            return current
+        except (ReviewedAuthorizationError, CorrectionJobStoreError, ValueError, TypeError):
+            raise AutoReferenceRevokedError(
+                "automatic reference authorization is stale or unregistered"
+            ) from None
+
+    def auto_reference_now(self) -> datetime:
+        value = self._now()
+        if not isinstance(value, datetime) or value.tzinfo is None:
+            raise AutoReferenceRevokedError("automatic reference clock is invalid")
+        return value
 
     def require_auto_reference_current(self, job_id: str) -> None:
         """Recheck the irreversible token before a subcall inside an admitted use."""
@@ -633,6 +687,12 @@ class ReviewedExecutionRegistry:
         """Mint the use authority bound to the exact job bundle and its purge token."""
         if material.bundle is None:
             return None
+        authorization = self._fresh_auto_reference_authorization(authorization)
+        settings = self._reference_settings
+        if settings is None or settings.mode != "auto":
+            raise AutoReferenceRevokedError(
+                "automatic reference use requires explicit lease settings"
+            )
         current = self.auto_reference_material(authorization)
         if current is None or current != material:
             raise AutoReferenceRevokedError("automatic reference mint evidence differs")
@@ -644,7 +704,12 @@ class ReviewedExecutionRegistry:
         if len(records) != 1:
             raise ReviewedAuthorizationError("automatic reference bundle binding changed")
         use = AutoReferenceUse(self, _key=_AUTO_REFERENCE_MINT)
-        self._auto_reference_uses[use] = _AutoReferenceGrant(authorization, records[0].sha256)
+        self._auto_reference_uses[use] = _AutoReferenceGrant(
+            authorization,
+            records[0].sha256,
+            material,
+            settings,
+        )
         self._check_auto_reference_grant(use)
         return use
 
@@ -661,7 +726,7 @@ class ReviewedExecutionRegistry:
         )
 
         grant = self._auto_reference_grant(use)
-        authorization = grant.authorization
+        authorization = self._fresh_auto_reference_authorization(grant.authorization)
         try:
             self.require_auto_reference_current(authorization.job_id)
             binding = self._stored_review_binding(authorization.job_id, authorization.audit_context)
@@ -679,10 +744,16 @@ class ReviewedExecutionRegistry:
                 or bundle.bundle_sha256 != evidence.bundle_sha256
                 or bundle.job_id != authorization.job_id
                 or bundle.ledger_sha256 != binding["ledger_sha256"]
-                or bundle.expires_at <= self._now()
+                or bundle.expires_at <= self.auto_reference_now()
             ):
                 raise ValueError("automatic reference evidence changed or expired")
-            return bundle.expires_at
+            expiry = bundle.expires_at
+            if authorization.expires_at is not None:
+                expiry = min(expiry, authorization.expires_at)
+            expiry -= timedelta(seconds=grant.settings.expiry_safety_margin_seconds)
+            if expiry <= self.auto_reference_now():
+                raise ValueError("automatic reference expiry safety margin reached")
+            return expiry
         except (
             ReviewedAuthorizationError,
             CorrectionJobStoreError,
@@ -694,17 +765,103 @@ class ReviewedExecutionRegistry:
             ) from error
 
     @contextmanager
-    def _dispatch_auto_reference_grant(self, use: AutoReferenceUse) -> Iterator[None]:
+    def _dispatch_auto_reference_grant(
+        self,
+        use: AutoReferenceUse,
+        consumer: Callable[..., object],
+    ) -> Iterator[None]:
         grant = self._auto_reference_grant(use)
         expires_at = self._check_auto_reference_grant(use)
-        with self._store.auto_reference_use(
-            grant.authorization.job_id,
-            bundle_artifact_sha256=grant.bundle_sha256,
-            expires_at=expires_at,
-            now=self._now,
-            recheck=lambda: self._check_auto_reference_grant(use),
+        deadline = min(
+            expires_at,
+            self.auto_reference_now()
+            + timedelta(
+                seconds=grant.settings.use_lease_ttl_seconds
+                - grant.settings.expiry_safety_margin_seconds,
+            ),
+        )
+        assert grant.material.bundle is not None
+        with (
+            self._store.bound_auto_reference_lease(
+                use=use,
+                job_id=grant.authorization.job_id,
+                bundle_id=grant.material.bundle.bundle_id,
+                blob_sha256s=frozenset(grant.material.blobs),
+                consumer=consumer,
+                route=grant.authorization.service_id,
+                authorization_id=grant.authorization.authorization_id,
+                bundle_artifact_sha256=grant.bundle_sha256,
+                deadline=deadline,
+            ) as lease,
+            materialization_scope(self, use, lease, consumer),
         ):
             yield
+
+    def bind_auto_reference_allocation(
+        self, use: AutoReferenceUse, prepared: PreparedAutoReferences
+    ) -> None:
+        grant = self._auto_reference_grant(use)
+        self._check_auto_reference_grant(use)
+        if grant.allocation or prepared.overlay.service_id != grant.authorization.service_id:
+            raise AutoReferenceRevokedError("automatic reference allocation route differs")
+        images = [value.image for value in prepared.images.values()]
+        images.extend(value.image for value in prepared.identity_items)
+        for image in images:
+            if image.blob != grant.material.blobs.get(image.blob.sha256) or image.transforms:
+                raise AutoReferenceRevokedError("automatic reference allocation material differs")
+        grant.images.update(images)
+        # A value in a WeakKeyDictionary must not strongly retain its own weak key.
+        grant.allocation.append(replace(prepared, use=None))
+
+    def validate_auto_reference_image(
+        self, use: AutoReferenceUse, image: AutomaticReferenceImage
+    ) -> None:
+        grant = self._auto_reference_grant(use)
+        self._check_auto_reference_grant(use)
+        try:
+            admitted = type(image) is AutomaticReferenceImage and image in grant.images
+        except (TypeError, ValueError):
+            admitted = False
+        if not admitted:
+            raise AutoReferenceRevokedError("automatic reference image is outside the allocation")
+
+    def register_auto_reference_transform(
+        self,
+        use: AutoReferenceUse,
+        original: AutomaticReferenceImage,
+        transformed: AutomaticReferenceImage,
+    ) -> None:
+        self.validate_auto_reference_image(use, original)
+        if transformed.blob != original.blob or transformed.transforms[:-1] != original.transforms:
+            raise AutoReferenceRevokedError("automatic reference transform source differs")
+        self._auto_reference_grant(use).images.add(transformed)
+
+    def validate_auto_reference_request(self, use: AutoReferenceUse, request: object) -> None:
+        from image_correction.editor_contracts import EditRequest
+
+        grant = self._auto_reference_grant(use)
+        if not isinstance(request, EditRequest) or not grant.allocation:
+            raise AutoReferenceRevokedError("automatic reference request allocation is missing")
+        prepared = grant.allocation[0]
+        if request.capabilities.capability_id != grant.authorization.capability_id or set(
+            prepared.images
+        ) != {item.reference_id for item in request.references}:
+            raise AutoReferenceRevokedError("automatic reference request scope differs")
+        for item in request.references:
+            if (
+                type(item.image) is not AutomaticReferenceImage
+                or item.image.blob != prepared.images[item.reference_id].image.blob
+            ):
+                raise AutoReferenceRevokedError("automatic reference request material differs")
+            self.validate_auto_reference_image(use, item.image)
+
+    def validate_auto_reference_prepared(
+        self, use: AutoReferenceUse, prepared: PreparedAutoReferences
+    ) -> None:
+        grant = self._auto_reference_grant(use)
+        self._check_auto_reference_grant(use)
+        if grant.allocation != [replace(prepared, use=None)]:
+            raise AutoReferenceRevokedError("automatic reference prepared allocation differs")
 
     def store_auto_reference_replies(
         self,
@@ -1615,7 +1772,10 @@ def _validate_destination_references(
         if evidence is None:
             raise ReviewedAuthorizationError("authorization reference evidence is missing")
         image = evidence.reference_images.get(actual.reference_asset_id)
-        if image is None or hashlib.sha256(image.data).hexdigest() != entry.reference_sha256:
+        if (
+            not isinstance(image, ReferenceImageEvidence)
+            or hashlib.sha256(image.data).hexdigest() != entry.reference_sha256
+        ):
             raise ReviewedAuthorizationError(
                 "authorization reference image does not match its frozen hash"
             )

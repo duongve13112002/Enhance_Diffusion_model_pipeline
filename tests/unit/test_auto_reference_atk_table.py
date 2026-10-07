@@ -163,6 +163,77 @@ ROWS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Prior review findings stay linked to regressions; superseded AST mutants now
+# prove runtime inaccessibility rather than discovery of every possible Python reader.
+ROWS.update(
+    {
+        "A1-T1-R1-F1": (
+            "synthesis::"
+            "test_a_mismatch_keyword_without_an_edit_gets_one_synthesized_replace_edit_t1",
+        ),
+        "A1-T2-R1-F2": (
+            "keywords::test_stated_attributes_and_facets_come_from_trusted_attribute_dependents_t2",
+        ),
+        "A1-T3-R1-F4-R2-F1": ("safety::test_a_safe_subject_never_names_an_image_property",),
+        "A1-T4-R1-F3": ("keywords::test_unsupported_denial_refuses_every_keyword_neg_06",),
+        "A1-T5-R2-F2": (
+            "client::"
+            "test_a_cancel_during_a_blocked_read_shuts_the_socket_and_closes_the_response_t5",
+        ),
+        "A1-T6-R1-F5-R2-F3": (
+            "stage::test_explicit_references_keep_their_path_d17",
+            "stage::test_curator_bundle_flag_prevents_all_automatic_retrieval_t6",
+        ),
+        "A1-T7-R1-F6": ("execution::test_forged_remove_binding_is_refused_on_durable_reload_t7",),
+        "A1-T8-R1-F7": ("off_golden::test_off_mode_profile_digests_equal_the_base_bytes",),
+        "A1-T9-R2-F4": ("artifacts::test_raw_reply_persistence_binds_stage_job_and_digest",),
+        "A1-T10-R2-F5": ("config::test_client_url_refusals",),
+        "A1-T11-R2-N5": ("artifacts::test_terminal_purge_keeps_metadata_and_other_artifacts",),
+        "A2-F1-A3-F1": ("use_guard::test_every_revocation_point_is_refused",),
+        "A2-F2": ("revocation::test_absent_references_retention_lifecycle",),
+        "A4-F1": ("authority::test_public_construction_and_copying_cannot_mint_authority",),
+        "A4-F2-S1-S2-A5-S1-S2-S3": (
+            "one_door::test_serialization_vars_variadics_and_copies_cannot_extract_bytes",
+        ),
+        "A4-F3": ("authority::test_every_exception_exit_rechecks_and_releases",),
+        "A4-R1": ("authority::test_revocation_leaves_no_derived_candidate_bytes",),
+        "A4-Gemini-F2": (
+            "authority::test_identity_missing_authority_uses_the_same_revocation_error",
+        ),
+        "A5-F1": (
+            "one_door::test_mint_resolves_registered_exact_authorization",
+            "one_door::test_model_copy_cannot_replace_approved_material_with_validated_bytes",
+        ),
+        "A5-F2": (
+            "one_door::test_serialization_vars_variadics_and_copies_cannot_extract_bytes",
+            "reader_inventory::test_only_the_materializer_can_call_the_store_automatic_image_door",
+        ),
+        "6a-full-lease-binding": ("one_door::test_every_store_lease_binding_is_required",),
+        "6a-transform": (
+            "one_door::test_composite_and_cap_transform_chain_recreates_each_bound_digest",
+        ),
+        "6a-redaction": (
+            "one_door::test_materialized_input_is_frozen_redacted_and_never_a_validation_input",
+        ),
+        "6a-clock-config": ("one_door::test_nondefault_lease_ttl_and_margin_are_enforced",),
+    }
+)
+
+# Explicitly deferred by PM: these are open, not claimed fixed by a passing test.
+DEFERRED_REVIEW_FINDINGS = {
+    "A5-F3": "6b pending publication obligation and reconciliation before purge completion",
+    "A5-F4": "6b durable expired/revoked/unverifiable outcome and retained-output drain",
+    "A5-R1": "6b success-exit rights outcome ownership; current exit still refuses",
+    "A1-W1": "Documentation claims corrected in attempt 2; no runtime defect",
+}
+
+
+def test_deferred_review_findings_are_named_and_not_promoted_to_pass():
+    assert set(DEFERRED_REVIEW_FINDINGS) == {"A5-F3", "A5-F4", "A5-R1", "A1-W1"}
+    assert not set(DEFERRED_REVIEW_FINDINGS) & set(ROWS)
+    assert all(DEFERRED_REVIEW_FINDINGS.values())
+
+
 # Aliases keep each row on one line; anything else is test_auto_reference_<alias>.
 _MODULES = {
     "references": "test_auto_references",

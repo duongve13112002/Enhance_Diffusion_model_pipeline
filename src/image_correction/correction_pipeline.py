@@ -631,6 +631,11 @@ class CorrectionPipeline:
             validate_auto_reference_subject(
                 work._auto_reference_use, work.job_id, self._auto_reference_store
             )
+            assert work._auto_reference_use is not None
+            issuer = work._auto_reference_use._registry()
+            for value in (*args, *kwargs.values()):
+                if isinstance(value, EditRequest):
+                    issuer.validate_auto_reference_request(work._auto_reference_use, value)
         return dispatch_auto_reference_use(
             work._auto_reference_use,
             bool(work.auto_reference_assignments),

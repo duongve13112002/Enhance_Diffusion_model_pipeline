@@ -1020,3 +1020,154 @@ M1-M8 targets stayed unchanged during the final consuming-route binding refineme
 - **Research required before code:** where every consumer currently receives reference bytes (editors through Images Edit and Gemini executors, identity, technical and visual verification, composite, retries) and what minimal input each needs; how carriers are validated today (`validate_frozen_input_shape`, support `TypeAdapter`) and which byte-carrying fields must become references; the store's current blob-read API and lease records; Python 3.12 and Pydantic 2 repr and `ValidationError` behaviour for the materialized type. Reuse attempt 1-5 research rows where unchanged.
 - **Frozen for 6b (do not implement in 6a, but do not contradict):** a durable per-job rights outcome row (valid, expired, revoked, unverifiable) and a publication sequence of a pending-obligation row committed before any derived file write, then write, then register; reconciliation (rows without files, files without rows) before purge reports completed.
 - **Configuration impact:** the expiry safety margin (new, validated) and any lease TTL change; otherwise none. Record every row.
+
+## Attempt 6a
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name / responsible role:** R3-A3 attempt 6a; authorization implementer.
+- **Task difficulty and assigned model / reasoning:** high-risk redesign, user-assigned GPT-6 Astra, tier 4 attempt 2/3; high reasoning for durable authority, carrier and lifecycle boundaries.
+- **Preloaded skills:** none required for this project-owned implementation.
+- **Objective:** the 6a one-door invariant above; F1/F2 class closure, preserving 6b's frozen interfaces.
+- **Current status:** IMPLEMENTING, starting clean at `93a53d4`, branch `r3-a3-20261007`.
+- **What was already done:** read attempt 4/5 designs and handoffs, both attempt-5 reviews, triage and 6a brief, project/parent rules, startup indexes, lessons, registry/store/carriers/consumers and affected tests.
+- **Scope / expected output:** reference-only execution carriers, store-bound dispatch leases, fresh durable resolution, clock/configuration, tracked attacks/state machine/mutants, scoped checks and this handoff.
+- **Acceptance criteria:** no generic automatic-image reads; full lease binding and expiry at every read; no automatic bytes in long-lived carriers; transforms remain digest-bound references; fresh mint/rechecks; redacted frozen materialization; off-mode pins and prior CPU contracts retained.
+- **Constraints and security cautions:** canonical venv read-only; no secrets inspection, installs, network/model/provider/GPU, full suite, commits/pushes or central-document edits. All scratch below `.tmp/a6a-*`; pytest source override and import assertions on every run.
+- **What must not be repeated:** prior research of unchanged model/wire/transport contracts, unchanged mutants or historic evidence rebinding. F3/F4 and rights-outcome/publication-obligation work belong to 6b.
+
+### Research required before code / Research evidence
+
+All project line numbers below refer to starting HEAD `93a53d4`. Python and library evidence was read locally; no network call was made. Existing attempt 1-5 research is reused for unchanged codecs, raster transforms, descriptor locks and provider protocols.
+
+| Question | Primary source and version | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| Consumers and minimum inputs | `correction_pipeline.py:612-638,789-814,874-909,979-987,1095-1099,1375-1383,1441-1448`; `composite_transport.py:97-124`; `reference_downscale.py:265-309`; `auto_reference_execution.py:164-206` | raw | Preflight/compiler need descriptors; editor/technical/visual calls may read reference pixels; resize needs original pixels and recipe; composite blends source/candidate/mask, not reference pixels. Identity needs candidate plus selected verifier references. Existing dispatch boundaries cover each call, including split identity rechecks; transforms currently return cached byte-bearing requests. | source-verified |
+| Editor/verification transport and retries | `gemini_correction_route.py:296-394`; `openai_images_correction_route.py:578`; `visual_composition.py:329,427`; `auto_reference_audit.py`; attempts 1-5 research | raw + reused | Route callbacks own transports inside pipeline dispatch; Gemini uses `asyncio.run`/tasks, so context propagation must work through asyncio. Existing retry/repair lifetimes remain inside the admitted consumer. No remote bytes can be recalled. | source-verified |
+| Carriers and validation | `editor_contracts.py:98-112,183-246`; `support_assembly.py:125-138,157-219,248-266,1010-1053`; `correction_pipeline.py:155-222`; `auto_references.py:96-139,319-329,396-405,548-563` | raw | Payloads, prepared images and identity items currently retain bytes. Frozen Pydantic shape validation does not independently bind them to authority. Support's TypeAdapter needs an opaque instance branch; explicit-reference behavior must remain unchanged. | source-verified |
+| Durable resolution and store reads | `reviewed_authorizations.py:397-407,533-707,787-835`; `correction_jobs.py:1457-1518,1603-1726,3153-3252` | raw | `resolve` checks registered index/payload/configuration/expiry/review; old mint bypasses it. Generic reads/path export accept automatic images without a consumer-bound lease. Existing descriptor lock excludes purge completion while dispatch runs. Keep that lock, add exact active lease membership/full tuple/deadline to image reads. | source-verified |
+| Python 3.12 frozen inputs and dispatch context | Installed Python 3.12.10 documentation: `dataclasses.dataclass.__doc__`, `contextvars.ContextVar.set.__doc__`, `ContextVar.reset.__doc__`; stdlib source contracts reused from attempt 5 | raw local docs | `frozen=True` prevents normal field assignment; `repr=False` excludes byte fields. ContextVar set returns a token, reset restores the previous context. Scope membership still must be invalidated on exit because copied contexts can outlive dispatch. These are CPU-only primitives, with no device/dtype behavior. | documented |
+| Pydantic copy, repr and error inputs | Installed Pydantic 2.13.5 `main.py:BaseModel.model_copy/__repr_args__`, `functional_validators.py:InstanceOf`; `config.py:756-797`; pydantic-core `_pydantic_core.pyi:693-722` | raw | `model_copy(update=...)` does not validate. `repr=False` alone does not prevent serialization; `ValidationError.errors/json` default to `include_input=True`. Materialized bytes must stay in a frozen non-Pydantic object with redacted repr, never be passed into carrier validation; errors at the accessor must use fixed redacted text. | source-verified |
+| Stateful property API | Installed Hypothesis 6.168.3 `stateful.py:301,875,1112`; existing `tests/conftest.py:22-30` | raw | RuleBasedStateMachine rules/invariants and TestCase run under explicit bounded settings; deterministic CPU fixture state can exercise mint/lease/read/revoke/time/interrupt/copy sequences. No external runtime involved. | source-verified |
+| Fixture gap reproducing F1 | `tests/unit/test_auto_reference_execution.py:231-241` | raw | The old shared fixture supplied an unregistered SimpleNamespace authorization. Replace it with real registered durable authority before accepting execution regressions. | source-verified |
+
+### Configuration impact
+
+Add required `correction.references.expiry_safety_margin_seconds` (finite float >= 0) and `correction.references.use_lease_ttl_seconds` (finite float > margin) in `config.py`, every tracked correction profile and test profile builders. Profile values: 1.0 s margin and 300.0 s TTL; no hidden runtime defaults. One registry-injected UTC clock supplies mint/read/recheck/deadline decisions; lease deadline is min(start + TTL, bundle expiry, authorization expiry when present), minus the margin. Off blocks remain omitted from serialized configuration. No model/provider/path/device/resource/geometry/retry/worker setting changes. Store locks and full bindings are safety invariants, not deployment choices. No 6b database migration/publication sequence change.
+
+### Design and implementation plan
+
+1. Split stored metadata/locators from planning-time downloaded bytes. Execution allocation, support, requests, identity items and transformed requests carry locators and digest-bound transform provenance only.
+2. Keep the existing per-dispatch descriptor lease. Store-mint an active capability with exact job/bundle/member/consumer/route/authorization binding; refuse generic automatic-image read/path access. Each read re-resolves durable authority through the registry using the same clock.
+3. Materialize only in dispatch scope into a redacted frozen non-Pydantic payload; invalidate the scope at exit. Public copying/serialization of carriers cannot recover bytes. Resize results retain recipe/digest only; subsequent consumers re-materialize under their own leases.
+4. Bind carrier membership and route to freshly resolved authority. Keep interrupt precedence and purge exclusion, and leave durable rights outcomes/publication recovery to 6b.
+5. Replace broad AST taint as the primary claim with runtime gates; retain a small exact read-site allowlist plus self-tests. Track prior attacks and new state-machine/provenance/redaction/config tests; run affected suites/pins, 3-10 mutants, static checks, self-review and owned scratch cleanup.
+
+### Additional research and self-review evidence
+
+| Question | Primary source / version | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| Can a redacted dataclass leak through an error's JSON? | Pydantic 2.13.5 / pydantic-core installed runtime, synthetic `A6A-SYNTHETIC-CANARY`; `TypeAdapter(int).validate_python(value)` followed by `ValidationError.json()` | experiment, no real data | Yes. JSON expanded the dataclass's `data` despite its redacted repr. The final materialized input must be an immutable slotted non-dataclass, using the existing project `RegistryResolvedReview.__setattr__` pattern; test both repr and JSON. This is a discovered issue, not evidence that repr alone protects error inputs. | experiment + source-verified |
+| Can store lease admission trust a supplied clock/resolver? | New store mint/read boundary, compared with `ReviewedExecutionRegistry.resolve` at base | raw self-review | No. Store mint/read independently resolves the registered use's issuer and durable grant. The new mint API has no caller-supplied clock or recheck; full binding and deadline are compared to the issuer's values. | source-verified |
+| Does weak-key membership alone prevent retention? | Python 3.12.10 `weakref.WeakKeyDictionary`; new grant allocation ownership | raw self-review | A stored allocation containing its own use would strongly retain the weak key. Store only an allocation with `use=None`, and compare a caller's allocation after removing that authority field. A GC regression must prove release while the issuer stays alive. | source-verified |
+
+### Configuration audit and retained literal classes
+
+All paths below are under `correction.references` unless explicitly identified as internal. Unchanged model family/variant/format, provider/endpoints, device/dtype/RAM/VRAM, workers/batches, geometry/steps/guidance/seed, retries, caches/temp/output paths and service lifecycle are inherited from the earlier audits; this redesign adds no value in those categories.
+
+| Operational value or behavior | Configuration path / source | Validation | Example/profile | Non-default override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Expiry safety margin | `expiry_safety_margin_seconds`, `config.py:CorrectionReferenceSettings` | Required strict finite float >= 0; less than TTL | Explicit **1.0** in all ten correction profiles | `one_door::test_nondefault_lease_ttl_and_margin_are_enforced` (2.0 and 0.1); invalid negative/NaN/cross-field cases | configurable |
+| Dispatch lease TTL | `use_lease_ttl_seconds`, same schema | Required strict finite float > 0 and margin; <= existing `MAX_CORRECTION_JOB_TIMEOUT_SECONDS` | Explicit **300.0** in all ten profiles | Same test (17.0 and 0.5); zero/infinity/cross-field refusal | configurable |
+| Maximum lease parser/lifetime bound | Existing `MAX_CORRECTION_JOB_TIMEOUT_SECONDS` (86,400 s) | Reuses the correction execution safety ceiling; no separate deployment default | Existing execution contract | Existing config ceiling plus new TTL validation | safety-bound |
+| Missing reference settings / two configuration sources | Registry constructor; `None` means no auto lease configuration | Auto mint refuses absent/off settings; explicit config overrides must not be silently ignored | Production takes resolved correction settings; test construction supplies explicit validated settings | Existing off-mode pins; one-door configuration tests | safety-bound |
+| Deadline and one clock | min(TTL, fresh bundle expiry, fresh authorization expiry), minus margin; registry clock dependency | Fresh UTC-aware clock and durable registry resolution at mint/read/recheck; no clock supplied to store mint | Both editor routes and identity | Durable authorization expiry, TTL/margin, state-machine advance/expire tests | safety-bound |
+| Full store lease tuple | Job, bundle, immutable member digest set, exact consumer identity, route, authorization id | Active exact lease membership, independently resolved current issuer, matching artifact kind/owner/digest; no generic read/path escape | All auto dispatches | Every tuple component, copied lease, generic read/path, expired authority and stale configuration tests | safety-bound |
+| Blob ids, descriptors and bundle identities | Stored immutable artifact and reviewed bundle metadata | Exact member/size/media/ledger/bundle agreement; actual bytes hash-checked only inside the door | Existing A2 frozen bundle | Existing material/client integrity tests; store and carrier regressions | artifact-bound |
+| Locator, allocation and transform membership | In-process metadata, not a setting | Fresh use owns an immutable allocation comparison; image/transform locators must belong to it; no byte-bearing replacement | Automatic support/work/identity; explicit references unchanged | Validated-byte replacement, serializer/vars/variadic extraction, transformed digest chain | safety-bound |
+| Transform algorithm identifiers and result digests | `lanczos`, `bicubic`, source and each result SHA-256 | Only existing raster algorithms; forbid upscaling and verify every intermediate/final digest on re-materialization | Existing reference cap / composite settings; no new geometry default | Composite plus cap chain; existing downscale/transform suites | artifact-bound |
+| PNG compression bounds 0..9 | Existing lossless encoding protocol | Bounded transform recipe validation; actual compression level comes from the existing transform/profile | Existing PNG encoders | Transform-chain and existing composite tests | protocol-bound |
+| Dispatch scope lifetime, active flag, None, locks, weak membership | Internal capability state | Context invalidated on every exit; dead/copied scopes and leases refuse; weak allocation does not retain a use | No warm cache/pool or extra worker | Captured context, expired lease, GC, concurrency and BaseException tests | safety-bound |
+| Error/reason texts and context name | Fixed redacted strings; existing `auto_reference_authority_revoked` code | No automatic bytes in carrier validation, materialized repr or JSON error representation | Existing result/error protocol | DEBUG caplog + ValidationError repr/errors/JSON; exact T5 regression | protocol-bound |
+| AST door names, attack rows, synthetic bytes and state-machine bounds | Tests only | Exact attribute-site allowlist and self-tests; runtime authorization is primary | No runtime configuration | Tracked attack table; state machine (12 examples x up to 15 transitions); focused mutants | test-only |
+
+### Sibling sweep per class and tracked attack table
+
+The executable mapping is `tests/unit/test_auto_reference_atk_table.py`; it resolves each named regression and explicitly separates deferred findings from passing rows. The original pre-mortem ATK rows remain tracked. No old mutant whose target is unchanged is replayed.
+
+| Review class / identifiers | Sibling sweep / evidence boundary |
+|---|---|
+| Attempt 1 T1-T11: R1-F1..F7, R2-F1..F5, R2-N5 | Existing synthesis, stated-facet, prompt allowlist, multilingual negation, cancellation, explicit-reference separation, REMOVE binding, base-byte pins, reply persistence, URL and retention regressions remain mapped. W1 is recorded as the earlier documentation correction. |
+| Attempt 2 F1; attempt 3 Sol F1 | Every existing consumer and lease-free gap; ADD/REPLACE, ordinary/composite, owner/record/policy/blob revocation; dispatch, split identity, API 409 and purge retry tests retained. |
+| Attempt 2 F2 | Absent-reference-block service retention and startup behavior remain covered by `test_auto_reference_revocation.py::test_absent_references_retention_lifecycle` and existing configuration lifecycle tests. |
+| Attempt 4 F1 / Gemini same-class issuer finding | Public construction, subclass, copy/pickle, restarted scalars, dead issuer, same/foreign job/store; existing authority tests retained. |
+| Attempt 4 F2, Sol S1/S2; attempt 5 F2 and Sol S1/S2/S3 | Raw `.data`, helper returns, `model_dump` containers, `vars`, positional/keyword variadics, shallow model copies and dataclass copies cannot extract stored automatic bytes outside dispatch. The old broad manifest is deleted, not regenerated. The small AST gate checks the exact store image door and byte-reader call sites; it makes no general taint-proof claim. |
+| Attempt 4 F3 / T3 | RuntimeError, timeout, CancelledError, KeyboardInterrupt, SystemExit and BaseException with/without revocation; interrupt precedence and lease-release failure tests retained. |
+| Attempt 4 R1 / T4; Gemini exception-type F2 / T5 | Existing registered-output cleanup and exact missing-authority exception regressions retained. They do **not** claim closure of the later F3/F4 publication/expiry gaps. |
+| Attempt 5 F1 | Unregistered or expired claim, actor/route/config mismatch, fresh issuer with stale config, current-authority change inside one dispatch, replacement ImagePayload via model_copy, missing/cross-consumer/foreign/dead lease and complete binding tuple. |
+| 6a transform and log siblings | Original plus bicubic-composite plus Lanczos-cap recipes; re-materialized digests, absent cache outside dispatch, forged recipe, revocation after transform; frozen material input, DEBUG repr, ValidationError.errors and JSON canary checks. |
+| 6a clock/lifecycle | Non-default TTL/margin, actual durable authorization expiry, bundle expiry, in-call clock advance, copied ContextVar context, weak-grant GC and state-machine transitions. |
+| **Deferred A5-F3 / F4 / R1** | **Open for 6b:** pending publication-obligation rows before writes, reconciliation before completed purge, durable valid/expired/revoked/unverifiable outcomes and retained-output expiry draining. No 6a release claim or changed 6b interface. |
+
+### Final design notes
+
+- Execution carriers contain `AutoReferenceBlob`, `AutomaticReferenceImage` and transform provenance, never automatic image bytes. Allocation and support use frozen bundle descriptors; support still enforces its configured pixel limit. A byte-bearing `ImagePayload` cannot replace an automatic locator through `model_copy`.
+- `AutomaticReferenceImage.data` is a noncached accessor. It works only in the live dispatch scope and exposes bytes from the underlying immutable opaque materialized input. That materializer reads through the single `read_auto_reference_image` site and verifies original/intermediate/final digests. Its input object is deliberately **not a dataclass or Pydantic model**: error JSON cannot expand its bytes. A retained materialized object loses its data accessor when dispatch ends.
+- Store mint requires both the acquired use lock and the exact unique **dispatch-context owner**. A held lock in another execution context is insufficient. This closes direct calls to the public lease method, copied stale contexts and the interval before the descriptor lease is acquired. Context owner, empty owner list, and context restoration are `safety-bound` literals/state; `automatic_reference_dispatch_owner` is an internal protocol identifier. Existing lock/purge, cancellation and interrupt precedence remain unchanged.
+- Every image read validates the lease's full tuple, live identity and deadline, then freshly resolves durable registered authorization/configuration/route/review/bundle/ledger state. The store does not accept a caller clock or resolver. A failed exit is still handled by the existing recorder; the successful-exit durable rights row remains R1/6b.
+- The registry retains allocation **metadata with `use=None`**, avoiding a strong-reference cycle back to its weak-key use. Transform recipes contain hashes and settings, not cached rasters. Subsequent consumers rederive them under their own leases.
+- No database schema, rights-outcome row, pending publication obligation, reconciliation algorithm or publication order was changed. Those are the frozen 6b work.
+
+### Checks, commands and mutants
+
+Evidence: [R3_A3_A6A_EVIDENCE.json](R3_A3_A6A_EVIDENCE.json), containing final hashes for **42 runtime/test/profile files**, exact affected selectors, commands, environment wrapper, origin/containment plugin source, mutant scripts/results, final delta results and cleanup. Intermediate fixture failures are retained separately from passing evidence.
+
+`P = D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; `W` is this worktree. All Python commands used `P -B`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `CUDA_VISIBLE_DEVICES=-1`, and `PYTHONPATH=<selected src>`. Pytest always passed `-o pythonpath=<selected src with forward slashes> -p no:cacheprovider`, an import-origin plugin (parent, worker and child), and a basetemp under `.tmp/a6a-*`. TEMP/TMP/TMPDIR, Hypothesis, ruff, mypy, HF/Torch/pip and XDG cache locations were redirected there. The legacy visual-registry helper separately created 24 `.tmp/tests` roots; all were removed.
+
+| Check | Result / interpretation |
+|---|---|
+| Affected suites from attempt 5, plus changed consumer/transform suites and new tests; `P -B -m pytest -q -n 2 <40 selectors> ... --basetemp=W/.tmp/a6a-work/pytest-affected` (exact list in evidence) | **1722 passed, 1 skipped, 1 test-fixture failure**, 535.85 s. The new composite test used resolution 3 below the existing minimum 64; changed only the fixture to 128 -> 64 -> 32. Windows skip: directory links unavailable. |
+| Final materialization/weak-lifetime/transform delta: one-door, execution, authority, reader gate, attack table, support, visual verifier and off-golden modules | **231 passed**, 159.48 s; includes the corrected transform test and two new lifetime/GC tests. |
+| Additional direct store-deadline and config-source regressions | Direct deadline passed. Config-source fixture initially omitted `project_root` in `load_runtime_settings`; corrected and passed in the **10-case copied-source control**. A 38-case control run had 37 passes plus that fixture error; it is not claimed as a clean run. |
+| Final dispatch-context admission delta: `test_auto_reference_one_door.py`, `test_auto_reference_authority.py`, `-n 2`, final local basetemp | **82 passed**, 139.09 s. Includes valid dispatch, foreign context, direct mint refusal, complete binding tuple, interrupts, redaction and state machine. The preceding small door/reader set also passed 43 cases. |
+| Final executable attack table | **60 passed**, 4.80 s; all mappings exist; F3/F4/R1 explicitly deferred. |
+| **Unique regression accounting** | **1727 passed, 1 Windows skip**: 1722 affected passes + corrected transform + two lifetime/GC + two direct-deadline/config-source tests. Repeated runs, controls and mutant failures are not added. |
+| Off-mode byte fidelity / profiles | **12 unchanged byte pins** in 11 tests; all ten profiles remain off with both synthesis flags false. No golden hash changed. |
+| Stateful property | `ReferenceAuthorityMachine`: **12 deterministic examples, up to 15 transitions**, database disabled; mint, lease/read, revoke, expire/advance, cancel/BaseException and copied/tampered carriers. Passed; not an explore-profile claim. |
+| Static checks | `ruff check`, `ruff format --check`, `flake8` passed on **32 changed Python files**. Late delta files rechecked. `P -B -m mypy --no-incremental` passed on configured **188-source-file** scope, including the final context-owner delta. |
+| Final diff/self-review | Authorization, material binding, public read/path APIs, clock/deadline/configuration, transforms, exception precedence, logging, lifecycle, off mode and evidence scopes reviewed. `git diff --check` passed. No secrets/models staged or committed; no old evidence rebound. |
+
+Nine unique copied-source mutants, focused tests only and at most one worker per run:
+
+| Mutant | Changed invariant removed | Assertion that killed it |
+|---|---|---|
+| M1 | Fresh durable authorization resolution | Matching unregistered claim **and material derived from that claim** cannot mint. Initial mismatched-material test survived because a separate comparison refused it; strengthened exact F1 sequence passed its 5-case control and killed M1. |
+| M2 | Consumer identity in store lease binding | Another consumer cannot read using this lease. |
+| M3 | Generic automatic-image read refusal | `read_artifact` refuses even when bytes and metadata are otherwise valid. |
+| M4 | Request/allocation material validation | A fully validated replacement ImagePayload cannot ride the genuine use. |
+| M5 | Store read deadline checks (entry and return) | No bytes returned after lease deadline, even though dispatch's exit also refuses; a retained observation prevents exit-time refusal from masking the failed read assertion. |
+| M6 | Active lease identity membership | Captured lease cannot read after dispatch exits. |
+| M7 | Expiry safety margin | Durable authorization's near-expiry boundary refuses before the actual expiry. |
+| M8 | Removing the use from retained allocation metadata | Completed use is collected while its registry remains alive. |
+| M9 | Dispatch admission ownership (lock plus unique context) | Otherwise valid store lease mint outside dispatch refuses. Rerun only after this mutant's context-owner target changed. |
+
+**Final mutation result: 9/9 assertion-killed**, no collection/import failures counted. Unchanged attempt 1-5 mutants were `not_run`; their attacks are represented by the new runtime regressions rather than the retired taint analyzer.
+
+### Named limits, not_run and qualification
+
+- Threat model remains the PM's trusted but fallible in-process code, not arbitrary reflection/private-state tampering. A carrier is not permission. The syntactic AST allowlist is only a secondary change gate; indirect Python attribute discovery is not claimed to be statically complete.
+- Planning-time retrieval/audit consumes freshly fetched bytes before durable execution authorization; it retains its existing A2/client contracts. Execution reads of stored automatic images use the new door. Explicit-reference paths remain separate.
+- Bytes already sent in an admitted remote/subprocess call cannot be recalled; exit checks refuse its result. No remote retention guarantee or visual/editor quality claim follows from these CPU doubles.
+- **6a is not a release:** A5-F3/F4/R1 remain for 6b's publication/rights lifecycle. No attempt was made to paper over them with a successful schema, HTTP response or lease test.
+- `not_run`: full suite, Linux, GPU/model/provider/network calls, downloads/installs, live qualification, visual quality, performance/latency qualification, independent QA, historical evidence requalification, commits and pushes. The new source closure and changed consumer files invalidate affected qualification evidence; the PM must requalify, never rebind it.
+
+### Cleanup and handoff
+
+- Removed `.tmp/a6a-work`, `.tmp/a6a-mutants`, `.tmp/a6a-final`, both temporary origin plugins and **24 owned legacy visual-registry directories**. No link/junction was traversed; no `.secrets` directory was inspected. **Owned scratch left: 0 bytes / 0 paths.**
+- The final sweep reclaimed **219,585,110 bytes**, 2,015 files and 589 directories. The earlier sweep also completed deletion, but its PowerShell JSON reporter stalled after deletion while serializing metadata attached to a raw `Get-Content` string; its exact reclaimed-byte counter is unavailable. The reporter was stopped using its exact owned PID/start time. Final cleanup used plain Python strings and preserved its counters. Do not sum an invented initial count into the known final count.
+- No service was started; pytest/children exited. The owned stalled cleanup reporter was stopped. Only the small tracked task/evidence report and intended source/tests/profiles remain.
+- Branch **`r3-a3-20261007`**, HEAD **`93a53d4`** unchanged; **no commit or push**. AGENTS.md, CLAUDE.md, PM status/context/plan and central docs were not edited.
+- **Current status:** **READY FOR 6a INDEPENDENT REVIEW**, scoped Windows CPU/source/store evidence; not release or integration acceptance.
+- **What was already done:** F1/F2 one-door redesign, fresh resolution, reference-only carriers/transforms, fully bound store leases, opaque redacted materialization, one clock and explicit margin/TTL, attack table/state machine, scoped checks, nine mutants and cleanup.
+- **What the next agent must do:** assigned fresh Sol 6.1 plus Gemini review of 6a. Review store mint/read ownership, fresh authorization, carrier replacement, transform recreation, Pydantic error JSON and weak lifetime first. Then implement 6b's frozen rights/publication obligations; PM owns final combined review, integration docs and qualification.
+- **What must not be repeated:** unchanged research/mutants or full-suite worktree runs; no secrets inspection, provider/GPU work, historical evidence rebinding, central-doc churn, commit/push, or promotion of CPU doubles/6a admission to release/visual success.

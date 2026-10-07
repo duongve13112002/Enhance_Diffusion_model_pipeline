@@ -11,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    InstanceOf,
     SerializerFunctionWrapHandler,
     StrictBool,
     StrictBytes,
@@ -21,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.flux_prompt_contract import FluxPromptContract
 from image_correction.qwen_prompt_contract import QwenPromptContract
@@ -184,7 +186,7 @@ class EditorReferenceBinding(EditorContractModel):
     """Ordered reference bytes plus explicit, default-deny transfer scope."""
 
     reference_id: RegistryId
-    image: ImagePayload
+    image: ImagePayload | InstanceOf[AutomaticReferenceImage]
     role: ReferenceRole
     role_description: str = Field(min_length=1, max_length=MAX_TEXT)
     requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]

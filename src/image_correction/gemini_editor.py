@@ -17,6 +17,7 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
+from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.config import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
@@ -207,7 +208,7 @@ class GeminiEditorPreflight:
         input_bytes = _total_input_bytes(request)
         if input_bytes > self._settings.max_total_input_bytes:
             return EditorResultStatus.FAILED, "gemini_input_budget_exceeded"
-        input_images = [request.source]
+        input_images: list[ImagePayload | AutomaticReferenceImage] = [request.source]
         input_images.extend(reference.image for reference in request.references)
         if request.region_guide is not None:
             input_images.append(request.region_guide.image)
@@ -528,7 +529,7 @@ def _input_blocks(
     return blocks
 
 
-def _image_block(image: ImagePayload) -> dict[str, str]:
+def _image_block(image: ImagePayload | AutomaticReferenceImage) -> dict[str, str]:
     return {
         "type": "image",
         "data": base64.b64encode(image.data).decode("ascii"),

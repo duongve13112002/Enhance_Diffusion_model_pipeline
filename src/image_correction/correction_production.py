@@ -112,7 +112,11 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
-from image_correction.support_assembly import SamSupportExecutor, SupportAssemblyRequest
+from image_correction.support_assembly import (
+    ReferenceImageEvidence,
+    SamSupportExecutor,
+    SupportAssemblyRequest,
+)
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import run_listener
@@ -686,7 +690,9 @@ def _qwen_reference_sizes(
     sizes: list[tuple[int, int]] = []
     for asset_id in ordered:
         image = evidence.reference_images.get(asset_id)
-        if image is None or digests.get(asset_id) != {hashlib.sha256(image.data).hexdigest()}:
+        if not isinstance(image, ReferenceImageEvidence) or digests.get(asset_id) != {
+            hashlib.sha256(image.data).hexdigest()
+        }:
             raise ValueError("Qwen reference bytes differ from the destination reference")
         header = read_encoded_image_header(
             image.data, max_image_pixels=support_request.max_image_pixels

@@ -579,7 +579,7 @@ async def test_absent_references_retention_lifecycle(
         return
     async with app.router.lifespan_context(app):
         await asyncio.wait_for(first_sweep.wait(), 15)
-        assert runtime.store.read_artifact(blob.artifact_id)
+        assert (runtime.store._artifact_root / blob.relative_path).is_file()
         clock = NOW + timedelta(days=30)
         await asyncio.wait_for(observed.wait(), 15)
         with pytest.raises(CorrectionJobStoreError, match="purged"):
