@@ -36,6 +36,7 @@ from image_correction.correction_runtime import (
     CorrectionSubmission,
     DurableCorrectionRuntime,
 )
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.support_preview import SupportPreviewError
@@ -1035,7 +1036,9 @@ async def _timed_bounded_body(
             body.extend(chunk)
         if not body:
             raise ValueError("reviewed authorization is empty")
-        return bytes(body)
+        data = bytes(body)
+        require_json_depth(data, max_depth=MAX_REQUEST_JSON_DEPTH)
+        return data
 
 
 def _request_deadline(limits: CorrectionJobsApiLimits) -> float:
@@ -1117,10 +1120,11 @@ def _parse_json[T: BaseModel](data: bytes, model: type[T]) -> T:
 
     if not data:
         raise ValueError("request metadata is empty")
-    payload = json.loads(
+    payload = loads_bounded(
         data,
         parse_constant=reject_constant,
         object_pairs_hook=unique_object,
+        max_depth=MAX_REQUEST_JSON_DEPTH,
     )
     return model.model_validate(payload)
 

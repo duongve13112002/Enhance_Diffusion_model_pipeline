@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import json
 import math
 import struct
 from collections.abc import Mapping
@@ -16,6 +15,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from itertools import pairwise
 from pathlib import Path
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .model_artifacts import (
     ArtifactBootstrapper,
@@ -340,7 +341,11 @@ class Qwen21PackageSettings:
         if profile.stat().st_size > MAX_QWEN21_PROFILE_BYTES:
             raise Qwen21PackageError("invalid_profile", "Qwen package profile is too large.")
         try:
-            data = json.loads(profile.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+            data = loads_bounded(
+                profile.read_text(encoding="utf-8"),
+                object_pairs_hook=_unique_pairs,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
             expected = {
                 "acquisition",
                 "schema_version",
@@ -594,7 +599,9 @@ def assess_direct_text_encoder_names(
             or hashlib.sha256(index_bytes).hexdigest() != index_spec.sha256
         ):
             raise ValueError("index integrity")
-        raw = json.loads(index_bytes, object_pairs_hook=_unique_pairs)
+        raw = loads_bounded(
+            index_bytes, object_pairs_hook=_unique_pairs, max_depth=MAX_STORED_JSON_DEPTH
+        )
         weight_map = raw["weight_map"]
         if (
             not isinstance(weight_map, dict)
@@ -650,7 +657,9 @@ def read_safetensors_header(path: Path) -> dict[str, TensorHeader]:
     if len(header_bytes) != header_size:
         raise Qwen21PackageError("invalid_safetensors", "Safetensors header is truncated.")
     try:
-        raw = json.loads(header_bytes, object_pairs_hook=_unique_pairs)
+        raw = loads_bounded(
+            header_bytes, object_pairs_hook=_unique_pairs, max_depth=MAX_STORED_JSON_DEPTH
+        )
         if not isinstance(raw, dict):
             raise ValueError("root")
         raw.pop("__metadata__", None)
@@ -706,7 +715,11 @@ def read_safetensors_small_tensors(
         if header_size < 2 or header_size > MAX_SAFETENSORS_HEADER_BYTES:
             raise Qwen21PackageError("invalid_safetensors", "Safetensors header length is invalid.")
         try:
-            raw = json.loads(stream.read(header_size), object_pairs_hook=_unique_pairs)
+            raw = loads_bounded(
+                stream.read(header_size),
+                object_pairs_hook=_unique_pairs,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
         except (UnicodeError, ValueError):
             raise Qwen21PackageError(
                 "invalid_safetensors", "Safetensors header is invalid."

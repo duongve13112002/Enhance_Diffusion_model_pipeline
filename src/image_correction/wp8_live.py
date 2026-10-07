@@ -52,6 +52,7 @@ from image_correction.evaluation_cases import (
     load_evaluation_suite,
 )
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import ObservationReconciliation
 from image_correction.reviewed_authorizations import runtime_config_sha256
@@ -1095,7 +1096,9 @@ def run_support_preview_phase(
             data = reader.read_artifact(matches[0].artifact_id)
             if hashlib.sha256(data).hexdigest() != matches[0].sha256:
                 raise WP8EvaluationError("support preview artifact bytes differ")
-            preview = FrozenSupportPreview.model_validate_json(data, strict=True)
+            preview = validate_json_bounded(
+                FrozenSupportPreview, data, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+            )
             if (
                 preview.job_id != fork.child_job_id
                 or preview.plan_sha256 != fork.plan_sha256
@@ -1210,7 +1213,9 @@ def _validate_preview_receipt(
     data = reader.read_artifact(records[0].artifact_id)
     if len(data) != records[0].size_bytes or hashlib.sha256(data).hexdigest() != records[0].sha256:
         raise WP8EvaluationError("preview sealed artifact changed")
-    preview = FrozenSupportPreview.model_validate_json(data, strict=True)
+    preview = validate_json_bounded(
+        FrozenSupportPreview, data, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+    )
     if (
         canonical_json(preview.model_dump(mode="json")) != data
         or preview.job_id != fork.child_job_id

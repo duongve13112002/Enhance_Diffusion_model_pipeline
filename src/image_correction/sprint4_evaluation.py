@@ -39,6 +39,7 @@ from image_correction.evaluation_cases import (
     load_evaluation_suite,
 )
 from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.orchestration import ArtifactKind, ArtifactRecord, ArtifactRegistry
 from image_correction.paths import ProjectPaths, resolve_project_path, resolve_project_root
 from image_correction.qwen_client import (
@@ -927,7 +928,9 @@ def _read_record(path: Path) -> EvaluationCaseRecord:
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_RECORD_BYTES:
         raise ValueError("evaluation resume record is missing or too large")
     try:
-        return EvaluationCaseRecord.model_validate_json(path.read_bytes())
+        return validate_json_bounded(
+            EvaluationCaseRecord, path.read_bytes(), max_depth=MAX_STORED_JSON_DEPTH
+        )
     except (OSError, UnicodeError, ValueError, RecursionError) as error:
         raise ValueError("evaluation resume record is invalid") from error
 

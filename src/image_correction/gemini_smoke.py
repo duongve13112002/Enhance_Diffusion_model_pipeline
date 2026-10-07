@@ -51,6 +51,7 @@ from image_correction.gemini_editor import (
     gemini_editor_capabilities_from_settings,
 )
 from image_correction.image_headers import validate_encoded_image_header
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.secrets import SecretLoader
 
@@ -806,6 +807,7 @@ def _implementation_sha256() -> str:
         "editor_contracts.py",
         "gemini_editor.py",
         "gemini_smoke.py",
+        "json_depth.py",
     )
     material = bytearray()
     for name in names:
@@ -887,10 +889,11 @@ def _read_bounded(path: Path) -> bytes:
 
 def _validate_report(data: bytes) -> GeminiLiveQualificationReport:
     try:
-        payload = json.loads(
+        payload = loads_bounded(
             data,
             object_pairs_hook=_unique_object,
             parse_constant=_reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         return GeminiLiveQualificationReport.model_validate(payload)
     except Exception as error:

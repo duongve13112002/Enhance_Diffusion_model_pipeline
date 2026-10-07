@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.model_artifacts import (
     APPROVED_LLAMA_CPP_RELEASE_TAG,
     APPROVED_LLAMA_CPP_REPOSITORY,
@@ -428,7 +429,7 @@ class LlamaSourceBuilder:
         if not destination.is_dir() or not marker.is_file():
             return None
         try:
-            raw = json.loads(marker.read_text(encoding="utf-8"))
+            raw = loads_bounded(marker.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
             if raw.get("source") != ArtifactSource.GITHUB_SOURCE.value:
                 return None
             files = raw.get("files")
@@ -457,6 +458,8 @@ class LlamaSourceBuilder:
                 self._config.platform,
                 source=ArtifactSource.GITHUB_SOURCE,
             )
+        except JsonDepthError:
+            raise LlamaBuildError("build marker nesting is invalid") from None
         except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError):
             return None
         return BuiltLlamaRuntime(

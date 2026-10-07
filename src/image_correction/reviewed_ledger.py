@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.config import RequirementPlannerSettings
 from image_correction.contracts import CorrectionPolicy, RegistryId, Sha256Digest
+from image_correction.json_depth import decode_string_token, require_json_depth
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompt_segments import (
     _JSON_SCALAR,
@@ -653,6 +654,10 @@ class _JsonNode:
 
 def _json_tree(raw: str) -> _JsonNode:
     """Re-walk a strictly parsed JSON prompt over the segmenter's own token rules."""
+    try:
+        require_json_depth(raw, max_depth=_JSON_MAX_DEPTH)
+    except ValueError:
+        raise _structure_error() from None
 
     def skip(index: int) -> int:
         while index < len(raw) and raw[index] in _JSON_SPACE:
@@ -660,7 +665,7 @@ def _json_tree(raw: str) -> _JsonNode:
         return index
 
     def string(index: int) -> tuple[str, int]:
-        value, end = _JSON_DECODER.raw_decode(raw, index)
+        value, end = decode_string_token(_JSON_DECODER, raw, index)
         if not isinstance(value, str):
             raise _structure_error()
         # Names and declarations use the recognition view's own JSON decoding.

@@ -32,6 +32,12 @@ from image_correction.commit_identity import (
     is_commit_token,
     new_commit_token,
 )
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    JsonEncodingError,
+    loads_bounded,
+)
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -41,6 +47,10 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 class CorrectionJobStoreError(RuntimeError):
     """Base failure for durable correction state."""
+
+
+class CorrectionJobIntegrityError(CorrectionJobStoreError):
+    """Stored evidence failed integrity validation; retrying cannot repair it."""
 
 
 class CorrectionJobConflictError(CorrectionJobStoreError):
@@ -1441,7 +1451,7 @@ class CorrectionJobStore:
             ) from error
         data = self._read_stable_artifact(path, expected_size=record.size_bytes)
         if len(data) != record.size_bytes or hashlib.sha256(data).hexdigest() != record.sha256:
-            raise CorrectionJobStoreError("correction artifact integrity validation failed")
+            raise CorrectionJobIntegrityError("correction artifact integrity validation failed")
         return data
 
     def artifact_path(self, artifact_id: str) -> Path:
@@ -1487,7 +1497,15 @@ class CorrectionJobStore:
                 "candidate result artifact does not match its immutable summary"
             )
         try:
-            summary = json.loads(report)
+            summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+        except JsonDepthError:
+            raise CorrectionJobIntegrityError(
+                "candidate result artifact nesting is invalid"
+            ) from None
+        except JsonEncodingError:
+            raise CorrectionJobIntegrityError(
+                "candidate result artifact encoding is invalid"
+            ) from None
         except (UnicodeDecodeError, json.JSONDecodeError):
             return None
         composite = summary.get("composite") if isinstance(summary, dict) else None
@@ -1843,7 +1861,18 @@ class CorrectionJobStore:
                     )
                     continue
                 if job.state is CorrectionJobState.SUBMITTED:
-                    complete = self._submitted_inputs_complete(job.job_id)
+                    try:
+                        complete = self._submitted_inputs_complete(job.job_id)
+                    except CorrectionJobIntegrityError:
+                        recovered.append(
+                            self.transition(
+                                job.job_id,
+                                CorrectionJobState.FAILED,
+                                expected_etag=job.etag,
+                                reason_code="submission_integrity_invalid",
+                            )
+                        )
+                        continue
                     recovered.append(
                         self.transition(
                             job.job_id,
@@ -1898,13 +1927,20 @@ class CorrectionJobStore:
             return value
 
         try:
-            request = json.loads(
+            request = loads_bounded(
                 self.read_artifact(inputs[CorrectionArtifactKind.REQUEST][0].artifact_id),
                 parse_constant=lambda _: (_ for _ in ()).throw(
                     ValueError("non-finite request value")
                 ),
                 object_pairs_hook=unique_object,
+                max_depth=MAX_STORED_JSON_DEPTH,
             )
+        except JsonDepthError:
+            raise CorrectionJobIntegrityError("stored request nesting is invalid") from None
+        except JsonEncodingError:
+            raise CorrectionJobIntegrityError("stored request encoding is invalid") from None
+        except CorrectionJobIntegrityError:
+            raise
         except (CorrectionJobStoreError, TypeError, ValueError):
             return False
         if not isinstance(request, dict):
@@ -2259,7 +2295,9 @@ class CorrectionJobStore:
                         and not os.path.samestat(expected_identity, opened)
                     )
                 ):
-                    raise CorrectionJobStoreError("correction artifact integrity validation failed")
+                    raise CorrectionJobIntegrityError(
+                        "correction artifact integrity validation failed"
+                    )
                 chunks: list[bytes] = []
                 remaining = expected_size + 1
                 while remaining > 0:
@@ -2275,7 +2313,9 @@ class CorrectionJobStore:
                     or not os.path.samestat(opened, finished)
                     or finished.st_size != expected_size
                 ):
-                    raise CorrectionJobStoreError("correction artifact integrity validation failed")
+                    raise CorrectionJobIntegrityError(
+                        "correction artifact integrity validation failed"
+                    )
             finally:
                 os.close(descriptor)
         except OSError as error:
@@ -2762,7 +2802,10 @@ def _artifact_from_row(row: tuple[object, ...]) -> CorrectionArtifactRecord:
 
 
 def _candidate_from_row(row: tuple[object, ...]) -> CandidateAttemptRecord:
-    reasons = json.loads(str(row[7]))
+    try:
+        reasons = loads_bounded(str(row[7]), max_depth=MAX_STORED_JSON_DEPTH)
+    except ValueError:
+        raise CorrectionJobStoreError("stored candidate reason codes are invalid") from None
     if not isinstance(reasons, list) or any(not isinstance(item, str) for item in reasons):
         raise CorrectionJobStoreError("stored candidate reason codes are invalid")
     return CandidateAttemptRecord(
@@ -2966,6 +3009,7 @@ __all__ = [
     "CorrectionArtifactRecord",
     "CorrectionAuthorizationRecord",
     "CorrectionJobConflictError",
+    "CorrectionJobIntegrityError",
     "CorrectionJobLimitError",
     "CorrectionJobState",
     "CorrectionJobStore",

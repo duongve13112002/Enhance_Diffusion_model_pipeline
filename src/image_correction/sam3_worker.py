@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .sam3_process_ownership import establish_linux_parent_death
 
@@ -46,7 +47,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
     adapter = None
     frame_limit = 128 * 1024 * 1024
     try:
-        launch = json.loads(launch_json)
+        launch = loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)
         if set(launch) != {
             "project_root",
             "adapter",

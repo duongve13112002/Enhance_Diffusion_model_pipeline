@@ -971,6 +971,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_worker.py",
     "editor_worker_protocol.py",
     "local_editor.py",
+    "json_depth.py",
 )
 
 

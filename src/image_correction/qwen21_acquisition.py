@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+
 from .model_artifacts import (
     ArtifactBootstrapError,
     ArtifactBootstrapper,
@@ -394,7 +396,11 @@ def _read_result(path: Path) -> dict[str, object]:
     try:
         if not path.is_file() or path.stat().st_size > _MAX_RESULT_BYTES:
             return {}
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = loads_bounded(path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
+    except JsonDepthError:
+        raise Qwen21AcquisitionError(
+            "invalid_result", "acquisition result nesting is invalid"
+        ) from None
     except (OSError, UnicodeError, ValueError):
         return {}
     return raw if isinstance(raw, dict) else {}

@@ -21,6 +21,8 @@ from typing import Any, Literal
 
 from PIL import Image
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+
 from .config import (
     EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     EDITOR_SOURCE_MAX_SIDE_LIMIT,
@@ -472,8 +474,10 @@ class Flux2KleinNativeMaskBackend:
             package_model_id,
         )
 
-        selection = SafetensorsEditorPackageSettings.model_validate_json(
-            self.config.safetensors_package_json
+        selection = validate_json_bounded(
+            SafetensorsEditorPackageSettings,
+            self.config.safetensors_package_json,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         return (
             SAFETENSORS_PROVIDER_ID,
@@ -979,7 +983,9 @@ def _gguf_tensor_names(path: Path) -> frozenset[str]:
 
 def _verify_weellm_provenance(distribution: importlib.metadata.Distribution) -> None:
     try:
-        data = json.loads(distribution.read_text("direct_url.json") or "")
+        data = loads_bounded(
+            distribution.read_text("direct_url.json") or "", max_depth=MAX_STORED_JSON_DEPTH
+        )
         vcs = data["vcs_info"]
         url = str(data["url"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
@@ -1019,8 +1025,10 @@ def _verify_local_component_policy(snapshot: Path) -> None:
             raise LocalEditorError("unsupported_runtime", "Remote model code is prohibited.")
         if path.is_file() and path.suffix.casefold() == ".json":
             try:
-                value = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError) as error:
+                value = loads_bounded(
+                    path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
+                )
+            except (OSError, UnicodeError, ValueError) as error:
                 raise LocalEditorError(
                     "setup_required", "FLUX component JSON is invalid."
                 ) from error

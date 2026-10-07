@@ -41,6 +41,8 @@ import httpx
 from PIL import Image, ImageChops, ImageStat
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+
 from .concurrency import (
     ConcurrencySnapshot,
     QualificationCheck,
@@ -217,6 +219,7 @@ BASE_IMPLEMENTATION_FILES = (
     "flux2_editor.py",
     "local_editor.py",
     "runtime_pins.py",
+    "json_depth.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
@@ -232,6 +235,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "qwen21_editor.py",
     "editor_safetensors.py",
     "editor_package_identity.py",
+    "json_depth.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
@@ -392,6 +396,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "sam3_worker_protocol.py",
     "service_contracts.py",
     "vlm_gateway.py",
+    "json_depth.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
 MAX_TEXT_LENGTH = MAX_TEXT
@@ -1581,8 +1586,14 @@ def load_qwen21_route_binding(
             route_resolved, base_path, concurrency_path, base=base
         )
         if (
-            Qwen21QualificationReport.model_validate_json(base_bytes) != base
-            or Qwen21ServiceReport.model_validate_json(concurrency_bytes) != concurrent
+            validate_json_bounded(
+                Qwen21QualificationReport, base_bytes, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            != base
+            or validate_json_bounded(
+                Qwen21ServiceReport, concurrency_bytes, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            != concurrent
         ):
             raise ValueError("Qwen report changed during validation")
         reference_sizes = tuple(
@@ -2069,7 +2080,7 @@ def validate_qwen21_http_report(
             "http_evidence",
             component_key=f"editor_route:{binding.route_id}:http_evidence",
         )
-        report = Qwen21HttpReport.model_validate_json(raw)
+        report = validate_json_bounded(Qwen21HttpReport, raw, max_depth=MAX_STORED_JSON_DEPTH)
         # R2 P4a (D3): evidence of another layout never qualifies this package.
         require_package_identity(
             report.package_identity, configured_package_identity(resolved.project_paths, local)
@@ -2132,13 +2143,15 @@ def validate_qwen21_http_report(
                 expected_media_type="image/png",
                 max_image_pixels=local.max_image_pixels,
             )
-            provenance = RawCandidateProvenance.model_validate_json(
+            provenance = validate_json_bounded(
+                RawCandidateProvenance,
                 read_bounded_project_file(
                     path.parent / item.provenance_file,
                     max_bytes=_MAX_PROVENANCE_BYTES,
                     project_root=root,
                     expected_sha256=item.provenance_sha256,
-                )
+                ),
+                max_depth=MAX_STORED_JSON_DEPTH,
             )
             if (
                 provenance.request_id != item.request_id
@@ -2835,7 +2848,11 @@ def _require_wrong_capability_rejection(
             ],
         )
     try:
-        error = response.json()["error"] if len(response.content) <= 4_096 else None
+        error = (
+            loads_bounded(response.content, max_depth=MAX_STORED_JSON_DEPTH)["error"]
+            if len(response.content) <= 4_096
+            else None
+        )
     except (ValueError, KeyError, TypeError) as failure:
         raise Qwen21QualificationError("wrong-capability response is invalid") from failure
     if (
@@ -2999,7 +3016,11 @@ def _position_budgets(
 def _read_model[ModelT: BaseModel](path: Path, model: type[ModelT]) -> ModelT:
     try:
         return model.model_validate(
-            json.loads(_read_bounded(path), parse_constant=_reject_constant)
+            loads_bounded(
+                _read_bounded(path),
+                parse_constant=_reject_constant,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
         )
     except Qwen21QualificationError:
         raise
@@ -3026,7 +3047,10 @@ def _write_new_json(path: Path, payload: Mapping[str, object]) -> None:
 
 
 def _write_exclusive_json(path: Path, payload: Mapping[str, object]) -> None:
-    _write_new_json(path, json.loads(json.dumps(payload, default=_json_default)))
+    _write_new_json(
+        path,
+        loads_bounded(json.dumps(payload, default=_json_default), max_depth=MAX_STORED_JSON_DEPTH),
+    )
 
 
 def _json_default(value: object) -> object:

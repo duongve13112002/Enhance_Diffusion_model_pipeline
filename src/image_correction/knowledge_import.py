@@ -19,6 +19,7 @@ from typing import Any
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, field_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.knowledge_contracts import (
     AssetPayload,
     AssetRegionPayload,
@@ -167,7 +168,9 @@ class KnowledgeImportValidator:
                 if not raw_line.strip():
                     raise KnowledgeImportError("knowledge JSONL may not contain blank lines")
                 try:
-                    parsed = json.loads(raw_line.decode("utf-8"))
+                    parsed = loads_bounded(
+                        raw_line.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH
+                    )
                     record = KnowledgeRecord.model_validate(parsed)
                 except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
                     raise KnowledgeImportError(
@@ -454,13 +457,19 @@ def _is_valid_json(text: str) -> bool:
     def reject_constant(value: str) -> None:
         raise ValueError(f"non-finite JSON number is unsupported: {value}")
 
+    json_shaped = text.lstrip().startswith(("[", "{"))
     try:
-        parsed = json.loads(
+        parsed = loads_bounded(
             text,
             object_pairs_hook=object_pairs,
             parse_constant=reject_constant,
+            max_depth=_MAX_JSON_NESTING,
         )
         _validate_json_nesting(parsed)
+    except JsonDepthError:
+        if json_shaped:
+            raise KnowledgeImportError("JSON nesting exceeds the security bound") from None
+        return False
     except (json.JSONDecodeError, RecursionError, ValueError):
         return False
     return True

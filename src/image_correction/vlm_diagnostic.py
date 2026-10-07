@@ -55,6 +55,7 @@ from image_correction.gemini_call_ledger import (
 )
 from image_correction.gemini_flash_lite_planner import GEMINI_PLANNER_RUNTIME_REVISION
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.observation_audit import (
     OBSERVATION_AUDIT_REVISION,
     parse_observations,
@@ -274,7 +275,7 @@ class VlmStageRequest:
         image_ids = [image.image_id for image in self.images]
         if len(image_ids) != len(set(image_ids)):
             raise ValueError("stage image identifiers must be unique")
-        schema = json.loads(self.response_schema_json)
+        schema = loads_bounded(self.response_schema_json, max_depth=MAX_STORED_JSON_DEPTH)
         if not isinstance(schema, dict) or _canonical_json(schema) != self.response_schema_json:
             raise ValueError("response schema must be canonical JSON of one object")
 
@@ -303,7 +304,10 @@ class VlmStageRequest:
     def response_schema(self) -> dict[str, Any]:
         """Return a fresh copy of the stage schema."""
 
-        return cast(dict[str, Any], json.loads(self.response_schema_json))
+        return cast(
+            dict[str, Any],
+            loads_bounded(self.response_schema_json, max_depth=MAX_STORED_JSON_DEPTH),
+        )
 
     @property
     def prompt_sha256(self) -> str:

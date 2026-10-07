@@ -10,12 +10,13 @@ binds them to the real pinned classes and to the pinned WeeLLM GGUF key map.
 from __future__ import annotations
 
 import importlib
-import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .qwen21_artifacts import (
     Qwen21PackageError,
@@ -132,7 +133,7 @@ def parse_comfy_marker(payload: bytes) -> ComfyQuantMarker:
     if not 0 < len(payload) <= _MAX_MARKER_BYTES:
         raise Qwen21PackageError("unsupported_quantization", "Quantization marker size invalid.")
     try:
-        raw = json.loads(payload.decode("utf-8"))
+        raw = loads_bounded(payload.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
     except (UnicodeError, ValueError):
         raise Qwen21PackageError(
             "unsupported_quantization", "Quantization marker is not JSON."

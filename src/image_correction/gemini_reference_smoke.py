@@ -97,6 +97,7 @@ from image_correction.gemini_smoke import (
     _write_new_bytes,
     _write_new_json,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.paths import resolve_project_path
 from image_correction.references import ReferenceRole
 from image_correction.resources import wait_non_abandonable_task
@@ -319,6 +320,7 @@ IMPLEMENTATION_FILES = (
     "vlm_identity.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "json_depth.py",
 )
 
 
@@ -1267,7 +1269,12 @@ def _binding(
     try:
         with path.open("rb") as stream:
             raw = stream.read(_MAX_REPORT_BYTES + 1)
-        saved = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+        saved = loads_bounded(
+            raw,
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
         instance, used, identity = _ledger_snapshot(resolved)
         if isinstance(saved, dict) and isinstance(saved.get("ledger_path"), str):
             saved = {**saved, "ledger_path": _normalize_wire_path(saved["ledger_path"])}
@@ -1444,7 +1451,9 @@ def _held_lock_message(path: Path) -> str:
                 f"oversized (more than {_LOCK_RECORD_LIMIT} bytes), so it never names a live "
                 "owner; it is never cleaned automatically, so return to the user"
             )
-        pid = json.loads(record)["pid"]
+        pid = loads_bounded(record, max_depth=MAX_STORED_JSON_DEPTH)["pid"]
+    except JsonDepthError:
+        raise GeminiReferenceError("lock record nesting is invalid") from None
     except (OSError, ValueError, KeyError, TypeError):
         pid = None
     if isinstance(pid, int) and not isinstance(pid, bool):
@@ -1569,10 +1578,11 @@ async def _run_reference_qualification(
     )
     if options.experiment:
         with (directory / "binding.json").open("rb") as stream:
-            saved = json.loads(
+            saved = loads_bounded(
                 stream.read(_MAX_REPORT_BYTES + 1),
                 object_pairs_hook=_unique_object,
                 parse_constant=_reject_constant,
+                max_depth=MAX_STORED_JSON_DEPTH,
             )
         if used_before != saved["ledger_used_before"] or _witness_numbers(directory):
             raise GeminiReferenceError("experiment already attempted; do not reset it")
@@ -1971,10 +1981,11 @@ def _verify_portable_accounting(
         for number in numbers:
             if number not in recorded:
                 continue
-            saved = json.loads(
+            saved = loads_bounded(
                 (directory / f"call-{number}.json").read_bytes(),
                 object_pairs_hook=_unique_object,
                 parse_constant=_reject_constant,
+                max_depth=MAX_STORED_JSON_DEPTH,
             )
             if _canonical_sha256(saved) != recorded[number]:
                 raise GeminiReferenceError("Gemini reference witness differs from the report")
@@ -2010,7 +2021,12 @@ def load_gemini_reference_evidence(
         raise GeminiReferenceError("Gemini reference report hash or storage is invalid")
     try:
         report = GeminiReferenceReport.model_validate(
-            json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+            loads_bounded(
+                raw,
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_constant,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
         )
     except (ValueError, TypeError) as error:
         raise GeminiReferenceError("Gemini reference report schema is invalid") from error

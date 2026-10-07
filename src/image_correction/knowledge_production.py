@@ -20,6 +20,13 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    JsonEncodingError,
+    loads_bounded,
+    validate_json_bounded,
+)
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
     IndexStatus,
@@ -53,7 +60,7 @@ from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     load_external_embedding_capability_evidence,
 )
-from image_correction.knowledge_store import KnowledgeStore
+from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoredJsonError
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendFactory,
     ManagedEmbeddingError,
@@ -457,8 +464,15 @@ class ConcreteKnowledgeProductionService:
         self._retrieval_tasks: set[asyncio.Task[object]] = set()
         self._close_task: asyncio.Task[None] | None = None
         self._closed = False
-        self._state = self._load_state()
-        self._active = self._load_active_snapshot()
+        try:
+            self._state = self._load_state()
+            self._active = self._load_active_snapshot()
+        except KnowledgeStoredJsonError as error:
+            # Startup reports corrupt persisted state as a setup failure (the CLI's
+            # structured exit 2); request-time reads keep their 422 integrity mapping.
+            raise KnowledgeRuntimeConfigurationError(
+                "persisted knowledge production state could not be restored"
+            ) from error
         if (
             self._active is not None
             and self._state.active_revision != self._active.snapshot.descriptor.snapshot_id
@@ -730,7 +744,9 @@ class ConcreteKnowledgeProductionService:
             try:
                 # The verified immutable document already contains full asset and assertion
                 # metadata, keyed by the assertion identity the index joined.
-                snapshot_document = json.loads(documents[item.record_id].searchable_text)
+                snapshot_document = loads_bounded(
+                    documents[item.record_id].searchable_text, max_depth=MAX_STORED_JSON_DEPTH
+                )
                 asset = ReferenceAsset.model_validate(snapshot_document["asset"])
                 snapshot_assertions.append(
                     {
@@ -738,6 +754,10 @@ class ConcreteKnowledgeProductionService:
                         for entry in snapshot_document["evidence"]
                     }
                 )
+            except (JsonDepthError, JsonEncodingError):
+                raise KnowledgeApiError(
+                    422, "evidence_not_current", "Selected evidence is not current."
+                ) from None
             except (KeyError, ValueError, TypeError):
                 raise KnowledgeApiError(
                     409, "evidence_not_current", "Selected evidence is not current."
@@ -792,8 +812,9 @@ class ConcreteKnowledgeProductionService:
                     or assertion.review.state is not ReviewState.APPROVED
                     # A revised assertion (new nested version or content) no longer matches
                     # the immutable snapshot copy the bundle would be derived from.
-                    or json.loads(
-                        canonical_json_bytes(assertion.payload.assertion.model_dump(mode="python"))
+                    or loads_bounded(
+                        canonical_json_bytes(assertion.payload.assertion.model_dump(mode="python")),
+                        max_depth=MAX_STORED_JSON_DEPTH,
                     )
                     != frozen_assertions.get(assertion_id)
                 ):
@@ -1220,6 +1241,8 @@ class ConcreteKnowledgeProductionService:
             if active.snapshot.descriptor.snapshot_id != pointer.snapshot_id:
                 raise ValueError("active pointer snapshot identity mismatch")
             return active
+        except KnowledgeStoredJsonError:
+            raise
         except Exception as error:
             raise KnowledgeRuntimeConfigurationError(
                 "active knowledge snapshot could not be restored"
@@ -1240,6 +1263,8 @@ class ConcreteKnowledgeProductionService:
                 manifest_size_bytes=self._required_candidate_manifest_size(),
                 manifest_sha256=self._required_candidate_manifest_sha256(),
             )
+        except KnowledgeStoredJsonError:
+            raise
         except Exception:
             raise KnowledgeApiError(
                 409, "index_candidate_invalid", "Index candidate failed integrity validation."
@@ -1769,7 +1794,10 @@ def _read_model[T: BaseModel](
         )
     except FileNotFoundError:
         return None
-    return model.model_validate_json(encoded)
+    try:
+        return validate_json_bounded(model, encoded, max_depth=MAX_STORED_JSON_DEPTH)
+    except (JsonDepthError, JsonEncodingError):
+        raise KnowledgeStoredJsonError("stored knowledge artifact integrity check failed") from None
 
 
 def _ensure_safe_artifact_directory(path: Path, *, project_root: Path) -> Path:

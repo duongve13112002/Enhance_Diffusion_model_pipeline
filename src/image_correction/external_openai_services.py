@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -34,6 +33,7 @@ from image_correction.images_edit_served_evidence import (
     validate_loopback_external_served_report,
     validate_served_report,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
     OpenAIEmbeddingClient,
@@ -471,10 +471,11 @@ def load_openai_images_capability_evidence(
             "OpenAI Images Edit capability evidence hash does not match configuration"
         )
     try:
-        payload = json.loads(
+        payload = loads_bounded(
             encoded.decode("utf-8"),
             object_pairs_hook=_unique_object,
             parse_constant=_reject_json_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         if not isinstance(payload, dict):
             raise ValueError("capability evidence root must be an object")

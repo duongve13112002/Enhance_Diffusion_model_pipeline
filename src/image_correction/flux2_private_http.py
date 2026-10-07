@@ -45,6 +45,8 @@ from typing import Any, Literal, Self
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
     FLUX_REFERENCE_MAX_PIXELS,
@@ -312,6 +314,7 @@ IMPLEMENTATION_FILES = (
     "sam3_worker_protocol.py",
     "service_contracts.py",
     "vlm_gateway.py",
+    "json_depth.py",
 )
 
 
@@ -689,7 +692,7 @@ def validate_flux_http_report(
             "http_evidence",
             component_key=f"editor_route:{binding.route_id}:http_evidence",
         )
-        report = FluxHttpReport.model_validate_json(raw)
+        report = validate_json_bounded(FluxHttpReport, raw, max_depth=MAX_STORED_JSON_DEPTH)
         local = resolved.settings.editor.local_for_route(binding.route_id)
         assert local is not None
         # R2 P4a (D3): evidence of another layout never qualifies this package.
@@ -780,7 +783,9 @@ def validate_flux_http_report(
                 project_root=resolved.project_paths.root,
                 expected_sha256=candidate.provenance_sha256,
             )
-            provenance = RawCandidateProvenance.model_validate_json(provenance_bytes)
+            provenance = validate_json_bounded(
+                RawCandidateProvenance, provenance_bytes, max_depth=MAX_STORED_JSON_DEPTH
+            )
             if (
                 provenance.request_id != candidate.request_id
                 or provenance.capability_id != binding.capabilities.capability_id
@@ -1365,7 +1370,7 @@ def _service_info(base_url: str, timeout: float) -> dict[str, Any]:
             payload.extend(chunk)
             if len(payload) > MAX_REPORT_BYTES:
                 raise ValueError("FLUX HTTP service-info exceeded its protocol bound")
-        result = json.loads(payload)
+        result = loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)
     if not isinstance(result, dict):
         raise ValueError("FLUX HTTP service-info is invalid")
     return result
@@ -1901,7 +1906,8 @@ def _validate_reference_case(
         expected_media_type="image/png",
         max_image_pixels=local.max_image_pixels,
     )
-    provenance = RawCandidateProvenance.model_validate_json(
+    provenance = validate_json_bounded(
+        RawCandidateProvenance,
         read_bounded_project_file(
             resolve_project_path(
                 root,
@@ -1912,7 +1918,8 @@ def _validate_reference_case(
             max_bytes=MAX_PROVENANCE_BYTES,
             project_root=root,
             expected_sha256=case.provenance_sha256,
-        )
+        ),
+        max_depth=MAX_STORED_JSON_DEPTH,
     )
     if (
         provenance.request_id != case.request_id
@@ -2060,7 +2067,7 @@ def _require_reference_cap_refusal(
     if response.status_code != 422 or len(response.content) > 4_096:
         raise FluxHttpError("reference above the cap was not refused as expected")
     try:
-        error = response.json()["error"]
+        error = loads_bounded(response.content, max_depth=MAX_STORED_JSON_DEPTH)["error"]
     except (ValueError, KeyError, TypeError) as failure:
         raise FluxHttpError("reference cap refusal response is invalid") from failure
     if (
@@ -2103,7 +2110,7 @@ def _require_wrong_capability_rejection(
     if response.status_code != 422 or len(response.content) > 4_096:
         raise FluxHttpError("wrong capability was not rejected as expected")
     try:
-        error = response.json()["error"]
+        error = loads_bounded(response.content, max_depth=MAX_STORED_JSON_DEPTH)["error"]
     except (ValueError, KeyError, TypeError) as failure:
         raise FluxHttpError("wrong-capability response is invalid") from failure
     if (

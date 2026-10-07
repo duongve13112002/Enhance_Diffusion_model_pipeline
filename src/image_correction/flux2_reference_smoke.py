@@ -21,6 +21,8 @@ from typing import Any, cast
 
 from PIL import Image, ImageChops, ImageStat
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .config import load_runtime_settings
 from .editor_process import (
     _process_tree_rss_bytes,
@@ -112,7 +114,9 @@ def _child(launch_path: Path, parent_pid: int) -> int:
     try:
         if launch_path.stat().st_size > 4 << 20:
             raise FluxReferenceProbeError("probe launch exceeds its protocol bound")
-        launch = cast(dict[str, Any], json.loads(launch_path.read_bytes()))
+        launch = cast(
+            dict[str, Any], loads_bounded(launch_path.read_bytes(), max_depth=MAX_STORED_JSON_DEPTH)
+        )
         root = resolve_project_root(Path(launch["root"]))
         if (
             Path(sys.prefix).resolve() != (root / ".venv").resolve()
@@ -268,7 +272,9 @@ def _run_case(
                 time.sleep(_POLL_SECONDS)
             if child.wait(timeout=process.kill_seconds) != 0:
                 raise FluxReferenceProbeError(f"probe child failed in case {case}")
-        child_report = json.loads((output / f"child-{case}.json").read_bytes())
+        child_report = loads_bounded(
+            (output / f"child-{case}.json").read_bytes(), max_depth=MAX_STORED_JSON_DEPTH
+        )
         image_path = output / f"candidate-{case}.png"
         data = image_path.read_bytes()
         if _digest(data) != child_report["raw_output_sha256"]:

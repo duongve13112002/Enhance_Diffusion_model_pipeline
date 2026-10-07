@@ -43,6 +43,7 @@ from image_correction.deterministic_composite import (
     verify_composite_outcome,
 )
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import FinalResultStatus
 from image_correction.technical_verifier import (
@@ -775,7 +776,7 @@ class CandidateCoordinator:
                 report = self._store.read_artifact(candidate.result_artifact_id)
                 if hashlib.sha256(report).hexdigest() != candidate.result_sha256:
                     raise ValueError("candidate report hash mismatch")
-                summary = json.loads(report)
+                summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
                 if not isinstance(summary, dict) or summary.get("job_id") != job_id:
                     raise ValueError("candidate report identity mismatch")
                 stored_strategy = summary.get("preservation_strategy")
@@ -1125,7 +1126,10 @@ class CandidateCoordinator:
                 record.result_artifact_id, CorrectionArtifactKind.FINAL_REPORT, record.result_sha256
             ):
                 return False
-            summary = json.loads(self._store.read_artifact(record.result_artifact_id))
+            report = self._store.read_artifact(record.result_artifact_id)
+            if hashlib.sha256(report).hexdigest() != record.result_sha256:
+                return False
+            summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
             stored = summary.get("composite") if isinstance(summary, dict) else None
             if not isinstance(stored, dict):
                 return False
@@ -1180,6 +1184,8 @@ class CandidateCoordinator:
                     )
                 )
             )
+        except JsonDepthError:
+            raise CandidateCoordinatorError(COMPOSITE_EVIDENCE_UNBOUND) from None
         except (CorrectionJobStoreError, ValueError, TypeError, OSError):
             return False
 
@@ -1425,7 +1431,13 @@ def verify_stored_composite(
     is hash-checked by the store, and the composite primitive re-measures the pixels.
     """
 
-    summary = json.loads(store.read_artifact(record.result_artifact_id))
+    report = store.read_artifact(record.result_artifact_id)
+    if hashlib.sha256(report).hexdigest() != record.result_sha256:
+        raise StoredCompositeError("candidate report hash mismatch")
+    try:
+        summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+    except JsonDepthError:
+        raise StoredCompositeError("candidate report nesting is invalid") from None
     composite = summary.get("composite") if isinstance(summary, dict) else None
     if not isinstance(composite, dict) or record.raw_candidate_artifact_id is None:
         raise StoredCompositeError("candidate has no stored composite")

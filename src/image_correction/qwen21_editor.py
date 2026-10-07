@@ -27,6 +27,8 @@ from typing import Any, Protocol
 
 from PIL import Image
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+
 from .config import (
     EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     EDITOR_SOURCE_MAX_SIDE_LIMIT,
@@ -606,8 +608,10 @@ class Qwen21ReferenceEditBackend:
             package_model_id,
         )
 
-        selection = SafetensorsEditorPackageSettings.model_validate_json(
-            self.config.safetensors_package_json
+        selection = validate_json_bounded(
+            SafetensorsEditorPackageSettings,
+            self.config.safetensors_package_json,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         return (
             SAFETENSORS_PROVIDER_ID,

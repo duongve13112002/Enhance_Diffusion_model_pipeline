@@ -53,6 +53,7 @@ from image_correction.evaluation_cases import (
     ExpectedApplicability,
     ExpectedRoute,
 )
+from image_correction.json_depth import loads_bounded
 
 # Protocol-bound schema identifiers of every WP8 record. A change is a new version.
 SETTINGS_SCHEMA = "r2-wp8-settings-v1"
@@ -828,7 +829,12 @@ def load_strict_json(data: bytes, *, max_bytes: int) -> Any:
         raise WP8ContractError("non-finite JSON number")
 
     try:
-        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse)
+        value = loads_bounded(
+            data.decode("utf-8"),
+            object_pairs_hook=unique,
+            parse_constant=refuse,
+            max_depth=MAX_JSON_DEPTH,
+        )
     except (UnicodeError, ValueError, RecursionError) as error:
         raise WP8ContractError("WP8 JSON is malformed") from error
     _require_depth(value, MAX_JSON_DEPTH)

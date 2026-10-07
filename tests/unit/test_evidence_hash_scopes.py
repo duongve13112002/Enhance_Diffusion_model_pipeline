@@ -27,11 +27,37 @@ from image_correction import (
     images_edit_capacity_one_qualification,
     images_edit_qualification,
     images_edit_served_evidence,
+    json_depth,
     qwen21_qualification,
 )
 
 SOURCE = Path(image_correction.__file__).parent
 MODULES = frozenset(path.stem for path in SOURCE.glob("*.py"))
+
+
+def test_shared_json_guard_is_scoped_with_every_static_caller() -> None:
+    assert Path(json_depth.__file__).parent == SOURCE
+    trees = {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in SOURCE.glob("*.py")}
+    callers = {
+        filename
+        for filename, tree in trees.items()
+        if any(
+            isinstance(node, ast.ImportFrom) and node.module == "image_correction.json_depth"
+            for node in ast.walk(tree)
+        )
+    }
+    for filename, tree in trees.items():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Tuple | ast.List | ast.Set):
+                continue
+            declared = {
+                item.value
+                for item in node.elts
+                if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            }
+            if declared & callers:
+                assert "json_depth.py" in declared, (filename, node.lineno)
+
 
 # The Images Edit correction path: a change to any of these must stale HTTP evidence.
 HTTP_REQUIRED = {

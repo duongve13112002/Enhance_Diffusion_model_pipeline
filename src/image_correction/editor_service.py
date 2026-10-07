@@ -6,7 +6,6 @@ import asyncio
 import base64
 import hashlib
 import hmac
-import json
 import math
 import os
 import re
@@ -20,6 +19,8 @@ from typing import Any
 
 from pydantic import ValidationError
 from starlette.requests import Request
+
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 
 from .concurrency import (
     ConcurrencySnapshot,
@@ -1601,8 +1602,11 @@ async def _read_editor_multipart(
 def _restore_request(
     metadata: bytes, source: bytes, mask: bytes | None, references: tuple[bytes, ...] = ()
 ) -> EditRequest:
-    payload = json.loads(
-        metadata, object_pairs_hook=_unique_object, parse_constant=_reject_constant
+    payload = loads_bounded(
+        metadata,
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+        max_depth=MAX_REQUEST_JSON_DEPTH,
     )
     if not isinstance(payload, dict) or not isinstance(payload.get("source"), dict):
         raise ValueError("editor metadata is invalid")

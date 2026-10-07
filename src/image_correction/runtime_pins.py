@@ -12,10 +12,11 @@ every report bound to the old runtime label (R2 WP1, N031).
 from __future__ import annotations
 
 import importlib.metadata
-import json
 import os
 from pathlib import Path
 from types import ModuleType
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 DIFFUSERS_DISTRIBUTION = "diffusers"
 DIFFUSERS_VERSION = "0.41.0.dev0"
@@ -47,7 +48,9 @@ def verify_vcs_distribution(
     if distribution.version != version:
         raise RuntimePinError("Installed runtime version is not approved.")
     try:
-        data = json.loads(distribution.read_text("direct_url.json") or "")
+        data = loads_bounded(
+            distribution.read_text("direct_url.json") or "", max_depth=MAX_STORED_JSON_DEPTH
+        )
         vcs = data["vcs_info"]
         url = str(data["url"])
     except (KeyError, TypeError, ValueError) as error:

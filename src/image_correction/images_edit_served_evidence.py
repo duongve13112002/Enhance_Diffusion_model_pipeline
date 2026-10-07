@@ -54,6 +54,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+
 from .config import (
     WEELLM_EDITOR_BACKENDS,
     EditorSettings,
@@ -313,6 +315,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "sam3_worker_protocol.py",
     "service_contracts.py",
     "vlm_gateway.py",
+    "json_depth.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's
 # (whose import closure already names qwen21_capacity_one.py).
@@ -636,7 +639,11 @@ def served_runtime_identity() -> dict[str, Any]:
         url, pinned_commit = matches[0]
         try:
             direct_url = importlib.metadata.distribution(name).read_text("direct_url.json")
-            installed = json.loads(direct_url) if direct_url is not None else None
+            installed = (
+                loads_bounded(direct_url, max_depth=MAX_STORED_JSON_DEPTH)
+                if direct_url is not None
+                else None
+            )
         except (importlib.metadata.PackageNotFoundError, ValueError) as error:
             raise ServedReportError(f"{name} has no valid installed Git provenance") from error
         if not isinstance(installed, dict):
@@ -692,7 +699,9 @@ def validate_loopback_external_served_report(
     if _report_kind(report) not in TLS_SERVED_REPORT_KINDS:
         raise ServedReportError("test mode requires a TLS/key-aware report schema")
     try:
-        listener = LocalEditorSettings.model_validate_json(json.dumps(report.get("listener")))
+        listener = validate_json_bounded(
+            LocalEditorSettings, json.dumps(report.get("listener")), max_depth=MAX_STORED_JSON_DEPTH
+        )
     except (TypeError, ValueError):
         raise ServedReportError("its recorded listener settings are invalid") from None
     if listener.deployment_mode != "managed_local":
@@ -827,10 +836,11 @@ def _load_report(
             "it is missing, too large or not the report the evidence binds"
         ) from error
     try:
-        payload = json.loads(
+        payload = loads_bounded(
             encoded.decode("utf-8"),
             object_pairs_hook=_unique_object,
             parse_constant=_reject_json_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
     except (UnicodeError, ValueError, RecursionError) as error:
         raise ServedReportError("it is not valid JSON") from error
@@ -929,7 +939,9 @@ def _served_capabilities(
     if not isinstance(recorded, Mapping):
         raise ServedReportError("its served capability differs from the evidence")
     try:
-        capabilities = EditorCapabilities.model_validate_json(json.dumps(recorded))
+        capabilities = validate_json_bounded(
+            EditorCapabilities, json.dumps(recorded), max_depth=MAX_STORED_JSON_DEPTH
+        )
     except ValueError as error:
         raise ServedReportError("its served capability is not a valid capability") from error
     if any(

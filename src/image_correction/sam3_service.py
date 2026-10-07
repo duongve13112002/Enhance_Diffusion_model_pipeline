@@ -18,6 +18,8 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 from starlette.requests import Request
 
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+
 from .concurrency import (
     ConcurrencySnapshot,
     ConcurrentBatchScheduler,
@@ -904,10 +906,11 @@ def _parse_request_metadata(data: bytes) -> SamRequest:
         return result
 
     try:
-        payload = json.loads(
+        payload = loads_bounded(
             data.decode("utf-8"),
             parse_constant=reject_constant,
             object_pairs_hook=reject_duplicate,
+            max_depth=MAX_REQUEST_JSON_DEPTH,
         )
     except (UnicodeError, json.JSONDecodeError, ValueError, RecursionError) as error:
         raise ValueError("SAM 3 metadata is invalid") from error

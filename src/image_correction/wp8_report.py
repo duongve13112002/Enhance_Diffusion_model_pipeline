@@ -45,6 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 from image_correction.contracts import Sha256Digest
 from image_correction.evaluation_cases import EvaluationCase
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
 from image_correction.wp8_contracts import (
     REPORT_SCHEMA,
@@ -973,12 +974,17 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
             if hashlib.sha256(summary_bytes).hexdigest() != final_report.sha256:
                 raise WP8EvaluationError("support report artifact changed")
             try:
-                summary = json.loads(summary_bytes)
+                summary = loads_bounded(summary_bytes, max_depth=MAX_STORED_JSON_DEPTH)
             except (ValueError, RecursionError) as error:
                 raise WP8EvaluationError("support report artifact is invalid") from error
             if isinstance(summary, dict) and "support_envelopes" in summary:
                 support_envelopes = tuple(
-                    EnvelopeSupportEvidence.model_validate_json(json.dumps(item), strict=True)
+                    validate_json_bounded(
+                        EnvelopeSupportEvidence,
+                        json.dumps(item),
+                        strict=True,
+                        max_depth=MAX_STORED_JSON_DEPTH,
+                    )
                     for item in summary["support_envelopes"]
                 )
             if isinstance(summary, dict) and "relation_envelopes" in summary:

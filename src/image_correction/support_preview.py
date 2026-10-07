@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Literal
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+
 from .audit_plan import EditOperationKind, RegionKind, RegionSelection
 from .config import SupportPreviewSettings
 from .contracts import RegistryId, Sha256Digest
@@ -633,7 +635,12 @@ def validate_frozen_preview(
 
     if not payload or len(payload) > max_bytes:
         raise SupportPreviewError("support_preview_size_exceeded")
-    preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
+    try:
+        preview = validate_json_bounded(
+            FrozenSupportPreview, payload, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+        )
+    except ValueError:
+        raise SupportPreviewError("support_preview_invalid") from None
     if canonical_json(preview.model_dump(mode="json")) != payload:
         raise SupportPreviewError("support_preview_noncanonical")
     provenance = request.reviewed_plan.provenance

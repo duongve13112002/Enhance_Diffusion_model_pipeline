@@ -18,6 +18,8 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
@@ -384,7 +386,9 @@ def _load_manifest(
             path,
             max_bytes=MAX_MANIFEST_BYTES,
         )
-        value: object = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+        value: object = loads_bounded(
+            raw.decode("utf-8"), object_pairs_hook=_unique_object, max_depth=MAX_STORED_JSON_DEPTH
+        )
         return model.model_validate(value)
     except (OSError, ProjectPathError, UnicodeDecodeError, ValueError) as error:
         raise R1ManifestError("command manifest is invalid") from error

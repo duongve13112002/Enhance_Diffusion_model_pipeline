@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 import zipfile
 from collections.abc import Callable, Iterator
@@ -25,6 +26,8 @@ from threading import Event, RLock, Thread
 from types import ModuleType
 from typing import Protocol, Self
 from uuid import uuid4
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 
 from .paths import ProjectPaths
 from .secrets import LoadedSecret, SecretLoader
@@ -378,7 +381,7 @@ def load_artifact_manifest(
         raw_bytes = path.read_bytes()
         if len(raw_bytes) > MAX_ARTIFACT_MANIFEST_BYTES:
             raise ArtifactManifestError("artifact manifest exceeds its size limit")
-        raw = json.loads(raw_bytes)
+        raw = loads_bounded(raw_bytes, max_depth=MAX_STORED_JSON_DEPTH)
         if not isinstance(raw, dict) or set(raw) != {
             "schema_version",
             "source",
@@ -1050,9 +1053,15 @@ class InterProcessArtifactLock:
         if self._heartbeat is not None:
             self._heartbeat.join(timeout=min(1.0, self._stale_after))
         try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
+            payload = loads_bounded(
+                self._path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
+            )
             if payload.get("token") == self._token:
                 self._path.unlink(missing_ok=True)
+        except JsonDepthError:
+            self._lost.set()
+            if _type is None:
+                raise ArtifactLockLostError("artifact lock nesting is invalid") from None
         except (OSError, UnicodeError, ValueError, AttributeError):
             return
 
@@ -1079,16 +1088,25 @@ class InterProcessArtifactLock:
             )
 
     def still_held(self) -> bool:
-        """Return True only while the lock is provably still held; never raises.
+        """Return True only while the lock is provably still held.
 
         Stricter than :meth:`ensure_held`: an unreadable lock file also counts as not
         held, so a cleanup that touches shared state is skipped when in doubt.
+        Integrity failures mark ownership lost. During exception cleanup they return
+        False to preserve the active exception; otherwise they raise a typed refusal.
         """
 
+        unwinding = sys.exception() is not None
         self._expire_refresh_budget()
         if self._lost.is_set():
             return False
-        return self._read_owner()
+        try:
+            return self._read_owner()
+        except ArtifactLockLostError:
+            self._lost.set()
+            if unwinding:
+                return False
+            raise
 
     def _expire_refresh_budget(self) -> None:
         if not self._lost.is_set() and (
@@ -1103,7 +1121,12 @@ class InterProcessArtifactLock:
         """
 
         try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
+            payload = loads_bounded(
+                self._path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
+            )
+        except JsonDepthError:
+            self._lost.set()
+            raise ArtifactLockLostError("artifact lock nesting is invalid") from None
         except FileNotFoundError:
             self._lost.set()
             return False
@@ -1140,7 +1163,12 @@ class InterProcessArtifactLock:
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(self._interval):
-            if not self._heartbeat_tick():
+            try:
+                held = self._heartbeat_tick()
+            except ArtifactLockLostError:
+                self._lost.set()
+                return
+            if not held:
                 return
 
     def _remove_if_stale(self) -> None:
@@ -1614,7 +1642,9 @@ def _verify_directory(
             elif not entry.is_file() or relative not in expected_files:
                 raise ArtifactVerificationError("artifact directory contains an unexpected file")
         if require_marker:
-            marker_data = json.loads(marker.read_text(encoding="utf-8"))
+            marker_data = loads_bounded(
+                marker.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
+            )
             if marker_data != manifest.as_dict():
                 raise ArtifactVerificationError("artifact manifest marker does not match")
         paths: list[Path] = []
@@ -1622,7 +1652,7 @@ def _verify_directory(
             path = directory / Path(*PurePosixPath(artifact.filename).parts)
             _verify_file(path, artifact, directory)
             paths.append(path)
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, UnicodeError, ValueError):
         raise ArtifactVerificationError("artifact manifest marker is missing or invalid") from None
     return tuple(paths)
 

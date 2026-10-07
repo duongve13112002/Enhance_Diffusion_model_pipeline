@@ -27,12 +27,15 @@ from pydantic import (
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.immutables import deep_freeze, deep_thaw
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    loads_bounded,
+    nesting_exceeds,
+    require_json_depth,
+)
 
 PARSER_REVISION = "prompt-envelope-v1"
 TAG_PARSER_REVISION = "prompt-envelope-tags-v2"
-# Protocol-bound stored JSON container ceiling, below recursive parser limits on
-# both supported platforms. The root object/array counts as one container.
-MAX_STORED_JSON_DEPTH = 64
 
 
 class PromptRole(StrEnum):
@@ -268,10 +271,11 @@ def _parse_json(
             ),
         )
     try:
-        value = json.loads(
+        value = loads_bounded(
             raw_content,
             parse_constant=_reject_json_constant,
             object_pairs_hook=_unique_json_object,
+            max_depth=limits.max_nesting,
         )
         if _contains_non_finite_number(value):
             raise ValueError("non-finite JSON number")
@@ -324,35 +328,13 @@ def _contains_non_finite_number(value: Any) -> bool:
     return False
 
 
-def require_stored_json_depth(payload: bytes) -> None:
+def require_stored_json_depth(payload: str | bytes | bytearray | memoryview) -> None:
     """Refuse excessive nesting before recursive decoding, ignoring string data."""
-    text = payload.decode(json.detect_encoding(payload))
-    if _json_nesting_exceeds(text, MAX_STORED_JSON_DEPTH):
-        raise ValueError("JSON payload nesting is too deep")
+    require_json_depth(payload, max_depth=MAX_STORED_JSON_DEPTH)
 
 
 def _json_nesting_exceeds(raw_content: str, maximum: int) -> bool:
-    depth = 0
-    in_string = False
-    escaped = False
-    for character in raw_content:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == '"':
-                in_string = False
-            continue
-        if character == '"':
-            in_string = True
-        elif character in "[{":
-            depth += 1
-            if depth > maximum:
-                return True
-        elif character in "]}":
-            depth = max(0, depth - 1)
-    return False
+    return nesting_exceeds(raw_content, maximum)
 
 
 def _json_locators(value: Any, maximum_nodes: int) -> list[SourceLocator] | None:

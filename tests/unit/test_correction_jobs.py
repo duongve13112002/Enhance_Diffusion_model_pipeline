@@ -58,6 +58,36 @@ def create_job(job_store: CorrectionJobStore, job_id: str = "job-1"):
     )[0]
 
 
+def test_depth_refused_final_report_never_inserts_candidate(project_tmp) -> None:
+    job_store = store(project_tmp)
+    job = create_job(job_store)
+    report, _ = job_store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.FINAL_REPORT,
+        "application/json",
+        b"[" * 65 + b"0" + b"]" * 65,
+    )
+    record = CandidateAttemptRecord(
+        job_id=job.job_id,
+        ordinal=0,
+        service_id="sdxl",
+        pipeline_status="passed",
+        result_sha256=report.sha256,
+        result_artifact_id=report.artifact_id,
+        raw_candidate_artifact_id=None,
+        reason_codes=(),
+        production_eligible=True,
+        evaluation_only=False,
+        reviewable=True,
+        created_at=datetime.now(UTC),
+    )
+    before = job_store._max_seen_generation
+    with pytest.raises(CorrectionJobStoreError, match="nesting is invalid"):
+        job_store.record_candidate(record)
+    assert job_store.candidates_for_job(job.job_id) == ()
+    assert job_store._max_seen_generation == before
+
+
 def test_wal_idempotency_etag_and_append_only_artifacts(project_tmp) -> None:
     job_store = store(project_tmp)
     job, created = job_store.create_job(
