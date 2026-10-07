@@ -151,3 +151,8 @@ Planned verification: affected config/editor/routes/prompt-preflight/qualificati
 - P-164c: the A/B source, instruction and seed are chosen by the PM from existing managed-Qwen WP8 inputs at GPU time; not needed for phase 2.
 - P-164d: external SGLang and vLLM-Omni keep the precise `condition_size_policy_unqualified` refusal.
 - Shared files (STATUS, PROJECT_CONTEXT, IMPLEMENTATION_PLAN) are PM-owned after the docs condense (release 0.22); agents record only in this task file.
+
+## User approval and phase 2 authorization (2026-10-07, decision 166)
+
+- The user approved P-164a..d. P-164b is clarified after the pre-mortem (Flaw 3): `runtime_default` keeps today's request and prompt bytes; implementation and base-config digests may change, and evidence is requalified at the R3 batch merge (no backward-compatible digest hacks, no historical rebinding).
+- Phase 2 is authorized. Fix list from the pre-mortem (tasks/R3_QWEN_CONDITION_SIZE_PREMORTEM.md): Flaw 1 (prompt contract must carry the request-dynamic effective resolution), Flaw 2 P1 (validate every source and reference condition after scaling against the configured side and pixel bounds; refuse before model load), Flaw 4 P2 (policy and effective resolution in BackendCompatibilityKey, include local_editor.py), Flaw 5 P2 (document the exact-scalar refusal surface and add a preflight check). Turn all 28 attacks into a tracked test table.
