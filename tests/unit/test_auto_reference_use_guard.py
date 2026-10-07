@@ -26,7 +26,6 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 from unittest import mock
@@ -67,7 +66,7 @@ from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.support_assembly import assemble_correction_pipeline_input
-from tests.unit.auto_reference_doubles import NOW, ScriptedJudge
+from tests.unit.auto_reference_doubles import ScriptedJudge
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_auto_reference_revocation import revoke
 from tests.unit.test_composite_pipeline import Editor, Visual, _profile, _strategy
@@ -91,6 +90,7 @@ def assert_source_origin() -> None:
 # dependency never receives them (the taint scan proves it). A new parameter fails the
 # registry test until it is classified here.
 CONSTRUCTOR_REGISTRY: dict[str, tuple[str, str]] = {
+    "auto_reference_store": ("_auto_reference_store", "authority_subject"),
     "editor": ("_editor", "consumer"),
     "technical_verifier": ("_technical_verifier", "consumer"),
     "visual_verifier": ("_visual_verifier", "consumer"),
@@ -240,6 +240,8 @@ class TaintScan:
         self.violations: list[str] = []
         self.returns: dict[str, str] = {}
         self.methods: dict[str, set[str]] = {}
+        self.return_taint: set[str] = set()
+        self.parameter_taint: dict[str, set[str]] = {}
         self.accessors = 0
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -252,7 +254,62 @@ class TaintScan:
                     for item in node.body
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
                 }
+        self._propagate_helpers(tree)
         self._body(tree.body, set(), "", None)
+
+    def _propagate_helpers(self, tree: ast.Module) -> None:
+        """Fixed point through helper arguments, local aliases and returned bytes."""
+        functions = [
+            n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        by_name = {n.name: n for n in functions}
+        changed = True
+        while changed:
+            before = (set(self.return_taint), {k: set(v) for k, v in self.parameter_taint.items()})
+            for function in functions:
+                env = set(self.parameter_taint.get(function.name, set()))
+                for p in (
+                    *function.args.posonlyargs,
+                    *function.args.args,
+                    *function.args.kwonlyargs,
+                ):
+                    if p.annotation is not None and CARRIER.search(ast.unparse(p.annotation)):
+                        env.add(p.arg)
+                own = list(self._own(function))
+                pending = True
+                while pending:
+                    size = len(env)
+                    for item in own:
+                        for target, value in self._bindings(item):
+                            if self.tainted(value, env):
+                                env |= _names(target)
+                    pending = len(env) != size
+                for item in own:
+                    if isinstance(item, ast.Return) and self.tainted(item.value, env):
+                        self.return_taint.add(function.name)
+                    if not isinstance(item, ast.Call):
+                        continue
+                    name = (
+                        item.func.id
+                        if isinstance(item.func, ast.Name)
+                        else getattr(item.func, "attr", "")
+                    )
+                    target = by_name.get(name)
+                    if target is None:
+                        continue
+                    parameters = [
+                        p.arg
+                        for p in (*target.args.posonlyargs, *target.args.args)
+                        if p.arg != "self"
+                    ]
+                    incoming = self.parameter_taint.setdefault(name, set())
+                    for parameter, argument in zip(parameters, item.args, strict=False):
+                        if self.tainted(argument, env):
+                            incoming.add(parameter)
+                    for keyword in item.keywords:
+                        if keyword.arg is not None and self.tainted(keyword.value, env):
+                            incoming.add(keyword.arg)
+            changed = before != (self.return_taint, self.parameter_taint)
 
     def _body(self, body: list[ast.stmt], env: set[str], prefix: str, cls: str | None) -> None:
         for node in body:
@@ -268,7 +325,7 @@ class TaintScan:
         qualname: str,
         cls: str | None,
     ) -> None:
-        env = set(outer)
+        env = set(outer) | self.parameter_taint.get(node.name, set())
         arguments = node.args
         parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
         parameters += [item for item in (arguments.vararg, arguments.kwarg) if item is not None]
@@ -277,7 +334,8 @@ class TaintScan:
             if CARRIER.search(text) or (parameter.arg == "self" and cls in CARRIER_CLASSES):
                 env.add(parameter.arg)
             else:
-                env.discard(parameter.arg)
+                if parameter.arg not in self.parameter_taint.get(node.name, set()):
+                    env.discard(parameter.arg)
         if qualname == "CorrectionPipeline._use":
             self._accessor(node)
             return
@@ -332,7 +390,7 @@ class TaintScan:
             if isinstance(item.func, ast.Name) and item.func.id == "dispatch_auto_reference_use"
         ]
         if (
-            len(calls) != 2  # the dispatch and its ``bool(...)`` argument
+            len(calls) != 3  # subject validation, dispatch and its bool argument
             or len(dispatch) != 1
             or [ast.unparse(item) for item in dispatch[0].args[:3]]
             != [
@@ -386,11 +444,17 @@ class TaintScan:
             if func.attr == "_use" and len(call.args) >= 2:
                 return CARRIER.search(_consumer_return(call.args[1])) is not None
             if any(func.attr in names for names in self.methods.values()):
-                return CARRIER.search(self.returns.get(func.attr, "EditRequest")) is not None
+                return (
+                    func.attr in self.return_taint
+                    or CARRIER.search(self.returns.get(func.attr, "EditRequest")) is not None
+                )
             return self._arguments(call, env)
         if isinstance(func, ast.Name):
             if func.id in self.returns:
-                return CARRIER.search(self.returns[func.id]) is not None
+                return (
+                    func.id in self.return_taint
+                    or CARRIER.search(self.returns[func.id]) is not None
+                )
             if func.id in PURE_BUILTINS:
                 return PURE_BUILTINS[func.id] and self._arguments(call, env)
             return self._arguments(call, env)
@@ -423,6 +487,8 @@ class TaintScan:
                     )
         if isinstance(node, ast.Attribute) and node.attr == "_auto_reference_use":
             self.violations.append(f"{qualname}: reads _auto_reference_use outside _use")
+        if isinstance(node, ast.Attribute) and node.attr == "data" and self.tainted(node, env):
+            self.violations.append(f"{qualname}: reads reference-derived bytes outside _use")
         for child in ast.iter_child_nodes(node):
             self._visit(child, env, qualname, cls)
 
@@ -441,6 +507,14 @@ class TaintScan:
             return
         if isinstance(func, ast.Name):
             internal = func.id in self.returns or func.id in PURE_BUILTINS
+            # Validated result constructors contain candidate bytes and descriptors,
+            # never reference carriers. Only these two pinned metadata-copy sites may
+            # rebuild one; their executable bodies are in the package registry too.
+            if qualname in {"_with_sent_references", "_with_sent_resize"} and func.id in {
+                "CorrectionPipelineResult",
+                "getattr",
+            }:
+                return
             if not internal and func.id not in DESCRIPTOR_ONLY and carried:
                 self.violations.append(f"{qualname}: {func.id} gets a reference carrier")
             return
@@ -547,9 +621,13 @@ def test_the_scan_reports_each_unguarded_consumer(consumer: str, sites: int) -> 
     transform = _Unguard(consumer)
     scan = _scan(transform.visit(_pipeline_tree()))
     assert transform.count == sites
-    assert len([item for item in scan.violations if consumer.removeprefix("self.") in item]) == (
-        sites
-    ), scan.violations
+    assert len(
+        [
+            item
+            for item in scan.violations
+            if consumer.removeprefix("self.") in item.split(": ", 1)[-1]
+        ]
+    ) == (sites), scan.violations
 
 
 @pytest.mark.parametrize(
@@ -656,6 +734,7 @@ def test_identity_bytes_reach_the_judge_only_through_the_accessor() -> None:
 ENTRY_CALLS: dict[str, set[tuple[str, str]]] = {
     "auto_reference_material": {
         ("auto_reference_execution.py", "prepare_auto_reference_support"),
+        ("reviewed_authorizations.py", "ReviewedExecutionRegistry.auto_reference_use"),
     },
     "prepare_auto_reference_support": {
         ("gemini_correction_route.py", "GeminiCorrectionRouteExecutor.execute"),
@@ -667,7 +746,7 @@ ENTRY_CALLS: dict[str, set[tuple[str, str]]] = {
     },
     "auto_reference_use": {
         ("auto_reference_execution.py", "prepare_auto_reference_support"),
-        ("correction_jobs.py", "AutoReferenceUse.dispatch"),
+        ("reviewed_authorizations.py", "ReviewedExecutionRegistry._dispatch_auto_reference_grant"),
     },
 }
 ROUTE_LEVEL_MODULES = (
@@ -1076,6 +1155,7 @@ def run_attempt(
         return recorder.wrap(stage, verifier)(*args, **kwargs)
 
     pipeline = CorrectionPipeline(
+        auto_reference_store=attempt.stored.store,
         editor=recorder.wrap("editor", lambda request, _instruction: editor(request)),
         technical_verifier=technical_stage,
         visual_verifier=recorder.wrap("visual", Visual(attempt.work)),
@@ -1300,7 +1380,7 @@ def test_a_failed_consumer_is_invalidated_by_a_revocation(tmp_path: Path) -> Non
 
     with pytest.raises(AutoReferenceRevokedError) as invalidated:
         prepared.use.dispatch(revoke_then_fail)
-    assert invalidated.value.__context__ is failure
+    assert invalidated.value.__cause__ is failure
     revoked.store.purge_auto_reference_images("job-1", reason="rights_revoked")
     assert revoked.store.auto_reference_purge_state("job-1") == "completed"
 
@@ -1387,27 +1467,8 @@ def test_the_accessor_refuses_missing_or_foreign_authority(tmp_path: Path) -> No
     _, prepared = _prepare(stored, support, _resolved())
     use = prepared.use
     assert isinstance(use, AutoReferenceUse)
-    bundle = use._bundle_artifact_sha256
-    with pytest.raises(TypeError):
-        AutoReferenceUse(
-            cast(Any, object()),
-            "job-1",
-            bundle_artifact_sha256=bundle,
-            expires_at=NOW,
-            now=lambda: NOW,
-        )
-    with pytest.raises(ValueError, match="bundle_artifact_sha256"):
-        AutoReferenceUse(
-            stored.store, "job-1", bundle_artifact_sha256="0" * 63, expires_at=NOW, now=lambda: NOW
-        )
-    with pytest.raises(ValueError, match="timezone"):
-        AutoReferenceUse(
-            stored.store,
-            "job-1",
-            bundle_artifact_sha256=bundle,
-            expires_at=NOW.replace(tzinfo=None),
-            now=lambda: NOW,
-        )
+    with pytest.raises(AutoReferenceRevokedError, match="not registry minted"):
+        AutoReferenceUse(stored.registry, _key=object())
     # The Gemini route copies the input with a new request id; the authority follows the
     # copy, and only a rebuild from public fields loses it.
     executor = SamExecutor((_mask(MASK_BOX),))
@@ -1433,7 +1494,6 @@ async def test_http_revocation_is_409_while_a_consumer_is_active(tmp_path: Path)
     import httpx
 
     from image_correction.correction_jobs_api import create_correction_jobs_app
-    from tests.unit.test_auto_reference_artifacts import populate
     from tests.unit.test_correction_jobs_api import api_limits, authorize
     from tests.unit.test_correction_runtime import composed_runtime
 
@@ -1441,15 +1501,18 @@ async def test_http_revocation_is_409_while_a_consumer_is_active(tmp_path: Path)
     runtime_path = tmp_path / ".tmp" / "tests" / "runtime"
     runtime_path.mkdir(parents=True)
     runtime = composed_runtime(runtime_path)
-    job, bundle, blob = populate(runtime.store)
-    blob_path = runtime.store.artifact_path(blob.artifact_id)
-    use = AutoReferenceUse(
-        runtime.store,
-        job.job_id,
-        bundle_artifact_sha256=bundle.sha256,
-        expires_at=NOW + timedelta(days=1),
-        now=lambda: NOW,
+    stored = Stored(tmp_path / "authority", _support())
+    _, prepared = _prepare(stored, _support(), _resolved())
+    runtime._store = stored.store
+    job = stored.store.get_job("job-1")
+    assert job is not None
+    blob = next(
+        a
+        for a in stored.store.artifacts_for_job(job.job_id)
+        if a.kind.value == "auto_reference_image"
     )
+    blob_path = runtime.store.artifact_path(blob.artifact_id)
+    use = prepared.use
     app = create_correction_jobs_app(
         runtime=runtime,
         limits=api_limits(),

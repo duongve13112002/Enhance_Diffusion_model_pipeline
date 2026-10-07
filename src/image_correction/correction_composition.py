@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from image_correction.correction_api import ReviewedCorrectionBinding
+from image_correction.correction_jobs import CorrectionJobStore
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
     EditorExecutor,
@@ -401,6 +402,7 @@ class ReviewedCorrectionComposer:
         *,
         external_cancel_requested: Callable[[], bool] | None = None,
         placement_authority: object = None,
+        auto_reference_store: CorrectionJobStore | None = None,
     ) -> ReviewedCorrectionBinding:
         """Assemble trusted support and return an exact pre-registered API binding."""
 
@@ -434,6 +436,7 @@ class ReviewedCorrectionComposer:
         edit_request = work.edit_request
         if edit_request is None:
             pipeline = CorrectionPipeline(
+                auto_reference_store=auto_reference_store,
                 editor=cast(EditorExecutor, _unreachable_editor),
                 technical_verifier=cast(TechnicalVerifier, _unreachable_technical_verifier),
                 visual_verifier=cast(VisualVerifier, _unreachable_visual_verifier),
@@ -451,6 +454,7 @@ class ReviewedCorrectionComposer:
                 }
             )
             pipeline = CorrectionPipeline(
+                auto_reference_store=auto_reference_store,
                 editor=cast(EditorExecutor, _unreachable_editor),
                 technical_verifier=cast(TechnicalVerifier, _unreachable_technical_verifier),
                 visual_verifier=cast(VisualVerifier, _unreachable_visual_verifier),
@@ -488,6 +492,7 @@ class ReviewedCorrectionComposer:
             return route.editor(request, instruction)
 
         pipeline = CorrectionPipeline(
+            auto_reference_store=auto_reference_store,
             editor=editor_with_exact_placement_support,
             compiler=route.compiler,
             technical_verifier=PipelineTechnicalVerifier(

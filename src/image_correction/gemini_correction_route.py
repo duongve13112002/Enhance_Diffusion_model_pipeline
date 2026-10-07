@@ -414,6 +414,9 @@ class GeminiCorrectionRouteExecutor:
             binding = composer.compose(
                 context.authorization_id,
                 support,
+                auto_reference_store=(
+                    self._registry.store if auto_references is not None else None
+                ),
                 external_cancel_requested=lambda: (
                     owned.cancelled.is_set() or context.cancel_requested()
                 ),

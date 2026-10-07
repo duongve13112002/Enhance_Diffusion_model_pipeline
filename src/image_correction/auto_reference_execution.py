@@ -35,7 +35,11 @@ from image_correction.auto_references import (
     finalize_result,
 )
 from image_correction.config import ResolvedRuntimeSettings
-from image_correction.correction_jobs import dispatch_auto_reference_use
+from image_correction.correction_jobs import (
+    AutoReferenceRevokedError,
+    dispatch_auto_reference_use,
+    validate_auto_reference_subject,
+)
 from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.editor_contracts import EditorCapabilities
 from image_correction.qwen_client import InlineImageAttachment
@@ -69,6 +73,8 @@ def prepare_auto_reference_support(
     material = registry.auto_reference_material(authorization)
     if material is None:
         return support, None
+    if support.job_id != authorization.job_id:
+        raise AutoReferenceRevokedError("automatic reference support job differs")
     # A reference whose rights end before this attempt's deadline is never sent (D4).
     horizon = now() + timedelta(seconds=max(0.0, deadline_monotonic - monotonic()))
     prepared = allocate_references(
@@ -144,7 +150,11 @@ def finalize_auto_reference_result(
         or bool(prepared.identity_items)
     )
     if carries_references and use is None:
-        raise AutoReferenceIntegrityError("automatic references require current use authority")
+        raise AutoReferenceRevokedError("automatic references require current use authority")
+    if carries_references or use is not None:
+        validate_auto_reference_subject(use, result.job_id, registry.store)
+        if support.job_id != result.job_id or authorization.job_id != result.job_id:
+            raise AutoReferenceRevokedError("automatic reference finalization job differs")
 
     def guarded_judge(
         *,

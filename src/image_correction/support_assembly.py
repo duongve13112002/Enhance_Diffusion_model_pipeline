@@ -254,6 +254,7 @@ class SupportAssemblyRequest:
             self.auto_reference_use, AutoReferenceUse
         ):
             raise ValueError("support automatic reference use authority is invalid")
+        # Exact identity/subject admission belongs to the accessor, not InstanceOf.
         if self.auto_references is not None:
             if not isinstance(self.auto_references, AutoReferenceOverlay):
                 raise ValueError("support automatic references are invalid")

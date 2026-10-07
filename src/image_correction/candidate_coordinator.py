@@ -524,6 +524,11 @@ class CandidateCoordinator:
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
+            if (
+                current.state.is_terminal
+                and current.reason_code == "auto_reference_authority_revoked"
+            ):
+                return current
             if current.cancel_requested or cancel_event.is_set():
                 return self._store.transition(
                     job_id,

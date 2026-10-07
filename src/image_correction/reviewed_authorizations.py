@@ -6,11 +6,14 @@ import base64
 import hashlib
 import json
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import MISSING, dataclass, fields
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_type_hints
+from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
     from image_correction.auto_reference_audit import JudgeReply
@@ -46,6 +49,8 @@ from image_correction.contracts import (
 from image_correction.correction_composition import technical_profiles_from_runtime
 from image_correction.correction_gate import CorrectionReviewBundle
 from image_correction.correction_jobs import (
+    _AUTO_REFERENCE_MINT,
+    AutoReferenceRevokedError,
     AutoReferenceUse,
     CorrectionArtifactKind,
     CorrectionAuthorizationRecord,
@@ -286,6 +291,13 @@ class RegistryResolvedReview:
         raise AttributeError("registry-resolved review is immutable")
 
 
+@dataclass(frozen=True, slots=True)
+class _AutoReferenceGrant:
+    authorization: ReviewedExecutionAuthorization
+    bundle_sha256: str
+    active: threading.Lock = dataclass_field(default_factory=threading.Lock)
+
+
 class ReviewedExecutionRegistry:
     """Persist and reload typed authorizations without trusting SkipValidation JSON."""
 
@@ -305,6 +317,14 @@ class ReviewedExecutionRegistry:
         self._resolved = resolved
         self._now = now or (lambda: datetime.now(UTC))
         self._register_lock = threading.Lock()
+        self._auto_reference_uses: WeakKeyDictionary[AutoReferenceUse, _AutoReferenceGrant] = (
+            WeakKeyDictionary()
+        )
+
+    @property
+    def store(self) -> CorrectionJobStore:
+        """The consuming store identity, carried independently of a reference use."""
+        return self._store
 
     def register(
         self,
@@ -613,6 +633,9 @@ class ReviewedExecutionRegistry:
         """Mint the use authority bound to the exact job bundle and its purge token."""
         if material.bundle is None:
             return None
+        current = self.auto_reference_material(authorization)
+        if current is None or current != material:
+            raise AutoReferenceRevokedError("automatic reference mint evidence differs")
         records = [
             item
             for item in self._store.artifacts_for_job(authorization.job_id)
@@ -620,13 +643,68 @@ class ReviewedExecutionRegistry:
         ]
         if len(records) != 1:
             raise ReviewedAuthorizationError("automatic reference bundle binding changed")
-        return AutoReferenceUse(
-            self._store,
-            authorization.job_id,
-            bundle_artifact_sha256=records[0].sha256,
-            expires_at=material.bundle.expires_at,
-            now=self._now,
+        use = AutoReferenceUse(self, _key=_AUTO_REFERENCE_MINT)
+        self._auto_reference_uses[use] = _AutoReferenceGrant(authorization, records[0].sha256)
+        self._check_auto_reference_grant(use)
+        return use
+
+    def _auto_reference_grant(self, use: AutoReferenceUse) -> _AutoReferenceGrant:
+        if type(use) is not AutoReferenceUse or use not in self._auto_reference_uses:
+            raise AutoReferenceRevokedError("automatic reference use is not registered")
+        return self._auto_reference_uses[use]
+
+    def _check_auto_reference_grant(self, use: AutoReferenceUse) -> datetime:
+        """Read lifetime and digest from verified registry evidence on every check."""
+        from image_correction.auto_reference_client import (
+            AutoReferenceClientError,
+            parse_stored_bundle,
         )
+
+        grant = self._auto_reference_grant(use)
+        authorization = grant.authorization
+        try:
+            self.require_auto_reference_current(authorization.job_id)
+            binding = self._stored_review_binding(authorization.job_id, authorization.audit_context)
+            if binding["sha256"] != authorization.review_bundle_sha256:
+                raise ValueError("review binding changed")
+            evidence = binding["auto_references"]
+            data, media_type = self._artifact_bytes(
+                authorization.job_id, CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
+            )
+            bundle = parse_stored_bundle(data)
+            if (
+                media_type != "application/json"
+                or hashlib.sha256(data).hexdigest() != grant.bundle_sha256
+                or evidence is None
+                or bundle.bundle_sha256 != evidence.bundle_sha256
+                or bundle.job_id != authorization.job_id
+                or bundle.ledger_sha256 != binding["ledger_sha256"]
+                or bundle.expires_at <= self._now()
+            ):
+                raise ValueError("automatic reference evidence changed or expired")
+            return bundle.expires_at
+        except (
+            ReviewedAuthorizationError,
+            CorrectionJobStoreError,
+            AutoReferenceClientError,
+            ValueError,
+        ) as error:
+            raise AutoReferenceRevokedError(
+                "automatic reference authority revoked or expired"
+            ) from error
+
+    @contextmanager
+    def _dispatch_auto_reference_grant(self, use: AutoReferenceUse) -> Iterator[None]:
+        grant = self._auto_reference_grant(use)
+        expires_at = self._check_auto_reference_grant(use)
+        with self._store.auto_reference_use(
+            grant.authorization.job_id,
+            bundle_artifact_sha256=grant.bundle_sha256,
+            expires_at=expires_at,
+            now=self._now,
+            recheck=lambda: self._check_auto_reference_grant(use),
+        ):
+            yield
 
     def store_auto_reference_replies(
         self,

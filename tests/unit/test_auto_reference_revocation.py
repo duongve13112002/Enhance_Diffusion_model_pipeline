@@ -132,6 +132,7 @@ def test_revoke_between_preparation_and_dispatch(
         )
         assert work.support_status.value == "ready"
         pipeline = CorrectionPipeline(
+            auto_reference_store=stored.store,
             editor=editor,
             technical_verifier=unused,
             visual_verifier=unused,
@@ -192,6 +193,7 @@ def test_revocation_invalidates_active_use_before_purge_completion(
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
         )
         return CorrectionPipeline(
+            auto_reference_store=stored.store,
             editor=callback,
             technical_verifier=unused,
             visual_verifier=unused,
@@ -421,6 +423,7 @@ def test_serialized_pipeline_input_cannot_recreate_use_authority(tmp_path: Path)
     # but cannot reconstruct the registry's private executable authority.
     copied = CorrectionPipelineInput(**{key: getattr(work, key) for key in type(work).model_fields})
     result = CorrectionPipeline(
+        auto_reference_store=stored.store,
         editor=unused,
         technical_verifier=unused,
         visual_verifier=unused,

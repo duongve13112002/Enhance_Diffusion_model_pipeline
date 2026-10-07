@@ -560,6 +560,9 @@ class OpenAIImagesCorrectionRouteExecutor:
             binding = composer.compose(
                 context.authorization_id,
                 support,
+                auto_reference_store=(
+                    self._registry.store if auto_references is not None else None
+                ),
                 external_cancel_requested=cancelled,
                 placement_authority=self._registry.resolve_placement(
                     authorization.job_id, actor_id=authorization.actor_id

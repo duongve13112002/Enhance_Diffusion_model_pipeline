@@ -33,7 +33,9 @@ from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
     AutoReferenceUse,
+    CorrectionJobStore,
     dispatch_auto_reference_use,
+    validate_auto_reference_subject,
 )
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
@@ -580,6 +582,7 @@ class CorrectionPipeline:
         cancel_requested: Callable[[], bool] = lambda: False,
         size_multiple: int = 1,
         reference_cap: ReferenceCap | None = None,
+        auto_reference_store: CorrectionJobStore | None = None,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
@@ -587,6 +590,10 @@ class CorrectionPipeline:
             raise ValueError("route size multiple must be a positive integer")
         if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
             raise TypeError("reference cap must be a ReferenceCap")
+        if auto_reference_store is not None and not isinstance(
+            auto_reference_store, CorrectionJobStore
+        ):
+            raise TypeError("automatic reference consuming store is invalid")
         self._preservation = preservation
         # Decision 55: the route's per-reference pixel cap, applied before transport.
         self._reference_cap = reference_cap
@@ -600,9 +607,11 @@ class CorrectionPipeline:
         self._result_gate = result_gate
         self._monotonic = monotonic
         self._cancel_requested = cancel_requested
+        # Trusted route dependency, independent of replaceable request/token fields.
+        self._auto_reference_store = auto_reference_store
 
-    @staticmethod
     def _use[**P, T](
+        self,
         work: CorrectionPipelineInput,
         consumer: Callable[P, T],
         /,
@@ -618,6 +627,10 @@ class CorrectionPipeline:
         drops that stage's evidence and reports ``auto_reference_authority_revoked``.
         """
 
+        if work.auto_reference_assignments or work._auto_reference_use is not None:
+            validate_auto_reference_subject(
+                work._auto_reference_use, work.job_id, self._auto_reference_store
+            )
         return dispatch_auto_reference_use(
             work._auto_reference_use,
             bool(work.auto_reference_assignments),

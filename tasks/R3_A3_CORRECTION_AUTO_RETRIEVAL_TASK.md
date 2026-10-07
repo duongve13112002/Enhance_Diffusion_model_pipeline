@@ -875,3 +875,122 @@ No attempt-1 to attempt-3 mutant was replayed.
 - **Configuration impact:** expected none (in-process authority and artifact publication order). If any setting becomes necessary, add it with validation, the profile entry and a non-default override test, and record the audit row.
 - **Tests:** turn Sol's failing probes (forgery, subclass, foreign store, other job, restart, cancellation, late persistence on both branches, mutant S1) into tracked regressions; add a Hypothesis property over authority sources (minted, copied, rebuilt, subclassed, foreign) that only a minted, same-job, same-store use dispatches. 3-10 targeted mutants on changed lines, focused tests only, `-o pythonpath=<copied src>` with the import origin asserted.
 - **Handoff:** append "Attempt 5" to this file with Research evidence, Configuration audit, sibling sweep per class, checks, named limits, not_run, cleanup and the four labels. No commit or push; no edits to AGENTS.md or CLAUDE.md.
+
+## Attempt 5
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name / responsible role / difficulty and model:** R3-A3 attempt 5 implementer; high-risk authorization; GPT-6 Astra, tier 4 attempt 1/3, user assigned.
+- **Reasoning effort / preloaded skills:** high, cross-boundary authorization and concurrency; no applicable additional skill.
+- **Objective / acceptance criteria:** close T1-T5 as classes to the attempt 5 allowlist; retain attempt 2-4 contracts and pins; scoped CPU regression, property, mutation and static evidence.
+- **Current status:** IMPLEMENTING; initial clean branch `r3-a3-20261007`, HEAD `efbf135`.
+- **What was already done:** read assignment, prior design/reviews/probe source, project and parent rules, startup indexes, lessons, affected store/registry/support/pipeline/coordinator and tests.
+- **Scope / expected output:** issuer and subject binding, exceptional-exit checks, derived-artifact refusal/purge, repository-wide structural gate, tracked regressions and this handoff.
+- **Constraints / What must not be repeated:** canonical environment read-only; CPU only; no secrets, installs, network/provider/model/GPU, full suite, unchanged mutants, commits/pushes or central-document edits (decision 113).
+
+### Research required before code
+
+The four questions in the attempt 5 brief; existing attempt 2-4 research is reused for unchanged protocols, locks, configuration and byte pins.
+
+### Research evidence
+
+| Question | Source / version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Existing mint and identity propagation | `reviewed_authorizations.py:auto_reference_use`, `support_assembly.py:_pipeline_input`, `correction_pipeline.py:_use` at `efbf135`; installed Pydantic 2.13.5 `BaseModel.__copy__`, `InstanceOf` | raw | Registry has no minted-use membership today. Shallow model copies preserve private values by identity; `InstanceOf` checks instances without invoking construction. Registry membership must be independent of token fields and exact type must be checked before virtual dispatch. | source-verified |
+| Construction and process lifetime | Python 3.12.10 object identity/type semantics; existing project capability argument in `RegistryResolvedPlacement`; Pydantic source above | raw | A private mint capability plus exact identity membership rejects ordinary public construction, copying, subclassing and scalar reconstruction. Python private names are not an isolation boundary against arbitrary interpreter modification. No device/dtype behavior involved. | source-verified |
+| Cancellation and finalization | Installed Python 3.12.10 `asyncio.tasks._PyTask.cancel/uncancel` source and `asyncio.Task.uncancel` documentation; `CancelledError.__mro__` | raw documentation/source | Cancellation is a BaseException; synchronous cleanup/recheck can run before rethrow. `uncancel` decrements pending cancellation and is inappropriate when propagating it. Preserve cancellation/interrupt/exit type; recheck and record revocation without swallowing interrupts. No asynchronous cleanup or cancellation suppression is needed. | documented + source-verified |
+| Artifact publication | `candidate_coordinator.py:_persist_candidate`, `correction_jobs.py:add_artifact/record_candidate/_write_transaction/_purge_auto_reference_images_locked` at `efbf135` | raw | Files precede individually committed artifact rows; registration uses a separate transaction. Joining needs a new multi-operation transaction API and changes capacity accounting. Use the permitted refusal-cleanup alternative: derived writes check tombstones in their metadata transaction and unlink their own refused writes; purge drains previously registered derived bytes too. | source-verified |
+| Unchanged libraries and protocols | Attempt 2-4 Research evidence | reused | Existing SQLite transactions, nonblocking platform descriptor lease, strict bundle codec, AST and Hypothesis remain selected; no dependency changes. | source-verified |
+| Weak membership, copying and issuer lifetime | Python 3.12.10 `weakref.WeakKeyDictionary.__contains__/__getitem__/__setitem__`, `copy.copy`; Pydantic 2.13.5 source above | raw | Weak-key lookup uses hash/equality; exact AutoReferenceUse keeps object identity semantics. Copy invokes the reducer, which refuses. A weak issuer reference does not keep a discarded registry alive. Tracked adapter/copy/GC/restart probes verify those boundaries. | source-verified + experiment |
+
+### Configuration impact
+
+None: no deployment, model/provider/path/device/resource/concurrency/inference/deadline setting changes. Registry identity and consuming job/store checks, interrupt precedence, and derived-artifact purge are safety invariants. All schemas/profiles and the existing configurable retention cadence remain unchanged. The consuming-store dependency is process-local and never serialized; support authority remains excluded from persisted authorization bytes. Test bounds/data are test-only.
+
+### Implementation plan
+
+1. Make uses opaque and issuer-owned; resolve exact identity and fresh bundle evidence on every check; bind carrying job and store separately from the use through support and pipeline, including identity finalization.
+2. Recheck every consumer exit, retain interrupt precedence and durably record revocation; release descriptor and active locks on all paths.
+3. Refuse/clean late derived writes transactionally; extend purge and read refusal to candidate/report/composite bytes.
+4. Extend structural evidence across the package with explicit sites and helper-flow checks; track Sol regressions and authority-source property.
+5. Run affected suites, changed-file lint/format/flake8, configured mypy and 3-10 focused copied-source mutants; self-review and remove owned scratch. Final audit/checks follow below.
+
+### Completion report (2026-10-08)
+
+**Result:** T1-T5 implemented; scoped Windows CPU/static validation passes. Ready for independent QA, not release acceptance. Evidence, exact suite selectors, execution wrapper, import-origin/ownership plugin, source hashes and mutant replacements are retained in [R3_A3_A5_EVIDENCE.json](R3_A3_A5_EVIDENCE.json).
+
+### Sibling sweep per class
+
+| Class | Implemented boundary and sibling coverage |
+|---|---|
+| T1 issuer/subject binding | Private mint capability plus exact-type membership in a live registry. Neither lifetime nor bundle identity is accepted from token fields: each check re-reads verified review/bundle evidence. Copied, rebuilt, subclassed, pickled, foreign and dead-issuer uses fail. Shallow model copies and the support TypeAdapter preserve genuine identity. The consuming store comes independently from each route's registry through composer into the pipeline constructor; it is not inferred from the supplied token or request. Missing/foreign pipeline stores, other jobs, foreign finalization contexts, extended expiry and fresh-process scalar reconstruction are covered. The authority-source Hypothesis property covers minted/copied/rebuilt/subclassed/foreign sources and job/store combinations. |
+| T2 reader registration/taint | `TaintScan` reaches a fixed point through helper parameters, local aliases and return values regardless of `bytes` or absent return-carrier annotations. Sol S1, S2, fresh helper modules, imported aliases and new callers have self-tests. `auto_reference_reader_sites.json` explicitly registers 192 qualified reader scopes and binds transitive incoming helper/callback bodies across 184 modules; discovery scans every Python file under the package. Existing pipeline guard-removal, consumer-constructor, identity and route-handoff checks remain. Two result-metadata copy sites are narrowly classified; their AST bodies are also pinned. |
+| T3 exceptional exits | Rechecks cover `BaseException`. Ordinary errors become chained revocation errors; cancellation, KeyboardInterrupt and SystemExit preserve their type while the store records `auto_reference_authority_revoked`. The coordinator recognizes that already-recorded terminal outcome. Interrupt precedence survives descriptor-release failure; both locks drain. Matrix: six exception types with/without revocation, plus release failure, existing nested/busy/other-process leases and identity split calls. |
+| T4 publication/retention | Uses refusal cleanup: each derived artifact checks the tombstone in its metadata write transaction and removes its own refused target. Rights purge drains registered raw/composite candidates, masks and technical/visual/final reports; immutable metadata remains, but revoked payload reads refuse. Covered before persistence, after raw write, immediately before registration, after commit, and between filesystem publication and metadata registration, on ordinary/composite branches. Normal job cleanup retains legitimate output. A later owner/record/policy/blob notice still finds it; a busy drain stays discoverable and the retention sweep completes it. Rights-purge reasons are equivalent drains, so a retry under `rights_unverifiable` closes an earlier `rights_revoked` start. All six derived kinds have drain/read-refusal/late-write tests. |
+| T5 error consistency | Missing identity authority now raises `AutoReferenceRevokedError`, matching pipeline/accessor admission; tracked exact-type assertion. |
+
+### Configuration audit — attempt 5 delta
+
+No new user setting, schema/profile field or material deployment default. Model family/variant/task/format, provider/endpoints/artifact paths, GPU topology/dtype/RAM/VRAM, workers/batches, inference/geometry/seed, retries/deadlines, cache/output paths and model lifecycle are unchanged. Existing non-default configuration tests remain in the affected suites.
+
+| Operational value or behavior | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Mint key, exact token/issuer type, weak identity membership | None; live registry authority | Exact type and membership before dispatch; copy/pickle refusal | All automatic-reference routes | Public construction/copy, subclass, source property, dead issuer, restart; M1 | safety-bound |
+| Bundle digest and expiry | Existing stored bundle/review evidence; no token-supplied values | Strict decode, hash/owner/ledger binding and current clock on each check | Existing frozen bundles | Expired material, extended-expiry refusal and retained revocation suites | artifact-bound |
+| Consuming job/store dependency; absent dependency is None | `CorrectionPipeline.auto_reference_store`, trusted process dependency, not a deployment setting | Constructor type check; accessor compares job and actual consuming store; both routes bind registry.store | References-off retains None and unchanged bytes | Foreign job/store, source property, missing/foreign/same pipeline store; M2/M9 | safety-bound |
+| Registry-owned nonblocking active lock and descriptor lease | No new setting | Exact use identity, nonwaiting acquisition, unconditional release | Existing single guarded accessor | Nested/busy/independent store/process and exception matrix | safety-bound |
+| Recheck all exceptions, interrupt precedence, durable negative outcome | No new setting; existing store transaction limit applies | BaseException handler, chained errors, state/event transaction, coordinator terminal recognition | All consumers | Exception matrix and release-failure regression; M3/M4 | safety-bound |
+| `auto_reference_authority_revoked`, fixed error strings, None/missing-authority refusal | Existing outcome protocol | Explicit error/reason assertions | Existing API/result schemas | Pipeline/identity refusal tests; M7 | protocol-bound |
+| Derived-kind set and refusal cleanup | No setting; enum identities already exist | Same-transaction tombstone gate, owned-target unlink; all six kinds denied/drained | Both candidate branches | Persistence interleavings and six-kind matrix; M5/M6 | safety-bound |
+| `job_ended` versus rights drain, started/completed states and marker keys | Existing purge protocol | Validated marker reason/subject; rights completion closes the same closed output set | Existing retention service | Normal cleanup followed by all four notices; busy purge/recovery and lease-I/O retry | protocol-bound |
+| Retention page bound | Existing `correction.store.max_recovery_jobs` | Every database page and returned page bounded by configured limit | Existing profiles unchanged | Existing max_recovery_jobs=1 pagination test | configurable |
+| Notice selection | Internal `include_retained_outputs`, not a user setting | Rights notices include normally cleaned jobs; completed rights drains are excluded | Existing notice/retention entry points | Post-cleanup owner/record/policy/blob notice regressions | safety-bound |
+| Reader site/edge inventory, taint summaries and two metadata-copy classifications | Tests only; no runtime option | Exact qualified sites/AST bindings plus guard-dominance and helper propagation checks | Not a runtime profile | S1/S2/new module/imported alias/helper parameter-return self-tests; M8 | test-only |
+| Synthetic bytes, actor/job ids, property examples, 30-second child bound | Tests only | Tiny labelled fixtures and deterministic property profile | No model/provider profile | Tracked regressions; child import-origin assertion | test-only |
+
+All retained changed-path literals fall into the listed classes; no hidden deployment literal or remaining `defect` class was accepted.
+
+### Checks and commands
+
+`P` below is `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; `W` is this worktree. Every command inherited `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=W/src`, `CUDA_VISIBLE_DEVICES=-1`; TEMP/TMP/TMPDIR, Hypothesis, ruff, mypy and package-manager cache paths were under `W/.tmp/a5-work/`. Interpreter/pip and parent/pytest/child/mutant import origins were asserted. The temporary wrapper/plugin sources and full file lists are embedded in the evidence JSON for reproduction after cleanup.
+
+| Command/check | Final result |
+|---|---|
+| `P -B -m pytest -q -n 2 <31 selectors> -o pythonpath=W/src -p no:cacheprovider -p tests.a5_origin --basetemp=W/.tmp/a5-work/pytest` | **1434 passed, 1 skipped**, 272.65 s. All attempt-4 affected suites plus new tests. Skip: directory links unavailable on this Windows host. |
+| Same pytest command, selector `tests/unit/test_auto_reference_authority.py::test_every_derived_artifact_kind_is_drained_and_refuses_late_writes` | **6 passed**, 7.62 s, added after the affected run against unchanged final runtime. **1440 unique passing tests total**; counts are not repeated-run sums. |
+| `P -B -m ruff check <14 changed Python files>`; `ruff format --check <same>`; `flake8 <same>` | Pass. The final added matrix was re-formatted and rechecked separately. |
+| `P -B -m mypy` | Pass, configured `src/image_correction` scope, **187 files**. |
+| Copied-source mutants: focused selector, `-q -x -n 0 -o pythonpath=<copied src> -p no:cacheprovider`, same origin plugin and local basetemp | **9/9 assertion-killed**, table below. No simultaneous mutant workers. |
+| Source-bound scopes, 12 off-mode byte pins, both synthesis flags false in ten profiles | Existing affected regression suites pass; no configuration/profile edit. |
+| `git diff --check`, self-review of authorization, API use, concurrency, persistence, configuration, tests and final diff | Pass; no secrets/model artifacts in the intended changes. |
+
+| Mutant | Changed behavior removed | Killing assertion |
+|---|---|---|
+| M1 | Exact issuer membership | Authority-source property rejects copied identity |
+| M2 | Store comparison | Authority-source property rejects another store |
+| M3 | BaseException handling | Cancellation still records revocation |
+| M4 | Durable revoked outcome | Interrupt outcome has the revoked reason |
+| M5 | Owned refused-target unlink | Filesystem/metadata race leaves no raw blob |
+| M6 | Derived output purge | Post-commit composite branch leaves no derived bytes |
+| M7 | Consistent missing-authority type | Identity error is exactly AutoReferenceRevokedError |
+| M8 | Helper parameter/return propagation | S1 helper has reference-derived return taint |
+| M9 | Independent consuming store | Foreign consuming pipeline never calls editor |
+
+M1-M8 targets stayed unchanged during the final consuming-route binding refinement, so they were not replayed; M9 targets that refinement. M8's first run failed collection because the legacy `tests/unit` helper path was absent; it was excluded and rerun with that path, while `PYTHONPATH` and pytest's source override still pointed only to copied src. Intermediate fixture/scan fixes and the real purge-retry failure are recorded in the evidence JSON, not counted as passing evidence. Prevention: inspect existing fixture signatures/selector names, supply legacy test-helper imports explicitly for standalone probes, and preserve both per-reason retries and post-cleanup discovery when expanding a purge's scope.
+
+### Named limits and not_run
+
+- This is in-process API authorization, not isolation from arbitrary Python reflection, monkeypatching or mutation of private registry internals. Restart requires a fresh live registry and evidence resolution; scalars cannot restore a use.
+- Trusted registry loading/allocation/support assembly remain pre-consumer in-process boundaries. Planning-time retrieval and explicit-reference workloads retain their existing contracts. The package inventory conservatively includes those sites, configuration/descriptor reads and source/candidate-only data; it is a change gate plus pipeline/route dominance checks, not a general Python security analyzer. Do not regenerate it without classifying the changed reader and its incoming edges.
+- Calls already in flight cannot be recalled; their result/error is invalidated and purge remains incomplete until the lease drains. Storage failure cannot manufacture a durable outcome; interrupt precedence is retained if cleanup also fails.
+- Publication uses refusal cleanup, not a new cross-filesystem/SQLite crash transaction. Immutable artifact/candidate metadata remains after payload purge. Ordinary job-end cleanup retains legitimate output; later rights notices drain it. This does not qualify machine-crash recovery or retroactively rebind historical evidence.
+- **not_run:** full suite, Linux, GPU, model/provider/external-network calls, installs, live routes, quality/performance acceptance, independent QA, historical qualification replay and unchanged attempt 1-4 mutant replays. Source-bound qualifications require PM requalification; no evidence was rebound.
+
+### Cleanup, Git and handoff
+
+- Removed only `.tmp/a5-work`, `.tmp/a5-mutants`, the temporary origin/ownership plugin and **913 exactly journaled `.tmp/tests` roots**, without following links. **392,551,136 bytes, 6,677 files and 2,789 directories reclaimed; zero owned leftovers.** Inherited trees were untouched. Retained only tracked tests, the reader manifest, this handoff and the small evidence JSON. All owned pytest/child invocations exited; no separate service was launched.
+- Branch **`r3-a3-20261007`**, HEAD **`efbf135`** unchanged. Intended changes are local; **no commit or push**. AGENTS.md, CLAUDE.md and central docs were not edited.
+- **Current status:** REVIEWING — implementation and scoped checks complete; ready for the assigned independent QA, not release acceptance.
+- **What was already done:** T1-T5 class repairs, source research, configuration/literal audit, sibling regressions/property, nine assertion-killed mutants, affected/static validation and cleanup, as recorded above.
+- **What the next agent must do:** fresh Sol 6.1 plus Gemini review under the PM brief, then the final-candidate Opus review as assigned. Review the trusted consuming-store binding, registry membership/fresh evidence, exceptional-exit outcome and purge retry/discovery boundaries first. PM owns integration, source-bound requalification and central docs at acceptance.
+- **What must not be repeated:** unchanged research/mutants or full-suite worktree runs; no secret inspection, provider/GPU calls, historic evidence rebinding, implicit publishing, or promotion of CPU doubles to live/quality evidence.

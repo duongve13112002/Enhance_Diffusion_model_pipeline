@@ -301,7 +301,7 @@ def purge_revoked_references(
         raise TypeError("revocation identities are invalid")
     results: list[AutoReferencePurgeResult] = []
     failure: CorrectionJobStoreError | None = None
-    for job_id in _purge_targets(store):
+    for job_id in _purge_targets(store, include_retained_outputs=True):
         try:
             bundle = stored_bundle(store, job_id)
         except ValueError:
@@ -319,9 +319,13 @@ def purge_revoked_references(
     return tuple(results)
 
 
-def _purge_targets(store: CorrectionJobStore) -> Iterator[str]:
+def _purge_targets(
+    store: CorrectionJobStore, *, include_retained_outputs: bool = False
+) -> Iterator[str]:
     cursor = ""
-    while page := store.auto_reference_purge_targets(after_job_id=cursor):
+    while page := store.auto_reference_purge_targets(
+        after_job_id=cursor, include_retained_outputs=include_retained_outputs
+    ):
         yield from page
         cursor = page[-1]
 
