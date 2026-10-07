@@ -954,6 +954,32 @@ def test_deadline_and_cancellation_stop_before_sam(cancelled: bool) -> None:
     assert executor.calls == 0
 
 
+def test_sam_finishing_at_support_deadline_is_refused() -> None:
+    """Real assembly, labelled SAM double and fake clock; candidate time is irrelevant."""
+    now = [100.0]
+    executor = SamExecutor((_mask((1, 1, 5, 6)),))
+    request = replace(_approved(_request(), executor), deadline_monotonic=104.0)
+
+    class SlowSam:
+        def segment(self, work_item, *, timeout_seconds: float):  # type: ignore[no-untyped-def]
+            assert work_item.deadline_monotonic == 104.0
+            assert timeout_seconds == 4.0
+            response = executor.segment(work_item, timeout_seconds=timeout_seconds)
+            now[0] = 104.0
+            return response
+
+    work = assemble_correction_pipeline_input(
+        request,
+        sam_executor=SlowSam(),
+        monotonic=lambda: now[0],
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert executor.calls == 1
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert work.support_reason_code == "support_deadline_expired"
+    assert work.edit_request is None
+
+
 def test_protected_overlap_stops_as_conflict() -> None:
     executor = SamExecutor((_mask((0, 0, 8, 8)),))
     request = _approved(_request(), executor)

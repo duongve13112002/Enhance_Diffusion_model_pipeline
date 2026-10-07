@@ -28,6 +28,7 @@ from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
     CorrectionPipelineInput,
+    CorrectionPipelineResult,
     SupportStatus,
 )
 from image_correction.deterministic_composite import (
@@ -418,6 +419,45 @@ async def test_capability_discovery_is_injected_and_does_not_run_pipeline() -> N
     assert response.status_code == 200 and calls == 1
     assert response.json()["models_loaded"] is False
     assert response.json()["capabilities"][0]["provider_id"] == "local"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("candidate_deadline", [None, 100.75, 100.1, 99.0])
+async def test_reviewed_execution_caps_candidate_deadline_to_request(
+    monkeypatch: pytest.MonkeyPatch, candidate_deadline: float | None
+) -> None:
+    """Pre-registered API bindings have a work cap, with no candidate support context."""
+    from types import SimpleNamespace
+
+    import image_correction.correction_api as api_module
+
+    monkeypatch.setattr(api_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    work = no_op_work("job-1").model_copy(update={"deadline_monotonic": candidate_deadline})
+    heavy_calls: list[str] = []
+    pipeline = no_op_pipeline(heavy_calls)
+    monkeypatch.setattr(pipeline, "_monotonic", lambda: 100.0)
+    seen: list[float | None] = []
+
+    def run(work: CorrectionPipelineInput) -> CorrectionPipelineResult:
+        seen.append(work.deadline_monotonic)
+        return pipeline.run(work)
+
+    binding = ReviewedCorrectionBinding("execution-cap", work, run)
+    app = create_correction_app(resolver=lambda _identity: binding)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/reviewed-corrections/execute",
+            files=multipart(envelope("execution-cap", work, timeout=0.25)),
+        )
+    if candidate_deadline == 99.0:
+        assert response.status_code == 504
+        assert seen == []
+    else:
+        assert response.status_code == 200
+        assert seen == [min(100.25, candidate_deadline or 100.25)]
+    assert heavy_calls == []
 
 
 @pytest.mark.asyncio

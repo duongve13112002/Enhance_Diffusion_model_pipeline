@@ -545,7 +545,11 @@ class OpenAIImagesCorrectionRouteExecutor:
                     authorization.job_id, actor_id=authorization.actor_id
                 ),
             )
-            return binding.runner(binding.work)
+            # Assembly owns the support budget; subsequent stages own the candidate budget.
+            work = binding.work.model_copy(
+                update={"deadline_monotonic": context.deadline_monotonic}
+            )
+            return binding.runner(work)
         finally:
             try:
                 owned.cancel()

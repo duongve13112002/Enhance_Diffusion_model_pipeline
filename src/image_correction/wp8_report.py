@@ -671,6 +671,7 @@ _TERMINAL_STOPS = {
             "planning_requires_review",
             "plan_ready_not_authorized_for_frozen_disposition",
             "candidate_routes_exhausted",
+            "candidate_outcome_not_retry_safe",
         }
     ),
     Outcome.UNSUPPORTED: frozenset({"candidate_route_unsupported"}),

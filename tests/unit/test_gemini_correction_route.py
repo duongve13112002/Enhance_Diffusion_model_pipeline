@@ -408,7 +408,7 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
 
         def model_copy(self, *, update):  # type: ignore[no-untyped-def]
             result = Work()
-            result.edit_request = update["edit_request"]
+            result.edit_request = update.get("edit_request", self.edit_request)
             return result
 
     class Composer:
@@ -571,7 +571,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
 
         def model_copy(self, *, update):  # type: ignore[no-untyped-def]
             result = Work()
-            result.edit_request = update["edit_request"]
+            result.edit_request = update.get("edit_request", self.edit_request)
             return result
 
     class Composer:
@@ -652,7 +652,7 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
 
         def model_copy(self, *, update):  # type: ignore[no-untyped-def]
             value = Work()
-            value.edit_request = update["edit_request"]
+            value.edit_request = update.get("edit_request", self.edit_request)
             return value
 
     class Visual:

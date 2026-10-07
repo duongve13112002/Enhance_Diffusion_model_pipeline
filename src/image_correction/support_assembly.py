@@ -355,7 +355,58 @@ def assemble_correction_pipeline_input(
     needs that share of its footprint on the host mask SAM found. None means placement
     is not configured, so such an object routes to review instead of being checked
     against an assumed threshold.
+
+    The request deadline bounds support assembly only. No pipeline input leaves this
+    function as READY with an edit request once ``monotonic()`` is at or past that
+    deadline, so a late assembly tail cannot be carried onto a later stage's budget.
     """
+
+    work = _assemble_support(
+        request,
+        preservation_strategy=preservation_strategy,
+        sam_executor=sam_executor,
+        cancel_requested=cancel_requested,
+        monotonic=monotonic,
+        min_host_contact_fraction=min_host_contact_fraction,
+        placement_authority=placement_authority,
+    )
+    # The single completion guard: every READY return of ``_assemble_support`` (visible,
+    # host subregion, approved placement, global, frozen preview and plural) passes here.
+    if (
+        work.support_status is SupportStatus.READY
+        and work.edit_request is not None
+        and request.deadline_monotonic is not None
+        and monotonic() >= request.deadline_monotonic
+    ):
+        return _expired_support_input(work)
+    return work
+
+
+def _expired_support_input(work: CorrectionPipelineInput) -> CorrectionPipelineInput:
+    """Rebuild READY work as a support refusal, dropping every edit-bound artifact."""
+
+    fields = {name: getattr(work, name) for name in CorrectionPipelineInput.model_fields}
+    fields.update(
+        support_status=SupportStatus.NEEDS_REVIEW,
+        support_reason_code="support_deadline_expired",
+        edit_request=None,
+        diagnostic_support_mask_png=None,
+        support_envelopes=(),
+    )
+    return CorrectionPipelineInput(**fields)
+
+
+def _assemble_support(
+    request: SupportAssemblyRequest,
+    *,
+    preservation_strategy: PreservationStrategy,
+    sam_executor: SamSupportExecutor | None,
+    cancel_requested: Callable[[], bool],
+    monotonic: Callable[[], float],
+    min_host_contact_fraction: float | None,
+    placement_authority: object,
+) -> CorrectionPipelineInput:
+    """Build the pipeline input; the public wrapper enforces the completion deadline."""
 
     if not isinstance(preservation_strategy, PreservationStrategy):
         raise TypeError("support assembly requires an explicit preservation strategy")

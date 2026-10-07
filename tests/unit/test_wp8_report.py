@@ -21,6 +21,8 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from PIL import Image
 from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
     CAPABILITY,
@@ -91,6 +93,101 @@ class _FinalReportArtifactDouble:
     relative_path: str
     byte_count: int
     sha256: str
+
+
+@pytest.mark.parametrize("reason", ["candidate_outcome_not_retry_safe", "unknown_stop_reason"])
+def test_candidate_review_stop_accounting(
+    wp8_root: Path,  # noqa: F811
+    reason: str,
+) -> None:
+    run = prepare(wp8_root)
+    slot = run.slot(slug("C04", SDXL))
+    record = make_row(run, slot, stage="execute", outcome="review", reason_code=reason)
+    processed = reason == "candidate_outcome_not_retry_safe"
+    assert record.outcome is Outcome.REVIEW
+    assert wp8_report._row_processed(slot, record, ground=None, admission=None) is processed
+    accounting = wp8_report._accounting_verdict(
+        [(slot, record)], ground={}, selection={}, admission=None
+    )
+    assert accounting.complete is processed
+    assert accounting.pending == (() if processed else (slot.key.slug,))
+
+
+def test_cancelled_not_retry_safe_stop_stays_unprocessed(wp8_root: Path) -> None:  # noqa: F811
+    """The coordinator also stores this reason under CANCELLED; that pair is not allowlisted.
+
+    Admitting it needs an explicit accounting decision, so a later allowlist edit must
+    fail here instead of closing the row silently.
+    """
+
+    run = prepare(wp8_root)
+    slot = run.slot(slug("C04", SDXL))
+    record = make_row(
+        run,
+        slot,
+        stage="execute",
+        outcome="cancelled",
+        reason_code="candidate_outcome_not_retry_safe",
+    )
+    assert record.outcome is Outcome.CANCELLED
+    assert not wp8_report._row_processed(slot, record, ground=None, admission=None)
+    accounting = wp8_report._accounting_verdict(
+        [(slot, record)], ground={}, selection={}, admission=None
+    )
+    assert not accounting.complete and accounting.pending == (slot.key.slug,)
+
+
+# Independent copy of the accounting decision: reason by the only outcome that may close it.
+_EXPECTED_TERMINAL_STOPS = {
+    Outcome.REVIEW: {
+        "placement_review_required",
+        "planning_requires_review",
+        "plan_ready_not_authorized_for_frozen_disposition",
+        "candidate_routes_exhausted",
+        "candidate_outcome_not_retry_safe",
+    },
+    Outcome.UNSUPPORTED: {"candidate_route_unsupported"},
+    Outcome.FAILED: {
+        "watchdog_triggered",
+        "watchdog_escalated",
+        "candidate_artifact_invalid",
+        "plan_review_dispatch_refused",
+        "candidate_support_probe_failed",
+    },
+    Outcome.TIMED_OUT: {"job_deadline_exceeded", "candidate_deadline_exceeded"},
+    Outcome.CANCELLED: {"cancellation_acknowledged"},
+}
+
+
+def test_terminal_stop_allowlist_is_pinned_and_outcome_keyed(wp8_root: Path) -> None:  # noqa: F811
+    assert {
+        outcome: set(reasons) for outcome, reasons in wp8_report._TERMINAL_STOPS.items()
+    } == _EXPECTED_TERMINAL_STOPS
+    run = prepare(wp8_root)
+    slot = run.slot(slug("C04", SDXL))
+    base = make_row(run, slot, stage="execute", outcome="review", reason_code="unknown")
+    for owner, reasons in _EXPECTED_TERMINAL_STOPS.items():
+        for reason in sorted(reasons):
+            for outcome in Outcome:
+                row = base.model_copy(update={"reason_code": reason, "outcome": outcome})
+                closed = wp8_report._row_processed(slot, row, ground=None, admission=None)
+                assert closed is (outcome is owner), (outcome, reason)
+
+
+def test_unknown_stop_reasons_remain_unprocessed(wp8_root: Path) -> None:  # noqa: F811
+    run = prepare(wp8_root)
+    slot = run.slot(slug("C04", SDXL))
+    record = make_row(run, slot, stage="execute", outcome="review", reason_code="unknown")
+
+    @given(
+        reason=st.from_regex(r"r3_unknown_[a-z]{1,20}", fullmatch=True),
+        outcome=st.sampled_from(list(Outcome)),
+    )
+    def check(reason: str, outcome: Outcome) -> None:
+        unknown = record.model_copy(update={"reason_code": reason, "outcome": outcome})
+        assert not wp8_report._row_processed(slot, unknown, ground=None, admission=None)
+
+    check()
 
 
 def png(name: str, size: tuple[int, int] = (8, 6)) -> bytes:

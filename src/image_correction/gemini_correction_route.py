@@ -396,7 +396,10 @@ class GeminiCorrectionRouteExecutor:
                     authorization.job_id, actor_id=authorization.actor_id
                 ),
             )
-            work = binding.work
+            # Assembly owns the support budget; subsequent stages own the candidate budget.
+            work = binding.work.model_copy(
+                update={"deadline_monotonic": context.deadline_monotonic}
+            )
             if work.edit_request is not None:
                 if work.diagnostic_support_mask_png is None:
                     raise GeminiCorrectionRouteError("Gemini support diagnostics are missing")
