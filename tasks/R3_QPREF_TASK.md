@@ -255,3 +255,8 @@ are byte-unchanged. No skills/subagents were needed for this configuration task.
   unstaged on `r3-qpref-20261008`; HEAD remains
   `2fcb1e5e6f345aae909e4396627d1a8bafd28651`. No commit or push was created.
   PM must stage/commit the reviewed delta from an authorized Git context.
+
+## Review and PM acceptance (2026-10-08)
+
+- Gemini READY ([R3_QPREF_REVIEW_1_GEMINI.md](R3_QPREF_REVIEW_1_GEMINI.md)), no findings; three informational notes (Git index.lock for Codex, scratch cleanup policy, two pre-existing Markdown format failures).
+- **Accepted** in CPU/configuration scope (not high-risk: profile order, rounds and budgets with validated floors). Merges with the R3 batch after the QCS attempt 3 fix (this branch starts at QCS `8ee25ae`) and R3-T. Composition and live requalification run after the batch merge. PM decision pending user review: the 1400 s and 4500 s budgets.
