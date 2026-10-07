@@ -47,6 +47,7 @@ from image_correction.knowledge_contracts import (
 from image_correction.knowledge_import import ValidatedAsset, ValidatedKnowledgeImport
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import (
+    ProjectArtifactSizeError,
     read_bounded_project_file,
     require_safe_project_artifact_path,
 )
@@ -54,6 +55,8 @@ from image_correction.safe_artifact_io import (
 _SAFE_OPERATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _BLOB_SHARD_HEX_CHARS = 2
 _STORE_INSTANCE_ID = re.compile(r"^[0-9a-f]{32}$")
+# Protocol-bound: blobs are content-addressed by a lowercase hex SHA-256 and nothing else.
+_BLOB_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class KnowledgeStoreError(RuntimeError):
@@ -62,6 +65,14 @@ class KnowledgeStoreError(RuntimeError):
 
 class KnowledgeStoredJsonError(KnowledgeStoreError):
     """An immutable stored JSON unit failed its bounded decode contract."""
+
+
+class KnowledgeBlobUnavailableError(KnowledgeStoreError):
+    """A requested content-addressed blob is missing, oversized, unsafe or corrupt."""
+
+
+class KnowledgeBlobTooLargeError(KnowledgeBlobUnavailableError):
+    """A stored blob is larger than the caller's configured byte bound."""
 
 
 def _reused_generation_message(generation: int) -> str:
@@ -282,6 +293,48 @@ class KnowledgeStore:
     @property
     def blob_root(self) -> Path:
         return self._blob_root
+
+    def read_blob(self, sha256: str, *, max_bytes: int) -> bytes:
+        """Read one content-addressed blob by its SHA-256, never by a caller path.
+
+        The path is derived only from the allowlisted digest, every component is
+        checked for links inside the project root, and the bytes must hash to the
+        requested digest. A read failure is a request-scoped error and does not poison
+        the store, while a changed root or known shard identity still does.
+        """
+
+        if not isinstance(sha256, str) or _BLOB_SHA256.fullmatch(sha256) is None:
+            raise KnowledgeBlobUnavailableError("knowledge blob id is not a SHA-256 digest")
+        if type(max_bytes) is not int or max_bytes <= 0:
+            raise ValueError("knowledge blob byte bound must be a positive integer")
+        shard = sha256[:_BLOB_SHARD_HEX_CHARS]
+        directory = self._blob_root / shard
+        self._validate_blob_root_identity()
+        with self._identity_lock:
+            shard_known = shard in self._blob_shard_identities
+        if shard_known:
+            self._validate_blob_shard_identity(shard, directory)
+        try:
+            data = read_bounded_project_file(
+                directory / sha256,
+                max_bytes=max_bytes,
+                expected_sha256=sha256,
+                project_root=self._project_root,
+            )
+        except FileNotFoundError as error:
+            raise KnowledgeBlobUnavailableError("knowledge blob is missing") from error
+        except ProjectArtifactSizeError as error:
+            raise KnowledgeBlobTooLargeError(
+                "knowledge blob exceeds the configured byte bound"
+            ) from error
+        except (OSError, ValueError) as error:
+            raise KnowledgeBlobUnavailableError(
+                "knowledge blob path is unsafe or its content does not match its digest"
+            ) from error
+        if shard_known:
+            self._validate_blob_shard_identity(shard, directory)
+        self._validate_blob_root_identity()
+        return data
 
     @property
     def journal_mode(self) -> str:
@@ -1482,6 +1535,8 @@ def hmac_compare(left: str, right: str) -> bool:
 
 
 __all__ = [
+    "KnowledgeBlobTooLargeError",
+    "KnowledgeBlobUnavailableError",
     "KnowledgeConflictError",
     "KnowledgeSnapshot",
     "KnowledgeStore",

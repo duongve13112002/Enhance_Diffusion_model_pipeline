@@ -1,0 +1,282 @@
+--- a/src/image_correction/config.py
++++ b/src/image_correction/config.py
+@@ -32,6 +32,9 @@
+     MAX_ROUTE_RESOLUTION,
+     MIN_ROUTE_RESOLUTION,
+ )
++from .embedding_families import approved_identity as approved_embedding_identity
++from .embedding_families import validate_embedding_family_contract
++from .embedding_inputs import base64_encoded_length
+ from .flux_prompt_contract import FluxPromptContract
+ from .knowledge_contracts import (
+     MAX_CONFLICT_MEMBERS,
+@@ -133,6 +136,10 @@
+ # Protocol-bound (R3-A2): the bundle contract caps one normalized keyword at this many
+ # characters, so an enabled route refuses an index query bound above it.
+ KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS = 4_096
++
++# Protocol-bound: the JSON envelope of one ``messages`` image request (model, role,
++# part type, data-URI header, encoding and dimensions) around its base64 payload.
++EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES = 4_096
+ WORKER_BATCH_ENVELOPE_OVERHEAD_BYTES = 1_024
+ WORKER_RESPONSE_ENVELOPE_OVERHEAD_BYTES = 1_024
+ WORKER_RESPONSE_BYTES_PER_QUERY = 512
+@@ -3500,9 +3507,26 @@
+ 
+ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+     provider: Literal["managed_local", "openai_embeddings"]
++    # R3-E2 (decision 160): the approved family; every shipped profile says qwen3_embedding.
++    family: Literal["qwen3_embedding", "embeddinggemma2"]
+     model: str
+     dimensions: StrictInt = Field(ge=1, le=65_536)
+-    instruction: str = Field(min_length=1, max_length=4_096)
++    # Qwen query instruction; null for embeddinggemma2 and for server-owned prompts.
++    instruction: str | None = Field(min_length=1, max_length=4_096)
++    # embeddinggemma2 prompt names from closed sets; the strings are read from the
++    # verified snapshot (artifact-bound). Null for qwen3_embedding and external services.
++    query_prompt_name: str | None = Field(max_length=64)
++    document_prompt_name: str | None = Field(max_length=64)
++    # Served input modalities: text, plus image for a managed embeddinggemma2 service.
++    modalities: tuple[str, ...] = Field(min_length=1, max_length=4)
++    image_max_soft_tokens: StrictInt | None
++    max_images_per_input: StrictInt | None
++    max_image_bytes: StrictInt | None
++    max_image_pixels: StrictInt | None
++    allowed_image_media_types: tuple[str, ...] = Field(max_length=8)
++    # External only: who applies the prompts, the client (Qwen envelope, third-party
++    # server) or the server (our embed-serve, by the input-kind header). Null when managed.
++    prompt_owner: Literal["client", "server"] | None
+     max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
+     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+     max_queue_requests: StrictInt = Field(ge=2, le=4_096)
+@@ -3541,7 +3565,9 @@
+     encoding_format: Literal["float"] | None
+     max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
+     transport_retries: Literal[0] | None
+-    backend_extension_policy: Literal["forbid"] | None
++    # ``input_kind_header_v1`` sends raw text plus the role header to this project's own
++    # embed-serve, which applies the prompts (R3-E2 PM decision 1).
++    backend_extension_policy: Literal["forbid", "input_kind_header_v1"] | None
+     # R2 WP12-A1: required for managed CUDA devices, null for CPU or external embedding.
+     gpu_sharing: GpuSharingSettings | None
+ 
+@@ -3606,6 +3632,7 @@
+             self.max_response_bytes,
+             self.transport_retries,
+             self.backend_extension_policy,
++            self.prompt_owner,
+         )
+         for name in (
+             "request_timeout_seconds",
+@@ -3621,9 +3648,7 @@
+         if self.max_total_characters < self.max_input_characters:
+             raise ValueError("embedding total character budget cannot be smaller than one input")
+         if self.provider == "managed_local":
+-            if self.model != "Qwen/Qwen3-Embedding-0.6B" or self.revision != (
+-                "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+-            ):
++            if (self.model, self.revision) != approved_embedding_identity(self.family):
+                 raise ValueError("managed embedding identity must match the approved artifact")
+             if any(value is None for value in managed):
+                 raise ValueError("managed embedding requires every local setting")
+@@ -3646,6 +3671,7 @@
+                 deadline_seconds=self.request_timeout_seconds,
+                 label="managed embedding",
+             )
++            self._validate_family(managed=True)
+             return self
+         from image_correction.qwen_client import validate_base_url
+ 
+@@ -3664,7 +3690,30 @@
+         assert self.capability_evidence_sha256 is not None
+         if not re.fullmatch(r"[0-9a-f]{64}", self.capability_evidence_sha256):
+             raise ValueError("embedding capability evidence SHA-256 is invalid")
++        self._validate_family(managed=False)
+         return self
++
++    def _validate_family(self, *, managed: bool) -> None:
++        validate_embedding_family_contract(
++            family=self.family,
++            model=self.model,
++            revision=self.revision,
++            managed=managed,
++            instruction=self.instruction,
++            query_prompt_name=self.query_prompt_name,
++            document_prompt_name=self.document_prompt_name,
++            dimensions=self.dimensions,
++            dtype=self.dtype,
++            max_length_tokens=self.max_length_tokens,
++            modalities=self.modalities,
++            image_max_soft_tokens=self.image_max_soft_tokens,
++            max_images_per_input=self.max_images_per_input,
++            max_image_bytes=self.max_image_bytes,
++            max_image_pixels=self.max_image_pixels,
++            allowed_image_media_types=self.allowed_image_media_types,
++            prompt_owner=self.prompt_owner,
++            backend_extension_policy=self.backend_extension_policy,
++        )
+ 
+ 
+ class KnowledgeIndexSettings(FrozenConfigModel):
+@@ -4034,6 +4083,7 @@
+                 raise ValueError("embedding HTTP deadline cannot undercut inference deadline")
+             if service.bind_host == self.api.bind_host and service.port == self.api.port:
+                 raise ValueError("embedding and curator services cannot share one bind address")
++            self._validate_embedding_image_limits()
+         elif service.enabled:
+             raise ValueError("external embedding provider cannot enable the managed HTTP service")
+         return self
+@@ -4070,6 +4120,32 @@
+                 "an enabled auto-bundle route requires the knowledge index, retrieval and "
+                 "bundle service"
+             )
++
++    def _validate_embedding_image_limits(self) -> None:
++        """Tie the image bounds to the HTTP body limit and the knowledge import limits."""
++
++        embedding = self.embedding
++        if "image" not in embedding.modalities:
++            return
++        assert embedding.max_image_bytes is not None
++        assert embedding.max_image_pixels is not None
++        max_request_bytes = self.embedding_service.max_request_bytes
++        assert max_request_bytes is not None
++        # PM decision 8: one base64 image at the byte bound, plus its JSON envelope,
++        # must fit in one request body.
++        required = (
++            base64_encoded_length(embedding.max_image_bytes)
++            + EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES
++        )
++        if max_request_bytes < required:
++            raise ValueError("embedding max_request_bytes cannot carry one maximum-size image")
++        limits = self.import_limits
++        if embedding.max_image_bytes > limits.max_asset_bytes:
++            raise ValueError("embedding max_image_bytes exceeds the knowledge asset limit")
++        if embedding.max_image_pixels > limits.max_image_pixels:
++            raise ValueError("embedding max_image_pixels exceeds the knowledge image limit")
++        if not set(embedding.allowed_image_media_types).issubset(limits.allowed_media_types):
++            raise ValueError("embedding image media types exceed the knowledge import types")
+ 
+ 
+ class RetrievalSettings(FrozenConfigModel):
+--- a/src/image_correction/knowledge_production.py
++++ b/src/image_correction/knowledge_production.py
+@@ -21,6 +21,8 @@
+ from pydantic import BaseModel, ConfigDict, Field, ValidationError
+ 
+ from image_correction.config import KnowledgeAutoBundleSettings
++
++from image_correction.embedding_families import QWEN3_EMBEDDING_FAMILY
+ from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
+ from image_correction.knowledge_api import (
+     BundleFreezeRequest,
+@@ -224,11 +226,21 @@
+     def __init__(
+         self,
+         settings: ExternalEmbeddingRuntime,
+-        instruction: str,
++        instruction: str | None,
+         client_factory: Callable[[], AsyncOpenAIEmbeddingClient],
+         *,
+         supports_bounded_cancellation: bool,
+     ) -> None:
++        # Exactly one prompt owner per path (R3-E2 PM decision 1): the client formats the
++        # Qwen query envelope, or the server applies every prompt from the role header.
++        if settings.prompt_owner == "client" and instruction is None:
++            raise KnowledgeRuntimeConfigurationError(
++                "client-owned embedding prompts require the Qwen instruction"
++            )
++        if settings.prompt_owner == "server" and instruction is not None:
++            raise KnowledgeRuntimeConfigurationError(
++                "server-owned embedding prompts take no client instruction"
++            )
+         self._settings = settings
+         self._instruction = instruction
+         self._client_factory = client_factory
+@@ -257,11 +269,15 @@
+                 "embedding_input_too_large",
+                 "Embedding input exceeds the configured aggregate character limit.",
+             )
+-        prepared = (
+-            tuple(format_qwen_embedding_query(self._instruction, item) for item in texts)
+-            if input_kind == "query"
+-            else texts
+-        )
++        server_owned = self._settings.prompt_owner == "server"
++        if server_owned:
++            # The server prefixes by role; formatting here too would double the prompt.
++            prepared = texts
++        elif input_kind == "query":
++            assert self._instruction is not None
++            prepared = tuple(format_qwen_embedding_query(self._instruction, item) for item in texts)
++        else:
++            prepared = texts
+         async with self._admission_lock:
+             if self._waiting >= self._settings.max_queue_requests:
+                 raise KnowledgeApiError(
+@@ -288,6 +304,8 @@
+             client = await self._get_client()
+             try:
+                 async with asyncio.timeout_at(deadline):
++                    if server_owned:
++                        return await client.embed(prepared, input_kind=input_kind)
+                     return await client.embed(prepared)
+             except TimeoutError:
+                 raise KnowledgeApiError(
+@@ -369,6 +387,14 @@
+     if runtime.managed_embedding is not None:
+         if runtime.external_embedding is not None:
+             raise KnowledgeRuntimeConfigurationError("embedding providers are not disjoint")
++        if runtime.managed_embedding.family != QWEN3_EMBEDDING_FAMILY:
++            # embeddinggemma2 needs transformers 5.19.0 from .venv-embedding-gemma2, which
++            # the knowledge service's .venv cannot host (decision 160a). It runs only as
++            # its own embed-serve, reached through the external provider.
++            raise KnowledgeRuntimeConfigurationError(
++                "the in-process managed embedding supports only qwen3_embedding; run "
++                "embeddinggemma2 as embed-serve and reach it through openai_embeddings"
++            )
+         backend_factory = managed_backend_factory or TransformersQwenEmbeddingBackendFactory()
+         service = ManagedEmbeddingService(runtime.managed_embedding, backend_factory)
+         return _ManagedEmbeddingRuntime(service, backend_factory)
+--- a/docs/note/README.md
++++ b/docs/note/README.md
+@@ -13,6 +13,8 @@
+ | ID | Note | Purpose | Where it is used | Evidence status |
+ |---|---|---|---|---|
+ | N058 | [Editor reference prompting](N058-editor-reference-prompting.md) | Record, per editor (Qwen-Image-2.1 and Edit-2509/2511, FLUX.2 Klein/dev, Gemini image models, SDXL inpainting), the documented or source-verified way to prompt an edit without and with reference images: image index convention, which input is the source, reference limits, template wording, text-description versus index, partial retrieval, ordering and reported failure modes; contrast with the prompts our code sends; propose a per-editor composition template. | R3 auto-retrieval prompt-composition adapter, per-editor reference caps and the Qwen tag-style qualification. | Documentation and pinned diffusers source read raw on 2026-10-06 (diffusers e0118ade installed, main bc5e3bd9 remote HEAD); FLUX.2 [dev]/[klein] model cards gated and unread; community claims labelled; Qwen `<imageN>` versus "Picture N" conflict unresolved; every live test and the proposed design `not_run`; no independent review. |
++
++| N060 | [EmbeddingGemma 2 as a second embedding backend](N060-embeddinggemma2-integration.md) | Pin `google/embeddinggemma-2` (revision `914f7f89...`, 14-file manifest), first transformers release with the model (5.19.0), sentence-transformers 6.1.0 role, torch/CUDA pins, vLLM/SGLang wire survey and recommended `messages` plus base64 wire, prompts, MRL, resources, E3 comparison protocol, license, E2 design and risks. | User decision 160; R3-E1 research; E2 implementation brief and E3 live comparison; A2 threshold-set digest fields. | Research only (2026-10-07): documented and source-verified from raw reads; no install, download, or model execution. AutoConfig/AutoProcessor resolution, audio_config=None load, processor output keys, parity, VRAM and quality are not_run. |
+ | N054 | [Deterministic reviewed ledger admission](N054-reviewed-ledger-admission.md) | Recompute prompt/coverage/lineage; record the Attempt 6 segment-level affirmative proof (recognition view, closed character allowlist, Latin-class cue boundaries, closed lexicon, path-wide structure-name allowlist, bound declarations, unread XML markup including CDATA and open declarations, strict parsing of declared formats, segment taint), response proof, real terminal sequences and fail-closed residuals. | Decision 142; reviewed fork operator, registry, runtime and WP8 requests. | Attempts 1-5 failed their reviews; Attempt 6 CPU tests, property tests and mutation evidence done, delta re-review and phase A/live/quality/performance pending. |
+ | N053 | [Restricted Windows account for Antigravity (agy) implementation](N053-agy-runner-restricted-account.md) | Explain why agy needs an OS-level boundary on Windows, and document the agy-runner account, folder rules, scheduled task, job wrapper and submit script so other operators and agents can set it up and use it. | Decision 134 Gemini implementation jobs; `scripts/agy-runner/`; AGENTS.md third-family section. | Set up and probed on the operator laptop 2026-10-03 (agy 1.2.16): `.secrets`, operator tool folders and other projects denied; workspace write and Gemini's own pytest allowed. Linux not_run; no independent review. |
+ | N051 | [D2 Gemini reference live failure root cause](N051-d2-gemini-reference-root-cause.md) | Reconstruct the failed four-reference request, compare quadrant colors and assess hypotheses; record decision 114's separate diagonal-two baseline/slot-2 experiment. | R2 D2 decision and the schema 6 experiment runbook; the experiment never qualifies any route. | Historical offline reconstruction matches report hashes; raw doc confirmation pending; root cause medium/low confidence from n=1. CPU revision awaiting independent review; live experiment not_run. |
+--- a/configs/services/embedding-gemma2.example.yaml
++++ b/configs/services/embedding-gemma2.example.yaml
+@@ -216,5 +216,28 @@
+     enable_retrieval: true
+     enable_bundles: true
+     enable_audit_history: true
++  # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
++  # principal. Disabled until an operator creates that principal's key under .secrets/.
++  # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration
++  # (note N059 section 8) and is bound to the embedding identity by the threshold digest.
++  auto_bundle:
++    enabled: false
++    min_dense_cosine: 0.75
++    per_keyword_max_references: 2
++    max_keywords: 8
++    max_age_seconds: 3600
++    min_rights_validity_seconds: 3600
++    service_principal:
++      api_key_file: null
++      scopes:
++        - auto_bundles:create
++        - auto_bundles:read
++        - auto_bundles:blobs:read
++    blobs:
++      max_blob_bytes: 16777216
++      allowed_media_types:
++        - image/png
++        - image/jpeg
++        - image/webp
+ # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+ vlm_diagnostic: null

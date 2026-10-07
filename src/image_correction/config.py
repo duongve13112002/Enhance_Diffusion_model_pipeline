@@ -134,6 +134,16 @@ def _validate_explicit_origins(
 KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
     {"application/json", "image/jpeg", "image/png", "image/webp", "text/plain"}
 )
+# Protocol-bound (R3-A2): the only scopes the automatic-bundle service principal can hold.
+KNOWLEDGE_AUTO_BUNDLE_SCOPES = frozenset(
+    {"auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read"}
+)
+# Protocol-bound (R3-A2): raster formats the blob route can structurally decode-check.
+KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+# Protocol-bound (R3-A2): the bundle contract caps one normalized keyword at this many
+# characters, so an enabled route refuses an index query bound above it.
+KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS = 4_096
+
 # Protocol-bound: the JSON envelope of one ``messages`` image request (model, role,
 # part type, data-URI header, encoding and dimensions) around its base64 payload.
 EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES = 4_096
@@ -4045,6 +4055,101 @@ class KnowledgeApiSettings(FrozenConfigModel):
         return self
 
 
+class KnowledgeServicePrincipalSettings(FrozenConfigModel):
+    """The scoped non-curator identity of the automatic-bundle route (R3-A2)."""
+
+    api_key_file: str | None
+    scopes: tuple[str, ...] = Field(min_length=1, max_length=len(KNOWLEDGE_AUTO_BUNDLE_SCOPES))
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("knowledge service principal must declare every setting explicitly")
+        return value
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str | None) -> str | None:
+        if value is not None:
+            _require_direct_secret_child(value, "knowledge service principal API key file")
+        return value
+
+    @field_validator("scopes")
+    @classmethod
+    def validate_scopes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("knowledge service principal scopes must be unique")
+        if set(value).difference(KNOWLEDGE_AUTO_BUNDLE_SCOPES):
+            raise ValueError("knowledge service principal scope is not a protocol scope")
+        return value
+
+
+class KnowledgeAutoBundleBlobSettings(FrozenConfigModel):
+    """Bounds of the service-scoped reference blob route (R3-A2)."""
+
+    max_blob_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    allowed_media_types: tuple[str, ...] = Field(
+        min_length=1, max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("knowledge auto-bundle blob profile must declare every setting")
+        return value
+
+    @field_validator("allowed_media_types")
+    @classmethod
+    def validate_media_types(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("knowledge auto-bundle blob media types must be unique")
+        if set(value).difference(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES):
+            raise ValueError("knowledge auto-bundle blob media type has no raster decode check")
+        return value
+
+
+class KnowledgeAutoBundleSettings(FrozenConfigModel):
+    """Service-side thresholds and limits of the automatic multi-keyword bundle (R3-A2).
+
+    Clients never supply these values; the service binds them into each bundle as the
+    threshold-set digest. ``min_dense_cosine`` is a raw cosine in [-1, 1].
+    """
+
+    enabled: StrictBool
+    min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
+    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
+    max_keywords: StrictInt = Field(ge=1, le=256)
+    max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
+    min_rights_validity_seconds: StrictInt = Field(ge=0, le=31_536_000)
+    service_principal: KnowledgeServicePrincipalSettings
+    blobs: KnowledgeAutoBundleBlobSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("knowledge auto-bundle profile must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_switch(self) -> KnowledgeAutoBundleSettings:
+        if not math.isfinite(self.min_dense_cosine):
+            raise ValueError("knowledge auto-bundle min_dense_cosine must be finite")
+        if self.enabled and self.service_principal.api_key_file is None:
+            raise ValueError("an enabled knowledge auto-bundle route requires a service key file")
+        if not self.enabled and self.service_principal.api_key_file is not None:
+            raise ValueError("a disabled knowledge auto-bundle route cannot claim a service key")
+        return self
+
+
 class KnowledgeSettings(FrozenConfigModel):
     enabled: StrictBool
     store: KnowledgeStoreSettings
@@ -4054,6 +4159,7 @@ class KnowledgeSettings(FrozenConfigModel):
     index: KnowledgeIndexSettings
     bundle: KnowledgeBundleSettings
     api: KnowledgeApiSettings
+    auto_bundle: KnowledgeAutoBundleSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -4075,6 +4181,7 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("conflict resolution exceeds the atomic store transaction limit")
         if self.api.public_retrieval_max_limit > self.index.per_requirement_limit:
             raise ValueError("public retrieval maximum exceeds the index result limit")
+        self._validate_auto_bundle_limits()
         service = self.embedding_service
         if self.embedding.provider == "managed_local":
             if not service.enabled:
@@ -4091,6 +4198,39 @@ class KnowledgeSettings(FrozenConfigModel):
         elif service.enabled:
             raise ValueError("external embedding provider cannot enable the managed HTTP service")
         return self
+
+    def _validate_auto_bundle_limits(self) -> None:
+        """Keep every auto-bundle bound satisfiable by the components it drives (R3-A2).
+
+        A disabled route drives nothing, so only its own field bounds apply; the cross-checks
+        run when the route is enabled and must then hold before any listener starts.
+        """
+
+        auto = self.auto_bundle
+        if not auto.enabled:
+            return
+        if auto.per_keyword_max_references > self.index.candidate_limit:
+            raise ValueError("auto-bundle per-keyword k exceeds the index candidate limit")
+        if auto.max_keywords > self.embedding.max_batch_inputs:
+            raise ValueError("auto-bundle keyword limit exceeds one embedding batch")
+        if self.index.max_query_characters > KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS:
+            raise ValueError("knowledge index query bound exceeds the auto-bundle contract cap")
+        if auto.max_keywords * self.index.max_query_characters > (
+            self.embedding.max_total_characters
+        ):
+            raise ValueError("auto-bundle keyword queries exceed the embedding character budget")
+        if auto.blobs.max_blob_bytes > self.api.max_response_bytes:
+            raise ValueError("auto-bundle blob limit exceeds the API response boundary")
+        if auto.enabled and not (
+            self.enabled
+            and self.api.enable_index
+            and self.api.enable_retrieval
+            and self.api.enable_bundles
+        ):
+            raise ValueError(
+                "an enabled auto-bundle route requires the knowledge index, retrieval and "
+                "bundle service"
+            )
 
     def _validate_embedding_image_limits(self) -> None:
         """Tie the image bounds to the HTTP body limit and the knowledge import limits."""
@@ -5519,6 +5659,13 @@ class RuntimeSettings(FrozenConfigModel):
                 (
                     self.knowledge.embedding_service.inbound_api_key_file,
                     ("inbound", "embedding"),
+                )
+            )
+            # R3-A2: the scoped auto-bundle principal's key is its own credential role.
+            owned.append(
+                (
+                    self.knowledge.auto_bundle.service_principal.api_key_file,
+                    ("inbound", "knowledge-service-principal"),
                 )
             )
         if self.correction is not None:

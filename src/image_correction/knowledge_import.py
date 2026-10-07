@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, field_validator
@@ -42,6 +42,14 @@ STRUCTURALLY_VALIDATED_MEDIA_TYPES = frozenset(
 
 class KnowledgeImportError(ValueError):
     """Raised when untrusted import content cannot be validated safely."""
+
+
+class KnowledgeImagePixelBoundError(KnowledgeImportError):
+    """An image is well-formed so far but exceeds the configured pixel bound.
+
+    It is a size-policy result, not corruption: the automatic bundle route drops only the
+    candidate (decision D7), while every other caller still sees a ``KnowledgeImportError``.
+    """
 
 
 class KnowledgeImportLimits(BaseModel):
@@ -335,7 +343,54 @@ def _detect_content_type(data: bytes, *, max_image_pixels: int) -> str:
     return "text/plain"
 
 
-def _validate_image(data: bytes, *, expected_format: str, max_image_pixels: int) -> None:
+RasterMediaType = Literal["image/jpeg", "image/png", "image/webp"]
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedRaster:
+    """A structurally decoded single-frame raster and its validated geometry."""
+
+    media_type: RasterMediaType
+    width: int
+    height: int
+
+
+# Protocol-bound: magic prefixes of the raster formats with a structural validator.
+_RASTER_FORMATS: tuple[tuple[RasterMediaType, str], ...] = (
+    ("image/png", "PNG"),
+    ("image/jpeg", "JPEG"),
+    ("image/webp", "WEBP"),
+)
+
+
+def validate_raster_image(data: bytes, *, max_image_pixels: int) -> ValidatedRaster:
+    """Detect a PNG, JPEG or WebP by magic bytes and fully decode it (R3-A2 blob route).
+
+    The media type comes only from the validated container, never from a file name or
+    stored metadata; anything else (SVG, HTML, PDF, polyglot or truncated data) fails.
+    """
+
+    detected = _raster_format(data)
+    if detected is None:
+        raise KnowledgeImportError("blob is not an allowed raster image")
+    media_type, expected_format = detected
+    width, height = _validate_image(
+        data, expected_format=expected_format, max_image_pixels=max_image_pixels
+    )
+    return ValidatedRaster(media_type=media_type, width=width, height=height)
+
+
+def _raster_format(data: bytes) -> tuple[RasterMediaType, str] | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return _RASTER_FORMATS[0]
+    if data.startswith(b"\xff\xd8\xff"):
+        return _RASTER_FORMATS[1]
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return _RASTER_FORMATS[2]
+    return None
+
+
+def _validate_image(data: bytes, *, expected_format: str, max_image_pixels: int) -> tuple[int, int]:
     if not _has_exact_container_end(data, expected_format=expected_format):
         raise KnowledgeImportError("asset image container is truncated or has trailing content")
     try:
@@ -347,20 +402,31 @@ def _validate_image(data: bytes, *, expected_format: str, max_image_pixels: int)
                 if getattr(opened, "n_frames", 1) != 1:
                     raise KnowledgeImportError("animated asset images are unsupported")
                 if opened.width * opened.height > max_image_pixels:
-                    raise KnowledgeImportError("asset image exceeds the configured pixel bound")
+                    raise KnowledgeImagePixelBoundError(
+                        "asset image exceeds the configured pixel bound"
+                    )
                 opened.verify()
             with Image.open(io.BytesIO(data)) as decoded:
                 if decoded.format != expected_format:
                     raise KnowledgeImportError("asset image format changed during decode")
                 decoded.load()
+                size = (decoded.width, decoded.height)
+        if size[0] <= 0 or size[1] <= 0:
+            raise KnowledgeImportError("asset image has no decodable pixels")
+        return size
     except KnowledgeImportError:
         raise
-    except (
-        Image.DecompressionBombError,
-        Image.DecompressionBombWarning,
-        OSError,
-        ValueError,
-    ) as error:
+    except (Image.DecompressionBombWarning, Image.DecompressionBombError) as error:
+        # Pillow signals a bomb above Image.MAX_IMAGE_PIXELS (89 478 485 at 12.3), which is
+        # above the largest configurable max_image_pixels (67 108 864), so the signal also
+        # means the configured bound is exceeded.
+        raise KnowledgeImagePixelBoundError(
+            "asset image exceeds the configured pixel bound"
+        ) from error
+    except Exception as error:
+        # Fail closed on every decoder failure of untrusted bytes: besides OSError and
+        # ValueError, Pillow 12.3 raises SyntaxError (for example a bad PNG chunk CRC in
+        # ``verify``), EOFError, struct.error and zlib.error for malformed input (R3-A2).
         raise KnowledgeImportError("asset image could not be decoded safely") from error
 
 
@@ -495,6 +561,7 @@ def _sha256_file(path: Path) -> str:
 
 
 __all__ = [
+    "KnowledgeImagePixelBoundError",
     "KnowledgeImportError",
     "KnowledgeImportLimits",
     "KnowledgeImportValidator",

@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Mapping, Set
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -182,6 +183,29 @@ class RequirementRetrievalResult(BaseModel):
     requirement_id: str
     query_text: str
     candidates: tuple[RetrievedReference, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ScoredRetrievalRecord:
+    """One record's ungated scores for one query on one pinned snapshot.
+
+    ``raw_cosine`` is the clamped cosine in [-1, 1] that absolute thresholds compare
+    against; ``dense_score`` is its [0, 1] rescaling used only inside the fusion.
+    """
+
+    record: RetrievalRecord
+    lexical_score: float
+    raw_cosine: float
+    dense_score: float
+    fusion_score: float
+
+
+@dataclass(frozen=True, slots=True)
+class ScoredQueryResult:
+    """Every snapshot record scored for one query, in deterministic rank order."""
+
+    snapshot_id: str
+    records: tuple[ScoredRetrievalRecord, ...]
 
 
 class RequirementCandidateEvaluator(Protocol):
@@ -408,34 +432,11 @@ class HybridReferenceRetriever:
         if len(requirement.text) > self._settings.max_query_characters:
             raise HybridRetrievalError("retrieval query exceeds its configured character bound")
         vector = _validated_query_vector(query_vector, self._settings.dimensions)
-        cancellation = threading.Event()
-        lexical_worker = asyncio.create_task(
-            asyncio.to_thread(
-                self._lexical_scores_cancellable,
-                snapshot,
-                requirement.text,
-                cancellation,
-                deadline_monotonic,
-            )
+        lexical_scores = await self._lexical_scores_async(
+            snapshot,
+            requirement.text,
+            deadline_monotonic,
         )
-        try:
-            lexical_scores = await asyncio.shield(lexical_worker)
-        except asyncio.CancelledError:
-            cancellation.set()
-            current = asyncio.current_task()
-            while not lexical_worker.done():
-                if current is not None:
-                    current.uncancel()
-                try:
-                    await asyncio.shield(lexical_worker)
-                except asyncio.CancelledError:
-                    cancellation.set()
-                    continue
-                except Exception:
-                    break
-            with suppress(asyncio.CancelledError, Exception):
-                lexical_worker.result()
-            raise
 
         dense_scores: dict[str, float] = {}
         for record in snapshot.records:
@@ -503,6 +504,96 @@ class HybridReferenceRetriever:
             query_text=requirement.text,
             candidates=tuple(retrieved),
         )
+
+    async def score_records_async(
+        self,
+        query_text: str,
+        query_vector: tuple[float, ...],
+        *,
+        deadline_monotonic: float,
+    ) -> ScoredQueryResult:
+        """Score every record of the active snapshot without gating or truncation.
+
+        The order is fused score descending, then raw cosine descending, then record
+        id ascending, so ties never depend on insertion or dictionary order. Callers
+        apply absolute thresholds to ``raw_cosine`` and their own window and limits.
+        """
+
+        with self._lock:
+            snapshot = self._snapshot
+        if snapshot is None:
+            raise HybridRetrievalError("no retrieval snapshot is active")
+        if len(query_text) > self._settings.max_query_characters:
+            raise HybridRetrievalError("retrieval query exceeds its configured character bound")
+        vector = _validated_query_vector(query_vector, self._settings.dimensions)
+        lexical_scores = await self._lexical_scores_async(
+            snapshot,
+            query_text,
+            deadline_monotonic,
+        )
+        weights = self._settings.lexical_weight + self._settings.dense_weight
+        scored: list[ScoredRetrievalRecord] = []
+        for record in snapshot.records:
+            if time.monotonic() >= deadline_monotonic:
+                raise HybridRetrievalTimeoutError("retrieval reached its configured deadline")
+            raw = _raw_cosine(vector, record.vector)
+            dense = (raw + 1.0) / 2.0
+            lexical = lexical_scores.get(record.record_id, 0.0)
+            fusion = (
+                self._settings.lexical_weight * lexical + self._settings.dense_weight * dense
+            ) / weights
+            scored.append(
+                ScoredRetrievalRecord(
+                    record=record,
+                    lexical_score=lexical,
+                    raw_cosine=raw,
+                    dense_score=dense,
+                    fusion_score=fusion,
+                )
+            )
+            await asyncio.sleep(0)
+        scored.sort(key=lambda item: (-item.fusion_score, -item.raw_cosine, item.record.record_id))
+        return ScoredQueryResult(
+            snapshot_id=snapshot.descriptor.snapshot_id,
+            records=tuple(scored),
+        )
+
+    async def _lexical_scores_async(
+        self,
+        snapshot: RetrievalSnapshot,
+        query_text: str,
+        deadline_monotonic: float,
+    ) -> dict[str, float]:
+        """Run the SQLite lexical query in a thread without abandoning it on cancel."""
+
+        cancellation = threading.Event()
+        lexical_worker = asyncio.create_task(
+            asyncio.to_thread(
+                self._lexical_scores_cancellable,
+                snapshot,
+                query_text,
+                cancellation,
+                deadline_monotonic,
+            )
+        )
+        try:
+            return await asyncio.shield(lexical_worker)
+        except asyncio.CancelledError:
+            cancellation.set()
+            current = asyncio.current_task()
+            while not lexical_worker.done():
+                if current is not None:
+                    current.uncancel()
+                try:
+                    await asyncio.shield(lexical_worker)
+                except asyncio.CancelledError:
+                    cancellation.set()
+                    continue
+                except Exception:
+                    break
+            with suppress(asyncio.CancelledError, Exception):
+                lexical_worker.result()
+            raise
 
     def _lexical_scores(
         self,
@@ -714,12 +805,42 @@ def _validated_query_vector(vector: tuple[float, ...], dimensions: int) -> tuple
     return vector
 
 
+def _raw_cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+    """Return the cosine of two finite, non-zero vectors, or fail closed.
+
+    Each vector is first scaled by an exact power of two (``frexp``/``ldexp``) so its
+    largest component lies in [0.5, 1): huge provider vectors cannot overflow the dot
+    product or the norms, and for ordinary vectors the result is bit-identical to the
+    unscaled formula. A non-finite input or result raises instead of being clamped,
+    because ``min(1.0, nan)`` is 1.0 (R3-A2 T5).
+    """
+
+    scaled_left = _power_of_two_scaled(left)
+    scaled_right = _power_of_two_scaled(right)
+    numerator = sum(a * b for a, b in zip(scaled_left, scaled_right, strict=True))
+    left_norm = math.sqrt(sum(item * item for item in scaled_left))
+    right_norm = math.sqrt(sum(item * item for item in scaled_right))
+    denominator = left_norm * right_norm
+    if not (math.isfinite(numerator) and math.isfinite(denominator)) or denominator == 0.0:
+        raise HybridRetrievalError("cosine similarity is undefined for these vectors")
+    cosine = numerator / denominator
+    if not math.isfinite(cosine):
+        raise HybridRetrievalError("cosine similarity is undefined for these vectors")
+    return max(-1.0, min(1.0, cosine))
+
+
+def _power_of_two_scaled(vector: tuple[float, ...]) -> tuple[float, ...]:
+    if any(not math.isfinite(item) for item in vector):
+        raise HybridRetrievalError("cosine similarity needs finite vectors")
+    largest = max((abs(item) for item in vector), default=0.0)
+    if largest == 0.0:
+        raise HybridRetrievalError("cosine similarity needs non-zero vectors")
+    _, exponent = math.frexp(largest)
+    return tuple(math.ldexp(item, -exponent) for item in vector)
+
+
 def _normalized_cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
-    numerator = sum(a * b for a, b in zip(left, right, strict=True))
-    left_norm = math.sqrt(sum(item * item for item in left))
-    right_norm = math.sqrt(sum(item * item for item in right))
-    cosine = max(-1.0, min(1.0, numerator / (left_norm * right_norm)))
-    return (cosine + 1.0) / 2.0
+    return (_raw_cosine(left, right) + 1.0) / 2.0
 
 
 def _record_sha256(record: RetrievalRecord) -> str:

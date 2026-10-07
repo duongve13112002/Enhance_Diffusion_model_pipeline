@@ -17,6 +17,13 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
 
+from image_correction.embedding_families import (
+    EMBEDDING_IDENTITY_REQUEST_HEADER,
+    EMBEDDING_IDENTITY_RESPONSE_HEADER,
+    EMBEDDING_IDENTITY_SCHEMA,
+    EmbeddingRunIdentity,
+)
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.openai_transport_safety import (
     reject_ambient_openai_configuration,
     submit_ephemeral_cpu_work,
@@ -35,6 +42,15 @@ EMBEDDING_ROLE_PROBE_REVISION: Literal["openai_embeddings_role_probe_v1"] = (
     "openai_embeddings_role_probe_v1"
 )
 MAX_EMBEDDING_DIMENSIONS = 65_536
+
+
+def _unique_service_info_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate embedding service-info field")
+        result[key] = value
+    return result
 
 
 class OpenAIEmbeddingError(RuntimeError):
@@ -118,6 +134,8 @@ class EmbeddingBatchResult:
     vectors: tuple[tuple[float, ...], ...]
     response_sha256: str
     prompt_tokens: int | None = None
+    # Absent on legacy transports; digest-v2 callers must require an exact match.
+    identity_sha256: str | None = None
 
 
 class EmbeddingProbeEvidence(BaseModel):
@@ -272,7 +290,8 @@ class AsyncEmbeddingTransport(Protocol):
     """Injectable seam matching the supported OpenAI async request shape.
 
     Under ``input_kind_header_v1`` the client also passes ``extra_headers`` (a mapping
-    with the role header only), so a transport used with that policy must accept it and
+    with the role header and, for digest-v2 calls, the identity request header). Such a
+    transport must accept it and
     return an ``EmbeddingRoleReply`` carrying the echoed role, as the official transports
     do; anything else fails the request closed. The ``forbid`` call shape is unchanged.
     """
@@ -384,14 +403,9 @@ class _OfficialEmbeddingTransport:
             kwargs["dimensions"] = dimensions
         if extra_headers is None:
             return self._client.embeddings.create(**kwargs)
-        # The role contract needs the response header, so this path reads the raw
-        # response (openai 3.13.0 ``with_raw_response``) and parses the same body.
         kwargs["extra_headers"] = dict(extra_headers)
         raw = self._client.embeddings.with_raw_response.create(**kwargs)
-        return EmbeddingRoleReply(
-            response=raw.parse(),
-            acknowledged_input_kind=raw.headers.get(EMBEDDING_INPUT_KIND_HEADER),
-        )
+        return _raw_embedding_role_reply(raw, extra_headers)
 
     def close(self) -> None:
         self._client.close()
@@ -412,6 +426,12 @@ class _OfficialAsyncEmbeddingTransport:
             raise RuntimeError("installed OpenAI SDK revision does not match configuration")
         reject_ambient_openai_configuration()
 
+        self._config = config
+        self._http_client = DefaultAsyncHttpxClient(
+            follow_redirects=False,
+            trust_env=False,
+            verify=client_verify(config.tls_ca_bundle),
+        )
         self._client: Any = AsyncOpenAI(
             api_key=_load_validated_credential(credential_provider),
             admin_api_key="",
@@ -423,12 +443,33 @@ class _OfficialAsyncEmbeddingTransport:
             max_retries=0,
             default_headers={},
             default_query={},
-            http_client=DefaultAsyncHttpxClient(
-                follow_redirects=False,
-                trust_env=False,
-                verify=client_verify(config.tls_ca_bundle),
-            ),
+            http_client=self._http_client,
         )
+
+    async def get_service_info(self) -> object:
+        """Read the protocol endpoint with the same TLS, credential and HTTP owner."""
+
+        config = self._config
+        async with self._http_client.stream(
+            "GET",
+            config.base_url.rstrip("/") + "/service-info",
+            headers={"Authorization": "Bearer " + self._client.api_key},
+            timeout=config.request_timeout_seconds,
+        ) as response:
+            response.raise_for_status()
+            content = bytearray()
+            # Protocol-bound streaming granule: never accumulate past the configured cap.
+            async for chunk in response.aiter_bytes(
+                chunk_size=min(config.max_response_bytes + 1, 65_536)
+            ):
+                if len(content) + len(chunk) > config.max_response_bytes:
+                    raise ValueError("embedding service-info exceeds its response bound")
+                content.extend(chunk)
+            return loads_bounded(
+                content,
+                max_depth=MAX_REQUEST_JSON_DEPTH,
+                object_pairs_hook=_unique_service_info_fields,
+            )
 
     async def create_embeddings(
         self,
@@ -450,13 +491,9 @@ class _OfficialAsyncEmbeddingTransport:
             kwargs["dimensions"] = dimensions
         if extra_headers is None:
             return await self._client.embeddings.create(**kwargs)
-        # As in the synchronous transport; the legacy raw response parses synchronously.
         kwargs["extra_headers"] = dict(extra_headers)
         raw = await self._client.embeddings.with_raw_response.create(**kwargs)
-        return EmbeddingRoleReply(
-            response=raw.parse(),
-            acknowledged_input_kind=raw.headers.get(EMBEDDING_INPUT_KIND_HEADER),
-        )
+        return _raw_embedding_role_reply(raw, extra_headers)
 
     async def close(self) -> None:
         await self._client.close()
@@ -542,11 +579,39 @@ class AsyncOpenAIEmbeddingClient:
     async def __aexit__(self, *_: object) -> None:
         await self.close()
 
+    async def service_info(self) -> EmbeddingRunIdentity:
+        """Require complete schema-0.2 evidence; unsupported transports fail closed."""
+
+        if self._closed:
+            raise OpenAIEmbeddingError("embedding_client_closed", "Embedding client is closed.")
+        if self._active_requests >= self._config.max_concurrent_requests:
+            raise OpenAIEmbeddingError("embedding_overloaded", "Embedding capacity is full.")
+        self._active_requests += 1
+        self._idle.clear()
+        try:
+            operation = getattr(self._transport, "get_service_info", None)
+            if not callable(operation):
+                raise ValueError("embedding service-info is unsupported")
+            async with asyncio.timeout(self._config.request_timeout_seconds):
+                payload = await operation()
+            return EmbeddingRunIdentity.from_service_info(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise OpenAIEmbeddingError(
+                "embedding_identity_unavailable", "Embedding service-info failed validation."
+            ) from None
+        finally:
+            self._active_requests -= 1
+            if self._active_requests == 0:
+                self._idle.set()
+
     async def embed(
         self,
         input_texts: Sequence[str],
         *,
         input_kind: Literal["query", "document"] | None = None,
+        bind_identity: bool = False,
     ) -> EmbeddingBatchResult:
         """Embed one explicitly bounded batch without retry or order repair.
 
@@ -555,7 +620,9 @@ class AsyncOpenAIEmbeddingClient:
         role policy the endpoint must echo the requested role, or the request fails.
         """
 
-        result, _acknowledged = await self._embed(input_texts, input_kind=input_kind)
+        result, _acknowledged = await self._embed(
+            input_texts, input_kind=input_kind, bind_identity=bind_identity
+        )
         return result
 
     async def _embed(
@@ -563,13 +630,14 @@ class AsyncOpenAIEmbeddingClient:
         input_texts: Sequence[str],
         *,
         input_kind: Literal["query", "document"] | None,
+        bind_identity: bool = False,
     ) -> tuple[EmbeddingBatchResult, str | None]:
         if self._closed:
             raise OpenAIEmbeddingError(
                 "embedding_client_closed",
                 "Embedding client is closed.",
             )
-        extension_headers = embedding_extension_headers(self._config, input_kind)
+        extension_headers = _embedding_request_headers(self._config, input_kind, bind_identity)
         if self._active_requests >= self._config.max_concurrent_requests:
             raise OpenAIEmbeddingError(
                 "embedding_overloaded",
@@ -782,10 +850,13 @@ class OpenAIEmbeddingClient:
         input_texts: Sequence[str],
         *,
         input_kind: Literal["query", "document"] | None = None,
+        bind_identity: bool = False,
     ) -> EmbeddingBatchResult:
         """Embed one bounded batch while permitting independent caller threads."""
 
-        result, _acknowledged = self._embed(input_texts, input_kind=input_kind)
+        result, _acknowledged = self._embed(
+            input_texts, input_kind=input_kind, bind_identity=bind_identity
+        )
         return result
 
     def _embed(
@@ -793,8 +864,9 @@ class OpenAIEmbeddingClient:
         input_texts: Sequence[str],
         *,
         input_kind: Literal["query", "document"] | None,
+        bind_identity: bool = False,
     ) -> tuple[EmbeddingBatchResult, str | None]:
-        extension_headers = embedding_extension_headers(self._config, input_kind)
+        extension_headers = _embedding_request_headers(self._config, input_kind, bind_identity)
         with self._condition:
             if self._closed:
                 raise OpenAIEmbeddingError(
@@ -872,6 +944,39 @@ class OpenAIEmbeddingClient:
             observations,
             backend_revision=backend_revision,
         )
+
+
+def _embedding_request_headers(
+    config: OpenAIEmbeddingConfig,
+    input_kind: Literal["query", "document"] | None,
+    bind_identity: bool,
+) -> dict[str, str] | None:
+    headers = embedding_extension_headers(config, input_kind)
+    if bind_identity:
+        if headers is None:
+            raise OpenAIEmbeddingError(
+                "embedding_identity_unavailable",
+                "Identity binding requires server-owned prompts.",
+            )
+        headers[EMBEDDING_IDENTITY_REQUEST_HEADER] = EMBEDDING_IDENTITY_SCHEMA
+    return headers
+
+
+def _raw_embedding_role_reply(
+    raw: Any,
+    extension_headers: Mapping[str, str],
+) -> EmbeddingRoleReply:
+    """Parse one SDK raw response; both acknowledgements come only from its headers."""
+
+    body = raw.parse()
+    if EMBEDDING_IDENTITY_REQUEST_HEADER in extension_headers:
+        body = body.model_dump(mode="python")
+        # Protocol-bound internal field: overwrite any body-supplied identity.
+        body["_identity_sha256"] = raw.headers.get(EMBEDDING_IDENTITY_RESPONSE_HEADER)
+    return EmbeddingRoleReply(
+        response=body,
+        acknowledged_input_kind=raw.headers.get(EMBEDDING_INPUT_KIND_HEADER),
+    )
 
 
 def _transport_arguments(
@@ -1019,6 +1124,7 @@ def _validate_embedding_response(
         dimensions=expected_dimensions,
         vectors=tuple(vectors),
         response_sha256=response_sha256,
+        identity_sha256=_field(response, "_identity_sha256"),
     )
 
 
@@ -1086,6 +1192,13 @@ def _acknowledged_response(
             "embedding_role_not_acknowledged",
             "Embedding endpoint did not acknowledge the requested role.",
         )
+    if EMBEDDING_IDENTITY_REQUEST_HEADER in extension_headers:
+        identity = _field(reply.response, "_identity_sha256")
+        if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
+            raise OpenAIEmbeddingError(
+                "embedding_identity_unavailable",
+                "Embedding endpoint did not return a valid identity digest.",
+            )
     return reply.response, reply.acknowledged_input_kind
 
 

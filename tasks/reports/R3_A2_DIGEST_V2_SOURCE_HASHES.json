@@ -1,0 +1,13 @@
+{
+  "src/image_correction/embedding_families.py": "67211a516ef2d6982638b731e3562cc58468d6225650a592acae0eb83c9b2315",
+  "src/image_correction/embedding_server.py": "5cd964c7466c30026c55ac48f6f8d4b5cd26022ee314958640ecbce905c66909",
+  "src/image_correction/knowledge_auto_bundles.py": "106e2bcc08087a698fc378661e9ce3e0c21869eb2a5990a084f64809d17fab60",
+  "src/image_correction/knowledge_index.py": "677c69c443aabb8a72cb9814ee11b2b235a4ac2c948796c0f58372754f2cf880",
+  "src/image_correction/knowledge_production.py": "3c8081dee6373f971daca7739a36bee0eb193c51854e959655ecd4ef0e19ac03",
+  "src/image_correction/openai_embeddings.py": "a7e3e825cbb827802787a5008632edbba4a63b240f2e1093b305eeca091aacf9",
+  "tests/unit/test_knowledge_auto_bundles.py": "13dcbe2df28bcfe5c869471789c6a8094bb1a16d34390655c600000f80f81a96",
+  "tests/unit/test_knowledge_auto_bundle_service.py": "936324785f4799732011f47f097bfe9caed0db86700c6b219b43de949ea7448c",
+  "tests/unit/test_knowledge_digest_v2.py": "4a2ca0ead6ade22dff7702fc092cebe7f1c93a2ae3d867aceeee88a5bca7e2d5",
+  "src/image_correction/config.py": "13dc2bfcb56c23092b5d0bc425e2bca4b2999768bfa3fda6148e05dfc059749b",
+  "configs/services/embedding-gemma2.example.yaml": "8c4c1f858f05152c34e46aab917faeafa455855d3eaf6760b9d8896312cb4c41"
+}

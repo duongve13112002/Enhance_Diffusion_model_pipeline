@@ -9,6 +9,7 @@ from typing import Literal, cast
 
 from image_correction.config import (
     KnowledgeApiSettings,
+    KnowledgeAutoBundleSettings,
     ManagedEmbeddingApiSettings,
     ResolvedRuntimeSettings,
     outbound_ca_forbidden_secret_root,
@@ -106,6 +107,8 @@ class KnowledgeRuntimeSettings:
     retrieval: HybridRetrievalSettings
     bundle: ReferenceBundleSettings
     api: KnowledgeApiSettings
+    # R3-A2: the validated automatic-bundle section, consumed as one unit.
+    auto_bundle: KnowledgeAutoBundleSettings
 
 
 def assemble_knowledge_runtime_settings(
@@ -304,6 +307,7 @@ def assemble_knowledge_runtime_settings(
         retrieval=retrieval,
         bundle=bundle,
         api=knowledge.api,
+        auto_bundle=knowledge.auto_bundle,
     )
 
 

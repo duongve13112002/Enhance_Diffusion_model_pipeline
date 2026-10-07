@@ -1,0 +1,76 @@
+R3-A2/E2 merge resolution checks - 2026-10-08 (Windows CPU unit/mock_contract)
+Interpreter: D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe
+Environment: PYTHONNOUSERSITE=1; PYTHONDONTWRITEBYTECODE=1; PYTHONPATH=<worktree>/src; TMP=TEMP=<worktree>/.tmp/merge-check; HYPOTHESIS_STORAGE_DIRECTORY=<scratch>/hypothesis; RUFF_CACHE_DIR=<scratch>/ruff-cache.
+Interpreter/pip/origin preflight passed: Python 3.12.10; pip 25.0.1; image_correction and openai_embeddings from the selected worktree/copied source. Canonical environment read-only.
+Final exact command (paths below substituted for @selection):
+python .tmp/merge-check/run.py @selection -o pythonpath=<worktree>/src -o cache_dir=<worktree>/.tmp/merge-check/pytest-cache --basetemp=<worktree>/.tmp/merge-check/pytest-final -n 2 -q
+Selection: union of brief files and rg -l openai_embeddings tests, normalized/deduplicated:
+tests/unit/test_b3_cluster_smoke.py
+tests/unit/test_b3_correction_setup.py
+tests/unit/test_embedding_combined_binding.py
+tests/unit/test_embedding_role_header.py
+tests/unit/test_embedding_server_gemma2.py
+tests/unit/test_evidence_hash_scopes.py
+tests/unit/test_external_openai_services.py
+tests/unit/test_knowledge_auto_bundle_inputs.py
+tests/unit/test_knowledge_auto_bundle_service.py
+tests/unit/test_knowledge_auto_bundles.py
+tests/unit/test_knowledge_digest_v2.py
+tests/unit/test_knowledge_external_qualification.py
+tests/unit/test_knowledge_index.py
+tests/unit/test_knowledge_runtime.py
+tests/unit/test_openai_embeddings.py
+tests/unit/test_wp12_outbound_tls.py
+tests/unit/test_wp8_dependencies.py
+
+Final result and platform skips:
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [1] tests\unit\test_b3_cluster_smoke.py:1117: POSIX symlink probe; Windows junction covered
+SKIPPED [1] tests\unit\test_b3_cluster_smoke.py:1558: native linux ownership is unavailable on win32
+SKIPPED [1] tests\unit\test_knowledge_auto_bundle_inputs.py:404: symbolic links are unavailable on this host: OSError
+SKIPPED [1] tests\unit\test_knowledge_index.py:2710: directory symlinks are unavailable on this test host
+SKIPPED [1] tests\unit\test_knowledge_index.py:2755: directory symlinks are unavailable on this test host
+SKIPPED [1] tests\unit\test_knowledge_runtime.py:370: symlink creation unavailable on this host: [WinError 1314] A required privilege is not held by the client: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\pytest-final\\popen-gw1\\test_external_capability_evide2\\evidence-target.json' -> 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\pytest-final\\popen-gw1\\test_external_capability_evide2\\embedding-evidence.json'
+1142 passed, 6 skipped, 2 warnings in 167.73s (0:02:47)
+Initial union: 1 failed, 1141 passed, 6 skipped; only failure was the existing DV2 mock omitting the accepted role echo. Added an independent response-side query-v1 header; original assertions unchanged. Focused rerun: 1 passed. New test initial run: 36 passed. Final union repeated after this concrete fixture correction and test-only lint fix.
+Changed/static scope:
+src/image_correction/{openai_embeddings,embedding_server,knowledge_runtime,knowledge_production}.py; tests/unit/{test_embedding_role_header,test_embedding_server_gemma2,test_embedding_combined_binding,test_knowledge_digest_v2}.py
+Commands: python -m ruff check <scope>; python -m ruff format --check <scope>; python -m flake8 <scope>. All clean. One SIM117 in new test fixed before final run.
+python -m mypy --cache-dir .tmp/merge-check/mypy-cache
+Success: no issues found in 179 source files
+
+git diff HEAD --check on merge-owned/runtime paths: passed. All incoming paths diagnostic: markdown whitespace in accepted E2 reviews 1 Gemini and 2 Sol preserved verbatim. AGENTS/CLAUDE equal, unchanged.
+5/5 targeted changed-line mutants killed; exact commands/selections in R3_A2_E2_MERGE_MUTANTS.json.
+Temporary runner and plugin source (archived as text for reproducibility; scratch deletion blocked before execution; inventory in R3_A2_E2_MERGE_CLEANUP.json):
+from pathlib import Path
+import os
+import sys
+import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+source = Path(os.environ["PYTHONPATH"]).resolve()
+os.environ["MERGE_EXPECTED_SRC"] = str(source)
+import image_correction
+assert Path(image_correction.__file__).resolve().is_relative_to(source)
+raise SystemExit(pytest.main(["-p", "merge_plugin", *sys.argv[1:]]))
+from pathlib import Path
+import os
+import pytest
+
+@pytest.fixture(scope="session", autouse=True)
+def merge_source_origin():
+    import image_correction
+    import image_correction.openai_embeddings as module
+    expected = Path(os.environ["MERGE_EXPECTED_SRC"]).resolve()
+    assert Path(image_correction.__file__).resolve().is_relative_to(expected)
+    assert Path(module.__file__).resolve().is_relative_to(expected)
+
+@pytest.fixture
+def project_tmp(tmp_path):
+    return tmp_path
+@pytest.hookimpl(tryfirst=True)
+def pytest_fixture_setup(fixturedef, request):
+    if fixturedef.argname == "project_tmp":
+        path = request.getfixturevalue("tmp_path")
+        fixturedef.cached_result = (path, fixturedef.cache_key(request), None)
+        return path

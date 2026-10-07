@@ -1,0 +1,122 @@
+[
+  {
+    "id": "M1",
+    "mutation": "async drops bind_identity",
+    "selection": "test_combined_echoes_use_one_raw_response and valid and query and async",
+    "command": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\run.py",
+      "tests/unit/test_embedding_combined_binding.py",
+      "-k",
+      "test_combined_echoes_use_one_raw_response and valid and query and async",
+      "-p",
+      "no:xdist",
+      "-x",
+      "-q",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M1/src",
+      "-o",
+      "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M1/pytest-cache",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M1/pytest"
+    ],
+    "exit_code": 1,
+    "result": "killed",
+    "summary": "1 failed, 1 passed, 34 deselected, 1 warning in 3.58s"
+  },
+  {
+    "id": "M2",
+    "mutation": "sync drops bind_identity",
+    "selection": "test_combined_echoes_use_one_raw_response and valid and query and sync",
+    "command": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\run.py",
+      "tests/unit/test_embedding_combined_binding.py",
+      "-k",
+      "test_combined_echoes_use_one_raw_response and valid and query and sync",
+      "-p",
+      "no:xdist",
+      "-x",
+      "-q",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M2/src",
+      "-o",
+      "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M2/pytest-cache",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M2/pytest"
+    ],
+    "exit_code": 1,
+    "result": "killed",
+    "summary": "1 failed, 34 deselected, 1 warning in 3.89s"
+  },
+  {
+    "id": "M3",
+    "mutation": "identity copied from request",
+    "selection": "test_combined_echoes_use_one_raw_response and valid and query and sync",
+    "command": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\run.py",
+      "tests/unit/test_embedding_combined_binding.py",
+      "-k",
+      "test_combined_echoes_use_one_raw_response and valid and query and sync",
+      "-p",
+      "no:xdist",
+      "-x",
+      "-q",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M3/src",
+      "-o",
+      "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M3/pytest-cache",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M3/pytest"
+    ],
+    "exit_code": 1,
+    "result": "killed",
+    "summary": "1 failed, 34 deselected, 1 warning in 3.54s"
+  },
+  {
+    "id": "M4",
+    "mutation": "role copied from request",
+    "selection": "test_combined_echoes_use_one_raw_response and missing_role and query and sync",
+    "command": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\run.py",
+      "tests/unit/test_embedding_combined_binding.py",
+      "-k",
+      "test_combined_echoes_use_one_raw_response and missing_role and query and sync",
+      "-p",
+      "no:xdist",
+      "-x",
+      "-q",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M4/src",
+      "-o",
+      "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M4/pytest-cache",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M4/pytest"
+    ],
+    "exit_code": 1,
+    "result": "killed",
+    "summary": "1 failed, 34 deselected, 1 warning in 3.77s"
+  },
+  {
+    "id": "M5",
+    "mutation": "missing requested identity accepted",
+    "selection": "test_injected_combined_reply_must_carry_both_echoes and role_only and async",
+    "command": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a2-digest-v2\\.tmp\\merge-check\\run.py",
+      "tests/unit/test_embedding_combined_binding.py",
+      "-k",
+      "test_injected_combined_reply_must_carry_both_echoes and role_only and async",
+      "-p",
+      "no:xdist",
+      "-x",
+      "-q",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M5/src",
+      "-o",
+      "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M5/pytest-cache",
+      "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/.tmp/merge-check/M5/pytest"
+    ],
+    "exit_code": 1,
+    "result": "killed",
+    "summary": "1 failed, 34 deselected, 1 warning in 3.10s"
+  }
+]
