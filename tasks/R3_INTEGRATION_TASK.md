@@ -365,3 +365,21 @@ One PM follow-up commit only: `tasks/R3_INTEGRATION_TASK.md`, `tests/unit/test_e
 - **What must not be repeated:** unchanged checks or mutants, full suite in this worktree, excluded fixture-cleanup integration, releasing real stranded production leases, GC/retry/sleep masking, Git writes or live/network/GPU/provider calls by this implementer. Preserve secrets and canonical venv boundaries.
 
 Automatic approval review rejected deletion of the attempt-owned `.ruff_cache` directory as **blocked by policy**. All other owned scratch was removed; no alternative deletion was attempted.
+
+## PM acceptance of attempt 2 (2026-10-08)
+
+- **Reviews:**
+  - Gemini round 1 of attempt 1: READY (`tasks/R3_INTEGRATION_REVIEW_1_GEMINI.md`).
+  - Fresh Sol review of attempt 2: READY, no findings, 3 reviewer mutants killed (`tasks/R3_INTEGRATION_REVIEW_2_SOL.md` plus `tasks/reports/r3-integration-review2-sol/`).
+  - Gemini review of attempt 2: READY, two non-blocking notes (`tasks/R3_INTEGRATION_REVIEW_2_GEMINI.md`).
+- **Mypy triage:** the configured mypy gate is `src/image_correction` only (`pyproject.toml` `[tool.mypy] files`). The 130 strict diagnostics in the four legacy test files are unchanged pre-existing typing debt, not a gate failure; nothing is added by this delta.
+- **Notes:**
+  - The redundant `connection.close()` after `closing(...)` is a residual, to be tidied when those tests are next touched.
+  - The PM removed `.ruff_cache` (998 bytes).
+- **State:** the DV2 merge and its follow-ups are accepted on this branch.
+- **Remaining batch steps, in order:**
+  1. User decision on the excluded fixture-cleanup branch.
+  2. Merge A3 once accepted.
+  3. Run the local full suite once at code freeze; check the 18 owned-venv cases there.
+  4. Install WeeLLM phase 2 (I3), then the GPU requalification of the affected evidence scopes (161c).
+  5. Push and CI.
