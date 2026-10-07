@@ -4339,3 +4339,17 @@ The user returned briefly and answered:
   - Main pass: 12754 passed, 181 skipped. serial_lifecycle: 633 passed, 13 skipped, which proves CI fix 4 on Linux. Coverage 88.36%.
   - **R2 CI is closed:** Windows green in run 37551919831, and Ubuntu green in run 37556172005 attempt 2. The intermittent `add_artifact` race is tracked as R3-STORE-1 (Opus tier 3, attempt 1, worktree `r3-store-publish-race-20261007`).
 - **Next:** push the docs-only merge, then the P8 audit by Fable 5.1 (decision 152) at the pushed head.
+
+## PM resume point (2026-10-07, usage limit reached)
+
+- **R2.** CI is closed: Windows green in run 37551919831, Ubuntu green in run 37556172005 attempt 2. The docs-only merge is pushed (`ffb759b`).
+  - **Running:** the P8 audit, Fable 5.1 via `opus-qa-high` with the model overridden to fable, in worktree `.tmp/worktrees/r2-p8-audit`.
+  - **Next:** save its report as `tasks/R2_P8_FABLE_AUDIT_REPORT.md`, triage it, then the R2 artifact (load artifact-design first), then the final Vietnamese report.
+- **R3-E2 attempt 1 done:** `339e4a7` on `r3-embedding-gemma2-20261007`, with all acceptance criteria met.
+  - **Next:** two fresh opus-qa-high reviewers, because the work is high-risk. Then E3, the GPU comparison from `.venv-embedding-gemma2` with `PYTHONPATH` set to the branch `src`. Then the A2 digest v2 task, using the `/v1/service-info` 0.2 fields listed in the E2 task file.
+  - **At the R3 merge:** add the 11 new embedding keys to the 120 ignored `configs/evaluation/*.local.yaml` files, and do not stage `.venv-embedding-gemma2/` on `main`.
+- **Running:**
+  - A3 attempt 2 (Opus, worktree `r3-a3`; the decision 162b ADD flag was sent);
+  - R3-STORE-1 (Opus, worktree `r3-store-race`).
+- **Waiting for the user:** R3-P labels in `.tmp/r3p-labels/index.html`.
+- **Deferred cleanup:** about 23 merged R2 worktrees (about 2.6 GB). Some hold sandbox-locked directories, which need the user's elevated takeown (decision 117). `wp8h` holds `runs/`. Archive the cited reports first.
