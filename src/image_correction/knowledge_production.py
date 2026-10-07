@@ -92,10 +92,12 @@ from image_correction.knowledge_index import (
     prepare_knowledge_index_build,
 )
 from image_correction.knowledge_runtime import (
+    ExternalEmbeddingEvidence,
     ExternalEmbeddingRuntime,
     KnowledgeRuntimeConfigurationError,
     KnowledgeRuntimeSettings,
     load_external_embedding_capability_evidence,
+    verify_external_embedding_capability_evidence,
 )
 from image_correction.knowledge_store import (
     KnowledgeBlobTooLargeError,
@@ -111,6 +113,7 @@ from image_correction.managed_embeddings import (
 from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
     EmbeddingBatchResult,
+    EmbeddingRoleProbeEvidence,
 )
 from image_correction.qwen_embedding_backend import (
     TransformersQwenEmbeddingBackendFactory,
@@ -252,6 +255,7 @@ class _ExternalEmbeddingRuntime:
         client_factory: Callable[[], AsyncOpenAIEmbeddingClient],
         *,
         supports_bounded_cancellation: bool,
+        capability_evidence: ExternalEmbeddingEvidence | None = None,
     ) -> None:
         # Exactly one prompt owner per path (R3-E2 PM decision 1): the client formats the
         # Qwen query envelope, or the server applies every prompt from the role header.
@@ -263,6 +267,16 @@ class _ExternalEmbeddingRuntime:
             raise KnowledgeRuntimeConfigurationError(
                 "server-owned embedding prompts take no client instruction"
             )
+        # The role header is used only on the strength of role evidence bound to this exact
+        # service; without it (or with plain evidence) the server-owned path is refused.
+        if capability_evidence is not None:
+            verify_external_embedding_capability_evidence(settings, capability_evidence)
+        role_qualified = isinstance(capability_evidence, EmbeddingRoleProbeEvidence)
+        if settings.prompt_owner == "server" and not role_qualified:
+            raise KnowledgeRuntimeConfigurationError(
+                "server-owned embedding prompts need role-qualified capability evidence"
+            )
+        self._server_owned = role_qualified
         self._settings = settings
         self._instruction = instruction
         self._client_factory = client_factory
@@ -295,7 +309,7 @@ class _ExternalEmbeddingRuntime:
                 "embedding_input_too_large",
                 "Embedding input exceeds the configured aggregate character limit.",
             )
-        server_owned = self._settings.prompt_owner == "server"
+        server_owned = self._server_owned
         if server_owned:
             # The server prefixes by role; formatting here too would double the prompt.
             prepared = texts
@@ -450,7 +464,7 @@ def compose_production_embedding_runtime(
         raise KnowledgeRuntimeConfigurationError(
             "external embedding requires the project secret loader"
         )
-    load_external_embedding_capability_evidence(external)
+    evidence = load_external_embedding_capability_evidence(external)
 
     def client_factory() -> AsyncOpenAIEmbeddingClient:
         if external_client_factory is not None:
@@ -468,6 +482,7 @@ def compose_production_embedding_runtime(
         external.instruction,
         client_factory,
         supports_bounded_cancellation=cancellation_supported,
+        capability_evidence=evidence,
     )
 
 

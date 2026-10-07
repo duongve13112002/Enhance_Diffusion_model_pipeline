@@ -215,3 +215,101 @@ Removed owned scratch roots: .tmp/dv2-attempt1, .tmp/tests, .tmp/hypothesis, .py
 - **Configuration impact:** none expected (no setting changes on either side's contract). Confirm in the audit.
 - **Tests:** the union of `tests/unit/test_knowledge_digest_v2.py`, `test_knowledge_auto_bundle*.py`, `test_embedding_role_header.py`, `test_embedding_server_gemma2.py` and the openai embedding client tests must pass unchanged; add regressions for the combined case (role plus identity headers on one request, sync and async; identity echo copied from the request is refused; role echo missing with identity present is refused). 3-5 targeted mutants on the resolved lines.
 - **Handoff:** append "Merge resolution" here (resolution summary, Research evidence (reused rows), Configuration audit, checks, mutants, not_run, the four labels). The PM performs all Git operations.
+
+### Merge resolution
+
+#### Task brief (AGENT_TASK_TEMPLATE.md, completed before runtime edits)
+
+- **Task name / responsible role:** accepted E2 attempt-2 / DV2 merge, implementer.
+- **Task difficulty and assigned model / effort:** tier 2, high-risk evidence binding; user assigned GPT-6.1 Sol, high effort.
+- **Preloaded skills:** repository config-audit and handoff-report.
+- **Objective / expected output:** preserve both accepted contracts on sync and async paths; one raw response supplies both echoes, never request-derived acknowledgements.
+- **Current status at pre-edit gate:** IMPLEMENTING.
+- **What was already done:** PM started the merge; accepted diffs, callers, fixtures and raw-response evidence inspected.
+- **Scope and affected files:** openai_embeddings.py, combined regressions and compatible legacy fixtures; this task and short plan/state links.
+- **Acceptance criteria:** brief test union plus importers, static checks, 3-5 changed-line mutants, self-review and scratch cleanup.
+- **Constraints and security cautions / What must not be repeated:** canonical venv read-only, worktree import origin and scratch; <=2 workers; no Git mutations, full suite, secrets, install, model/GPU/provider/network calls or old qualification replay.
+
+#### Research required before code / Research evidence
+
+No new external API: reuse the accepted installed-SDK research below. Questions answered: how to parse one raw response and retain both headers; where both accepted contracts meet; which auto-merges lost their binding seam.
+
+| Question | Source/version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Raw response and parsing | This task Research evidence; R3_E2_EMBEDDINGGEMMA2_TASK.md Attempt 2 Research evidence, OpenAI 3.13.0 | Reused summary | Sync and async with_raw_response.create expose response headers; both use synchronous parse with the SDK post-parser. No second request needed. | source-verified evidence reused |
+| Accepted contracts | 95d2961..597bec4 and 339e4a7..0334b7f; current openai_embeddings.py, knowledge_production.py, embedding_server.py | Raw | DV2 carries the response identity in _identity_sha256; E2 requires EmbeddingRoleReply and exact role echo; probe snapshots remain immutable. | source-verified |
+
+#### Configuration impact
+
+None added or changed: restore accepted protocol composition, not deployment choices. Existing OpenAIEmbeddingConfig model/endpoint/TLS, dimensions, batch/character/response limits, concurrency and deadlines remain validated and consumed; backend_extension_policy still selects the role seam. KnowledgeEmbeddingSettings.prompt_owner and existing external profiles remain authoritative; identity requests require the server-owned role path. No device/dtype/memory/worker/image/inference/cache/output/lifecycle/profile default changes. bind_identity is the existing per-call protocol opt-in, now forwarded consistently in both clients.
+
+#### Implementation plan / failure handling
+
+1. Restore bind_identity forwarding and private signatures on both clients; keep role probes unbound and their single input snapshot.
+2. Combine official raw-response decoding: parse once, overwrite identity evidence from the response header only when requested, wrap the same body and role echo.
+3. Refuse missing role/reply seam and missing/malformed requested identity; retain exact digest comparison in the DV2 runtime and release capacity on failure.
+4. Add real-SDK MockTransport combined cases; adapt only fixtures missing accepted E2 echoes/evidence, preserving assertions. Run scoped union, lint/types and 3-5 focused copied-source mutants with pytest origin assertions.
+5. Self-review, finish audit/results and labels here, delete owned scratch, leave staging/merge completion to PM.
+
+#### Completion report / resolution summary
+
+- Restored async public/private bind_identity forwarding; added the matching sync opt-in. Both official transports now parse one raw response through _raw_embedding_role_reply and return EmbeddingRoleReply. The identity field is overwritten from that response's header, never its body or request; the role echo comes from the same response.
+- Both clients require the role reply seam and exact role echo, then require a lowercase SHA-256 identity when requested. Valid differing identities still reach the existing DV2 exact-match refusal. No second HTTP call, prompt reformatting, identity default or fallback.
+- Preserved E2's single immutable probe input snapshot and all auto-merged service identity derivation, policy/evidence verification and production bind_identity forwarding.
+- Added 36 sync/async, query/document combined cases in test_embedding_combined_binding.py. The existing DV2 real-SDK fixture lacked E2's role echo: added the explicit response-side query-v1 header; every original assertion remains. The initial union's only failure was that fixture (1141 passed, 6 skipped); its focused rerun passed, then the final union passed.
+- Self-review checked both transports/private signatures, raw-header provenance, body-forged identity rejection, missing/malformed echoes, role evidence/probe snapshots, unchanged plain wire shape, overload/deadline/cleanup ownership, configuration/literals, secrets and docs. No unresolved merge-code defect found. Accepted E2 residuals (including R-E2-1) remain unchanged and PM-owned.
+
+#### Configuration audit
+
+No setting, schema or profile value changed by this resolution. Accepted DV2 and E2 audits above/in the E2 task continue to cover inherited values; the merge-specific rows are:
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Identity opt-in on sync and async | Existing per-call bind_identity; OpenAIEmbeddingConfig.backend_extension_policy; KnowledgeEmbeddingSettings.prompt_owner | Requires the server-owned role path; False preserves legacy calls | configs/external-knowledge.example.yaml client/forbid; configs/services/embedding-gemma2.example.yaml server-role guidance | test_identity_opt_in_refuses_client_owned_prompts; test_combined_echoes_use_one_raw_response (True override, both clients/roles) | protocol-bound opt-in; configurable existing policy/owner |
+| Response identity provenance | Existing identity request/response constants; internal _identity_sha256 | One raw parse; response header overwrites any body field | Existing DV2 0.2 wire, no profile choice | test_combined_echoes_use_one_raw_response: valid, missing, request_identity, uppercase and padded identity | protocol-bound |
+| Reply/role evidence | Existing role header; backend_extension_policy and capability_evidence_path/_sha256 | EmbeddingRoleReply and exact role echo; policy-bound evidence still verified by runtime | Existing external-knowledge profile and Gemma guidance | test_injected_combined_reply_must_carry_both_echoes; test_combined_echoes_use_one_raw_response: missing_role/wrong_role; existing role-header evidence tests | protocol-bound echoes; configurable existing policy/evidence |
+| Capacity and cleanup on failure | OpenAIEmbeddingConfig.max_concurrent_requests, request_timeout_seconds | Existing slot release/close path unchanged; failure cases verify zero active requests and HTTP close | Existing external-knowledge profile | Combined response/injected tests; existing OpenAI overload, timeout and close tests | configurable (unchanged) |
+| Bounds/model/wire/body | OpenAIEmbeddingConfig model, endpoint/TLS, dimensions, batch/character/response bounds, encoding and retries | Existing validation unchanged; both headers sent on one existing bounded request | Existing external-knowledge profile | test_configuration_is_explicit_strict_and_rejects_unsafe_policy; test_input_type_batch_and_character_bounds_fail_before_transport; test_model_object_count_and_response_size_mismatches_fail; combined exact-body assertions | configurable (unchanged); protocol-bound wire |
+
+Merge-only retained literals: False/True identity opt-in and None absence sentinel, SDK model_dump mode "python", _identity_sha256 and named headers/schema, error codes/messages and [0-9a-f]{64} are protocol-bound. New synthetic values, URLs, vectors, fault names, fixture role and test deadline are test-only. No artifact-bound, safety-bound or defect literal introduced; no hidden deployment/resource/platform default.
+
+#### Checks
+
+All pytest commands used the canonical interpreter, PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, forward-slash PYTHONPATH and -o pythonpath=<src under test>. The temporary plugin asserted package and openai_embeddings import origin in each worker/mutant, and redirected project_tmp to pytest basetemp. All temp/cache locations were owned .tmp/merge-check paths. Exact commands, selection and runner/plugin source are retained in reports/R3_A2_E2_MERGE_CHECKS.txt.
+
+| Check | Result |
+|---|---|
+| Final brief union plus rg -l openai_embeddings tests (17 modules), -n 2 | 1142 passed, 6 skipped, 2 Starlette deprecation warnings; 167.73 seconds; Windows CPU unit/mock_contract |
+| New combined regressions, initial focused run | 36 passed |
+| Existing corrected SDK fixture, focused run | 1 passed |
+| Ruff check, ruff format --check, flake8 on 8 changed/auto-merged Python files | Clean; one SIM117 test-only nesting fixed before final run |
+| Configured mypy scope, project-local cache | Success: no issues in 179 source files |
+| Merge-owned/runtime diff whitespace and AGENTS/CLAUDE equality | Passed; rule files untouched |
+| Whole incoming diff whitespace (diagnostic only) | Existing accepted review markdown has trailing spaces/EOF blank lines in R3_E2_REVIEW_1_GEMINI.md and R3_E2_REVIEW_2_SOL.md; preserved verbatim |
+
+#### Mutants
+
+Five changed-line mutants in copied src trees; focused combined tests only, no xdist, -x; match count exactly one and import origin asserted. Full selections/commands/results: reports/R3_A2_E2_MERGE_MUTANTS.json.
+
+| ID | Mutation | Result |
+|---|---|---|
+| M1 | Async public embed drops bind_identity | killed |
+| M2 | Sync public embed drops bind_identity | killed |
+| M3 | Raw helper copies identity from request | killed |
+| M4 | Raw helper copies role from request | killed |
+| M5 | Requested identity validation skipped | killed |
+
+#### not_run / limits
+
+Full suite, old mutants, fresh external research, live serving sockets, provider/network/model/GPU/Linux/H200, quality/performance/calibration and source-evidence requalification: not_run, outside this merge brief. Canonical venv unchanged/read-only; no dependency installation or real credential access. All Git mutations, staging, commit, push and merge completion: not_run, PM-owned. No service or persistent worker started; pytest/mutant subprocesses completed.
+
+#### Handoff
+
+- **Current status:** REVIEWING; implementation and scoped checks complete, awaiting PM review/staging/merge completion; scratch cleanup blocked by automatic approval review.
+- **What was already done:** both accepted contracts composed on sync/async paths; 36 new regressions, corrected compatible response fixture, final 1142-pass union, required static checks and five killed mutants. Incoming auto-merged changes retained.
+- **What the next agent must do:** review this merge delta and audit; remove only inventoried .tmp/merge-check scratch without following its two directory links, from a permitted environment; PM stages the resolved file/new regressions/task records and completes the existing merge on r3-a2-digest-v2-20261007. Requalify affected source evidence in the R3 integration; retain accepted E2 residuals.
+- **What must not be repeated:** Git operations by implementers, old research/model qualification/mutants, full suite in this worktree, passing checks on unchanged bytes, historical evidence rebinding, secret inspection or unrelated scratch cleanup.
+
+#### Cleanup outcome
+
+Automatic approval review rejected the validated, worktree-contained cleanup command before execution with "blocked by policy". It included nonrecursive removal of the two test-created directory links, a second no-follow inventory, and deletion of the owned scratch root. No alternate deletion mechanism or sandbox bypass attempted. **0 bytes reclaimed; 316,339,171 bytes in 10,812 ordinary files remain** under .tmp/merge-check, plus two untraversed directory links. Exact inventory: reports/R3_A2_E2_MERGE_CLEANUP.json. The command never executed, so both links remain. All three checks/mutant sessions exited; no agent-started persistent server/worker remains. This is an operational cleanup blocker, not a code finding. PM must remove the inventoried root in a permitted environment, preserving only the three small cited reports already under tasks/reports/.

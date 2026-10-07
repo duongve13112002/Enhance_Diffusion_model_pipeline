@@ -608,7 +608,10 @@ async def test_official_sdk_transports_the_per_batch_identity(
         return httpx.Response(
             200,
             json=wire._response(1),
-            headers={EMBEDDING_IDENTITY_RESPONSE_HEADER: _identity().sha256()},
+            headers={
+                EMBEDDING_IDENTITY_RESPONSE_HEADER: _identity().sha256(),
+                EMBEDDING_INPUT_KIND_HEADER: "query-v1",
+            },
         )
 
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))

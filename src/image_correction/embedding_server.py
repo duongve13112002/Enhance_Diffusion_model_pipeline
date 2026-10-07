@@ -259,31 +259,22 @@ def create_managed_embedding_app(
     dimensions: int,
     gpu_lease_snapshot: Callable[[], dict[str, Any] | None] = lambda: None,
     healthy: Callable[[], bool] = lambda: True,
-    identity: EmbeddingPromptIdentity | None = None,
+    prompts: EmbeddingGemma2Prompts | None = None,
 ) -> FastAPI:
     """Create the bounded API without loading the configured model.
 
-    ``identity`` is the served prompt identity (decision 162c). A Qwen service derives it
-    from its settings when omitted; an ``embeddinggemma2`` service must pass the identity
-    of the prompts read from its verified snapshot.
+    The served identity (decision 162c) is never supplied: it is derived here from the
+    service settings, plus, for ``embeddinggemma2``, the prompt record read from the
+    verified snapshot (``prompts``), exactly as the configured composition derives it.
     """
 
     if not api_settings.enabled:
         raise ValueError("managed embedding API is disabled")
     settings = service.settings
     family = settings.family
-    if identity is None:
-        if family != QWEN3_EMBEDDING_FAMILY:
-            raise ValueError("an embeddinggemma2 service needs its snapshot prompt identity")
-        identity = qwen3_embedding_identity(settings)
-    if (
-        identity.family != family
-        or identity.model != model
-        or identity.dimensions != dimensions
-        or identity.modalities != settings.modalities
-    ):
+    served_identity = served_embedding_identity(settings, prompts)
+    if served_identity.model != model or served_identity.dimensions != dimensions:
         raise ValueError("embedding identity does not match the served settings")
-    served_identity = identity
     gemma = family == EMBEDDINGGEMMA2_FAMILY
     image_limits = _image_limits(settings)
 
@@ -531,14 +522,14 @@ def compose_managed_embedding_service(
     api = runtime.managed_embedding_api
     if settings is None or not api.enabled:
         raise KnowledgeRuntimeConfigurationError("managed embedding HTTP service is unavailable")
-    if settings.family == QWEN3_EMBEDDING_FAMILY:
-        identity = qwen3_embedding_identity(settings)
-    else:
+    prompts: EmbeddingGemma2Prompts | None = None
+    if settings.family != QWEN3_EMBEDDING_FAMILY:
         try:
             prompts = (prompt_loader or load_embeddinggemma2_prompts)(settings)
         except EmbeddingGemma2ArtifactError as error:
             raise KnowledgeRuntimeConfigurationError(str(error)) from None
-        identity = embeddinggemma2_identity(settings, prompts)
+    # Validates the prompt names before any listener or worker exists.
+    served_embedding_identity(settings, prompts)
     try:
         security = load_inbound_security(
             resolved.project_paths,
@@ -559,7 +550,12 @@ def compose_managed_embedding_service(
             TransformersEmbeddingGemma2BackendFactory,
         )
 
-        selected_factory = TransformersEmbeddingGemma2BackendFactory()
+        # The worker applies the very prompt record whose hashes /v1/service-info reports.
+        served_prompts = prompts
+        assert served_prompts is not None
+        selected_factory = TransformersEmbeddingGemma2BackendFactory(
+            prompt_loader=lambda _settings: served_prompts
+        )
     factory = leased_embedding_backend_factory(resolved, selected_factory)
     service = ManagedEmbeddingService(settings, factory)
     lease_manager = factory.manager if isinstance(factory, LeasedBackendFactory) else None
@@ -574,7 +570,7 @@ def compose_managed_embedding_service(
             if isinstance(factory, LeasedBackendFactory)
             else (lambda: True)
         ),
-        identity=identity,
+        prompts=prompts,
     )
     return ManagedEmbeddingComposition(
         app=wrap_inbound_app(app, security, bearer=True),
@@ -619,6 +615,54 @@ def serve_managed_embedding_service(
         # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
         **composition.security.uvicorn_kwargs(),
     )
+
+
+def served_embedding_identity(
+    settings: ManagedEmbeddingSettings,
+    prompts: EmbeddingGemma2Prompts | None,
+) -> EmbeddingPromptIdentity:
+    """The one derivation of the served identity, used by the composition and the builder.
+
+    Every field comes from the validated settings (and, for ``embeddinggemma2``, from the
+    snapshot prompt record), so no caller can advertise a field the service does not use.
+    """
+
+    if settings.family == QWEN3_EMBEDDING_FAMILY:
+        if prompts is not None:
+            raise KnowledgeRuntimeConfigurationError(
+                "a qwen3_embedding service takes no snapshot prompt record"
+            )
+        identity = qwen3_embedding_identity(settings)
+    elif settings.family == EMBEDDINGGEMMA2_FAMILY:
+        if prompts is None:
+            raise KnowledgeRuntimeConfigurationError(
+                "an embeddinggemma2 service needs its snapshot prompt record"
+            )
+        identity = embeddinggemma2_identity(settings, prompts)
+    else:
+        raise KnowledgeRuntimeConfigurationError("embedding family has no served identity")
+    # The approved identity constants must agree with what the settings actually serve.
+    if (
+        identity.family,
+        identity.model,
+        identity.revision,
+        identity.dtype,
+        identity.max_length_tokens,
+        identity.dimensions,
+        identity.modalities,
+    ) != (
+        settings.family,
+        settings.model,
+        settings.revision,
+        settings.dtype,
+        settings.max_length_tokens,
+        settings.dimensions,
+        settings.modalities,
+    ):
+        raise KnowledgeRuntimeConfigurationError(
+            "embedding identity does not match the served settings"
+        )
+    return identity
 
 
 def qwen3_embedding_identity(settings: ManagedEmbeddingSettings) -> EmbeddingPromptIdentity:
@@ -756,4 +800,5 @@ __all__ = [
     "encode_base64_embedding",
     "qwen3_embedding_identity",
     "serve_managed_embedding_service",
+    "served_embedding_identity",
 ]
