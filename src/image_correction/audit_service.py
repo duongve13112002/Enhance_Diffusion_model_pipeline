@@ -68,6 +68,7 @@ from image_correction.requirement_reconciliation import (
     ObservationReconciliation,
     reconcile_audit_plan,
 )
+from image_correction.safe_artifact_io import publish_no_clobber
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
 
 if TYPE_CHECKING:
@@ -663,13 +664,17 @@ class QwenAuditService:
     @staticmethod
     def _write_private_file_once(target: Path, content: bytes) -> None:
         content_digest = hashlib.sha256(content).hexdigest()
-        if target.exists():
-            if (
+
+        def require_same_content() -> None:
+            if not (
                 target.is_file()
                 and hashlib.sha256(target.read_bytes()).hexdigest() == content_digest
             ):
-                return
-            raise AuditExecutionError("raw-response-path-conflict")
+                raise AuditExecutionError("raw-response-path-conflict")
+
+        if target.exists():
+            require_same_content()
+            return
         partial = target.with_name(f".{target.name}.{uuid4().hex}.part")
         descriptor: int | None = None
         try:
@@ -679,11 +684,10 @@ class QwenAuditService:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
-            try:
-                os.link(partial, target)
-            except FileExistsError as error:
-                raise AuditExecutionError("raw-response-path-conflict") from error
-            descriptor = None
+            # No-clobber publication (R3-STORE-1): a concurrent writer of the same name
+            # may win; identical bytes are then the same response, anything else conflicts.
+            if not publish_no_clobber(partial, target):
+                require_same_content()
         finally:
             if descriptor is not None:
                 os.close(descriptor)
