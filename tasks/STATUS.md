@@ -206,3 +206,9 @@ The user returned briefly and answered:
 - Claude-light mode is the default (tasks/PM_POLICY.md): Codex and Gemini carry implementation and review, at most 1 Claude subagent, Gemini counts as a required reviewer, Opus reviews high-risk work once on the final integration candidate; tier 2 second model is Gemini (not high-risk) or Sonnet (high-risk). Codex weekly quota 29% used (resets 2026-10-14 18:37, no 5-hour window); no Gemini limit error so far.
 - Approved the R2-P8FIX fail-closed start design (a thread-start failure keeps ownership; service refuses work until restart).
 - Since 22:00: P8FIX attempts 4 (`9893587`, Sol FAIL A4-S1/A4-S2) and 5 (Sonnet, done, uncommitted) ; A3 attempt 4 `a7ce78e` (Opus READY, Gemini READY, Sol pending); E2 PM fixes `2e79424`, `e8c5672` (Opus READY, Sol pending); N3 `e4e6406` no route qualifies, labels 33 good / 3 bad (Gemini READY, Sol + Opus pending); R2 report Gemini count corrected `dfebd3e`.
+
+## User decision 169 (2026-10-07, about 23:55)
+
+- N3 conclusion accepted: no route adopts drift thresholds; pipeline unchanged (composite keeps pixels by construction, other routes reviewed).
+- (a) **Prefer Qwen for local edits now.** New task R3-QPREF: put `qwen-image-images-edit` first in `configs/dev.yaml` `correction.candidate_policy.ordered_service_ids` (then FLUX, SDXL), with its technical-verification and preservation entries, `max_edit_rounds` >= 3, tests and the config audit; update `docs/editors.md` and `configs/README.md` (stale route names). Runs after QCS is accepted (same Qwen config). H200: add a Qwen route when its live evidence exists. Claude-light routing: Sol implements, Gemini reviews.
+- (b) **Preservation metric redesign** (R3-P N4): perceptual metrics, new pre-registration, then a small label round focused on bad cases; Sol drafts the pre-registration, Gemini reviews, then the user approves before any labels.
