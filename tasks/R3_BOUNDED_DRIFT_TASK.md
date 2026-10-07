@@ -860,7 +860,7 @@ Per the pre-registration nothing was retuned, and the thresholds are **not** rec
    - The largest shifts grow as the condition scale falls: up to 2.7 px at 0.8125, and 2.7-3.3 px at 0.5. That fits a contribution from the mismatch, but proving it needs a GPU run with matched canvases.
    - The rest is the model's own regeneration geometry.
    - Evidence class: CPU measurement on stored raws plus source inspection. The causal split between mismatch and model is a hypothesis.
-5. **Registration would not fix it.** Removing the fitted translation lowers the far-field over-16 fraction by only about 30% (C01 0.056 → 0.038, C10 0.149 → 0.111). That stays 10-40 times above FLUX's at most 0.026. Qwen native raws regenerate texture far from the edit as well as shifting it. A declared per-route registration step would not make them pass an outside-pixel bound. It would only remove the alignment-tolerance failure.
+5. **Registration would not fix it.** Removing the fitted translation lowers the far-field over-16 fraction by only about 30% (C01 0.056 → 0.038, C10 0.149 → 0.111). That stays about 9-21 times FLUX's 0.004-0.008 on the same cases (corrected after review 3 F2). Qwen native raws regenerate texture far from the edit as well as shifting it. A declared per-route registration step would not make them pass an outside-pixel bound. It would only remove the alignment-tolerance failure.
 
 **Proposed fix (not applied; PM decision).** `qwen21_editor.py` is evidence-hashed, and the fix needs GPU requalification.
 - **Change.** Make the adapter's condition canvas equal the target canvas. Either derive `output_resolution` so that `calculate_dimensions(r², w / h)` equals the target floored to 32 (1248 for 1536x1024 and 1024x1536; 2048 for 2048²), or validate with `qwen21_condition_geometry(...).canvases_match` and refuse a mismatched profile.
@@ -891,7 +891,7 @@ Per the pre-registration nothing was retuned, and the thresholds are **not** rec
 | File | sha256 | Content |
 |---|---|---|
 | `labels.csv` | `f416056545e3a7c68e00fbe68ca200ff1c666c7ce206de35cbb2624c60adf1a5` | One row per item: `item_id`, `group`, `case`, `route`, `role`, the output, source, mask and raw paths with their sha256, `held_out_3_seen`, `split`, and empty `label` and `note` columns |
-| `index.html` | `6e2dd9463ebfafb5968eeb3b8e66e258fc1771f75fabf9b92af737f8d490772c` | Contact sheet: source, output and mask per item, a Flicker toggle, good/bad/unsure buttons, a note field, and "Export labels CSV" |
+| `index.html` | `af431ab35f8b55925dbf07fe622f18d0a73e838646bb22f4de969334ed0c6615` (rebuilt after review 3 F1; first build `6e2dd946…`) | Contact sheet: source, output and mask per item, a Flicker toggle, good/bad/unsure buttons, a note field, and "Export labels CSV" |
 | `manifest.json` | `1527b9313e6dfa18623f3e4a5c4cf4c13fd68ef9ca90dd2f0d4fd7addeb7f582` | Schema `bounded-drift-label-package-v1`: the groups, runs, instructions, per-group counts, the held-out report digest (`83afc4e7…`), the CSV digest, and every item with its digests |
 
 | Group | Route and role | Items | Cases |
@@ -993,6 +993,7 @@ Per the pre-registration nothing was retuned, and the thresholds are **not** rec
   - the CLI exit codes 0, 1 and 2.
 - **safety-bound:** `MIN_TILE_PX` 32 (the estimator's validity floor) and the 8 px minimum of `phase_correlation`.
 - **artifact-bound:** `QWEN21_VAE_SCALE` 16 and `QWEN21_DIMENSION_MULTIPLE` 32 (pinned diffusers `e0118ade`).
+- **protocol-bound (label page, added after review 3 F3):** the storage key prefix `preservation-labels-v2:` plus the package id, the export file name `labels-filled.csv`, the exported `package_id` column, the page CSS, and the 600 ms flicker interval (a viewing aid with no effect on labels or evidence).
 - **test-only:** fixture textures, sizes and shifts.
 
 **Self-review** (every dimension):
@@ -1050,3 +1051,35 @@ Per the pre-registration nothing was retuned, and the thresholds are **not** rec
   - the research rows above;
   - runs 1-3 and the held-out evaluation with `2dcad4b8…`;
   - moving any of the 36 items into a test split.
+
+### PM fix after review 3 (2026-10-07)
+
+Review 3 (`tasks/R3P_ATTEMPT3_REVIEW.md`) returned the attempt on F1 (P2). The PM fixed the P2 and the three P3 items directly, so no ladder attempt was used. A fresh reviewer checks only the delta.
+
+- **F1, label identity binding.**
+  - `contact_sheet_html` takes `package_id`, the sha256 of `labels.csv`, and refuses anything that is not a lowercase 64-hex digest.
+  - The browser storage key is `preservation-labels-v2:<package id>`.
+  - Each saved label records the `output_sha256` it was given for. On load, an entry whose digest differs is dropped. The export writes a label only when the digests match, and adds a `package_id` column.
+  - The script passes the CSV digest.
+  - Tests:
+    - `test_saved_labels_are_bound_to_the_package_and_the_output_bytes`;
+    - the CLI package test now checks the page's package id;
+    - the invalid-id refusals.
+  - A behavioural probe (node with a minimal DOM double and one shared `localStorage`, scratchpad `label_page_probe.js`) ran the rebuilt page:
+
+    | Case | Result |
+    |---|---|
+    | Same package | label kept (1/36) |
+    | Another package id | 0/36 prefilled |
+    | Same package, one output digest changed | label dropped, exported unlabelled |
+    | Export header | ends in `package_id` |
+
+- **Package rebuilt** with the same command. `labels.csv` (`f4160565…`) and `manifest.json` (`1527b931…`) are byte-identical to the first build; `index.html` changed to `af431ab3…`. The user has not labelled yet.
+- **F2.** The ratio is corrected to about 9-21 times FLUX's 0.004-0.008, in N057 and above. The 2048² scale note is added.
+- **F3.** The label-page literals are classified above.
+- **F4.** The `</` escape is now tested with a hostile `case` value.
+- **Cleanup.** `<worktree>/.tmp/hypothesis` is deleted; it had no links.
+- **Checks.**
+  - ruff, ruff format --check, flake8 and mypy are clean on the three touched code files.
+  - `test_bounded_drift_realdata.py`: 33 passed with 2 workers.
+  - The import origin is the worktree `src`.

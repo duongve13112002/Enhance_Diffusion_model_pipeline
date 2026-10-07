@@ -277,7 +277,8 @@ def _label_package(root: Path, arguments: argparse.Namespace) -> dict[str, Any]:
     if not items:
         raise CalibrationError("no stored candidate matches any group")
     sheet = labels_csv(items)
-    page = contact_sheet_html(items, root=root, sheet_dir=directory)
+    sheet_sha256 = hashlib.sha256(sheet.encode("utf-8")).hexdigest()
+    page = contact_sheet_html(items, root=root, sheet_dir=directory, package_id=sheet_sha256)
     manifest = label_manifest(
         items,
         groups,
@@ -285,7 +286,7 @@ def _label_package(root: Path, arguments: argparse.Namespace) -> dict[str, Any]:
         runs=arguments.run,
         held_out_report=report.relative_to(root).as_posix(),
         held_out_report_sha256=report_sha256,
-        csv_sha256=hashlib.sha256(sheet.encode("utf-8")).hexdigest(),
+        csv_sha256=sheet_sha256,
     )
     directory.mkdir(parents=True, exist_ok=True)
     _write_text(directory / "labels.csv", sheet)

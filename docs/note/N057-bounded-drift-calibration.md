@@ -275,7 +275,7 @@ Reports, `<worktree>/.tmp/calibration/`:
 |---|---|---|---|
 | Qwen-Image, WP8 (condition 1248x832 for a 1536x1024 source) | x -1.1 to -2.7 px; y -0.1 to +1.0 px | 0.998-0.999 | C01 0.056 → 0.038; C10 0.149 → 0.111; C07 0.244 → 0.171 |
 | Qwen-Image, qualification 1536x1024 | x -0.4 to -1.5 px; y -0.5 to +0.8 px | about 1.000 | – |
-| Qwen-Image, qualification 2048² (condition 1024²) | x -2.7 to -3.3 px; y -0.4 to +1.4 px | about 1.000 | – |
+| Qwen-Image, qualification 2048² (condition 1024²) | x -2.7 to -3.3 px; y -0.4 to +1.4 px | about 1.000 (one row 1.002; fitted only at `--min-peak 0.05`, 20 of 169 tiles) | – |
 | FLUX.2 Klein (10 local rows) | ≤ 0.04 px | 1.000 | ≤ 0.026 |
 | SDXL (8 rows) | ≤ 0.13 px | 1.000 | – |
 
@@ -287,7 +287,7 @@ Reports, `<worktree>/.tmp/calibration/`:
   - WeeLLM does not resize these sizes.
 - **The only adapter-side factor is our canvas mismatch.** Our Qwen adapter passes the source size as the target but `condition_resolution` 1024. The pipeline therefore encodes the condition at a smaller canvas (`calculate_dimensions`), and the largest shifts grow as that canvas shrinks.
 - **The cause is not settled on CPU.** Whether the mismatch causes the shift, or the model's regeneration geometry does, needs a GPU run with matched canvases.
-- **Registration does not rescue Qwen native.** It removes only about 30% of the far-field change, which stays 10-40 times FLUX's. Qwen native also regenerates texture far from the edit.
+- **Registration does not rescue Qwen native.** It removes only about 30% of the far-field change, which stays about 9-21 times FLUX's on the same cases (FLUX 0.004-0.008). Removing scale as well leaves 0.033-0.172 (review 3 affine check). Qwen native also regenerates texture far from the edit.
 
 **Proposed fix (PM decision, GPU requalification; not applied).**
 - **Change.** Make the adapter's condition canvas equal the target canvas: derive `condition_resolution` (1248 for 1536x1024, 2048 for 2048²), or refuse a mismatch using `qwen21_condition_geometry(...).canvases_match`.

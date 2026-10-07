@@ -10,6 +10,7 @@ a future test split.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -390,12 +391,43 @@ def test_contact_sheet_links_images_relatively_and_escapes_its_data(tmp_path: Pa
     candidates = _candidates(tmp_path)
     items, _ = build_label_items(candidates, GROUPS, set(), root=tmp_path, max_per_group=5)
     sheet_dir = tmp_path / ".tmp" / "labels"
-    page = contact_sheet_html(items, root=tmp_path, sheet_dir=sheet_dir)
+    hostile = dataclasses.replace(items[0], case="</script><b>x</b>")
+    page = contact_sheet_html(
+        [hostile, *items[1:]], root=tmp_path, sheet_dir=sheet_dir, package_id="a" * 64
+    )
     data = json.loads(page.split("const items = ", 1)[1].split(";\nconst columns", 1)[0])
     for record in data:
         assert (sheet_dir / record["output_link"]).resolve().is_file()
         assert record["output_link"].startswith("../../runs/")
-    assert page.count("</script>") == 1
+    # The "</" escape keeps item text from closing the script element (review 3 F4).
+    assert page.count("</script>") == 1 and data[0]["case"] == "</script><b>x</b>"
+
+
+def test_saved_labels_are_bound_to_the_package_and_the_output_bytes(tmp_path: Path) -> None:
+    # Review 3 F1: item ids repeat across packages, so labels saved by one page must
+    # never prefill another package or attach to different output bytes.
+    _project(tmp_path)
+    items, _ = build_label_items(
+        _candidates(tmp_path), GROUPS, set(), root=tmp_path, max_per_group=5
+    )
+    sheet_dir = tmp_path / ".tmp" / "labels"
+    first = contact_sheet_html(items, root=tmp_path, sheet_dir=sheet_dir, package_id="a" * 64)
+    second = contact_sheet_html(items, root=tmp_path, sheet_dir=sheet_dir, package_id="b" * 64)
+    assert 'const PACKAGE = "' + "a" * 64 + '";' in first
+    assert 'const KEY = "preservation-labels-v2:" + PACKAGE;' in first
+    assert first.replace("a" * 64, "b" * 64) == second
+    assert "preservation-labels-v1" not in first
+    # A saved label is dropped unless it was given for the item's exact output digest,
+    # each new label records that digest, and the export carries the package id.
+    assert "if (st && st.output_sha256 !== item.output_sha256) delete saved[item.item_id];" in (
+        first
+    )
+    assert "state.output_sha256 = item.output_sha256;" in first
+    assert 'const exported = columns.concat(["package_id"]);' in first
+    assert "own ? st.label" in first and "package_id: PACKAGE" in first
+    for bad in ("", "A" * 64, "a" * 63, "g" * 64, "a" * 64 + "\n"):
+        with pytest.raises(CalibrationError, match="package id"):
+            contact_sheet_html(items, root=tmp_path, sheet_dir=sheet_dir, package_id=bad)
 
 
 def _script() -> ModuleType:
@@ -512,7 +544,8 @@ def test_cli_label_package_writes_three_bound_files_once(
         (tmp_path / ".tmp" / "held-out.json").read_bytes()
     )
     assert manifest["items"][0]["output_sha256"] == _sha(data["raw"])
-    assert (directory / "index.html").is_file()
+    page = (directory / "index.html").read_text(encoding="utf-8")
+    assert 'const PACKAGE = "' + _sha(sheet) + '";' in page
     # Create-only: a second run refuses; a cap of one leaves nothing out here.
     assert main(command) == 2
     capped = [*command[:-1], ".tmp/labels-2", "--max-per-group", "1"]

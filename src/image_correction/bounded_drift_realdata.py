@@ -828,9 +828,19 @@ def labels_csv(items: Sequence[LabelItem]) -> str:
     return buffer.getvalue()
 
 
-def contact_sheet_html(items: Sequence[LabelItem], *, root: Path, sheet_dir: Path) -> str:
+def contact_sheet_html(
+    items: Sequence[LabelItem], *, root: Path, sheet_dir: Path, package_id: str
+) -> str:
     """A self-contained local page: source, output and mask per item, a flicker toggle,
-    good/bad/unsure buttons and a CSV export. Images are linked by relative path only."""
+    good/bad/unsure buttons and a CSV export. Images are linked by relative path only.
+
+    ``package_id`` is the sha256 of the package's ``labels.csv``. Item ids repeat across
+    packages (``flux_native-01``) and every ``file://`` page can share one browser
+    storage origin, so saved labels are keyed by the package and each label is kept
+    with the output digest it was given for. A label saved for other bytes is dropped,
+    never carried over, and the export names the package it belongs to."""
+    if len(package_id) != 64 or any(c not in "0123456789abcdef" for c in package_id):
+        raise CalibrationError("label package id must be a lowercase sha256 hex digest")
 
     def link(project_path: str) -> str:
         if not project_path:
@@ -854,6 +864,7 @@ def contact_sheet_html(items: Sequence[LabelItem], *, root: Path, sheet_dir: Pat
         _PAGE.replace("__INSTRUCTIONS__", instructions)
         .replace("__DATA__", data)
         .replace("__COLUMNS__", columns)
+        .replace("__PACKAGE__", json.dumps(package_id))
     )
 
 
@@ -915,9 +926,16 @@ to the PM.</p></details>
 <script>
 const items = __DATA__;
 const columns = __COLUMNS__;
-const KEY = "preservation-labels-v1";
+const PACKAGE = __PACKAGE__;
+const KEY = "preservation-labels-v2:" + PACKAGE;
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
+if (saved === null || typeof saved !== "object") saved = {};
+// A saved label counts only for the exact output bytes it was given for.
+for (const item of items) {
+  const st = saved[item.item_id];
+  if (st && st.output_sha256 !== item.output_sha256) delete saved[item.item_id];
+}
 function persist() { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {} }
 function count() {
   const done = items.filter(i => saved[i.item_id] && saved[i.item_id].label).length;
@@ -928,6 +946,7 @@ const main = document.getElementById("items");
 for (const item of items) {
   const s = document.createElement("section");
   const state = saved[item.item_id] || {label: "", note: ""};
+  state.output_sha256 = item.output_sha256;
   saved[item.item_id] = state;
   const title = document.createElement("h3");
   title.textContent = item.item_id + " (" + [item.case, item.route, item.role].join(", ") + ")";
@@ -993,11 +1012,15 @@ function cell(v) {
   return /[",\\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
 }
 document.getElementById("export").onclick = () => {
-  const lines = [columns.join(",")];
+  const exported = columns.concat(["package_id"]);
+  const lines = [exported.join(",")];
   for (const item of items) {
     const st = saved[item.item_id] || {};
-    const row = Object.assign({}, item, {label: st.label || "", note: st.note || ""});
-    lines.push(columns.map(c => cell(row[c])).join(","));
+    const own = st.output_sha256 === item.output_sha256;
+    const row = Object.assign({}, item, {
+      label: own ? st.label || "" : "", note: own ? st.note || "" : "", package_id: PACKAGE
+    });
+    lines.push(exported.map(c => cell(row[c])).join(","));
   }
   const blob = new Blob([lines.join("\\n") + "\\n"], {type: "text/csv"});
   const a = document.createElement("a");
