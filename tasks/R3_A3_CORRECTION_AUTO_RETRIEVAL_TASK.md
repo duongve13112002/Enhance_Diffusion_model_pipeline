@@ -585,3 +585,10 @@ Execution lessons in this continuation: inherited draft fixtures required adapta
 ### Git outcome — final
 
 `git add -- <the 54 intended files>` and `git commit -m "Fix automatic reference synthesis, binding, and retention"` both failed with `Unable to create 'D:/Project_github/Enhance_Diffusion_model_pipeline/.git/worktrees/r3-a3/index.lock': Permission denied`. The sandbox permits source edits but not the shared worktree Git index. Therefore **no commit was created and the changes could not be staged**; the requested staged fallback is blocked by the same restriction. Branch remains `r3-a3-20261007`, HEAD `2896e4b`; 47 tracked modifications and 7 new files remain intact. No push was attempted. Configured author and committer both resolved to the user's `duongve13112002` identity; no attribution trailer was requested or added. PM can stage the listed diff and run the exact English commit command outside this sandbox after review.
+
+## PM triage of attempt 2 (2026-10-07)
+
+- Reviews: Sol FAIL (tasks/R3_A3_A2_REVIEW_1_SOL.md), Gemini READY (tasks/R3_A3_A2_REVIEW_2_GEMINI.md). Both Sol findings reproduced and accepted:
+  - A2-F1 (P1): revocation purges stored bytes but prepared references stay usable; editor dispatch and finalization do not recheck revocation. Class: authority invalidation after revocation (wrong authorization).
+  - A2-F2 (P2): an absent correction.references block disables periodic expiry cleanup. Class: retained-data cleanup gated on feature config.
+- Attempt 3: GPT-6 Astra (second of its 3 tier-4 attempts; Claude-scarce substitution, decision 135). Fix both classes with sibling sweeps; add the barrier-controlled revoke-between-prepare-and-dispatch regression.
