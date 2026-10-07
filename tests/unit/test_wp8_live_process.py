@@ -355,6 +355,142 @@ def test_operator_runner_captures_one_bounded_result_and_stops_its_tree(
     assert piped.calls and piped.calls[-1].startswith("stop:")
 
 
+@pytest.mark.parametrize("fault", ["pipe", "construct", "start", "poll", "clock", "sleep"])
+@pytest.mark.parametrize("stop_mode", ["verified", "unverified", "raise", "interrupt"])
+def test_operator_runner_cleans_up_every_post_spawn_failure(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    stop_mode: str,
+) -> None:
+    """Labelled child/reader doubles; no child process or reader thread starts."""
+
+    fake_venv(wp8_root)
+    (wp8_root / "runs/r").mkdir(parents=True)
+    (wp8_root / PACKET).write_bytes(b"{}")
+    resources = example_resources().model_copy(update={"service_stop_timeout_seconds": 17.0})
+    fake = FakeClock()
+    original = KeyboardInterrupt("polling interrupted") if fault == "sleep" else RuntimeError(fault)
+    cleanup = (
+        KeyboardInterrupt("stop interrupted")
+        if stop_mode == "interrupt"
+        else RuntimeError("stop failed")
+    )
+    calls: list[tuple[str, float | None]] = []
+    process = Process(stdout=b"", verified=stop_mode != "unverified")
+    owner = child(process, None, fake)
+
+    class SpyChild:
+        """Labelled owner wrapper; false stop delegates to real retention logic."""
+
+        @property
+        def stdout(self) -> Any:
+            if fault == "pipe":
+                raise original
+            return owner.stdout
+
+        def poll(self) -> int | None:
+            if fault == "poll":
+                raise original
+            return None
+
+        def stop(self, timeout_seconds: float) -> bool:
+            calls.append(("stop", timeout_seconds))
+            if stop_mode in {"raise", "interrupt"}:
+                raise cleanup
+            return owner.stop(timeout_seconds)
+
+    class Reader:
+        """Labelled thread double records startup and bounded join attempts."""
+
+        def __init__(self, stream: Any, limit: int) -> None:
+            assert stream is owner.stdout and limit == MAX_OPERATOR_OUTPUT_BYTES
+            if fault == "construct":
+                raise original
+
+        def start(self) -> None:
+            calls.append(("start", None))
+            if fault == "start":
+                raise original
+
+        def join(self, timeout: float) -> None:
+            calls.append(("join", timeout))
+
+    def sleep(seconds: float) -> None:
+        assert seconds == resources.release_poll_interval_seconds
+        raise original
+
+    def monotonic() -> float:
+        if fault == "clock":
+            raise original
+        return float(fake.clock.monotonic())
+
+    clock = dataclasses.replace(fake.clock, monotonic=monotonic, sleep=sleep)
+    spy = SpyChild()
+    monkeypatch.setattr(wp8_live_process, "spawn_owned_python", lambda *args, **kwargs: spy)
+    monkeypatch.setattr(wp8_live_process, "_BoundedReader", Reader)
+    retained = retained_owner_count()
+    runner = ProjectOperatorRunner(wp8_root, wp8_root / ".tmp/logs", resources, clock)
+    with pytest.raises(BaseException) as raised:
+        runner.run(
+            "fork", profile_path=ROUTE_PROFILES[SDXL], input_path=PACKET, timeout_seconds=50.0
+        )
+    started = fault in {"poll", "clock", "sleep"}
+    expected: list[tuple[str, float | None]] = (
+        [] if fault in {"pipe", "construct"} else [("start", None)]
+    )
+    expected.append(("stop", 17.0))
+    if started:
+        expected.append(("join", 17.0))
+    assert calls == expected
+    if stop_mode == "verified":
+        assert raised.value is original
+        assert retained_owner_count() == retained
+    else:
+        assert isinstance(raised.value, InfrastructureStopError)
+        assert raised.value.reason_code == OWNED_CLEANUP_UNVERIFIED
+        assert retained_owner_count() == retained + 1
+        if stop_mode in {"raise", "interrupt"}:
+            assert raised.value.__cause__ is cleanup
+
+
+@pytest.mark.parametrize("stop_mode", ["verified", "unverified"])
+def test_operator_runner_join_failure_respects_cleanup_precedence(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    stop_mode: str,
+) -> None:
+    """A labelled reader join failure cannot hide an unverified owned tree."""
+
+    fake_venv(wp8_root)
+    (wp8_root / "runs/r").mkdir(parents=True)
+    (wp8_root / PACKET).write_bytes(b"{}")
+    fake = FakeClock()
+    process = Process(stdout=b"", verified=stop_mode == "verified")
+    process.exit_code = 0
+    owner = child(process, None, fake)
+    failure = RuntimeError("join failed")
+
+    def join(reader: Any, timeout: float) -> None:
+        raise failure
+
+    monkeypatch.setattr(wp8_live_process, "spawn_owned_python", lambda *args, **kwargs: owner)
+    monkeypatch.setattr(wp8_live_process._BoundedReader, "start", lambda self: None)
+    monkeypatch.setattr(wp8_live_process._BoundedReader, "join", join)
+    runner = ProjectOperatorRunner(
+        wp8_root, wp8_root / ".tmp/logs", example_resources(), fake.clock
+    )
+    with pytest.raises(InfrastructureStopError) as raised:
+        runner.run(
+            "fork", profile_path=ROUTE_PROFILES[SDXL], input_path=PACKET, timeout_seconds=50.0
+        )
+    assert process.calls and process.calls[-1].startswith("stop:")
+    assert raised.value.reason_code == (
+        OPERATOR_COMMAND_UNRESOLVED if stop_mode == "verified" else OWNED_CLEANUP_UNVERIFIED
+    )
+    assert raised.value.__cause__ is failure
+
+
 class Owned:
     """Labelled test double of a started owned child."""
 

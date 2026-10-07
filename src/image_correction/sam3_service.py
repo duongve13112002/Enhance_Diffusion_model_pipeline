@@ -26,6 +26,7 @@ from .concurrency import (
     ServiceBusyError,
     ServiceDeadlineError,
     WorkerStartupTimeoutError,
+    raise_cleanup_failures,
 )
 from .gpu_lease import (
     GPU_LEASE_CONFLICT_CODE,
@@ -88,6 +89,23 @@ class Sam3BatchAdapter(Protocol):
     def process_batch(self, work_items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]: ...
 
     def unload(self) -> None: ...
+
+
+class _AdapterCleanup:
+    """Retained operation with completion evidence from its own finally."""
+
+    def __init__(self, operation: Callable[[], None]) -> None:
+        self.done = threading.Event()
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(target=self._run, args=(operation,), daemon=False)
+
+    def _run(self, operation: Callable[[], None]) -> None:
+        try:
+            operation()
+        except BaseException as error:
+            self.error = error
+        finally:
+            self.done.set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +187,8 @@ class Sam3ManagedService:
         self._admission = threading.BoundedSemaphore(config.max_concurrent_requests)
         self._adapters: dict[int, Sam3BatchAdapter] = {}
         self._adapter_dirty: set[int] = set()
+        self._adapter_cleanup: dict[tuple[str, int], _AdapterCleanup] = {}
+        self._slot_cleanup_locks = [threading.Lock() for _ in range(config.worker_count)]
         self._available_slots = list(range(config.worker_count))
         self._gpu_leases: SlotGpuLeases | None = None
         self._slot_leases: dict[int, GpuLease] = {}
@@ -234,7 +254,10 @@ class Sam3ManagedService:
             return {
                 "ownership": "project_managed",
                 "process_backed": process_backed,
-                "healthy": not self._unhealthy and all(worker["healthy"] for worker in workers),
+                # A scheduler that could not start a worker refuses work until restart.
+                "healthy": not self._unhealthy
+                and not self._scheduler.restart_required
+                and all(worker["healthy"] for worker in workers),
                 "cleanup_verified": process_backed
                 and all(
                     worker["cleanup_verified"]
@@ -285,49 +308,70 @@ class Sam3ManagedService:
         effective_timeout = (
             self.config.shutdown_timeout_seconds if timeout_seconds is None else timeout_seconds
         )
+        if (
+            isinstance(effective_timeout, bool)
+            or not isinstance(effective_timeout, (int, float))
+            or not math.isfinite(effective_timeout)
+            or effective_timeout < 0
+        ):
+            raise ValueError("close timeout must be finite and non-negative")
+        deadline = time.monotonic() + effective_timeout
 
         with self._lifecycle_lock:
             self._closed = True
             adapters = tuple(self._adapters.items())
         errors: list[BaseException] = []
-        for _, adapter in adapters:
-            close_method = getattr(adapter, "close", None)
-            if callable(close_method):
-                try:
-                    close_method()
-                except BaseException as error:
-                    errors.append(error)
+        operations = []
+        for slot, adapter in adapters:
+
+            def close_owned(adapter: Sam3BatchAdapter = adapter, slot: int = slot) -> None:
+                with self._slot_cleanup_locks[slot]:
+                    close_method = getattr(adapter, "close", None)
+                    if callable(close_method):
+                        close_method()
+
+            operations.append((slot, close_owned))
+        errors.extend(self._cleanup_operations("close", operations, deadline))
         try:
-            self._unload_all()
+            self._unload_all(deadline=deadline)
         except BaseException as error:
             errors.append(error)
         try:
-            self._scheduler.close(timeout_seconds=effective_timeout)
+            self._scheduler.close(timeout_seconds=max(0.0, deadline - time.monotonic()))
         except BaseException as error:
             errors.append(error)
         try:
-            self._unload_all()
+            self._unload_all(deadline=deadline)
         except BaseException as error:
             errors.append(error)
-        scheduler = self.snapshot()
-        if scheduler.active_batches or scheduler.queue_depth or scheduler.worker_count:
-            errors.append(RuntimeError("SAM 3 scheduler cleanup is unverified"))
-        for _, adapter in adapters:
+        try:
+            scheduler = self.snapshot()
+            if scheduler.active_batches or scheduler.queue_depth or scheduler.worker_count:
+                errors.append(RuntimeError("SAM 3 scheduler cleanup is unverified"))
+        except BaseException as error:
+            errors.append(error)
+        verifications = []
+        for slot, adapter in adapters:
             if not isinstance(adapter, Sam3ProcessAdapter):
                 continue
-            snapshot = adapter.snapshot()
-            if (
-                snapshot.compute_child_alive
-                or snapshot.io_worker_alive
-                or not snapshot.cleanup_verified
-            ):
-                errors.append(RuntimeError("SAM 3 process cleanup is unverified"))
+
+            def verify(adapter: Sam3ProcessAdapter = adapter) -> None:
+                snapshot = adapter.snapshot()
+                if (
+                    snapshot.compute_child_alive
+                    or snapshot.io_worker_alive
+                    or not snapshot.cleanup_verified
+                ):
+                    raise RuntimeError("SAM 3 process cleanup is unverified")
+
+            verifications.append((slot, verify))
+        errors.extend(self._cleanup_operations("verify", verifications, deadline))
         if errors:
             with self._lifecycle_lock:
                 self._unhealthy = True
-            raise RuntimeError(
-                "SAM 3 service cleanup encountered one or more failures"
-            ) from errors[0]
+            raise_cleanup_failures(
+                errors, RuntimeError("SAM 3 service cleanup encountered one or more failures")
+            )
 
     def _validate_work_item(self, work_item: SamWorkItem) -> None:
         if not isinstance(work_item.image_bytes, bytes):
@@ -432,30 +476,100 @@ class Sam3ManagedService:
                     if not self._unhealthy:
                         self._available_slots.append(slot)
 
-    def _unload_all(self) -> None:
-        with self._lifecycle_lock:
-            slots = tuple(self._adapter_dirty)
-        errors: list[Exception] = []
-        for slot in slots:
+    def _cleanup_operations(
+        self,
+        phase: str,
+        operations: Sequence[tuple[int, Callable[[], None]]],
+        deadline: float,
+    ) -> list[BaseException]:
+        # One bucket per owner, reserved before any fallible step, so every failure of
+        # an owner (construction, start, wait, operation, join) is flattened in owner
+        # order and the first owner's interrupt wins whichever phase observed it.
+        buckets: list[list[BaseException]] = [[] for _ in operations]
+        attempts: list[tuple[list[BaseException], tuple[str, int], _AdapterCleanup]] = []
+        # Start every independent owner before waiting for any bounded completion.
+        for bucket, (slot, operation) in zip(buckets, operations, strict=True):
+            key = (phase, slot)
             try:
+                with self._lifecycle_lock:
+                    attempt = self._adapter_cleanup.get(key)
+                    if attempt is None:
+                        attempt = _AdapterCleanup(operation)
+                        self._adapter_cleanup[key] = attempt
+                        try:
+                            attempt.thread.start()
+                        except BaseException as error:
+                            # A start() failure of any type keeps the record: a missing
+                            # ident does not prove that no native thread was launched.
+                            # Only the operation's own completion signal releases it.
+                            bucket.append(error)
+                attempts.append((bucket, key, attempt))
+            except BaseException as error:
+                bucket.append(error)
+        for bucket, key, attempt in attempts:
+            try:
+                attempt.done.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except BaseException as error:
+                bucket.append(error)
+            # Even an interrupted wait cannot hide a failure already produced by
+            # completed work. Unknown work stays retained for a later close.
+            if not attempt.done.is_set():
+                bucket.append(RuntimeError("SAM 3 adapter cleanup is unverified"))
+                continue
+            if attempt.error is not None:
+                bucket.append(attempt.error)
+            try:
+                attempt.thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            except BaseException as error:
+                bucket.append(error)
+            finally:
+                with self._lifecycle_lock:
+                    # Remove only the record this call consumed; a newer operation
+                    # admitted for the same key after another consumer removed this
+                    # one stays retained.
+                    if self._adapter_cleanup.get(key) is attempt:
+                        del self._adapter_cleanup[key]
+        return [error for bucket in buckets for error in bucket]
+
+    def _unload_all(self, *, deadline: float | None = None) -> None:
+        if deadline is None:
+            deadline = time.monotonic() + self.config.shutdown_timeout_seconds
+        with self._lifecycle_lock:
+            slots = tuple(
+                self._adapter_dirty
+                | {slot for phase, slot in self._adapter_cleanup if phase == "unload"}
+            )
+        operations = []
+        for slot in slots:
+
+            def release(slot: int = slot) -> None:
                 self._release_adapter(slot)
-            except Exception as error:
-                errors.append(error)
+
+            operations.append((slot, release))
+        errors = self._cleanup_operations("unload", operations, deadline)
         if errors:
             with self._lifecycle_lock:
                 self._unhealthy = True
-            raise RuntimeError("SAM 3 adapter cleanup failed") from errors[0]
+            raise_cleanup_failures(errors, RuntimeError("SAM 3 adapter cleanup failed"))
 
     def _release_adapter(self, slot: int) -> None:
         # The slot's GPU lease is released only after a successful unload; a failed
         # unload keeps it held (fail closed) until a later unload or process exit.
-        with self._lifecycle_lock:
-            if slot in self._adapter_dirty:
-                self._adapters[slot].unload()
-                self._adapter_dirty.remove(slot)
-            lease = self._slot_leases.pop(slot, None)
-        if lease is not None:
-            lease.release()
+        with self._slot_cleanup_locks[slot]:
+            with self._lifecycle_lock:
+                dirty = slot in self._adapter_dirty
+                adapter = self._adapters.get(slot)
+                lease = self._slot_leases.get(slot)
+            if dirty:
+                assert adapter is not None
+                adapter.unload()
+            if lease is not None:
+                lease.release()
+            with self._lifecycle_lock:
+                self._adapter_dirty.discard(slot)
+                # Drop only the lease this release returned, never a newer owner's.
+                if lease is not None and self._slot_leases.get(slot) is lease:
+                    del self._slot_leases[slot]
 
 
 def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:

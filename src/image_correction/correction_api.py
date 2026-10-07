@@ -140,7 +140,7 @@ class ReviewedCorrectionExecutionEnvelope(CorrectionApiModel):
     config_sha256: Sha256Digest
     capability_id: RegistryId | None = None
     editor_metadata_sha256: Sha256Digest | None = None
-    timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
+    timeout_seconds: StrictFloat = Field(gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS)
     payloads: Annotated[tuple[ExecutionBinaryMetadata, ...], Field(min_length=1, max_length=67)]
 
     @model_validator(mode="after")
@@ -404,7 +404,7 @@ def create_correction_app(
             metadata, binary, media_types = await _read_multipart(request, active_limits)
             envelope = _parse_envelope(metadata)
             if envelope.timeout_seconds > active_limits.max_deadline_seconds:
-                raise ValueError("execution deadline exceeds API policy")
+                return _error(422, "execution_deadline_exceeds_api_policy")
             if set(binary) != {item.part_name for item in envelope.payloads}:
                 raise ValueError("multipart parts do not match the reviewed envelope")
             _validate_binary_payloads(envelope, binary, media_types, active_limits)

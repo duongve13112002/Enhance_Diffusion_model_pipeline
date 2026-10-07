@@ -62,6 +62,65 @@ class ServiceBusyError(RuntimeError):
     """Raised when bounded service admission cannot accept another request."""
 
 
+def _first_interrupt(errors: Sequence[BaseException]) -> BaseException | None:
+    """Return the first KeyboardInterrupt or SystemExit, in owner order, in any failure graph.
+
+    The graph covers group members and both ``__cause__`` and ``__context__`` links, so a
+    leaf that wraps an interrupt is still an interrupt owner. ``__suppress_context__`` only
+    hides a link in tracebacks and never hides the interrupt here. Each exception object
+    is visited once, so chains that form a cycle terminate.
+    """
+
+    seen: set[int] = set()
+    for error in errors:
+        pending = [error]
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, (KeyboardInterrupt, SystemExit)):
+                return current
+            linked: list[BaseException] = []
+            if isinstance(current, BaseExceptionGroup):
+                linked.extend(current.exceptions)
+            if current.__cause__ is not None:
+                linked.append(current.__cause__)
+            if current.__context__ is not None:
+                linked.append(current.__context__)
+            # Reversed so the pre-order walk visits members, then cause, then context.
+            pending.extend(reversed(linked))
+    return None
+
+
+def raise_cleanup_failures(errors: Sequence[BaseException], failure: Exception) -> None:
+    """Preserve every cleanup failure and the identity of the first interrupt."""
+
+    if not errors:
+        return
+
+    interrupt = _first_interrupt(errors)
+    if interrupt is not None:
+        # Keep a prior nested aggregate when an outer cleanup adds more failures.
+        others: list[BaseException] = []
+        for error in errors:
+            if isinstance(error, BaseExceptionGroup):
+                remaining = error.subgroup(
+                    lambda item: not isinstance(item, BaseExceptionGroup) and item is not interrupt
+                )
+                if remaining is not None:
+                    others.append(remaining)
+            elif error is not interrupt:
+                others.append(error)
+        if interrupt.__cause__ is not None:
+            others.insert(0, interrupt.__cause__)
+        if others:
+            raise interrupt from BaseExceptionGroup(str(failure), others)
+        raise interrupt
+    cause = errors[0] if len(errors) == 1 else BaseExceptionGroup(str(failure), errors)
+    raise failure from cause
+
+
 class ServiceDeadlineError(TimeoutError):
     """Raised when a request expires before a result is available."""
 
@@ -82,7 +141,8 @@ class WorkerStartupTimeoutError(ServiceDeadlineError):
 
 @dataclass(frozen=True, slots=True)
 class ConcurrencySnapshot:
-    """Scheduling evidence; rejected includes queue overflow and pre-execution expiry.
+    """Scheduling evidence; rejected includes queue overflow, pre-execution expiry and
+    admissions withdrawn because a worker failed to start.
 
     Every admitted request that expires before execution is rejected exactly once,
     including when its caller observes the deadline first. Running timeouts are not
@@ -145,7 +205,10 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         self._condition = threading.Condition(threading.RLock())
         self._pending: list[_Pending[InputT, OutputT, KeyT]] = []
         self._workers: set[threading.Thread] = set()
+        self._unverified_workers: set[threading.Thread] = set()
+        self._worker_done: dict[threading.Thread, threading.Event] = {}
         self._closed = False
+        self._restart_required = False
         self._admitted = 0
         self._completed = 0
         self._rejected = 0
@@ -179,12 +242,24 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             self._discard_unrunnable_locked(admitted_at)
             if self._closed:
                 raise ServiceBusyError("service scheduler is closed")
+            if self._restart_required:
+                raise ServiceBusyError("service scheduler requires a process restart")
             if len(self._pending) >= self._max_queue_size:
                 self._rejected += 1
                 raise ServiceBusyError("service queue capacity is exhausted")
             self._pending.append(pending)
             self._admitted += 1
-            self._ensure_workers_locked()
+            try:
+                self._ensure_workers_locked()
+            except BaseException:
+                # The caller never waits for this request after the failure. Workers
+                # cannot take it while this lock is held, so withdraw it before any
+                # later worker could run it with nobody waiting.
+                if any(request is pending for request in self._pending):
+                    self._pending = [request for request in self._pending if request is not pending]
+                    pending.future.cancel()
+                    self._rejected += 1
+                raise
             self._condition.notify_all()
         remaining = max(0.0, deadline - self._clock())
         try:
@@ -218,6 +293,16 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
                 "service request exceeded its deadline",
                 work_continues=not cancelled,
             ) from error
+
+    @property
+    def restart_required(self) -> bool:
+        """True after a worker failed to start: the scheduler refuses work until restart.
+
+        Read without the condition so service health snapshots taken under their own
+        lifecycle locks add no lock-order edge; the flag only ever goes from False to True.
+        """
+
+        return self._restart_required
 
     def snapshot(self) -> ConcurrencySnapshot:
         """Return current and high-water scheduling counters."""
@@ -270,56 +355,110 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             pending, self._pending = self._pending, []
             for request in pending:
                 request.future.cancel()
-            workers = tuple(self._workers)
+            workers = tuple(
+                (worker, self._worker_done.get(worker))
+                for worker in self._workers | self._unverified_workers
+            )
             self._condition.notify_all()
         deadline = self._clock() + timeout_seconds
-        for worker in workers:
-            worker.join(timeout=max(0.0, deadline - self._clock()))
+        errors: list[BaseException] = []
+        for worker, done in workers:
+            try:
+                worker.join(timeout=max(0.0, deadline - self._clock()))
+            except BaseException as error:
+                errors.append(error)
+            try:
+                if done is None or not done.wait(timeout=max(0.0, deadline - self._clock())):
+                    errors.append(RuntimeError("service workers did not stop before the deadline"))
+            except BaseException as error:
+                errors.append(error)
         with self._condition:
             self._prune_workers_locked()
-            if self._workers:
-                raise RuntimeError("service workers did not stop before the deadline")
+        raise_cleanup_failures(errors, RuntimeError("service worker cleanup failed"))
 
     def _ensure_workers_locked(self) -> None:
         missing = self._configured_workers - len(self._workers)
         for index in range(missing):
+            done = threading.Event()
             worker = threading.Thread(
-                target=self._worker,
+                target=self._run_worker,
+                args=(done,),
                 name=f"inference-batch-{index}",
                 daemon=False,
             )
             self._workers.add(worker)
-            worker.start()
+            self._worker_done[worker] = done
+            # A start() failure of any type keeps the record: a missing ident does not
+            # prove that no native thread was launched. Only the worker's own completion
+            # signal releases it, so close fails closed after an unproven start.
+            try:
+                worker.start()
+            except Exception:
+                # A start failure that is not an interrupt leaves a record no worker will
+                # ever release, so capacity is no longer provable: refuse queued and new
+                # work at once instead of letting each request wait out its deadline
+                # (decision 168). An interrupt during the start wait is left to propagate:
+                # its launched worker releases its own record and the scheduler recovers.
+                self._restart_required = True
+                self._refuse_pending_locked()
+                raise
+
+    def _refuse_pending_locked(self) -> None:
+        refused, self._pending = self._pending, []
+        for request in refused:
+            if not request.future.done():
+                request.future.set_exception(
+                    ServiceBusyError("service scheduler requires a process restart")
+                )
+                self._rejected += 1
 
     def _prune_workers_locked(self) -> None:
-        self._workers = {worker for worker in self._workers if worker.is_alive()}
+        # Only the owned worker's final completion signal can release ownership.
+        for worker in tuple(self._workers | self._unverified_workers):
+            done = self._worker_done.get(worker)
+            if done is not None and done.is_set():
+                self._workers.discard(worker)
+                self._unverified_workers.discard(worker)
+                del self._worker_done[worker]
+            else:
+                self._workers.add(worker)
+                self._unverified_workers.add(worker)
 
-    def _worker(self) -> None:
+    def _run_worker(self, done: threading.Event) -> None:
         current = threading.current_thread()
         try:
-            while True:
-                with self._condition:
-                    batch = self._take_batch_locked()
-                    if not batch:
-                        return
-                    self._active_batches += 1
-                    self._max_active_batches = max(
-                        self._max_active_batches,
-                        self._active_batches,
-                    )
-                    self._max_batch_size_seen = max(self._max_batch_size_seen, len(batch))
-                try:
-                    self._process_batch(batch)
-                finally:
-                    with self._condition:
-                        self._active_batches -= 1
-                        self._condition.notify_all()
+            self._worker()
         finally:
             with self._condition:
+                # No callback or resource release remains after this point.
+                done.set()
                 self._workers.discard(current)
-                if self._pending and not self._closed:
-                    self._ensure_workers_locked()
-                self._condition.notify_all()
+                self._unverified_workers.discard(current)
+                self._worker_done.pop(current, None)
+                try:
+                    if self._pending and not self._closed:
+                        self._ensure_workers_locked()
+                finally:
+                    self._condition.notify_all()
+
+    def _worker(self) -> None:
+        while True:
+            with self._condition:
+                batch = self._take_batch_locked()
+                if not batch:
+                    return
+                self._active_batches += 1
+                self._max_active_batches = max(
+                    self._max_active_batches,
+                    self._active_batches,
+                )
+                self._max_batch_size_seen = max(self._max_batch_size_seen, len(batch))
+            try:
+                self._process_batch(batch)
+            finally:
+                with self._condition:
+                    self._active_batches -= 1
+                    self._condition.notify_all()
 
     def _take_batch_locked(self) -> list[_Pending[InputT, OutputT, KeyT]]:
         while True:

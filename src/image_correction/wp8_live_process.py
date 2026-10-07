@@ -573,6 +573,9 @@ class ProjectOperatorRunner:
             raise InfrastructureStopError(
                 OPERATOR_COMMAND_UNRESOLVED, "the operator command could not be prepared"
             ) from error
+        reader: _BoundedReader | None = None
+        reader_started = False
+        exit_code: int | None = None
         child = spawn_owned_python(
             self._root,
             argv,
@@ -586,25 +589,45 @@ class ProjectOperatorRunner:
             monotonic=self._clock.monotonic,
             sleep=self._clock.sleep,
         )
-        stream = child.stdout
-        if stream is None:
-            child.stop(resources.service_stop_timeout_seconds)
-            raise InfrastructureStopError(OPERATOR_COMMAND_UNRESOLVED, "no operator output pipe")
-        reader = _BoundedReader(stream, MAX_OPERATOR_OUTPUT_BYTES)
-        reader.start()
-        deadline = self._clock.monotonic() + timeout_seconds
-        exit_code: int | None = None
-        while True:
-            exit_code = child.poll()
-            if exit_code is not None or self._clock.monotonic() >= deadline:
-                break
-            self._clock.sleep(resources.release_poll_interval_seconds)
-        stopped = child.stop(resources.service_stop_timeout_seconds)
-        reader.join(resources.service_stop_timeout_seconds)
-        if not stopped:
-            raise InfrastructureStopError(
-                OWNED_CLEANUP_UNVERIFIED, "the operator command tree was not released"
-            )
+        try:
+            stream = child.stdout
+            if stream is None:
+                raise InfrastructureStopError(
+                    OPERATOR_COMMAND_UNRESOLVED, "no operator output pipe"
+                )
+            reader = _BoundedReader(stream, MAX_OPERATOR_OUTPUT_BYTES)
+            reader.start()
+            reader_started = True
+            deadline = self._clock.monotonic() + timeout_seconds
+            while True:
+                exit_code = child.poll()
+                if exit_code is not None or self._clock.monotonic() >= deadline:
+                    break
+                self._clock.sleep(resources.release_poll_interval_seconds)
+        finally:
+            cleanup_error: BaseException | None = None
+            try:
+                stopped = child.stop(resources.service_stop_timeout_seconds)
+            except BaseException as error:
+                # Unknown ownership must outlive this stack, even if stop itself interrupts.
+                _retain(child)
+                stopped = False
+                cleanup_error = error
+            try:
+                if reader_started and reader is not None:
+                    reader.join(resources.service_stop_timeout_seconds)
+            except BaseException as error:
+                if stopped:
+                    raise InfrastructureStopError(
+                        OPERATOR_COMMAND_UNRESOLVED,
+                        "the operator output reader could not be joined",
+                    ) from error
+                cleanup_error = cleanup_error or error
+            if not stopped:
+                raise InfrastructureStopError(
+                    OWNED_CLEANUP_UNVERIFIED, "the operator command tree was not released"
+                ) from cleanup_error
+        assert reader is not None
         if exit_code is None or reader.is_alive():
             raise InfrastructureStopError(
                 OPERATOR_COMMAND_UNRESOLVED, "the operator command did not finish in time"

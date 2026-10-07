@@ -446,7 +446,10 @@ class EditorManagedService:
                 "resource_envelope": (
                     None if self.resource_envelope is None else self.resource_envelope.evidence()
                 ),
-                "healthy": not self._unhealthy and all(item["healthy"] for item in workers),
+                # A scheduler that could not start a worker refuses work until restart.
+                "healthy": not self._unhealthy
+                and not self._scheduler.restart_required
+                and all(item["healthy"] for item in workers),
                 "cleanup_verified": bool(workers)
                 and all(
                     item["cleanup_verified"]
