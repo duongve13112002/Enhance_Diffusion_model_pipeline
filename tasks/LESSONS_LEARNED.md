@@ -62,4 +62,16 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
-None since the 2026-10-07 condense. Add new full entries here (newest first).
+Add new full entries here (newest first).
+
+### 2026-10-07 PM left agents idle and missed a dead Codex job
+
+- **Symptom:** while the user was away, three Codex jobs finished and stayed unprocessed, and a Codex review sat in `running / finalizing` for an hour after its turn was interrupted; the user noticed the idle slots, the PM did not. In the same day a Gemini review returned an empty `response` with `status: SUCCESS`, and the agent count briefly exceeded the cap.
+- **Root cause:** one-shot waiters, one per job, that the PM had to re-arm by hand after every completion (forgotten once); waiters that only matched terminal states, so an interrupted job that never reaches a terminal state was invisible; `codex-companion cancel` hangs and its interrupt leaves the job non-terminal; Gemini success was read from `status` without checking `response` and `denied_actions` (the prompt had invited it to run the project `.venv`, so it read outside its workspace and the headless deny emptied the answer).
+- **Prevention:**
+  - One supervisor (`.tmp/pm-scripts/pm-supervisor.ps1`) watches every job in the registry `.tmp/pm-state/agents.json`. It bounds each status call, flags `stalled` (log idle 30 min), `overtime`, `empty_response` and denied actions, and always ends with a heartbeat. Register a job the moment it launches and remove it only after its result is processed.
+  - A recurring session heartbeat (CronCreate, every 20 min) re-arms the supervisor and fills free slots from `.tmp/pm-state/queue.md`. Keep the queue stocked with ready prompts so a freed slot is refilled at once.
+  - Never chain anything after `codex-companion cancel`; run it bounded and alone, then treat the job as dead.
+  - Gemini review prompts say "read only inside your workspace, run no commands"; a result counts only if `response` is non-empty.
+  - Count Codex, Claude and Gemini slots from the registry before every launch.
+- **Evidence:** PM log `.tmp/pm-scripts/pm-log-1007.md` (23:2x-23:5x entries); jobs `task-muyafuc7-ifr386` (interrupted 22:54, no report) and Gemini `review-qcs-p2-g` (`denied_actions: read_file`).
