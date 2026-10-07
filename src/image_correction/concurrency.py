@@ -145,6 +145,7 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         self._condition = threading.Condition(threading.RLock())
         self._pending: list[_Pending[InputT, OutputT, KeyT]] = []
         self._workers: set[threading.Thread] = set()
+        self._unverified_workers: set[threading.Thread] = set()
         self._closed = False
         self._admitted = 0
         self._completed = 0
@@ -270,13 +271,28 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             pending, self._pending = self._pending, []
             for request in pending:
                 request.future.cancel()
-            workers = tuple(self._workers)
+            workers = tuple(self._workers | self._unverified_workers)
             self._condition.notify_all()
         deadline = self._clock() + timeout_seconds
+        errors: list[BaseException] = []
+        unverified_workers: set[threading.Thread] = set()
         for worker in workers:
-            worker.join(timeout=max(0.0, deadline - self._clock()))
+            try:
+                worker.join(timeout=max(0.0, deadline - self._clock()))
+            except BaseException as error:
+                errors.append(error)
+                unverified_workers.add(worker)
         with self._condition:
+            self._unverified_workers.difference_update(workers)
+            self._unverified_workers.update(unverified_workers)
             self._prune_workers_locked()
+            if errors:
+                interrupt = next(
+                    (error for error in errors if not isinstance(error, Exception)), None
+                )
+                if interrupt is not None:
+                    raise interrupt
+                raise RuntimeError("service worker cleanup failed") from errors[0]
             if self._workers:
                 raise RuntimeError("service workers did not stop before the deadline")
 
@@ -292,7 +308,12 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             worker.start()
 
     def _prune_workers_locked(self) -> None:
-        self._workers = {worker for worker in self._workers if worker.is_alive()}
+        # A failed join is not proof of teardown, even if is_alive says False.
+        self._workers = {
+            worker
+            for worker in self._workers | self._unverified_workers
+            if worker in self._unverified_workers or worker.is_alive()
+        }
 
     def _worker(self) -> None:
         current = threading.current_thread()

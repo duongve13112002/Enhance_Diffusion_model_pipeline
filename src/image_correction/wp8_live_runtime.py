@@ -929,6 +929,10 @@ def _ready(http: HttpClient, spec: ServiceSpec, timeout: float) -> bool:
     return response.status == 200
 
 
+# Unknown teardown must not drop the last reference to a native ownership handle.
+_UNVERIFIED_SERVICE_SESSIONS: list[ServiceSession] = []
+
+
 class ServiceSession:
     """Started owned services; ``alive`` checks them, ``stop`` proves their teardown."""
 
@@ -974,26 +978,40 @@ class ServiceSession:
         return all(child.poll() is None for _, child in self._started)
 
     def stop(self) -> None:
-        """Stop in reverse start order; raise unless every tree and port is released."""
+        """Attempt every tree and port; retain unknown owners before raising failure."""
 
-        verified = True
         settings = self._settings
-        while self._started:
-            spec, child = self._started.pop()
+        remaining: list[tuple[ServiceSpec, OwnedChild]] = []
+        errors: list[BaseException] = []
+        for spec, child in reversed(self._started):
             try:
                 stopped = child.stop(settings.service_stop_timeout_seconds)
-            except Exception:  # an unverifiable stop is an unknown state
+            except BaseException as error:
+                errors.append(error)
                 stopped = False
-            released = self._ports.released(
-                spec.readiness_base_url,
-                settings.service_stop_timeout_seconds,
-                settings.release_poll_interval_seconds,
-            )
-            verified = verified and stopped and released
-        if not verified:
+            try:
+                released = self._ports.released(
+                    spec.readiness_base_url,
+                    settings.service_stop_timeout_seconds,
+                    settings.release_poll_interval_seconds,
+                )
+            except BaseException as error:
+                errors.append(error)
+                released = False
+            if not stopped or not released:
+                remaining.append((spec, child))
+        self._started = list(reversed(remaining))
+        if remaining:
+            if self not in _UNVERIFIED_SERVICE_SESSIONS:
+                _UNVERIFIED_SERVICE_SESSIONS.append(self)
+            interrupt = next((error for error in errors if not isinstance(error, Exception)), None)
+            if interrupt is not None:
+                raise interrupt
             raise InfrastructureStopError(
                 OWNED_CLEANUP_UNVERIFIED, "an owned service tree or port was not released"
-            )
+            ) from (errors[0] if errors else None)
+        if self in _UNVERIFIED_SERVICE_SESSIONS:
+            _UNVERIFIED_SERVICE_SESSIONS.remove(self)
 
 
 @contextmanager

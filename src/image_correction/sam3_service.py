@@ -289,12 +289,12 @@ class Sam3ManagedService:
             adapters = tuple(self._adapters.items())
         errors: list[BaseException] = []
         for _, adapter in adapters:
-            close_method = getattr(adapter, "close", None)
-            if callable(close_method):
-                try:
+            try:
+                close_method = getattr(adapter, "close", None)
+                if callable(close_method):
                     close_method()
-                except BaseException as error:
-                    errors.append(error)
+            except BaseException as error:
+                errors.append(error)
         try:
             self._unload_all()
         except BaseException as error:
@@ -433,11 +433,11 @@ class Sam3ManagedService:
     def _unload_all(self) -> None:
         with self._lifecycle_lock:
             slots = tuple(self._adapter_dirty)
-        errors: list[Exception] = []
+        errors: list[BaseException] = []
         for slot in slots:
             try:
                 self._release_adapter(slot)
-            except Exception as error:
+            except BaseException as error:
                 errors.append(error)
         if errors:
             with self._lifecycle_lock:

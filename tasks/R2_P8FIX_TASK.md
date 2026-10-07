@@ -157,3 +157,153 @@ The canonical Git metadata is outside the writable root and read-only in this sa
 ## PM triage of attempt 1 (2026-10-07)
 
 - Sol review READY (tasks/R2_P8FIX_REVIEW_1_SOL.md); Gemini review pending. Sol reproduced an inherited P2 in unchanged code, same class as F2: wp8_live_runtime.py:984/987 ServiceSession.stop() stops cleaning remaining children when stop() or the port-release probe raises KeyboardInterrupt. A missed sibling, so attempt 2 costs no ladder budget (AGENTS.md section 13). Attempt 2 (Sol) fixes it at class level.
+
+## R2-P8FIX attempt 2 (2026-10-07)
+
+### Task brief
+
+- **Task name:** R2-P8FIX attempt 2, R1 multi-owner teardown interrupt repair.
+- **Responsible role:** Implementer; PM owns independent review and integration.
+- **Task difficulty and assigned model:** Tier 2, GPT-6.1 Sol on Codex, explicitly assigned by user; high-risk lifecycle work. No host effort setting independently asserted.
+- **Reasoning effort and reason:** Host setting unavailable; inspect ownership and exception precedence before editing.
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md`, `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** Attempt every remaining owner under bounded cleanup even after a stop/probe interrupt; retain unknown ownership and defer failure until the loop completes.
+- **Current status:** REVIEWING; implementation and scoped validation complete, independent review pending PM.
+- **What was already done:** Attempt 1 `172fbfd` fixes F1/F2; triage HEAD `6e63a6b` assigns inherited R1. Existing research and review evidence above are reused.
+- **Scope and affected files:** `wp8_live_runtime.py`, sibling `sam3_service.py` adapter-unload loop, labelled-double regression tests and this task file. Shared PM records/docs remain PM-owned at acceptance under decision 113.
+- **Expected output:** Class repair, sibling inventory, focused tests, 3-10 changed-line mutants, static checks and appended handoff; working-tree delivery only.
+- **Acceptance criteria:** Stop and port-probe interrupts do not skip later children; normal reverse-order stop succeeds; unverified owners remain strongly held; first interrupt identity or aggregate cleanup failure is raised only after all attempts. Attempt 1 behavior stays intact.
+- **Constraints and security cautions:** Canonical `.venv` read-only; worktree source/temp, no user site or bytecode, CPU labelled doubles, at most two pytest workers; no installs, real-child additions, secrets access, GPU/provider calls, Git mutation or historical evidence rebinding.
+- **What must not be repeated:** Full suite, unchanged mutant replay, F3 edits, claims of native/live lifecycle or release qualification.
+
+### Research required before code
+
+1. Which multi-owner teardown loops can skip remaining owners after an interrupt, including nested loops?
+2. Which objects keep native ownership alive after unverified cleanup, and what happens after the context manager drops its session?
+3. Which existing configured stop/poll bounds apply, and which exception identity/aggregate contracts must remain?
+
+### Configuration impact
+
+- WP8: existing `ResourceSettings.service_stop_timeout_seconds` (strict positive <=600) and `release_poll_interval_seconds` (strict positive <=60, cross-checked against release deadline) in `wp8_contracts.py`, profile `configs/evaluation/wp8.example.yaml` (60 s / 1 s). Both calls retain these configured values; no new bound, retry or default.
+- SAM: `Sam3ServiceConfig.shutdown_timeout_seconds` and process-adapter worker shutdown/kill budgets remain unchanged; `_unload_all` only changes failure isolation across existing adapter slots. Existing adapter/lease ownership stays held on a failed unload. Profile `configs/services/sam3.example.yaml`.
+- Lifecycle: process-lifetime retention for unverified WP8 sessions is a safety invariant, with no user switch. Successful cleanup removes that retention; unverified children remain in the session for explicit later cleanup.
+- Unaffected: model/provider/artifact identity, endpoints, topology/dtype/RAM/VRAM, concurrency/batching, geometry/inference/seed, acquisition, cache/temp/output and all attempt 1 deadline/reader settings. No deployment values or profiles change.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Interrupt hierarchy | Installed CPython 3.12.10 built-in MRO, guarded canonical interpreter probe | Raw runtime inspection | KeyboardInterrupt and SystemExit inherit BaseException, not Exception; preserve the actual object after cleanup | experiment |
+| WP8 cleanup/ownership | `wp8_live_runtime.py`, `wp8_live_process.py` at `6e63a6b`; R1 reproduction | Raw source/report | Session pops owner before proof, catches only Exception, leaves probe unguarded; leaf interrupted stop can bypass retention; session itself must stay strongly held | source-verified |
+| Sibling nested loop | `sam3_service.py` at `6e63a6b`, `_unload_all`, `_release_adapter`, `close` | Raw source | Outer close catches BaseException, but inner unload catches only Exception and can skip slots; failed unload retains dirty slot and lease | source-verified |
+| Other owner loops | Qwen pool, editor/SAM close, B3 run cleanup and qualification runners at `6e63a6b` | Raw source | Existing per-owner BaseException guards continue cleanup and emit aggregate failures/reports; inventory to be recorded in completion | source-verified |
+| Configured bounds | `wp8_contracts.py`, `wp8.example.yaml`, `sam3_service.py` at `6e63a6b` | Raw source | Existing stop/poll and adapter lifecycle budgets reused; no external API, new model or algorithm introduced | source-verified |
+
+### Implementation plan
+
+1. Snapshot the WP8 pending owners; separately guard each stop and port probe with BaseException. Keep failed owners in original order and strongly retain their session; release retention only on proof. Re-raise first non-Exception interruption, otherwise the existing redacted aggregate refusal.
+2. Guard every SAM `_unload_all` slot with BaseException and preserve existing aggregate/unhealthy/lease behavior.
+3. Add labelled-double tests for stop/probe interrupts, ordinary failures, two interrupts, first-interrupt precedence, retained-owner retry and normal bounded multi-child stop; add nested SAM unload regression.
+4. Run affected tests and attempt 1 regressions, strict static checks, 3-10 focused copied-source mutants with origin guards. Record sibling/evidence scope, self-review and scratch cleanup; append final handoff. PM updates shared plan/status/snapshot and docs once at acceptance.
+
+### Pre-edit sibling extension: service worker joins
+
+The final caller sweep found `ConcurrentBatchScheduler.close` in `concurrency.py` joins multiple workers without per-worker guards. A join interrupt can skip remaining joins before editor/SAM cleanup proceeds. Scope therefore also includes this shared live-service owner loop and `tests/unit/test_concurrency.py` as affected coverage.
+
+**Configuration impact:** reuse the existing validated caller `timeout_seconds` and shared monotonic deadline. Editor and SAM `shutdown_timeout_seconds` remain derived from their configured worker shutdown/kill budgets (`configs/services/editor-sdxl.example.yaml`, other editor profiles and `configs/services/sam3.example.yaml`). Failed joins retain their workers in `_workers` and `_unverified_workers`, including across snapshots; no retry, extra budget, new default or setting.
+
+**Research evidence:** raw `concurrency.py` at `6e63a6b` shows unguarded bounded `Thread.join` loop; raw installed CPython 3.12.10 `threading.py` Thread.start/join evidence from attempt 1 is reused. Constructor does not start threads; labelled Thread subclasses permit deterministic interrupt/failure/normal/retry tests without native launches. No dtype/device allocation.
+
+**Plan:** guard every bounded join under BaseException, preserve unknown worker references even if the failed join's thread claims to be stopped, attempt all other joins, then raise the first interrupt or aggregate failure. Retain the existing deadline-expiry refusal when there is no join exception. Add one targeted changed-line mutant, within the 3-10 budget.
+
+Self-review also requires the outer SAM close loop's optional-close lookup to sit inside its existing BaseException guard: lookup is fallible per owner and must not skip later adapter closes. This uses the same SAM configuration impact and ownership inventory above; a labelled property interrupt and one focused mutant cover it.
+
+### Completion report
+
+- **Work completed:** `ServiceSession.stop` guards each stop and port probe independently, attempts remaining children in reverse start order, retains failed children in original order and strongly retains their session. It re-raises the first non-Exception interrupt object after all attempts; ordinary/unverified failures keep `OWNED_CLEANUP_UNVERIFIED`. Successful explicit later cleanup removes session retention. SAM unload and optional-close lookup now guard each adapter under BaseException. The shared scheduler guards every join within its existing shared deadline, retains unknown workers across snapshots and explicit later cleanup, and defers first interrupt or aggregate failure until all joins were attempted.
+- **Result and evidence:** 17 new labelled-double cases pass; affected runs passed 276, 73 and 24 tests, respectively, with no skips. These counts overlap and are not additive. Nine changed-line mutants killed. Ruff, format check, flake8 and strict mypy pass on all four changed Python files. Commands, failed mutant nodes, source hashes, scope memberships and cleanup accounting are in [R2_P8FIX_A2_CHECKS.json](R2_P8FIX_A2_CHECKS.json).
+- **Important changes and reasons:** A failed stop/probe/join cannot establish teardown, including when an interrupted Thread.join leaves `is_alive()` false. Session retention survives context-manager exit; worker retention survives snapshots. No automatic retry or extra timeout was introduced. SAM keeps its existing aggregate-error and dirty-slot/lease contract. Attempt 1 runtime files are unchanged (`git diff --quiet HEAD -- correction_api.py wp8_live_process.py` with their full source paths passed), and their focused regressions passed.
+- **Problems, risks and remaining work:** Independent review/integration pending PM. Unknown ownership intentionally remains held until explicit successful cleanup or process exit. Current source hashes stale prior bound qualification. Canonical evidence inventory is partial because 15 B3 directories deny read access; worktree has no `runs/` tree. No release/live/performance claim is made.
+
+### Additional research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Interrupted join proof | Installed CPython 3.12.10 `Lib/threading.py`, `_wait_for_tstate_lock`; Thread.start/join evidence above | Raw installed source plus reused attempt 1 source evidence | Exception handler can call `_stop()` before re-raising; a failed join plus false `is_alive()` must not silently discard ownership | source-verified |
+| Worker lifecycle and deadline | `concurrency.py`, editor/SAM service callers at `6e63a6b` | Raw source | One existing deadline bounds all joins; live thread targets retain scheduler ownership, and explicit unknown-worker set preserves failed joins across pruning/snapshots | source-verified |
+| Optional adapter close | `sam3_service.py` at `6e63a6b` | Raw source | Optional close lookup was outside the per-adapter BaseException guard; lookup interruption could skip remaining adapters | source-verified |
+| Class repair | `test_multi_owner_cleanup.py`, guarded canonical CPython 3.12.10; final checks JSON | Executed labelled doubles | Stop/probe/join/lookup interruptions attempt remaining owners; first interrupt identity, aggregate errors, strong retention, successful explicit later cleanup and normal bounded multi-owner stop verified | experiment |
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| WP8 per-child stop and release bound | `ResourceSettings.service_stop_timeout_seconds` | Existing strict finite positive <=600; passed unchanged to both calls | `configs/evaluation/wp8.example.yaml`: 60 s unchanged | `test_session_attempts_all_children_after_cleanup_exception` observes 17.25 s on both children and probes | configurable |
+| WP8 port-release poll interval | `ResourceSettings.release_poll_interval_seconds` | Existing strict positive <=60 and release-deadline cross-check | Same example: 1 s unchanged | Same test observes 0.25 s on every release probe, even after stop interruption | configurable |
+| Shared worker-join deadline | `ConcurrentBatchScheduler.close(timeout_seconds=...)`, editor/SAM service shutdown configs | Existing finite non-negative caller bound; every join gets remaining time from the same deadline | `configs/services/editor-sdxl.example.yaml` and `configs/services/sam3.example.yaml`: existing worker shutdown+kill derivation unchanged | `test_scheduler_joins_all_workers_and_retains_unknown_join_state` observes 17.25 s; existing `test_scheduler_rejects_invalid_idle_and_close_timeouts` passes | configurable |
+| SAM unload/close lifecycle and held slots | `Sam3ServiceConfig.shutdown_timeout_seconds`, existing adapter shutdown/kill settings; no new switch | Per-adapter BaseException isolation; failed unload leaves dirty adapter/lease ownership; outer close keeps aggregate refusal | Same SAM example; no default or profile change | `test_sam_unload_attempts_every_dirty_owner_and_retains_failed_slot`; `test_sam_close_lookup_interrupt_does_not_skip_remaining_adapters`; service closed with non-default 17.25 s | safety-bound |
+| Unknown WP8 ownership and explicit later cleanup | No configurable opt-out; `_UNVERIFIED_SERVICE_SESSIONS`, retained `_started` entries | Strong session/owner references retained on false/raising stop or false/raising probe; verified later cleanup removes retention | Safety invariant, no deployment default | Stop/probe exception matrix verifies original retained child, registry and explicit later cleanup; existing false/stuck-port tests pass | safety-bound |
+| Unknown worker ownership across pruning and snapshots | No configurable opt-out; `_unverified_workers` and `_workers` | Failed joins stay held even when `is_alive()` false; successful explicit join clears unknown state | Safety invariant, no deployment default | Scheduler exception/normal matrix and snapshot/retry assertions; M08 kills lost retention | safety-bound |
+| Failure precedence and sentinels | Existing `OWNED_CLEANUP_UNVERIFIED`; first non-Exception interrupt; existing SAM aggregate; new scheduler aggregate | Never report success from unknown teardown; original interrupt object preserved after remaining attempts | Redacted fixed cleanup errors, no user-selected failure vocabulary | Session first-interrupt matrix, ordinary-failure cases, SAM cause identity and scheduler matrix | safety-bound |
+| Fixed error messages | Existing WP8/SAM refusal messages and `service worker cleanup failed` | Fixed redacted error vocabulary; raw child exception text not added to a wire result | Existing service error contract; no new endpoint or schema | All three owner-loop regression groups check reason/type/cause or interrupt identity | protocol-bound |
+| Retained zero clamp, booleans, None and empty collections | No user setting | Existing non-negative remaining-time clamp; false/None mark unknown/failure; collections hold ownership/errors | No new numeric cap, output, artifact or platform literal | Normal stop, non-default deadline, interrupted stop/probe/join and explicit-cleanup cases | safety-bound |
+| Fixture bounds, clock, URLs, identifiers, fake PID, exception text and two-owner topology | Test-owned only | Labelled CPU doubles; no child/thread start, listener or inference in new tests | `tests/unit/test_multi_owner_cleanup.py` only | 17 parametrized cases | test-only |
+
+No artifact-bound or defect literal remains in the runtime delta. Identity/provider/device/resources/concurrency capacity/inference/storage settings are unchanged and excluded with concrete reasons in Configuration impact above.
+
+### Sibling sweep
+
+| Owner loop / checked boundary | Result and disposition |
+|---|---|
+| WP8 `ServiceSession.stop`, `owned_services`, `ProjectServiceLauncher` | Fixed stop/probe interrupt isolation and process-lifetime session retention; start ownership is stored before readiness and enclosing finally remains |
+| WP8 `ProjectOperatorRunner.run`, `OwnedProjectChild.stop` | Attempt 1 stop/join cleanup and unknown-owner retention unchanged; interrupted leaf stop is now also protected by session-level retention; no new native spawn path |
+| SAM `close`, `_unload_all`, `_release_adapter` | Fixed nested unload and optional-close lookup loops; every remaining adapter attempted; unsuccessful unload leaves dirty adapter and lease held |
+| Shared live-service `ConcurrentBatchScheduler.close`, snapshots/pruning | Fixed per-worker bounded joins and persistent unknown-worker retention; existing success/deadline refusal preserved |
+| Editor `close`, `EditorBackendRegistry.unload` | Existing per-slot/per-backend BaseException guards and aggregate cleanup errors; registry/backend references stay held; shared scheduler fix applies |
+| Qwen `QwenSupervisorPool.stop`, supervisor `_stop_locked` | Existing per-supervisor BaseException guards and aggregate failure; supervisor process/lease references stay held unless reaped; no change |
+| B3 `run` reverse child loop, `stop_child`, cleanup lease reads and port checks | Existing per-child BaseException loop attempts all owners and reports aggregate failed cleanup; stop phases are guarded and unknown trees prevent scratch deletion; cleanup lease reads contain BaseException; no change |
+| Managed embeddings close/cancel/drain | Owned-task cancellation/drain and `gather(..., return_exceptions=True)` join all worker tasks, preserve caller cancellation/cleanup error and backend ownership; distinct async lifecycle, no native child-stop loop changed |
+| Editor/FLUX/Qwen qualification cleanup; service concurrency harnesses | Existing BaseException guards across owned native-child/handle/service phases, configured waits and deferred failure; no new multi-child defect found in this scoped sweep |
+| Native editor/SAM process pipe loops, Linux guardian descriptor loops, owned diagnostics | Single-child handle/descriptor cleanup, rather than multi-child service owners; outer process cleanup retains unknown ownership and reports failure. OS-native lifecycle is not qualified by this source sweep |
+
+Sweep used raw source and an AST inventory of loops containing stop/close/unload calls, then inspected indirect scheduler/adapter loops and callers. This is scoped source evidence, not universal asynchronous-signal or native lifecycle qualification.
+
+### Checks and commands
+
+Use canonical `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src` (plus the task-owned origin plugin directory only for pytest), `CUDA_VISIBLE_DEVICES=-1`, `TMP`/`TEMP=<worktree>/.tmp/r2-p8fix-a2`. No install. Interpreter, pip, user-site state and package origin verified. The task-owned pytest plugin asserted package/runtime/SAM origin on every run and additionally scheduler origin on the final delta/mutants. All `-o pythonpath=` values use forward slashes. Full argv are preserved in checks JSON even though scratch plugins/copies are now removed.
+
+| Check | Class | Result |
+|---|---|---|
+| `python -m pytest -q -p no:cacheprovider -p origin_guard -n 2 -o pythonpath=<worktree>/src --basetemp=.tmp/r2-p8fix-a2/pytest-affected tests/unit/test_multi_owner_cleanup.py tests/unit/test_wp8_live_runtime.py tests/unit/test_sam3_service.py tests/unit/test_wp8_live_process.py tests/unit/test_correction_api.py tests/unit/test_wp8_live.py` | unit / mock_contract | 276 passed, 0 skipped, 273.73 s; before scheduler extension and optional-close lookup self-review repair |
+| Same flags, `pytest-scheduler`, new regression file plus `test_concurrency.py`, `test_sam3_service.py`, `test_editor_service.py`, `test_managed_service_server.py` | unit / mock_contract | 73 passed, 0 skipped, 16.05 s; after scheduler extension |
+| Same flags, `pytest-sam-final`, new regression file plus `test_sam3_service.py` | unit / mock_contract | 24 passed, 0 skipped, 5.60 s; after optional-close lookup repair |
+| Final new regression file alone, same origin/basetemp controls, `-n 0` | mock_contract | 17 passed, 0 skipped, 0.41 s; final test/source state |
+| `python -m ruff check`, `python -m ruff format --check`, `python -m flake8`, `python -m mypy --cache-dir=.tmp/r2-p8fix-a2/mypy` on `wp8_live_runtime.py`, `sam3_service.py`, `concurrency.py`, `test_multi_owner_cleanup.py` with full paths | static | All passed; strict mypy: no issues in four files |
+| Nine copied-source mutants, focused new test selection, `-n 0`, origin plugin and per-mutant worktree basetemp | mutation / mock_contract | 9/9 killed by regression assertions; no collection/setup errors; no broad replay |
+| `git diff --check`; byte hashes of AGENTS/CLAUDE and parent AGENTS; unchanged attempt 1 source check | integrity | Passed; rules remain byte-identical; F1/F2 runtime files unchanged |
+
+Mutants: M01 stop catches only Exception; M02 probe catches only Exception; M03 drop strong session retention; M04 last interrupt replaces first; M05 SAM unload catches only Exception; M06 drop pending unknown owners; M07 join catches only Exception; M08 prune unknown worker; M09 move SAM close lookup outside guard. All target changed lines or newly fixed siblings. Old unchanged attempt 1/reviewer mutants are `not_run` under decision 110.
+
+### Evidence scope and limitations
+
+- `wp8_live_runtime.py`: WP8 whole-package implementation closure.
+- `sam3_service.py`: Gemini-reference, FLUX HTTP, Qwen HTTP, served micro-batch/capacity-one and WP8 scopes.
+- `concurrency.py`: same top scopes plus editor/FLUX/Qwen service qualification scopes. Exact constant memberships and base/current SHA256 values are in checks JSON.
+- No scope list, subprocess entry point, immutable report, freeze, ledger, artifact binding or profile changed. Closure-test replay is `not_run`: imports, scope definitions and entry points did not change; membership was inspected directly. Old qualification cannot be rebound to these bytes.
+- Read-only old-hash search found 48 accessible canonical `runs/**/*.json` matches. Search exited 2 because 15 B3 directories deny read access; those entries were not bypassed or retried. The worktree has no `runs/`. PM must finish evidence disposition from an authorized environment; this is not an exhaustive stale inventory.
+- `not_run`: native Windows/Linux lifecycle, GPU/cloud/provider calls, quality/visual/performance, multi-GPU/multi-host, full suite, CI, installs, fresh qualification, independent reviews and Git mutation/push. New regressions use only labelled doubles; existing scheduler/service tests are bounded CPU contracts. Process census through WMI was unavailable (`Access denied`); no claim of a machine-wide zero-process census.
+
+### Self-review, lessons and cleanup
+
+Self-reviewed all runtime/test changes, acceptance criteria and audit rows: reverse-order/all-owner attempts, bounded stop/probe/join values, first-interrupt identity, ordinary aggregate errors, unknown ownership across context exit/snapshot, explicit later cleanup, normal idempotent stop, nested adapter failures, unchanged API/operator behavior, platform-neutral flow, storage/secrets and evidence scope. This is implementer self-review, not independent QA.
+
+Initial Ruff requested combined context managers; initial mypy could not resolve sibling test-helper imports, then inferred a selected scheduler worker as Thread. Fixed those by combining contexts, using self-contained typed doubles and narrowing the selected worker. A shell `-c` origin assertion lost quotes; moved probes into a task-owned script and verified origin before runtime edits. Prevention: use file-backed probes and type standalone labelled fixtures before full static checks; reuse the existing lessons rather than claim inherited typing errors.
+
+Cleanup first refused to treat the three test-owned `missing-snapshot-root` fixture trees as empty. Source verification bound each tree to `test_service_factory_rejects_missing_verified_snapshot_before_process_creation`; no deletion happened on that failed check. Removed only the recorded scratch root, Hypothesis storage and those three owned fixture roots after absolute containment and no-link/junction checks. Reclaimed **232,335,518 file bytes (221.57 MiB), 1,716 files**. Removed pytest basetemps, copied mutants, mypy/cache/probe scripts and test-created empty setup trees; retained only the small task/checks reports. No server, native child or real thread was started by the new regression doubles; check subprocesses completed. Empty `.tmp/tests` parent is left, with no owned fixture tree remaining.
+
+### Attempt 2 handoff
+
+- **Current status:** REVIEWING. Implementation and scoped validation complete; independent review pending PM.
+- **What was already done:** Fixed R1 in WP8 stop/probe cleanup and the sibling SAM unload/close-lookup and service scheduler join loops. Unknown ownership stays held; all remaining owners are attempted before the first interrupt or aggregate failure. Attempt 1 runtime files are unchanged. Seventeen labelled-double cases pass; scoped runs passed 276, 73 and 24 tests (overlapping counts), nine mutants were killed, and ruff/format/flake8/strict mypy pass. Research, sibling sweep and row-by-row Configuration audit are recorded above; no deployment settings changed. Scratch cleanup reclaimed 232,335,518 bytes.
+- **What the next agent must do:** Independently review the six-file working-tree delta and [checks record](R2_P8FIX_A2_CHECKS.json), including session/worker retention and nested SAM cleanup. PM completes the partial historical-evidence disposition, shared records/docs at acceptance, integration and CI. Stage/commit only from a Git-writable environment using the user's configured identity. Branch `r2-p8fix-20261007` remains at triage HEAD `6e63a6b`; no staging, commit or push was attempted or claimed.
+- **What must not be repeated:** No secrets access, provider/GPU calls, full suite, unchanged mutant replay, new native-child tests or historical evidence rebinding. Do not claim independent QA, release readiness, native/live cleanup, visual quality or performance from these CPU tests. Do not bypass inaccessible B3 evidence directories or the Git sandbox.
