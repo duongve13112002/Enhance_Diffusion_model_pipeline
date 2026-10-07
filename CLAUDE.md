@@ -85,6 +85,11 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 - `tasks/STATUS.md` and test reports keep completed, blocked, failed, skipped and not-run work distinct.
 - Read [tasks/LESSONS_LEARNED.md](tasks/LESSONS_LEARNED.md) (digest first) before a task; when a mistake recurs or takes several attempts, add symptom, root cause and prevention rule in the same change set.
 - Closed history is archived verbatim in [tasks/archive/](tasks/archive/); live files hold current work and link there.
+- **Token economy (user rule, decision 165, 2026-10-07).** Every agent keeps CLAUDE.md/AGENTS.md, PM memory, docs, task files, notes and handoffs lean:
+  - State each fact once, in the file that owns it, and link to it elsewhere. No repetition, narrative or history in live files; history goes to `tasks/archive/`, provenance to [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md).
+  - Prefer short bullets and tables; no filler, restated context or decorative text.
+  - Live-size budgets: CLAUDE.md about 30K characters; `tasks/STATUS.md` about 300 lines; `tasks/PROJECT_CONTEXT.md` about 150 lines; `MEMORY.md` under 3K characters. When an edit would exceed a budget, condense or archive in the same change set.
+  - Condensing never drops a rule or still-needed detail; moved content is archived verbatim.
 
 ## 10. Project-specific correction requirements
 
