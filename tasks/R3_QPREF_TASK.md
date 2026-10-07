@@ -1,4 +1,4 @@
-﻿# R3-QPREF Task and Configuration Audit
+# R3-QPREF Task and Configuration Audit
 
 > [!IMPORTANT]
 > Runtime work cannot start until `Configuration impact` is complete and cannot be accepted until every changed operational value has a tested row in `Configuration audit`. Missing or ignored configuration is a failed task.
@@ -108,3 +108,12 @@ Own scratch: only `.tmp/r3-qpref` created. Cleanup and Git outcome are recorded 
 - Git configured identity: `duongve13112002 <71595470+duongve13112002@users.noreply.github.com>`. Authorized local commit message: `Record R3-QPREF evidence blockers and configuration research`; branch `r3-qpref-20261008`. No attribution trailer or push; actual commit result is reported in chat.
 
 - Git outcome: `git add -- tasks/R3_QPREF_TASK.md tasks/R3_QPREF_CHECKS.md tasks/IMPLEMENTATION_PLAN.md tasks/STATUS.md tasks/PROJECT_CONTEXT.md` failed with `fatal: Unable to create .../.git/worktrees/r3-qpref/index.lock: Permission denied`. Shared Git metadata is outside the writable worktree root. No files staged, no commit created, no push. Do not bypass permissions or create an alternate repository. Both `git var GIT_AUTHOR_IDENT` and `GIT_COMMITTER_IDENT` matched the configured user identity above, with no tool attribution.
+
+### PM answer to the pending question (2026-10-08, PM decision pending user review)
+
+1. **Evidence gate.** `runs/` evidence lives only in the canonical checkout and is never copied into worktrees, so composition fails in every worktree by construction. QCS already changes hash-scoped source, so every bound route needs requalification after the R3 batch merge anyway (planned in `tasks/PROJECT_CONTEXT.md`: GPU requalification once after the merge). For this branch the composition check is recorded as `not_run (expected: no runs/ in worktree; post-merge requalification)`. It is not an implementation gate. Never copy or rebind evidence.
+2. **R3-T.** The accepted deadline fix `5bf6376` (branch `r3-deadline-20261006`) is integrated at the R3 batch merge. Do not merge or reimplement it here. Size the budgets assuming it is present. The combined behaviour is verified at batch integration and requalification.
+3. **Budgets.** Apply the researched floors as validated configuration: `candidate_timeout_seconds: 1400`, `job_timeout_seconds: 4500`. Floor-boundary tests must prove 1399 and 4439 are refused for the three-route Qwen-first profile. The material cost (a longer worst-case job on 8 GB) is reported as a PM decision pending user review.
+4. Composite clipping on Qwen stays an R3-P risk, recorded in docs; H200 stays without a Qwen route.
+
+Resume as attempt 1 continuation: implement, test, mutate and hand off per the original brief.
