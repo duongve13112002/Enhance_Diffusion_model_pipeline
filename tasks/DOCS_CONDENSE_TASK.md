@@ -256,3 +256,7 @@ Added in 0.22 (not rules removed or changed): pointer paragraph and digest at th
 - **What was already done:** everything listed under Work completed; lost-line check PASS; byte equality and CI asserts verified; link check run; memory consolidated with a backup.
 - **What the next agent must do:** review the equivalence table rule by rule against `git show 450e2b3:CLAUDE.md`; spot-check the digest against `tasks/archive/LESSONS_LEARNED_FULL.md` and the live STATUS/PROJECT_CONTEXT against the archives; decide the open questions above; merge the branch when accepted (docs-only push allowed).
 - **What must not be repeated:** do not rewrite archive files or their links; do not delete archived content; do not edit AGENTS.md without copying CLAUDE.md byte for byte; do not rerun the lost-line check on changed archives without recomputing against `450e2b3`.
+
+## Gemini equivalence review and PM fix (2026-10-07)
+
+Gemini review (review-docs-condense-g) FAIL on wording: 3 P1 (secrets 'place them in tool output', containment 'never substitute or write elsewhere', push hold widened beyond R2), 2 P2 (literal 'reason', platform 'OS, architecture and accelerator'), 2 P3 ('and protocols', 'Stable'). All restored verbatim by the PM (wording findings cost no attempt). Additions it flagged (token economy, CI limits from decision 159, PM_POLICY reading gate) are intended: decision 165, decision 159 and the split itself.
