@@ -629,7 +629,7 @@ def test_reference_compile_failure_is_refused_at_check_a() -> None:
 
 
 @pytest.mark.parametrize("later", ["absent", "compiler", "budget", "fits"])
-def test_candidate_budget_helper_preserves_compiler_reason_and_budget_precedence(
+def test_candidate_budget_helper_preserves_compiler_reason_without_budget_masking(
     monkeypatch: pytest.MonkeyPatch, later: str
 ) -> None:
     import image_correction.correction_production as production
@@ -645,7 +645,7 @@ def test_candidate_budget_helper_preserves_compiler_reason_and_budget_precedence
     monkeypatch.setattr(production, "_flux_route_budget_fits", check_double)
     services = ("first",) if later == "absent" else ("first", "second")
     routes = dict.fromkeys(services, object())
-    if later in {"absent", "compiler"}:
+    if later in {"absent", "compiler", "budget"}:
         with pytest.raises(ReferencePromptError) as raised:
             production._candidate_flux_budget_fits(None, services, lambda _service: None, routes)
         assert raised.value is error

@@ -1,0 +1,682 @@
+{"command": ["D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest_entry.py", "tests/unit/test_b3_best_effort.py", "tests/unit/test_b3_cluster_smoke.py", "tests/unit/test_b3_tls_qualifier.py", "tests/unit/test_ci_failure_invariants.py", "tests/unit/test_cli.py", "tests/unit/test_correction_jobs.py", "tests/unit/test_editor_process.py", "tests/unit/test_external_openai_services.py", "tests/unit/test_flux2_private_http.py", "tests/unit/test_images_edit_capacity_one_qualification.py", "tests/unit/test_images_edit_endpoint.py", "tests/unit/test_images_edit_mock_contracts.py", "tests/unit/test_images_edit_qualification.py", "tests/unit/test_openai_images_editor.py", "tests/unit/test_planner_binding.py", "tests/unit/test_prompt_segments.py", "tests/unit/test_qwen21_capacity_one.py", "tests/unit/test_r3_depth_attempt2.py", "tests/unit/test_r3_depth_attempt3.py", "tests/unit/test_reviewed_ledger_simulation.py", "tests/unit/test_wp12_service_boundary.py", "tests/unit/test_wp12_vlm.py", "-o", "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "-n", "2", "--basetemp", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest-supplemental", "-p", "no:cacheprovider", "-p", "origin_guard", "--no-cov", "--tb=short", "-ra", "--durations=15", "--junitxml", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-integration\\pytest-supplemental.xml"], "environment": {"PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "TEMP": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\temp", "TMP": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\temp", "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src"}}
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0
+rootdir: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration
+configfile: pyproject.toml
+plugins: anyio-4.15.1, hypothesis-6.168.3, asyncio-1.4.0, cov-7.1.0, xdist-3.8.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+created: 2/2 workers
+2 workers [1320 items]
+
+..........................s............................................. [  5%]
+........................................................................ [ 10%]
+...............s........................................................ [ 16%]
+........................................................................ [ 21%]
+........................................................................ [ 27%]
+........................................................................ [ 32%]
+.............................................................F.......... [ 38%]
+................Es....E.E.E....E.E.E....E.E............E................ [ 42%]
+..........F.......s..................................................... [ 48%]
+........................................................................ [ 53%]
+........................................................................ [ 59%]
+........................................................................ [ 64%]
+........................................................................ [ 70%]
+........................F..........F.F............FFFF.FFFFF.FFF..F..... [ 75%]
+........................................................................ [ 81%]
+............................s........................................... [ 86%]
+........................................................................ [ 91%]
+........................................................................ [ 97%]
+..................................                                       [100%]
+=================================== ERRORS ====================================
+__ ERROR at teardown of test_wal_idempotency_etag_and_append_only_artifacts ___
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\53d0a8c27e2d-9e95948d\\jobs.sqlite3'
+_ ERROR at teardown of test_database_schema_four_migrates_identity_and_newer_schema_is_rejected _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\8e3a4312fe9c-1795b37c\\schema-migration.sqlite3'
+_ ERROR at teardown of test_schema_five_store_migrates_additively_and_keeps_its_records _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\b190f6d0636a-43e6ff27\\schema-five.sqlite3'
+_ ERROR at teardown of test_schema_six_store_without_its_current_token_fails_closed _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\f9919b821262-3e97639b\\token-missing.sqlite3'
+____________ ERROR at teardown of test_commit_tokens_are_immutable ____________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\4fce9118d21e-da81af9e\\token-immutable.sqlite3'
+_ ERROR at teardown of test_restored_generation_reached_again_by_another_instance_is_detected[1] _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\1b0ac9c808fc-85da7a9e\\aba-1.sqlite3'
+_ ERROR at teardown of test_restored_generation_reached_again_by_another_instance_is_detected[2] _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\8169528e5867-01243952\\aba-2.sqlite3'
+__ ERROR at teardown of test_database_instance_is_revalidated_after_each_use __
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\62f737299d47-1f44aabb\\at-use-identity.sqlite3'
+_ ERROR at teardown of test_same_inode_same_instance_snapshot_rollback_is_rejected _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\a27d79d2ed03-89584827\\generation-live.sqlite3'
+_ ERROR at teardown of test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\conftest.py:214: in project_tmp
+    with _project_tmp_scope(project_root, request.node.nodeid) as path:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:144: in __exit__
+    next(self.gen)
+tests\conftest.py:207: in _project_tmp_scope
+    _remove_project_tmp(path)
+tests\conftest.py:194: in _remove_project_tmp
+    shutil.rmtree(path)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\shutil.py:633: in _rmtree_unsafe
+    os.unlink(fullname)
+E   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\tests\\0edec224a1c4-af5c3140\\jobs.sqlite3'
+================================== FAILURES ===================================
+___ test_doctor_reports_project_environment_without_checking_secret_values ____
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_cli.py:19: in test_doctor_reports_project_environment_without_checking_secret_values
+    result = main(["doctor", "--project-root", str(project_root), "--config", "configs/dev.yaml"])
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\cli.py:2204: in main
+    return _doctor(args.project_root, args.config)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\cli.py:565: in _doctor
+    expected_environment = resolved.project_paths.resolve(
+src\image_correction\paths.py:126: in resolve
+    return resolve_project_path(
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+________ test_windows_venv_launcher_and_real_child_share_the_owned_job ________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_flux2_private_http.py:2062: in test_windows_venv_launcher_and_real_child_share_the_owned_job
+    str(project_editor_python(project_root)),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_____ test_cli_selects_a_capacity_one_listener_by_its_local_services_key ______
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_qwen21_capacity_one.py:289: in test_cli_selects_a_capacity_one_listener_by_its_local_services_key
+    resolved = cli._flux_route_settings(_cli_args(project_root, LISTENER), "qwen_image_2_1")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\cli.py:1410: in _flux_route_settings
+    _require_project_environment(resolved)
+src\image_correction\cli.py:594: in _require_project_environment
+    expected = paths.resolve(".venv", approved_directories={".venv"}, require_exists=True)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:126: in resolve
+    return resolve_project_path(
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+______ test_windows_editor_callsite_owns_venv_interpreter_and_descendant ______
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:165: in test_windows_editor_callsite_owns_venv_interpreter_and_descendant
+    process = adapter._start()
+              ^^^^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+__________ test_transient_process_reaps_each_generation_and_recovers __________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:215: in test_transient_process_reaps_each_generation_and_recovers
+    assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[crash-EditorWorkerProtocolError] _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:375: in test_crash_corrupt_oom_and_hang_are_reaped_then_recover
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[malformed-EditorWorkerProtocolError] _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:375: in test_crash_corrupt_oom_and_hang_are_reaped_then_recover
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[oom-LocalEditorError] _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:375: in test_crash_corrupt_oom_and_hang_are_reaped_then_recover
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[hang-ServiceDeadlineError] _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:375: in test_crash_corrupt_oom_and_hang_are_reaped_then_recover
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_ test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped __
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:393: in test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_ test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:426: in test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+________ test_editor_inference_budget_after_ready_is_deadline_exceeded ________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:445: in test_editor_inference_budget_after_ready_is_deadline_exceeded
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_______ test_editor_caller_deadline_during_startup_is_deadline_exceeded _______
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:460: in test_editor_caller_deadline_during_startup_is_deadline_exceeded
+    adapter.edit_batch((work(deadline=time.monotonic() + 0.5),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_________ test_editor_result_without_ready_frame_is_a_protocol_error __________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:472: in test_editor_result_without_ready_frame_is_a_protocol_error
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+____________ test_editor_progress_before_ready_is_a_protocol_error ____________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:482: in test_editor_progress_before_ready_is_a_protocol_error
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+____________ test_editor_progress_frames_drive_live_step_telemetry ____________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:492: in test_editor_progress_frames_drive_live_step_telemetry
+    assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+_____ test_editor_completed_batch_records_startup_and_inference_durations _____
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:513: in test_editor_completed_batch_records_startup_and_inference_durations
+    adapter.edit_batch((work(),))
+src\image_correction\editor_process.py:587: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:640: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:841: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+____ test_worker_environment_is_offline_project_local_and_credential_free _____
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_editor_process.py:549: in test_worker_environment_is_offline_project_local_and_credential_free
+    environment = project_editor_environment(adapter.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:361: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:306: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\paths.py:103: in resolve_project_path
+    raise ProjectPathError("Required project path does not exist.")
+E   image_correction.paths.ProjectPathError: Required project path does not exist.
+============================== warnings summary ===============================
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+- generated xml file: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\tasks\reports\r3-integration\pytest-supplemental.xml -
+============================ slowest 15 durations =============================
+30.68s call     tests/unit/test_b3_cluster_smoke.py::test_real_owned_loopback_tls_keys_plaintext_and_port_release
+27.41s call     tests/unit/test_b3_tls_qualifier.py::test_copied_source_dropping_each_identity_comparison_is_killed[service_id]
+27.14s call     tests/unit/test_b3_tls_qualifier.py::test_copied_source_dropping_each_identity_comparison_is_killed[mode]
+27.07s call     tests/unit/test_b3_tls_qualifier.py::test_copied_source_dropping_each_identity_comparison_is_killed[base_url]
+26.91s call     tests/unit/test_b3_tls_qualifier.py::test_copied_source_dropping_each_identity_comparison_is_killed[service_key_sha256]
+26.90s call     tests/unit/test_b3_tls_qualifier.py::test_copied_source_dropping_each_identity_comparison_is_killed[ca_certificates_sha256]
+17.73s call     tests/unit/test_b3_tls_qualifier.py::test_tls_runner_publishes_fresh_report_consumed_by_another_run
+16.32s call     tests/unit/test_reviewed_ledger_simulation.py::test_property_admitted_spans_are_exact_and_ids_are_deterministic
+13.83s call     tests/unit/test_b3_tls_qualifier.py::test_reflected_token_never_enters_failure_exception_logs_or_artifact[True]
+13.40s call     tests/unit/test_b3_tls_qualifier.py::test_reflected_token_never_enters_failure_exception_logs_or_artifact[False]
+9.15s call     tests/unit/test_b3_tls_qualifier.py::test_qualifier_plan_loads_overrides_and_rejects_changed_credentials
+7.75s call     tests/unit/test_images_edit_qualification.py::test_served_final_predicate_is_recorded[worker_count]
+7.70s call     tests/unit/test_images_edit_qualification.py::test_served_final_predicate_is_recorded[cleanup_verified]
+7.67s call     tests/unit/test_images_edit_qualification.py::test_served_final_predicate_is_recorded[rejected]
+7.64s call     tests/unit/test_images_edit_qualification.py::test_served_final_predicate_is_recorded[completed]
+=========================== short test summary info ===========================
+SKIPPED [1] tests\unit\test_b3_cluster_smoke.py:1117: POSIX symlink probe; Windows junction covered
+SKIPPED [1] tests\unit\test_b3_cluster_smoke.py:1558: native linux ownership is unavailable on win32
+SKIPPED [1] tests\unit\test_correction_jobs.py:167: directory links are unavailable on this test host
+SKIPPED [1] tests\unit\test_flux2_private_http.py:2723: ignored WP12-B2b diagnostic runs are not present in this checkout
+SKIPPED [1] tests\unit\test_flux2_private_http.py:876: requires Linux procfs
+ERROR tests/unit/test_correction_jobs.py::test_wal_idempotency_etag_and_append_only_artifacts
+ERROR tests/unit/test_correction_jobs.py::test_database_schema_four_migrates_identity_and_newer_schema_is_rejected
+ERROR tests/unit/test_correction_jobs.py::test_schema_five_store_migrates_additively_and_keeps_its_records
+ERROR tests/unit/test_correction_jobs.py::test_schema_six_store_without_its_current_token_fails_closed
+ERROR tests/unit/test_correction_jobs.py::test_commit_tokens_are_immutable - ...
+ERROR tests/unit/test_correction_jobs.py::test_restored_generation_reached_again_by_another_instance_is_detected[1]
+ERROR tests/unit/test_correction_jobs.py::test_restored_generation_reached_again_by_another_instance_is_detected[2]
+ERROR tests/unit/test_correction_jobs.py::test_database_instance_is_revalidated_after_each_use
+ERROR tests/unit/test_correction_jobs.py::test_same_inode_same_instance_snapshot_rollback_is_rejected
+ERROR tests/unit/test_correction_jobs.py::test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged
+FAILED tests/unit/test_cli.py::test_doctor_reports_project_environment_without_checking_secret_values
+FAILED tests/unit/test_flux2_private_http.py::test_windows_venv_launcher_and_real_child_share_the_owned_job
+FAILED tests/unit/test_qwen21_capacity_one.py::test_cli_selects_a_capacity_one_listener_by_its_local_services_key
+FAILED tests/unit/test_editor_process.py::test_windows_editor_callsite_owns_venv_interpreter_and_descendant
+FAILED tests/unit/test_editor_process.py::test_transient_process_reaps_each_generation_and_recovers
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[crash-EditorWorkerProtocolError]
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[malformed-EditorWorkerProtocolError]
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[oom-LocalEditorError]
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[hang-ServiceDeadlineError]
+FAILED tests/unit/test_editor_process.py::test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped
+FAILED tests/unit/test_editor_process.py::test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped
+FAILED tests/unit/test_editor_process.py::test_editor_inference_budget_after_ready_is_deadline_exceeded
+FAILED tests/unit/test_editor_process.py::test_editor_caller_deadline_during_startup_is_deadline_exceeded
+FAILED tests/unit/test_editor_process.py::test_editor_result_without_ready_frame_is_a_protocol_error
+FAILED tests/unit/test_editor_process.py::test_editor_progress_before_ready_is_a_protocol_error
+FAILED tests/unit/test_editor_process.py::test_editor_progress_frames_drive_live_step_telemetry
+FAILED tests/unit/test_editor_process.py::test_editor_completed_batch_records_startup_and_inference_durations
+FAILED tests/unit/test_editor_process.py::test_worker_environment_is_offline_project_local_and_credential_free
+= 18 failed, 1297 passed, 5 skipped, 2 warnings, 10 errors in 452.54s (0:07:32) =

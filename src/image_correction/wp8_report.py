@@ -994,7 +994,12 @@ def _build_model(run: FrozenRun, validation: Mapping[str, object], now: datetime
                 )
             if isinstance(summary, dict) and "relation_envelopes" in summary:
                 relation_envelopes = tuple(
-                    RelationEnvelopeEvidence.model_validate_json(json.dumps(item), strict=True)
+                    validate_json_bounded(
+                        RelationEnvelopeEvidence,
+                        json.dumps(item),
+                        strict=True,
+                        max_depth=MAX_STORED_JSON_DEPTH,
+                    )
                     for item in summary["relation_envelopes"]
                 )
                 if not relation_envelopes:

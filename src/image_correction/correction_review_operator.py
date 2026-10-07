@@ -594,8 +594,11 @@ def parse_relation_proposal_request(
 
     if not payload or len(payload) > max_bytes:
         raise OperatorReviewError("relation proposal packet exceeds the configured bound")
-    return RelationEnvelopeProposalRequestFile.model_validate_json(
-        canonical_json(_strict_json(payload)), strict=True
+    return validate_json_bounded(
+        RelationEnvelopeProposalRequestFile,
+        canonical_json(_strict_json(payload)),
+        strict=True,
+        max_depth=MAX_STORED_JSON_DEPTH,
     )
 
 

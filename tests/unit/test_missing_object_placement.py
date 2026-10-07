@@ -13,6 +13,7 @@ import json
 import math
 import re
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -88,6 +89,10 @@ from image_correction.observation_audit import (
     trusted_count,
     trusted_relation,
     validate_placement,
+)
+from image_correction.placement_authority import (
+    _PLACEMENT_RESOLUTION_KEY,
+    RegistryResolvedPlacement,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import QwenClient
@@ -2485,6 +2490,8 @@ def _support_request(
     placement_box: tuple[float, float, float, float], mask: MaskTransport
 ) -> SupportAssemblyRequest:
     replay, policy = _hosted_plan(placement_box)
+    # R3 semantic authority applies to additions even when the old fixture had scope approval.
+    policy = policy.model_copy(update={"placement_approval": "review_required"})
     evidence = SupportAssemblyEvidence(
         evidence_id="support-evidence-c2",
         plan_sha256=replay.provenance.plan_sha256,
@@ -2563,6 +2570,29 @@ ON_TABLE = (0.25, 0.375, 0.625, 0.75)  # 3 x 3 = 9 pixels on the 8 x 8 fixture
 DEV_HOST_CONTACT = 0.2
 
 
+def _support_placement_authority(request: SupportAssemblyRequest) -> RegistryResolvedPlacement:
+    """Labelled capability double; registry/attestation tests prove real resolution separately."""
+    assert request.evidence is not None and request.capabilities is not None
+    now = datetime.now(UTC)
+    return RegistryResolvedPlacement(
+        job_id=request.job_id,
+        actor_id="reviewer-1",
+        proposal_id="proposal-c2",
+        proposal_sha256="a" * 64,
+        config_sha256=request.reviewed_plan.provenance.config_sha256,
+        policy_sha256=assembly_module.policy_sha256(request.policy),
+        plan_sha256=request.reviewed_plan.provenance.plan_sha256,
+        edit_ids=frozenset(edit.id for edit in request.reviewed_plan.plan.edits),
+        region_ids=request.evidence.approved_placement_region_ids,
+        deadline_at=now + timedelta(minutes=1),
+        evaluated_at=now,
+        service_id="editor-c2",
+        capability_id=request.capabilities.capability_id,
+        editor_seed=request.editor_seed,
+        _key=_PLACEMENT_RESOLUTION_KEY,
+    )
+
+
 def _assemble(
     placement_box: tuple[float, float, float, float],
     mask: MaskTransport,
@@ -2570,12 +2600,26 @@ def _assemble(
     contact: float | None = DEV_HOST_CONTACT,
 ) -> Any:
     # The frozen preview carries the host masks; the live executor must stay unused.
+    request = _frozen_support_request(placement_box, mask, executor.masks)
     return assemble_correction_pipeline_input(
-        _frozen_support_request(placement_box, mask, executor.masks),
+        request,
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         min_host_contact_fraction=contact,
+        placement_authority=_support_placement_authority(request),
     )
+
+
+def test_hosted_addition_still_refuses_without_exact_placement_authority() -> None:
+    request = _frozen_support_request(ON_TABLE, MaskTransport.NATIVE_MASK, (_mask((0, 4, 8, 8)),))
+    work = assemble_correction_pipeline_input(
+        request,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        min_host_contact_fraction=DEV_HOST_CONTACT,
+    )
+    assert work.support_status is SupportStatus.UNSUPPORTED
+    assert work.support_reason_code == "placement_not_permitted"
+    assert work.edit_request is None
 
 
 def test_native_mask_editor_gets_only_the_placement_footprint() -> None:
@@ -2695,9 +2739,13 @@ def test_reviewed_composer_passes_its_configured_host_contact() -> None:
             sam_executor=SamExecutor((_mask((2, 3, 3, 4)),)),
             min_host_contact_fraction=contact,
         )
+        request = _frozen_support_request(
+            ON_TABLE, MaskTransport.NATIVE_MASK, (_mask((2, 3, 3, 4)),)
+        )
         return composer.compose(
             "execution-c2",
-            _frozen_support_request(ON_TABLE, MaskTransport.NATIVE_MASK, (_mask((2, 3, 3, 4)),)),
+            request,
+            placement_authority=_support_placement_authority(request),
         ).work
 
     assert compose(DEV_HOST_CONTACT).support_reason_code == "support_insufficient_host_contact"

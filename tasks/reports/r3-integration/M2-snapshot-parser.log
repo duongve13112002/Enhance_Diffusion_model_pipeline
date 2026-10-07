@@ -1,0 +1,52 @@
+{"command": ["D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest_entry.py", "tests/unit/test_r3_integration_union.py", "-k", "snapshot_union", "-o", "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int/M2-snapshot-parser/src", "-n", "2", "--no-cov", "-p", "no:cacheprovider", "-p", "origin_guard", "--basetemp", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\M2-snapshot-parser\\pytest", "--tb=short", "-ra"], "source_origin": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int/M2-snapshot-parser/src"}
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0
+rootdir: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration
+configfile: pyproject.toml
+plugins: anyio-4.15.1, hypothesis-6.168.3, asyncio-1.4.0, cov-7.1.0, xdist-3.8.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+created: 2/2 workers
+2 workers [4 items]
+
+..FF                                                                     [100%]
+================================== FAILURES ===================================
+_ test_snapshot_union_refuses_depth_before_recursive_parser[_snapshot_selection] _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_r3_integration_union.py:45: in test_snapshot_union_refuses_depth_before_recursive_parser
+    helper(record, record.candidate)
+.tmp\r3-int\M2-snapshot-parser\src\image_correction\knowledge_production.py:2581: in _snapshot_selection
+    snapshot_document = json.loads(document.searchable_text)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\unit\test_r3_integration_union.py:34: in _forbidden_parser
+    raise AssertionError("recursive parser was reached before the depth guard")
+E   AssertionError: recursive parser was reached before the depth guard
+__________________ test_snapshot_union_depth_limit_property ___________________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_r3_integration_union.py:150: in test_snapshot_union_depth_limit_property
+    def test_snapshot_union_depth_limit_property(depth: int) -> None:
+                   ^^^
+tests\unit\test_r3_integration_union.py:159: in test_snapshot_union_depth_limit_property
+    assert (caught.value.status_code, caught.value.code) == (422, "evidence_not_current")
+E   AssertionError: assert (409, 'evidence_not_current') == (422, 'evidence_not_current')
+E     
+E     At index 0 diff: 409 != 422
+E     Use -v to get more diff
+E   Failing test case: test_snapshot_union_depth_limit_property(
+E       depth=65,
+E   )
+E   Explanation:
+E       These lines were always and only run by failing test cases:
+E           D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\.tmp\r3-int\M2-snapshot-parser\src\image_correction\json_depth.py:53
+E           D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\.tmp\r3-int\M2-snapshot-parser\src\image_correction\knowledge_auto_bundles.py:754
+E           D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\tests\unit\test_r3_integration_union.py:157
+============================== warnings summary ===============================
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_r3_integration_union.py::test_snapshot_union_refuses_depth_before_recursive_parser[_snapshot_selection]
+FAILED tests/unit/test_r3_integration_union.py::test_snapshot_union_depth_limit_property
+=================== 2 failed, 2 passed, 2 warnings in 6.04s ===================

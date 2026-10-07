@@ -64,6 +64,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 Add new full entries here (newest first).
 
+### 2026-10-08 R3 integration fixture and tooling assumptions
+
+- **Symptom:** new union tests initially failed before assertions; a scripted reconciliation also stopped before writing CLI source.
+- **Root cause:** used dataclass replacement for a Pydantic RetrievalRecord, assumed a fixture helper's module, and inserted an import before the first indented project import.
+- **Prevention:** inspect the concrete model and fixture import before reuse; insert module imports at a module-level anchor; assert match counts, compile before each write and preserve partial progress explicitly.
+- **Evidence:** [R3-INT completion](R3_INTEGRATION_TASK.md); development failures were corrected before frozen acceptance.
+
 ### 2026-10-08 PM repeated two recorded tooling mistakes
 
 - **Symptom:** a Gemini review (`review-qcs-a3-g`) exited at once with `agy.exe: unexpected argument "triage"` because its prompt quoted section names in double quotes. In the same session the PM appended sections to tracked task files with `[IO.File]::WriteAllText`, which the digest forbids. Earlier the PM ran `codex-companion.mjs task --help`, which started a real Codex turn with `--help` as the prompt.

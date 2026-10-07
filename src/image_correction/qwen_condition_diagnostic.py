@@ -12,6 +12,8 @@ from typing import Any, Self
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+
 from .editor_contracts import EditorResult, EditRequest
 from .editor_process import EditorProcessAdapter
 from .editor_worker_protocol import EditorWorkerProtocolError, check_envelope
@@ -99,7 +101,7 @@ class QwenDiagnosticProcess(EditorProcessAdapter):
 
     def _command(self, generation: int) -> list[str]:
         command = super()._command(generation)
-        launch = json.loads(command[-1])
+        launch = loads_bounded(command[-1], max_depth=MAX_STORED_JSON_DEPTH)
         launch["qwen_diagnostic"] = True
         command[-1] = json.dumps(launch, separators=(",", ":"))
         return command
@@ -113,7 +115,9 @@ class QwenDiagnosticProcess(EditorProcessAdapter):
             4 * ((self.config.max_output_bytes + 2) // 3)
         ):
             raise EditorWorkerProtocolError("diagnostic output exceeds byte bound")
-        result = QwenDiagnosticResult.model_validate_json(json.dumps(raw))
+        result = validate_json_bounded(
+            QwenDiagnosticResult, json.dumps(raw), max_depth=MAX_STORED_JSON_DEPTH
+        )
         assert isinstance(self._admission, Qwen21ReferenceEditBackend)
         if (
             result.request_id != requests[0].request_id

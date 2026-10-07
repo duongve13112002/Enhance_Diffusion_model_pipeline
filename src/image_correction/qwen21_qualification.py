@@ -1349,13 +1349,15 @@ def validate_qwen21_qualification_report(
         _require_file_sha(paths.root, path.parent / case.provenance_file, case.provenance_sha256)
         sizes = [source_size, *(reference_sizes if case.name == "reference" else ())]
         _require_position_budget(case.position_budget, local, sizes)
-        provenance = RawCandidateProvenance.model_validate_json(
+        provenance = validate_json_bounded(
+            RawCandidateProvenance,
             read_bounded_project_file(
                 path.parent / case.provenance_file,
                 project_root=paths.root,
                 max_bytes=_MAX_PROVENANCE_BYTES,
                 expected_sha256=case.provenance_sha256,
-            )
+            ),
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
         _require_geometry_observation(provenance.qwen_geometry, local, sizes, source_size)
         if provenance.qwen_geometry is not None and (
@@ -3180,7 +3182,9 @@ def _require_geometry_observation(
     if record is None:
         raise Qwen21QualificationError("missing_geometry_observations")
     try:
-        checked = QwenGeometryObservation.model_validate_json(record.model_dump_json())
+        checked = validate_json_bounded(
+            QwenGeometryObservation, record.model_dump_json(), max_depth=MAX_STORED_JSON_DEPTH
+        )
     except ValueError as error:
         raise Qwen21QualificationError("missing_geometry_observations") from error
     if (

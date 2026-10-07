@@ -1,0 +1,18 @@
+{"command": ["D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest_entry.py", "tests/unit/test_qwen_condition_size.py", "-k", "shared_plan_propagates", "-o", "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "-n", "2", "--basetemp", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest-qcs-final", "-p", "no:cacheprovider", "-p", "origin_guard", "--no-cov", "--tb=short", "-ra", "--durations=15", "--junitxml", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-integration\\pytest-qcs-final.xml"], "environment": {"PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "TEMP": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\temp", "TMP": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\temp", "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src"}}
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0
+rootdir: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration
+configfile: pyproject.toml
+plugins: anyio-4.15.1, hypothesis-6.168.3, asyncio-1.4.0, cov-7.1.0, xdist-3.8.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+created: 2/2 workers
+2 workers [2 items]
+
+..                                                                       [100%]
+- generated xml file: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\tasks\reports\r3-integration\pytest-qcs-final.xml -
+============================ slowest 15 durations =============================
+1.19s call     tests/unit/test_qwen_condition_size.py::test_shared_plan_propagates_through_pre_review_and_adapter[match_output]
+1.19s call     tests/unit/test_qwen_condition_size.py::test_shared_plan_propagates_through_pre_review_and_adapter[runtime_default]
+
+(4 durations < 0.005s hidden.  Use -vv to show these durations.)
+============================== 2 passed in 5.53s ==============================

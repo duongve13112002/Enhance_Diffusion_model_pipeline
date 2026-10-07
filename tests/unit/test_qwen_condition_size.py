@@ -1314,7 +1314,10 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
 
     import image_correction.correction_production as production
     from image_correction.editor_contracts import CancellationSupport, ConcurrencyMode
-    from image_correction.openai_images_editor import managed_listener_budget
+    from image_correction.openai_images_editor import (
+        compile_images_edit_instruction,
+        managed_listener_budget,
+    )
     from image_correction.qwen_prompt_contract import QWEN_PROMPT_RUNTIME_REVISION
 
     counted: list[dict[str, Any]] = []
@@ -1328,7 +1331,7 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
     payload = valid_plan()
     payload["edits"][0]["reference_ids"] = []
     audit_plan = validate(payload)
-    route = production._QwenRouteBudget(counter, 65536, None, 32, 0)
+    route = production._QwenRouteBudget(counter, 65536, None, 32, 0, "qwen_angle")
     assert production._qwen_route_budget_fits(audit_plan, ImageSize(width=1536, height=1024), route)
     pre_review = counted.pop()
 
@@ -1345,7 +1348,8 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
     )
     req = req.model_copy(update={"capabilities": caps})
     selected = evidence(
-        evidence_revision="openai_images_edit_probe_v6",
+        evidence_revision="openai_images_edit_probe_v7",
+        reference_tag_style="qwen_angle",
         extension_fields_tested=frozenset({"seed"}),
         model_variant="qwen-image-2.1",
         capability_id=caps.capability_id,
@@ -1382,6 +1386,7 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
             runtime_id="editor-serve",
             runtime_revision=caps.runtime_revision,
             qwen_prompt_contract=counter.contract,
+            reference_tag_style="qwen_angle",
             max_reference_images=2,
             max_input_pixels=2048**2,
             max_output_pixels=2048**2,
@@ -1392,7 +1397,9 @@ def test_shared_plan_propagates_through_pre_review_and_adapter(
         transport=SimpleNamespace(),
         prompt_token_counter=counter,
     )
-    instruction = compile_edit_instruction(req)
+    instruction = compile_images_edit_instruction(
+        req, projection="qwen_image_indexed_v1", reference_tag_style="qwen_angle"
+    )
     prepared = adapter._prepare_request(req, instruction)
     assert not isinstance(prepared, str), prepared
     assert prepared.prompt == instruction.text and prepared.images[0][1] == req.source.data

@@ -43,7 +43,12 @@ from image_correction.deterministic_composite import (
     verify_composite_outcome,
 )
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
-from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    loads_bounded,
+    validate_json_bounded,
+)
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import FinalResultStatus
@@ -130,8 +135,10 @@ def _revalidated_attestation(value: object) -> RelationCandidateAttestation:
     if type(value) is not RelationCandidateAttestation:
         raise CandidateCoordinatorError(RELATION_ATTESTATION_UNEXPECTED)
     try:
-        rebuilt = RelationCandidateAttestation.model_validate_json(
-            value.model_dump_json(warnings=False)
+        rebuilt = validate_json_bounded(
+            RelationCandidateAttestation,
+            value.model_dump_json(warnings=False),
+            max_depth=MAX_STORED_JSON_DEPTH,
         )
     except (ValueError, TypeError, AttributeError):
         raise CandidateCoordinatorError(RELATION_ATTESTATION_INVALID) from None

@@ -1,0 +1,35 @@
+{"command": ["D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest_entry.py", "tests/unit/test_r3_integration_union.py", "-k", "stored_auto_bundle_depth", "-o", "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int/M3-stored-error/src", "-n", "2", "--no-cov", "-p", "no:cacheprovider", "-p", "origin_guard", "--basetemp", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\M3-stored-error\\pytest", "--tb=short", "-ra"], "source_origin": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int/M3-stored-error/src"}
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0
+rootdir: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration
+configfile: pyproject.toml
+plugins: anyio-4.15.1, hypothesis-6.168.3, asyncio-1.4.0, cov-7.1.0, xdist-3.8.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+created: 2/2 workers
+2 workers [2 items]
+
+FF                                                                       [100%]
+================================== FAILURES ===================================
+________ test_stored_auto_bundle_depth_maps_to_integrity_error[bundle] ________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_r3_integration_union.py:128: in test_stored_auto_bundle_depth_maps_to_integrity_error
+    assert response.status_code == 500
+E   assert 422 == 500
+E    +  where 422 = <Response [422 Unprocessable Entity]>.status_code
+_______ test_stored_auto_bundle_depth_maps_to_integrity_error[sidecar] ________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_r3_integration_union.py:128: in test_stored_auto_bundle_depth_maps_to_integrity_error
+    assert response.status_code == 500
+E   assert 422 == 500
+E    +  where 422 = <Response [422 Unprocessable Entity]>.status_code
+============================== warnings summary ===============================
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+..\..\..\.venv\Lib\site-packages\starlette\testclient.py:53
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_r3_integration_union.py::test_stored_auto_bundle_depth_maps_to_integrity_error[bundle]
+FAILED tests/unit/test_r3_integration_union.py::test_stored_auto_bundle_depth_maps_to_integrity_error[sidecar]
+======================== 2 failed, 2 warnings in 6.04s ========================

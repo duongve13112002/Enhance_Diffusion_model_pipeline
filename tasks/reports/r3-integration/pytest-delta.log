@@ -1,0 +1,55 @@
+{"command": ["D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest_entry.py", "tests/unit/test_qwen_condition_size.py", "tests/unit/test_json_depth.py", "tests/unit/test_json_inventory_indirection.py", "-k", "shared_plan_propagates or closed_capability_inventory or inventory or parser_alias", "-o", "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "-n", "2", "--basetemp", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest-delta", "-p", "no:cacheprovider", "-p", "origin_guard", "--no-cov", "--tb=short", "-ra", "--durations=15", "--junitxml", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-integration\\pytest-delta.xml"], "environment": {"PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src", "TEMP": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\temp", "TMP": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\temp", "R3_EXPECTED_SRC": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src"}}
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0
+rootdir: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration
+configfile: pyproject.toml
+plugins: anyio-4.15.1, hypothesis-6.168.3, asyncio-1.4.0, cov-7.1.0, xdist-3.8.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+created: 2/2 workers
+2 workers [209 items]
+
+........................................................................ [ 34%]
+.........................................F.............................. [ 68%]
+...........F.....................................................        [100%]
+================================== FAILURES ===================================
+_ test_shared_plan_propagates_through_pre_review_and_adapter[runtime_default] _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_qwen_condition_size.py:1347: in test_shared_plan_propagates_through_pre_review_and_adapter
+    selected = evidence(
+tests\unit\test_openai_images_editor.py:203: in evidence
+    return OpenAIImagesEditCapabilityEvidence.model_validate(values)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   pydantic_core._pydantic_core.ValidationError: 1 validation error for OpenAIImagesEditCapabilityEvidence
+E     Value error, v6 evidence requires the exact Qwen V06 prompt contract [type=value_error]
+E       For further information visit https://errors.pydantic.dev/2.13/v/value_error
+__ test_shared_plan_propagates_through_pre_review_and_adapter[match_output] ___
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_qwen_condition_size.py:1347: in test_shared_plan_propagates_through_pre_review_and_adapter
+    selected = evidence(
+tests\unit\test_openai_images_editor.py:203: in evidence
+    return OpenAIImagesEditCapabilityEvidence.model_validate(values)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   pydantic_core._pydantic_core.ValidationError: 1 validation error for OpenAIImagesEditCapabilityEvidence
+E     Value error, v6 evidence requires the exact Qwen V06 prompt contract [type=value_error]
+E       For further information visit https://errors.pydantic.dev/2.13/v/value_error
+- generated xml file: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\tasks\reports\r3-integration\pytest-delta.xml -
+============================ slowest 15 durations =============================
+14.57s call     tests/unit/test_json_depth.py::test_closed_capability_inventory
+1.17s call     tests/unit/test_qwen_condition_size.py::test_shared_plan_propagates_through_pre_review_and_adapter[runtime_default]
+0.09s call     tests/unit/test_json_inventory_indirection.py::test_generated_alias_chains_cannot_erase_parser
+0.08s call     tests/unit/test_qwen_condition_size.py::test_shared_plan_propagates_through_pre_review_and_adapter[match_output]
+0.06s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[def endpoint(body: Model): pass\napp.add_api_route("/x", endpoint=endpoint)]
+0.05s call     tests/unit/test_json_inventory_indirection.py::test_any_parser_reference_in_any_position_is_recorded_unbounded
+0.04s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[@app.post("/x")\ndef endpoint(*, body: Model): pass]
+0.04s call     tests/unit/test_json_inventory_indirection.py::test_serialization_members_never_create_parser_rows
+0.03s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[import json\ndef factory(): return json.loads\nfactory()(data)]
+0.03s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[def endpoint(body: Model): pass\napp.add_api_route("/x", endpoint)]
+0.03s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[parse = response.json\nparse()]
+0.03s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[from pydantic import BaseModel as B\nclass M(B): pass\n@app.post("/x")\ndef endpoint(body: M): pass]
+0.03s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[import json\nparsers['parse'] = json.loads\nparsers[key](data)]
+0.02s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[import json\ngetattr(json, method)(data)]
+0.02s call     tests/unit/test_json_inventory_indirection.py::test_additive_module_indirection_changes_closed_inventory[import json\nparse = wrapper(json.loads)\nparse(data)]
+=========================== short test summary info ===========================
+FAILED tests/unit/test_qwen_condition_size.py::test_shared_plan_propagates_through_pre_review_and_adapter[runtime_default]
+FAILED tests/unit/test_qwen_condition_size.py::test_shared_plan_propagates_through_pre_review_and_adapter[match_output]
+======================= 2 failed, 207 passed in 21.05s ========================

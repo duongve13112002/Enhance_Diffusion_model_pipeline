@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Protocol
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+
 from .audit_plan import (
     AuditPlan,
     EditOperationKind,
@@ -159,7 +161,9 @@ def _owned_approval[ApprovalT: (PluralCandidateApproval, RelationEnvelopeApprova
     if type(item) is not kind:
         raise ValueError(message)
     try:
-        rebuilt = kind.model_validate_json(item.model_dump_json(warnings=False))
+        rebuilt = validate_json_bounded(
+            kind, item.model_dump_json(warnings=False), max_depth=MAX_STORED_JSON_DEPTH
+        )
     except (ValueError, TypeError, AttributeError):
         raise ValueError(message) from None
     if rebuilt != item:

@@ -1,0 +1,146 @@
+{
+  "source_hashes_unchanged_after_mutants": true,
+  "removed": [
+    {
+      "path": ".tmp/tests/09651ec4b299-fa42f117",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/098bc583a21d-02845e8d",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/0edec224a1c4-af5c3140",
+      "bytes": 159744,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/143c2447a672-517b6abb",
+      "bytes": 90112,
+      "files": 3,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/1b0ac9c808fc-85da7a9e",
+      "bytes": 319488,
+      "files": 2,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/4fce9118d21e-da81af9e",
+      "bytes": 159744,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/52a1289975ff-6363f4a7",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/53d0a8c27e2d-9e95948d",
+      "bytes": 159744,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/5fe8c9904909-6bce60fe",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/62f737299d47-1f44aabb",
+      "bytes": 159744,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/67f1d3c2871f-b750ed7e",
+      "bytes": 147456,
+      "files": 2,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/6b1f178c5f64-797d600e",
+      "bytes": 0,
+      "files": 1,
+      "directories": 2
+    },
+    {
+      "path": ".tmp/tests/765be7c809c0-24f92869",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/7c487c700b5f-b7a6dd3e",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/8169528e5867-01243952",
+      "bytes": 319488,
+      "files": 2,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/8e3a4312fe9c-1795b37c",
+      "bytes": 159744,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/a27d79d2ed03-89584827",
+      "bytes": 319488,
+      "files": 2,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/a57a77d53d44-ab8f0635",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/b190f6d0636a-43e6ff27",
+      "bytes": 159744,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/d6fb88793d6b-6cb9d89d",
+      "bytes": 0,
+      "files": 1,
+      "directories": 2
+    },
+    {
+      "path": ".tmp/tests/e8f69269446d-fe9edcbd",
+      "bytes": 73728,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/tests/f9919b821262-3e97639b",
+      "bytes": 159744,
+      "files": 1,
+      "directories": 1
+    },
+    {
+      "path": ".tmp/r3-int",
+      "bytes": 641162831,
+      "files": 26061,
+      "directories": 8234
+    }
+  ],
+  "residual": [],
+  "protected": "canonical venv, models, credentials, runs, outside dry-run clone and Git metadata untouched",
+  "reclaimed_bytes": 644066895
+}

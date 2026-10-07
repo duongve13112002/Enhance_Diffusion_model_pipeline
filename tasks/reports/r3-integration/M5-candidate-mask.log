@@ -1,0 +1,21 @@
+{"command": ["D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\pytest_entry.py", "tests/unit/test_flux_correction_prompt_budget.py::test_candidate_budget_helper_preserves_compiler_reason_without_budget_masking", "-o", "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int/M5-candidate-mask/src", "-n", "2", "--no-cov", "-p", "no:cacheprovider", "-p", "origin_guard", "--basetemp", "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-int\\M5-candidate-mask\\pytest", "--tb=short", "-ra"], "source_origin": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-int/M5-candidate-mask/src"}
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0
+rootdir: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration
+configfile: pyproject.toml
+plugins: anyio-4.15.1, hypothesis-6.168.3, asyncio-1.4.0, cov-7.1.0, xdist-3.8.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+created: 2/2 workers
+2 workers [4 items]
+
+..F.                                                                     [100%]
+================================== FAILURES ===================================
+_ test_candidate_budget_helper_preserves_compiler_reason_without_budget_masking[budget] _
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+tests\unit\test_flux_correction_prompt_budget.py:649: in test_candidate_budget_helper_preserves_compiler_reason_without_budget_masking
+    with pytest.raises(ReferencePromptError) as raised:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE ReferencePromptError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_flux_correction_prompt_budget.py::test_candidate_budget_helper_preserves_compiler_reason_without_budget_masking[budget]
+========================= 1 failed, 3 passed in 5.48s =========================

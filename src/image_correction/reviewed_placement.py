@@ -1050,7 +1050,7 @@ def decode_attestation_record(kind: str, media_type: str, payload: bytes) -> Att
         canonical = canonical_data(raw)
     except RecursionError as error:
         raise ValueError("placement attestation nesting is too deep") from error
-    record = model.model_validate_json(canonical, strict=True)
+    record = validate_json_bounded(model, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH)
     if encode_attestation_record(record) != payload:
         raise ValueError("placement attestation bytes are not canonical")
     return record
@@ -1063,7 +1063,9 @@ def parse_source_attestation(raw: object) -> PlacementSourceAttestation:
         canonical = canonical_data(raw)
     except (TypeError, ValueError, RecursionError) as error:
         raise ValueError("placement attestation is not canonical JSON data") from error
-    return PlacementSourceAttestation.model_validate_json(canonical, strict=True)
+    return validate_json_bounded(
+        PlacementSourceAttestation, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+    )
 
 
 def parse_final_count_attestation(
@@ -1074,7 +1076,9 @@ def parse_final_count_attestation(
         canonical = canonical_data(raw)
     except RecursionError as error:
         raise ValueError("placement final count nesting is too deep") from error
-    return PlacementFinalCountAttestation.model_validate_json(canonical, strict=True)
+    return validate_json_bounded(
+        PlacementFinalCountAttestation, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1299,7 +1303,9 @@ def _json_structure_problems(raw: str, locators: set[str], structural: bytearray
 
     problems: list[str] = []
     try:
-        value = json.loads(raw, object_pairs_hook=_JsonMembers)
+        from image_correction.prompt_segments import MAX_SEGMENT_JSON_DEPTH
+
+        value = loads_bounded(raw, object_pairs_hook=_JsonMembers, max_depth=MAX_SEGMENT_JSON_DEPTH)
     except (ValueError, RecursionError):
         return ["json_structure_uncertified"]
     pending: list[tuple[str, Any]] = [("/", value)]
@@ -1677,7 +1683,7 @@ def authorization_requires_final_count(payload: bytes) -> bool:
         return result
 
     try:
-        raw = json.loads(payload, object_pairs_hook=unique)
+        raw = loads_bounded(payload, object_pairs_hook=unique, max_depth=MAX_STORED_JSON_DEPTH)
         plan = raw["support_request"]["reviewed_plan"]["plan"]
         facts = payload_edit_facts(plan)
         if not facts:
@@ -1697,7 +1703,7 @@ def displayed_candidate_artifact(
     report = store.read_artifact(candidate.result_artifact_id)
     if hashlib.sha256(report).hexdigest() != candidate.result_sha256:
         raise ValueError("candidate report changed")
-    summary = json.loads(report)
+    summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
     if not isinstance(summary, dict) or summary.get("job_id") != candidate.job_id:
         raise ValueError("candidate report identity differs")
     composite = summary.get("composite")

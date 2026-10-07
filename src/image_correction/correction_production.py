@@ -744,7 +744,6 @@ def _candidate_flux_budget_fits(
     """Allow review when one candidate can fit; registration checks its chosen route."""
 
     compiler_refusal: ReferencePromptError | None = None
-    budget_refused = False
     for service_id in service_ids:
         if service_id not in routes:
             return True
@@ -753,14 +752,12 @@ def _candidate_flux_budget_fits(
                 plan, service_id, references_for_service(service_id), routes
             ):
                 return True
-            budget_refused = True
         except ReferencePromptError as error:
             if compiler_refusal is None:
                 compiler_refusal = error
         except Exception:
-            budget_refused = True
             continue
-    if compiler_refusal is not None and not budget_refused:
+    if compiler_refusal is not None:
         raise compiler_refusal
     return False
 

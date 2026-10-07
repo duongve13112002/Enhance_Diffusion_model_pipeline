@@ -14,10 +14,11 @@ recorded here and in the task record rather than in the manifest JSON.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .embedding_families import (
     EMBEDDINGGEMMA2_DOCUMENT_PROMPT_NAMES,
@@ -286,7 +287,7 @@ def _read_verified_json(settings: ManagedEmbeddingSettings, filename: str) -> ob
         expected_bytes=entry.size_bytes,
         expected_sha256=entry.sha256,
     )
-    return json.loads(encoded.decode("utf-8"))
+    return loads_bounded(encoded.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
 
 
 def _require_identity(settings: ManagedEmbeddingSettings) -> None:

@@ -13,6 +13,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
 from .config import (
     SAM3_ARTIFACT_MANIFEST_PATH,
     SAM3_ARTIFACT_MANIFEST_SHA256,
@@ -2113,7 +2115,7 @@ def _correction_placement_final_count(args: argparse.Namespace) -> int:
             raise OperatorReviewError("final count attestation exceeds the configured bound")
         composition = correction_production_from_settings(resolved)
         try:
-            child_id = json.loads(payload).get("child_job_id")
+            child_id = loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH).get("child_job_id")
             child = (
                 composition.runtime.store.get_job(child_id) if isinstance(child_id, str) else None
             )

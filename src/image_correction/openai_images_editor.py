@@ -81,6 +81,7 @@ from image_correction.image_headers import (
     read_png_structure,
     validate_encoded_image_header,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.local_editor import compile_sdxl_clip_instruction
 from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.openai_transport_safety import (
@@ -1380,8 +1381,10 @@ class AsyncOpenAIImagesEditorAdapter:
         contract = self._config.qwen_prompt_contract
         if contract is not None and contract.condition_size_policy != "runtime_default":
             try:
-                extension = QwenGeometryTransport.model_validate_json(
-                    json.dumps(_field(response, "x_qwen_geometry_record"))
+                extension = validate_json_bounded(
+                    QwenGeometryTransport,
+                    json.dumps(_field(response, "x_qwen_geometry_record")),
+                    max_depth=MAX_STORED_JSON_DEPTH,
                 )
                 geometry = extension.geometry
                 sizes = (
