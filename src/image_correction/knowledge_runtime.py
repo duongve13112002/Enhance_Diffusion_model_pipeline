@@ -20,7 +20,11 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingRevision,
     ManagedEmbeddingSettings,
 )
-from image_correction.openai_embeddings import EmbeddingProbeEvidence, OpenAIEmbeddingConfig
+from image_correction.openai_embeddings import (
+    EmbeddingProbeEvidence,
+    EmbeddingRoleProbeEvidence,
+    OpenAIEmbeddingConfig,
+)
 from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.reference_bundles import ReferenceBundleSettings
 from image_correction.reference_retrieval import HybridRetrievalSettings
@@ -30,6 +34,14 @@ from image_correction.safe_artifact_io import (
 )
 
 MAX_EMBEDDING_EVIDENCE_BYTES = 1_048_576
+
+ExternalEmbeddingEvidence = EmbeddingProbeEvidence | EmbeddingRoleProbeEvidence
+# The only evidence schema that qualifies each extension policy (allowlist). Plain v2
+# evidence proves the plain call; only role evidence proves the role-header contract.
+_EVIDENCE_BY_POLICY: dict[str, type[EmbeddingProbeEvidence] | type[EmbeddingRoleProbeEvidence]] = {
+    "forbid": EmbeddingProbeEvidence,
+    "input_kind_header_v1": EmbeddingRoleProbeEvidence,
+}
 
 
 class KnowledgeRuntimeConfigurationError(ValueError):
@@ -296,9 +308,18 @@ def assemble_knowledge_runtime_settings(
 
 def load_external_embedding_capability_evidence(
     runtime: ExternalEmbeddingRuntime,
-) -> EmbeddingProbeEvidence:
-    """Load one bounded hash-bound probe without exposing its credential."""
+) -> ExternalEmbeddingEvidence:
+    """Load one bounded hash-bound probe without exposing its credential.
 
+    The configured extension policy selects the only schema that may qualify it, and the
+    evidence must name the exact configured service identity.
+    """
+
+    evidence_type = _EVIDENCE_BY_POLICY.get(runtime.config.backend_extension_policy)
+    if evidence_type is None:
+        raise KnowledgeRuntimeConfigurationError(
+            "external embedding extension policy has no qualifying evidence schema"
+        )
     try:
         encoded = read_bounded_project_file(
             runtime.capability_evidence_path,
@@ -318,12 +339,34 @@ def load_external_embedding_capability_evidence(
             "external embedding capability evidence hash does not match configuration"
         )
     try:
-        evidence = EmbeddingProbeEvidence.model_validate_json(encoded)
+        evidence = evidence_type.model_validate_json(encoded)
     except ValueError as error:
         raise KnowledgeRuntimeConfigurationError(
-            "external embedding capability evidence is invalid"
+            "external embedding capability evidence is invalid for the configured extension policy"
         ) from error
+    verify_external_embedding_capability_evidence(runtime, evidence)
+    return evidence
+
+
+def verify_external_embedding_capability_evidence(
+    runtime: ExternalEmbeddingRuntime,
+    evidence: ExternalEmbeddingEvidence,
+) -> None:
+    """Refuse evidence that does not qualify exactly this policy and service identity.
+
+    Role-header use (server-owned prompts) is admitted only from role evidence; plain
+    evidence admits only the plain client-owned call.
+    """
+
     config = runtime.config
+    # ``ExternalEmbeddingRuntime`` already ties the prompt owner to the policy, so the
+    # policy's evidence type also fixes who owns the prompts.
+    expected_type = _EVIDENCE_BY_POLICY.get(config.backend_extension_policy)
+    if expected_type is None or type(evidence) is not expected_type:
+        raise KnowledgeRuntimeConfigurationError(
+            "external embedding capability evidence does not qualify the configured "
+            "extension policy"
+        )
     if (
         evidence.protocol != config.protocol
         or evidence.protocol_revision != config.protocol_revision
@@ -333,11 +376,14 @@ def load_external_embedding_capability_evidence(
         or evidence.backend_revision != runtime.backend_revision
         or evidence.dimensions != config.dimensions
         or evidence.encoding_format != config.encoding_format
+        or (
+            isinstance(evidence, EmbeddingRoleProbeEvidence)
+            and evidence.backend_extension_policy != config.backend_extension_policy
+        )
     ):
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence does not match configuration"
         )
-    return evidence
 
 
 def _required[T](value: T | None, label: str) -> T:
@@ -362,9 +408,11 @@ def _external_ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | Non
 
 
 __all__ = [
+    "ExternalEmbeddingEvidence",
     "ExternalEmbeddingRuntime",
     "KnowledgeRuntimeConfigurationError",
     "KnowledgeRuntimeSettings",
     "assemble_knowledge_runtime_settings",
     "load_external_embedding_capability_evidence",
+    "verify_external_embedding_capability_evidence",
 ]

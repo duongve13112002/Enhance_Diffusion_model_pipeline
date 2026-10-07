@@ -304,3 +304,103 @@ The manifest schema has no notes field, so the acknowledgement is recorded in th
 
 - Gemini READY (tasks/R3_E2_REVIEW_1_GEMINI.md). Sol FAIL (tasks/R3_E2_REVIEW_1_SOL.md): P2 role-header capability is not bound to external probe evidence (reproduced); P3 the direct app builder incompletely validates the supplied service identity (reproduced).
 - Fix list for attempt 2 (Opus 5.5, tier 3; attempt 1 was Opus): both findings at class level. Note: branch r3-a2-digest-v2-20261007 merged attempt 1 (95d2961); the PM re-merges attempt 2 there afterwards.
+
+## Attempt 2 handoff
+
+Implementer: Claude Code, Opus 5.5, tier 3, attempt 2 of 4, 2026-10-07. Base `7cbafdd`; changes are uncommitted in the worktree for the PM.
+
+### Result
+
+**P2, role-header capability not bound to evidence (bug class: a protocol extension admitted from evidence that never exercised it).** Invariant (allowlist): the role header is sent and prompts are delegated to the server only on `openai_embeddings_role_probe_v1` evidence that names the exact configured service, and every role request must be echoed by the endpoint.
+- `openai_embeddings.py`: new `EmbeddingRoleProbeEvidence`/`EmbeddingRoleObservation`. Valid only for exactly `query` then `document`, each header encoding its role, each echo equal to the header, and distinct `vectors_sha256` (proof the role was applied, not ignored). New `probe_roles()` (sync and async) exercises both roles on the same inputs. `probe()` now refuses `input_kind_header_v1` and `probe_roles()` refuses `forbid` (`embedding_probe_policy_mismatch`); `probe()` lost its attempt-1 `input_kind` parameter. Under the role policy the official transports read the response with openai 3.13.0 `with_raw_response` and return `EmbeddingRoleReply(response, acknowledged_input_kind)`; every role request (runtime use, not only the probe) fails with `embedding_role_not_acknowledged` unless the echo equals the sent value. Identical role vectors fail with `embedding_role_not_processed`. The `forbid` call shape and return path are unchanged.
+- `knowledge_runtime.py`: the configured policy selects the only admissible schema (`forbid` → v2, `input_kind_header_v1` → role v1). New `verify_external_embedding_capability_evidence()` checks the evidence type plus protocol, revision, route, base URL, model, backend revision, dimensions, encoding and policy.
+- `knowledge_production.py`: `_ExternalEmbeddingRuntime` takes `capability_evidence`, verifies it, and derives server ownership from role evidence. A server-owned runtime without role evidence is refused. `compose_production_embedding_runtime` passes the loaded evidence.
+
+**P3, partial identity comparison in the direct builder (bug class: served metadata accepted from the caller instead of derived).** `create_managed_embedding_app` no longer accepts `identity`; it takes the Gemma `prompts` record and derives the identity with `served_embedding_identity()`, the single derivation the composition also uses. Qwen refuses a prompt record, Gemma requires one, the prompt names must match, and the approved constants (family, model, revision) must agree with dtype, token limit, dimensions and modalities from settings. Sibling fixed: the composed Gemma worker now applies the same prompt record whose hashes `/v1/service-info` reports (`prompt_loader` bound in the composition).
+
+`configs/services/embedding-gemma2.example.yaml`: header comment only (the server-owned path needs role evidence).
+
+### Sibling sweep
+
+| Class member | Status |
+|---|---|
+| Plain v2 evidence under the role policy (Sol's repro), Qwen 768 and Gemma 512 | Refused by the loader, by `verify`, and by the adapter (`test_plain_probe_evidence_never_qualifies_the_role_contract`) |
+| Role evidence under `forbid` / client-owned | Refused (`test_role_evidence_admits_only_the_exact_server_owned_service`) |
+| Absent evidence with a server owner | Refused at adapter construction (same test) |
+| Any subset of base URL, model, backend revision, dimensions mismatched | Refused (Hypothesis, all 15 subsets) |
+| Header-ignoring endpoint, sync and async, `embed` and probes | `embedding_role_not_acknowledged`, request slot released |
+| Missing, swapped, recased, padded or repeated echo; echo without role processing | Refused (6-row parametrized test, sync and async) |
+| Evidence schema: order, drop, duplicate, extra role, wrong header, wrong echo, equal vectors | Hypothesis fault-injection property with an independent oracle |
+| Production composition end to end | Plain evidence refused; role evidence admits and the role reaches the client |
+| Real embed-serve chains (Gemma and Qwen) | Qualified by `probe_roles` against the in-process app, then used under that evidence |
+| b3 harness probe (`forbid`, no header seam) | Unchanged call shape; it would fail closed under the role policy |
+| P3: each of the six fields Sol substituted, both families | The `identity=` seam no longer exists (`TypeError`); builder and composition advertise the same 10-field identity |
+| P3: settings drifting from the approved constants | `served_embedding_identity` refuses model or revision drift; derived fields follow settings |
+
+### Research evidence
+
+| Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|
+| N060 and attempt 1 Research evidence, reused | Summary | Wire, roles and 162c identity unchanged; nothing re-researched | Recorded research |
+| openai 3.13.0 installed `resources/embeddings.py`, `_legacy_response.py`, `_base_client.py` | Raw read | `embeddings.with_raw_response.create` returns `LegacyAPIResponse` with `.headers` (httpx, case-insensitive) and a synchronous `.parse()` that applies the same `post_parser`, on both sync and async clients. The wrapper adds the SDK header `X-Stainless-Raw-Response: true` to the request. Non-2xx still raises before parsing. | Code inspection |
+| `embedding_server.py` (this branch) | Raw read | embed-serve already echoes `X-Image-Correction-Input-Kind` with the applied role (`query-v1`/`document-v1`), so no server wire change is needed | Code inspection |
+| In-process embed-serve chains with role-aware backend doubles | Test | The echo survives the boundary middleware and the inbound bearer wrapper | mock_contract |
+
+### Configuration audit
+
+No new setting or profile value. Two existing fields change meaning:
+
+| Setting | Validation | Example or profile | Override or failure test | Literal class |
+|---|---|---|---|---|
+| `knowledge.embedding.backend_extension_policy` | Also selects the only admissible evidence schema (`forbid` → probe v2; `input_kind_header_v1` → role probe v1) | `external-knowledge.example.yaml` `forbid`; Gemma example comment | `test_plain_probe_evidence_never_qualifies_the_role_contract`, `test_role_evidence_admits_only_the_exact_server_owned_service`, `test_production_composition_grants_the_role_header_only_under_role_evidence` | configurable (unchanged values) |
+| `knowledge.embedding.capability_evidence_path` / `_sha256` | Must hold the policy's schema naming the exact service | Existing examples (`forbid`) | Same tests; `test_role_evidence_naming_any_other_service_identity_is_refused` | configurable (unchanged) |
+
+New retained literals, all **protocol-bound**: `openai_embeddings_role_probe_v1`, `_PROBED_ROLES` (`query`, `document`), the codes `embedding_role_not_acknowledged`, `embedding_role_not_processed` and `embedding_probe_policy_mismatch`, the policy-to-schema map, and the canonical vector-hash JSON separators. The backend-revision regex and digest check were moved into shared helpers unchanged. **defect:** none.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Delta suite, 20 modules (role header, OpenAI embeddings, knowledge runtime, production and index, external qualification, both servers, legacy wire, Gemma config, families, backend, artifacts, inputs, runtime, managed embeddings, b3 smoke and setup, hash scopes, live smoke, external OpenAI services), canonical `.venv`, `-n 2` | 1005 passed, 7 skipped (platform and `.venv-embedding-gemma2`-only). One failure was environmental: my runner had set `CUDA_VISIBLE_DEVICES`, which `resource_envelope` refuses. Rerun without it: passed. |
+| After the final edits (knowledge runtime, properties, profile comment) | Role header, Gemma server and knowledge runtime: 125 passed, 1 skipped. External qualification, knowledge index, b3 setup, OpenAI embeddings and hash scopes: 302 passed, 2 skipped. Gemma config: 94 passed. |
+| Hypothesis `explore` on the two new properties | 2000 and 64 (exhaustive) examples passed |
+| Lint on the changed files | `ruff check`, `ruff format --check` and `flake8` clean |
+| Types | `mypy` (configured src scope): no issues in 176 files |
+| Import origin | Worktree `src`, asserted in the shell and in every mutant child |
+
+### Mutants
+
+Ten targeted mutants ran in copied `src` trees, each with its focused test (`-p no:xdist -x`), the match count asserted as 1 and the import origin asserted.
+
+| Mutant | Result |
+|---|---|
+| M1: the echo value is ignored | killed |
+| M2: a bare reply is accepted | killed |
+| M3: the probe skips the distinct-vector check | killed |
+| M4: the schema skips the distinct-vector check | Survived the first sampling property. The property was rebuilt as fault injection with an oracle, and the replay was killed. |
+| M5: plain evidence qualifies the role policy | killed |
+| M6: `verify` drops the type check | Killed. The policy-field comparison still refuses, so only the message differs; the path stays fail-closed. |
+| M7 (first version): the adapter trusts the settings owner | Equivalent mutant: the refusal makes it unobservable. Replaced by "the adapter admits a server owner without role evidence", which was killed. |
+| M8: `verify` ignores the backend revision | killed |
+| M9: the served identity ignores revision drift | killed |
+| M10: worker prompts unbound | killed |
+
+### not_run
+
+- Live `embed-serve` over a real socket and the real snapshot, GPU, Linux and H200: not in scope, no GPU.
+- `probe_roles` against a third-party server: no endpoint available, and the role contract exists only on our embed-serve.
+- Full suite: worktrees never run it.
+- Attempt-1 mutants M1-M9: not replayed, because their targets are unchanged.
+- Attempt-1 CPU live and parity: still valid, because `embedding_gemma2_backend.py` is unchanged.
+
+### Residuals
+
+- No CLI yet wraps `probe_roles` to write role evidence. Until one exists, a server-owned external profile cannot start (fail-closed). b3 writes only v2 evidence for `forbid`.
+- The plain `probe()` signature lost the `input_kind` parameter that attempt 1 added. There are no callers outside the tests.
+
+### Labels
+
+- **Current status:** `REVIEWING`. Uncommitted in the worktree on `r3-embedding-gemma2-20261007`.
+- **What was already done:** both findings fixed at class level, with tests, 10 mutants, the explore sweep, lint and mypy. Scratch removed: 211,129,647 bytes reclaimed (pytest trees, mutant copies, `.mypy_cache`, `.ruff_cache`, the Hypothesis database and runner scripts). Kept: attempt 1's `.tmp/r3e2` reports and the pre-existing empty `.tmp/tests`. No process was started outside pytest, and none remains.
+- **What the next agent must do:** delta re-review of P2 and P3 only (per decision 112, cross-family: Sol 6.1, plus a fresh Opus for high-risk work, or as the PM routes it). Then the PM commits and re-merges into `r3-a2-digest-v2-20261007`. At acceptance, document the role-probe evidence and, if wanted, schedule a `probe_roles` CLI.
+- **What must not be repeated:** attempt-1 research, the snapshot download, CPU live and parity runs, the attempt-1 mutants, and the openai 3.13.0 raw-response inspection above.

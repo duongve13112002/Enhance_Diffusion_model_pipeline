@@ -4,7 +4,8 @@
 # .venv-embedding-gemma2 environment (transformers 5.19.0); embedding-serve refuses any
 # other environment for this family. The knowledge service reaches it as an external
 # openai_embeddings provider with prompt_owner: server and the input_kind_header_v1
-# policy; the in-process managed embedding refuses this family.
+# policy, admitted only from openai_embeddings_role_probe_v1 capability evidence of this
+# exact service; the in-process managed embedding refuses this family.
 # Key, certificate and private-key files are created locally by the operator under
 # .secrets/ and are never committed. The model's use is subject to the Gemma Prohibited
 # Use Policy, acknowledged by the user (decision 162a, 2026-10-07).

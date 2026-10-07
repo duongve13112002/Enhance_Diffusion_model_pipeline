@@ -14,6 +14,7 @@ import io
 import struct
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from image_correction.embedding_server import (
     compose_managed_embedding_service,
     create_managed_embedding_app,
     encode_base64_embedding,
+    served_embedding_identity,
 )
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from image_correction.managed_embeddings import (
@@ -584,11 +586,11 @@ def test_composition_selects_the_family_backend_lazily(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    constructed: list[str] = []
+    constructed: list[dict[str, Any]] = []
 
     class RecordingGemmaFactory:
-        def __init__(self) -> None:
-            constructed.append("gemma")
+        def __init__(self, **kwargs: Any) -> None:
+            constructed.append(kwargs)
 
         async def __call__(self, _settings: ManagedEmbeddingSettings, *, device_id: str) -> Any:
             raise AssertionError("composition must not load a worker")
@@ -596,11 +598,13 @@ def test_composition_selects_the_family_backend_lazily(
     monkeypatch.setattr(
         gemma_backend_module, "TransformersEmbeddingGemma2BackendFactory", RecordingGemmaFactory
     )
-    compose_managed_embedding_service(
+    composition = compose_managed_embedding_service(
         _resolved(project_root, project_tmp),
         prompt_loader=lambda _settings: _PROMPTS,
     )
-    assert constructed == ["gemma"]
+    assert [set(kwargs) for kwargs in constructed] == [{"prompt_loader"}]
+    # The worker applies the very prompt record whose hashes service-info reports.
+    assert constructed[0]["prompt_loader"](composition.service.settings) is _PROMPTS
 
 
 def test_composition_fails_closed_on_unverified_or_mismatched_prompts(
@@ -630,11 +634,24 @@ def test_composition_fails_closed_on_unverified_or_mismatched_prompts(
         )
 
 
-def test_the_app_requires_the_served_identity(project_root: Path, project_tmp: Path) -> None:
+def _qwen_composition(project_root: Path, project_tmp: Path) -> Any:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    return compose_managed_embedding_service(
+        resolve_runtime_settings(resolved.settings, project_tmp), backend_factory=RoleFactory()
+    )
+
+
+def test_the_app_derives_the_served_identity_and_takes_no_supplied_one(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    # Review-1 P3: a supplied identity was compared on four fields only. The builder now
+    # derives every field exactly as the composition does, so none can be substituted.
     composition, _factory = _compose(project_root, project_tmp)
     service = composition.service
     api = composition.api_settings
-    identity = embeddinggemma2_prompt_identity(
+    qwen = _qwen_composition(project_root, project_tmp)
+    supplied = embeddinggemma2_prompt_identity(
         query_prompt=_PROMPTS.query,
         document_prompt=_PROMPTS.document,
         dtype="bfloat16",
@@ -642,37 +659,111 @@ def test_the_app_requires_the_served_identity(project_root: Path, project_tmp: P
         dimensions=768,
         modalities=("text", "image"),
     )
+    for field, value in (
+        ("revision", "0" * 40),
+        ("dtype", "float32"),
+        ("max_length_tokens", 2048),
+        ("prompt_template_id", "wrong-template"),
+        ("query_prompt_sha256", "0" * 64),
+        ("document_prompt_sha256", "0" * 64),
+    ):
+        with pytest.raises(TypeError):
+            create_managed_embedding_app(  # type: ignore[call-arg]
+                service=service,
+                api_settings=api,
+                model=_MODEL,
+                dimensions=768,
+                identity=replace(supplied, **{field: value}),
+            )
 
-    with pytest.raises(ValueError, match="snapshot prompt identity"):
+    with pytest.raises(ValueError, match="snapshot prompt record"):
         create_managed_embedding_app(
             service=service, api_settings=api, model=_MODEL, dimensions=768
         )
-
-    def other(dimensions: int, modalities: tuple[str, ...]) -> Any:
-        return embeddinggemma2_prompt_identity(
-            query_prompt=_PROMPTS.query,
-            document_prompt=_PROMPTS.document,
-            dtype="bfloat16",
-            max_length_tokens=512,
-            dimensions=dimensions,
-            modalities=modalities,
+    with pytest.raises(ValueError, match="takes no snapshot prompt record"):
+        create_managed_embedding_app(
+            service=qwen.service,
+            api_settings=qwen.api_settings,
+            model=qwen.service.settings.model,
+            dimensions=qwen.service.settings.dimensions,
+            prompts=_PROMPTS,
         )
-
-    for model, dimensions, served in (
-        ("Qwen/Qwen3-Embedding-0.6B", 768, identity),
-        (_MODEL, 512, identity),
-        (_MODEL, 768, other(512, ("text", "image"))),
-        (_MODEL, 768, other(768, ("text",))),
+    renamed = EmbeddingGemma2Prompts(
+        query_prompt_name="CodeRetrieval",
+        query=_PROMPTS.query,
+        document_prompt_name="Document",
+        document=_PROMPTS.document,
+    )
+    for model, dimensions, prompts in (
+        ("Qwen/Qwen3-Embedding-0.6B", 768, _PROMPTS),
+        (_MODEL, 512, _PROMPTS),
+        (_MODEL, 768, renamed),
     ):
-        with pytest.raises(ValueError, match="does not match"):
+        with pytest.raises(ValueError, match=r"does not match|prompt names"):
             create_managed_embedding_app(
                 service=service,
                 api_settings=api,
                 model=model,
                 dimensions=dimensions,
-                identity=served,
+                prompts=prompts,
             )
-    app = create_managed_embedding_app(
-        service=service, api_settings=api, model=_MODEL, dimensions=768, identity=identity
-    )
-    assert app is not None
+
+    # The direct builder and the composition advertise the same complete identity.
+    for built, settings, prompts in (
+        (composition, service.settings, _PROMPTS),
+        (qwen, qwen.service.settings, None),
+    ):
+        app = create_managed_embedding_app(
+            service=built.service,
+            api_settings=built.api_settings,
+            model=settings.model,
+            dimensions=settings.dimensions,
+            prompts=prompts,
+        )
+        expected = served_embedding_identity(settings, prompts).as_dict()
+        with TestClient(app) as direct, TestClient(built.app) as composed:
+            assert direct.get("/v1/service-info").json()["identity"] == expected
+            assert composed.get("/v1/service-info").json()["identity"] == expected
+        assert set(expected) == {
+            "family",
+            "model",
+            "revision",
+            "dtype",
+            "max_length_tokens",
+            "dimensions",
+            "modalities",
+            "prompt_template_id",
+            "query_prompt_sha256",
+            "document_prompt_sha256",
+        }
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"revision": "0" * 40},
+        {"model": "google/embeddinggemma-3"},
+        {"dtype": "float16"},
+        {"max_length_tokens": 1024},
+        {"dimensions": 512},
+        {"modalities": ("text",)},
+    ],
+)
+def test_served_identity_refuses_settings_that_drift_from_the_approved_identity(
+    project_root: Path,
+    project_tmp: Path,
+    update: dict[str, object],
+) -> None:
+    composition, _factory = _compose(project_root, project_tmp)
+    settings = composition.service.settings
+    # ``model_copy`` skips validation: it models a settings record the contract never
+    # produced. The derivation must still refuse to describe it as the approved identity
+    # whenever a constant field (model, revision) disagrees; derived fields follow it.
+    drifted = settings.model_copy(update=update)
+    if set(update) <= {"model", "revision"}:
+        with pytest.raises(ValueError, match="does not match the served settings"):
+            served_embedding_identity(drifted, _PROMPTS)
+    else:
+        identity = served_embedding_identity(drifted, _PROMPTS)
+        field = next(iter(update))
+        assert getattr(identity, field) == update[field]
