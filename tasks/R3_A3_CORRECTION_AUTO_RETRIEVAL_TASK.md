@@ -1549,3 +1549,36 @@ Modified: `src/image_correction/{auto_reference_access,auto_references,composite
 - **What was already done:** the single release gate and admission allowlist as code; every carrier, attachment and byte-only path made accessor-free; R2-F1 and R2-F2 regressions failing on `9d362e0`; Hypothesis interleaving property and 20 pins; structural gate inventory; the 32-row attack table (30 pre-mortem attacks plus R2-F1/F2) with one stated exclusion; 10/10 mutants; focused suites, static checks once, scratch removed.
 - **What the next agent must do:** review the delta against the invariant, the inventory and the attack table; hunt with `--hypothesis-profile=explore` on `test_release_interleavings_property`; PM decides ATK-PRO-05 (minimum margin on Windows) and the lock-through-sync-invocation tradeoff; then 6b; docs once at acceptance.
 - **What must not be repeated:** full suite here; replaying unchanged mutants; per-call-site patches; byte accessors on carriers; secrets, GPU, provider or network work; commit or push by the implementer.
+
+## PM triage of attempt 7 review round 1 (2026-10-08)
+
+- **Gemini:** READY (`7f05af0`, `tasks/R3_A3_REVIEW_A7_GEMINI.md`). It missed both P1 findings, the third Gemini review miss on this task. **PM decision:** on this task Gemini's verdict does not count toward acceptance without a passing Sol review; the miss is logged for LESSONS_LEARNED.
+- **Sol:** FAIL (`tasks/R3_A3_REVIEW_A7_SOL.md`). The first run hit the Codex content filter mid-run and was resumed once with neutral wording.
+- **Decision:** all four Sol findings are accepted, as one deduplicated list:
+
+| ID | Severity | Class | Decision |
+|---|---|---|---|
+| A7-SOL-F1 | P1 | Operation admission lifetime: `Task.cancel()` cancels the shield waiter, and the token is revoked only when the owner resumes. Adapter and visual `close()` never revoke worker admission. The Images Edit transport phase runs without an operation token. | Fix: admission covers the whole automatic consumer operation, including its transport phase. Cancellation of the awaited operation and `close()` refuse further release before any drain, with no owner resumption needed. Add regressions (pre-owner-resumption and close-without-cancel) for Images Edit and visual Qwen. |
+| A7-SOL-F2 | P1 | Check versus use across independently synchronized states: `OperationAdmission.revoke()` and the durable purge marker are not ordered with the gate's final checks and handoff. | Fix: one linearization protocol shared by release handoff, operation cancel and close, parent-token revocation and purge marking. A revocation ordered before the handoff refuses it; one ordered after it is the declared boundary (a copy already handed over). Keep lease admission nonblocking. |
+| A7-SOL-F3 | P2 | Lock retention without a total-duration bound: the sync gate holds `scope.lock` through an SDK call whose timeout is per read, not total. | Fix: the gate must not hold a lock across unbounded network I/O. Either define the handoff point so the lock is released at handoff (preferred if it satisfies F2: post-handoff revocation is the declared boundary, and buffers the transport still reads stay owned until it returns), or enforce the existing configured deadline as a total bound on an owned execution boundary. A new setting needs a stop-and-report. |
+| A7-SOL-N1 | P3 | Structural inventory accepts an encoder-export mutant. | Fix with the class: inventory every raw or encoded producer and its consumers and returns, including `_encode` and the resolved-plan helper, resolving aliases. Add negative controls for an added public helper and for a redirected transport. |
+
+**PM decision on the attempt-7 design items:** the sync lock-through-transport choice is withdrawn, because F3 shows it is unbounded. ATK-PRO-05 (minimum margin bound) stays a residual with no new setting.
+
+## Attempt 7 fix brief (2026-10-08)
+
+- **Model:** Claude Fable 5.1 (`fable-escalation-high`), tier 4, attempt 2 of 2, which is the last ladder attempt. If its review round 2 fails, the task is BLOCKED and returns to the user. The same agent continues with its context; base is `f053381` plus review commits.
+- **Objective:** close F1-F3 and N1 as classes in one attempt, keeping the single-release-gate invariant, F2, N1 and N2 of 6a, T3/T5, the 12 off-mode pins, the ten off profiles and the 6b frozen interfaces.
+- **Research required before code:**
+  - Python 3.12 `asyncio.Task.cancel`, `Task.cancelling` and shield semantics, and what thread-safe signal can mark an operation cancelled at the moment `cancel()` is called.
+  - `threading` primitives for one linearization point shared across threads.
+  - Installed openai 3.13.0 and httpx/httpcore: when the request body is fully built or read relative to the call, so the handoff point and buffer ownership are correct.
+- **Configuration impact:** none expected. A new setting needs a stop-and-report.
+- **Acceptance:**
+  - Every Sol reproduction (the pre-owner-resumption cancel, close-without-cancel, the four cancel or purge interleavings, the sync total-duration probe, the inventory mutant) is a tracked regression that fails on `f053381`.
+  - A Hypothesis property over cancel, close, purge and revocation interleaved with the handoff.
+  - Sibling sweep per class.
+  - 3-10 targeted mutants.
+  - Focused suites, plus ruff, format, flake8 and mypy once.
+  - Scratch removed; one-page handoff.
+- **Next:** round 2 by a fresh Sol, the last round of this chain. Gemini adds a delta review but cannot accept alone on this task.
