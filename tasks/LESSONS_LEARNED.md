@@ -73,6 +73,7 @@ Add new full entries here (newest first).
   - Patch tracked files only with the Edit tool (read the tail, then anchor on the last line); never `WriteAllText` for tracked files.
   - Never probe a wrapper CLI with `--help` unless its help path is documented; read its source instead.
 - **Evidence:** `.tmp/agy-work/_results/review-qcs-a3-g.stderr.txt` (removed after the rerun); session log 2026-10-08 01:00-02:10.
+- **Recurrence (2026-10-08, 04:00):** the PM ran worktree pytest with `-o pythonpath=<backslash path>/src` and no `PYTHONPATH`; tests imported the canonical `src` and 59 failures were fake. The PM's own origin check used `sys.path.insert`, not pytest's import path, so it passed. Prevention: set `PYTHONPATH` and `-o pythonpath` (forward slashes) together and assert the origin inside pytest (the copied-tree rule in the digest).
 
 ### 2026-10-07 PM left agents idle and missed a dead Codex job
 
