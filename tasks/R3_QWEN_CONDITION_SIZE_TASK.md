@@ -443,3 +443,23 @@ Initial regression-development runs are not passing evidence: first 7 passed/24 
 - Accepted in CPU/source scope. Remaining gates: the single final Opus 5.5 review of the phase 2 candidate (decision 168), the one-image A/B GPU run and the user's review (decision 164), requalification of the affected scopes at the R3 batch merge, docs at acceptance.
 - The SDXL base hash change is explained by Sol review 1 (shared `BackendCompatibilityKey` in `local_editor.py`); no SDXL inference change.
 
+
+## PM triage of the final Opus review 3 (2026-10-08)
+
+The CPU/source acceptance recorded above is **withdrawn**. Opus review 3 ([R3_QCS_REVIEW_3_OPUS.md](R3_QCS_REVIEW_3_OPUS.md)) reproduced two blocking defects that reviews 1 and 2 missed (logged as review misses; they do not count against the implementer's ladder budget).
+
+| ID | Severity | Triage | Disposition |
+|---|---|---|---|
+| F1 | P1 | Confirmed, reproduced. Strict sizing models (`qwen_condition_size.py:58,149,174`) reject the JSON-array form of their tuples after `json.loads` + python-mode validation (worker frame `editor_worker_protocol.py:227`, `editor_client.py:412`, `qwen21_qualification.py:3186`). Every production `match_output` result is refused after inference. Fail-closed but it defeats the phase purpose. | Fix in attempt 3 as a class |
+| F2 | P2 | Confirmed, reproduced against base. 10 tracked tests in unchanged files fail (sprint4 worker framing under the new import-origin check; 9 `test_editor_safetensors.py` Qwen nodes whose helper nulls the new `condition_size_policy` key). CI would go red. | Test-side fix in attempt 3; keep both production changes |
+| F3 | P3 | Confirmed test gap (3 surviving mutants), code correct. | Include in attempt 3 (cheap, same files) |
+| Notes | - | Error-code loss inside model validators, `max_input_pixels` passed as `max_side`, 422 mapping of two server-side refusals, `match_condition` accepted by production config, operator validation order. | Non-blocking; attempt 3 classifies the `max_side` literal and may fix the error-code loss if it touches the same validator; others recorded as residuals |
+
+## Phase 2 attempt 3 brief
+
+- **Invariant (fail-closed allowlist):** every sizing and geometry record crosses every JSON boundary it uses (worker frame, editor_client body, report files, HTTP transport) and revalidates to an equal model; field-level strictness (StrictInt, Literal, StrictBool) is kept, and only the tuple containers accept a JSON array. Binding refusals happen only on real mismatches.
+- **F1 class:** fix the three models plus `QwenDiagnosticResult` and any sibling model on these paths; sweep every `model_validate(` consumer of a JSON-loaded payload carrying these models and record the sweep. Tracked regressions that go through the real path: framed `encode_frame`/`read_frame` → `parse_results`/`_decode_generation_result` for an A result; editor_client JSON body; `_read_model` of an A base report and an A service report. Each must fail on the current code.
+- **F2:** monkeypatch the worker's `__file__` in `test_sprint4_failure_contracts.py` to the test's project source; add `condition_size_policy` to the `_local_settings` allowlist in `test_editor_safetensors.py`. Sweep unchanged consumers of every changed profile key and worker invariant.
+- **F3:** one tampered-field regression per comparison (provenance `source_sha256` omission for default bytes; client source, reference and raw-candidate hash checks; full plan equality in `_require_geometry_observation`).
+- **Tests to run (only):** `test_qwen_condition_size.py`, `test_editor_worker.py`, `test_sprint4_failure_contracts.py`, `test_editor_safetensors.py`, `test_qwen21_qualification.py`, `test_openai_images_editor.py`, `test_editor_contracts.py`, `test_qwen21_editor.py`; `.venv`-dependent lifecycle nodes stay `not_run`.
+- **Must not:** change default request/prompt bytes, enable B in production, add settings, rebind evidence, rerun reviews 1-3 replays.
