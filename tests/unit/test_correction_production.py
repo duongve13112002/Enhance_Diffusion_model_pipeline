@@ -777,6 +777,8 @@ def _pre_review_budget_check(
     cloud_route_ids: frozenset[str],
     load_request_assets,
     counter_check,
+    family="qwen",
+    plan_override=None,
 ):
     """Compose production with test doubles and return its captured pre-review check."""
 
@@ -788,6 +790,11 @@ def _pre_review_budget_check(
     counter = QwenPromptCounter.__new__(QwenPromptCounter)
     counter.contract = SimpleNamespace(condition_resolution=512)
     monkeypatch.setattr(counter, "check", counter_check)
+    if family == "flux":
+        from prompt_token_fakes import fake_counter
+
+        counter = fake_counter(limit=512)
+        monkeypatch.setattr(counter, "fits", counter_check)
     captured = {}
 
     class RuntimeDouble:
@@ -842,9 +849,12 @@ def _pre_review_budget_check(
         },
         "_load_route_capabilities": lambda *_args: SimpleNamespace(capability_id="qwen-capability"),
         "_openai_images_route_config": lambda *_args: SimpleNamespace(
-            prompt_projection="qwen_image_indexed_v1",
-            reference_tag_style="qwen_angle",
-            model_variant="qwen-image-2.1",
+            prompt_projection=(
+                "qwen_image_indexed_v1" if family == "qwen" else "flux_reference_compact_v2"
+            ),
+            reference_tag_style="qwen_angle" if family == "qwen" else None,
+            model_variant="qwen-image-2.1" if family == "qwen" else "flux2-klein-4b",
+            mask_encoding="none",
             max_prompt_characters=16384,
             source_size_multiple=32,
             max_reference_images=0,
@@ -864,10 +874,169 @@ def _pre_review_budget_check(
     correction_production_from_settings(resolved)  # type: ignore[arg-type]
     payload = valid_plan()
     payload["edits"][0]["reference_ids"] = []
-    plan = validate(payload)
+    plan = validate(payload) if plan_override is None else plan_override
     invocation = SimpleNamespace(request=SimpleNamespace(request_id="pre-review-job"))
     pre_review_check = captured["pre_review_check"]
     return lambda: pre_review_check(plan, invocation)
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "prompt_index_token_in_plan_text",
+        "reference_subject_missing",
+        "reference_discriminator_unavailable",
+    ],
+)
+@pytest.mark.parametrize("later", ["absent", "compiler", "budget", "fits"])
+def test_pre_review_preserves_compiler_reason_without_reclassifying_a_budget(
+    monkeypatch: pytest.MonkeyPatch, family: str, code: str, later: str
+) -> None:
+    import image_correction.correction_production as production
+    from image_correction.contracts import ImageSize
+    from image_correction.qwen_prompt_tokens import QwenPromptError
+    from image_correction.reference_prompt_compiler import ReferencePromptError
+
+    visited = []
+
+    def compile_double(*_args, **_kwargs):
+        visited.append("compile")
+        if len(visited) == 1 or later == "compiler":
+            # Labelled compiler double: only the fixed code may cross the public boundary.
+            raise ReferencePromptError(code, "private test-owned compiler payload")
+        return "test-owned prompt"
+
+    def counter_double(*_args, **_kwargs):
+        if later == "budget":
+            if family == "qwen":
+                raise QwenPromptError("test_owned", "test-owned budget failure")
+            return False
+        return True
+
+    monkeypatch.setattr(production, "compile_flux_plan_prompt", compile_double)
+    check = _pre_review_budget_check(
+        monkeypatch,
+        route_ids=("first",) if later == "absent" else ("first", "second"),
+        cloud_route_ids=frozenset(),
+        load_request_assets=lambda *_args, **_kwargs: SimpleNamespace(
+            references=None, request=SimpleNamespace(source_size=ImageSize(width=256, height=256))
+        ),
+        counter_check=counter_double,
+        family=family,
+    )
+    expected = (
+        True
+        if later == "fits"
+        else (False if family == "flux" else "qwen_prompt_budget_unsupported")
+        if later == "budget"
+        else code
+    )
+    assert check() == expected
+    assert len(visited) == (1 if later == "absent" else 2)
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "prompt_index_token_in_plan_text",
+        "reference_subject_missing",
+        "reference_discriminator_unavailable",
+    ],
+)
+def test_compiler_refusal_surfaces_before_review_and_authorization(
+    monkeypatch: pytest.MonkeyPatch, family: str, code: str
+) -> None:
+    from prompt_token_fakes import fake_counter
+    from test_audit_plan import valid_plan, validate
+
+    import image_correction.correction_production as production
+    from image_correction.contracts import ImageSize
+    from image_correction.editor_contracts import MaskTransport
+    from image_correction.qwen_prompt_tokens import QwenPromptCounter
+    from image_correction.reference_prompt_compiler import ReferencePromptError
+
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []
+    payload["edits"][0]["change_instruction"] = "Copy image 2"
+    plan = validate(payload)
+    size = ImageSize(width=256, height=256)
+    assets = SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
+
+    if code != "prompt_index_token_in_plan_text":
+
+        def compiler_double(*_args, **_kwargs):
+            raise ReferencePromptError(code, "private test-owned compiler payload")
+
+        monkeypatch.setattr(production, "compile_flux_plan_prompt", compiler_double)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("compiler refusal must precede counting and registry writes")
+
+    check = _pre_review_budget_check(
+        monkeypatch,
+        route_ids=("selected",),
+        cloud_route_ids=frozenset(),
+        load_request_assets=lambda *_args, **_kwargs: assets,
+        counter_check=forbidden,
+        family=family,
+        plan_override=plan,
+    )
+    assert check() == code
+    authorization = SimpleNamespace(
+        actor_id="actor-1",
+        job_id="job-1",
+        service_id="selected",
+        capability_id="capability-1",
+        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan)),
+    )
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(
+                services={"selected": object()}, route_uses_cloud_boundary=lambda _service: False
+            )
+        )
+    )
+    composition = production.CorrectionProductionComposition(
+        app=object(),
+        runtime=SimpleNamespace(load_request_assets=lambda *_args, **_kwargs: assets),
+        registry=SimpleNamespace(register=forbidden, import_manifest=forbidden),
+        resolved=resolved,
+        route_capability_ids={"selected": "capability-1"},
+    )
+    if family == "flux":
+        composition.flux_budget_routes["selected"] = (
+            fake_counter(limit=512),
+            "flux_reference_compact_v2",
+            MaskTransport.NONE,
+            16384,
+        )
+    else:
+        counter = QwenPromptCounter.__new__(QwenPromptCounter)
+        counter.contract = SimpleNamespace(condition_resolution=512)
+        monkeypatch.setattr(counter, "check", forbidden)
+        composition.qwen_budget_routes["selected"] = production._QwenRouteBudget(
+            counter, 16384, None, 32, 0, "qwen_angle"
+        )
+    now = datetime.now(UTC)
+    with pytest.raises(CorrectionProductionError) as raised:
+        composition.register_reviewed_authorization(
+            authorization, idempotency_key="register", evaluated_at=now
+        )
+    assert str(raised.value) == code
+    monkeypatch.setattr(
+        production, "decode_reviewed_execution_authorization", lambda _payload: authorization
+    )
+    with pytest.raises(CorrectionProductionError) as raised:
+        composition.import_reviewed_authorization(
+            b"test-owned manifest",
+            idempotency_key="import",
+            actor_id="actor-1",
+            job_id="job-1",
+            evaluated_at=now,
+        )
+    assert str(raised.value) == code
 
 
 @pytest.mark.parametrize("site", ["counter", "assets"])

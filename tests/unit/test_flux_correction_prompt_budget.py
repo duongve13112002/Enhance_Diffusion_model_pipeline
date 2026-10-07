@@ -616,12 +616,43 @@ def test_reference_compile_failure_is_refused_at_check_a() -> None:
         context,
         routes,  # type: ignore[arg-type]
     )
-    assert not _flux_route_budget_fits(
-        indexed_plan,
-        "reference",
-        context,
-        routes,  # type: ignore[arg-type]
-    )
+    from image_correction.reference_prompt_compiler import ReferencePromptError
+
+    with pytest.raises(ReferencePromptError) as raised:
+        _flux_route_budget_fits(
+            indexed_plan,
+            "reference",
+            context,
+            routes,  # type: ignore[arg-type]
+        )
+    assert raised.value.code == "prompt_index_token_in_plan_text"
+
+
+@pytest.mark.parametrize("later", ["absent", "compiler", "budget", "fits"])
+def test_candidate_budget_helper_preserves_compiler_reason_and_budget_precedence(
+    monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    import image_correction.correction_production as production
+    from image_correction.reference_prompt_compiler import ReferencePromptError
+
+    error = ReferencePromptError("reference_subject_missing", "test-owned compiler refusal")
+
+    def check_double(_plan, service_id, _references, _routes):
+        if service_id == "first" or later == "compiler":
+            raise error
+        return later == "fits"
+
+    monkeypatch.setattr(production, "_flux_route_budget_fits", check_double)
+    services = ("first",) if later == "absent" else ("first", "second")
+    routes = dict.fromkeys(services, object())
+    if later in {"absent", "compiler"}:
+        with pytest.raises(ReferencePromptError) as raised:
+            production._candidate_flux_budget_fits(None, services, lambda _service: None, routes)
+        assert raised.value is error
+    else:
+        assert production._candidate_flux_budget_fits(
+            None, services, lambda _service: None, routes
+        ) is (later == "fits")
 
 
 def test_overlong_validated_reference_plan_is_refused_before_authorization() -> None:

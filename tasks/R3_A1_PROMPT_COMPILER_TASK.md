@@ -162,7 +162,7 @@ Implemented, CPU-verified, not live-verified. One deterministic compiler (`src/i
 - **Evidence.**
   - Qwen evidence is now `openai_images_edit_probe_v7`: it records the projection and the tag style. v6 is limited to the V06 contract.
   - FLUX reference evidence (v5) names `flux_reference_compact_v2`.
-  - The candidate summary records `editor_prompt`: the exact text, the tag style, and the ordered image hashes with their 1-based indexes and captions. It is recorded for indexed prompts only, so earlier summaries keep their shape.
+  - The candidate summary records `editor_prompt`: the exact text, the tag style, and the ordered image hashes with their 1-based indexes and captions. Indexed prompts and `SDXL_CLIP_V1` are recorded; V06 and `FLUX_CORRECTION_COMPACT_V1` keep their earlier summary shape. The new SDXL template also changes `compiled_instruction_sha256`.
   - The qualification reference case records the sent text.
 
 **Self-review fix (this session).**
@@ -277,7 +277,7 @@ Each mutant ran in its own copied `src` tree with `-o pythonpath=<copy>`, a scra
 | Value | Configuration path and schema | Validation | Example or profile | Override or failure test | Literal class |
 |---|---|---|---|---|---|
 | Qwen image tag style | `editor.openai_images_routes.<id>.reference_tag_style` / `editor.openai_images.reference_tag_style`, `Literal["qwen_angle","picture_n"]` (`config.py`) | Key required on every Qwen route (no default); refused on any other variant; omitted from dumps when null | dev: 3 Qwen routes `qwen_angle` (provisional, A5); SGLang example `picture_n` | `test_r3a1_prompt_settings.py`: tracked profiles, `picture_n` override, 5 refusals, missing key; mutant M5 | configurable |
-| Route tag style (runtime) | `OpenAIImagesEditConfig.reference_tag_style` from `openai_images_config_from_settings` | Same rule; must equal the v7 evidence's | derived from the route | `test_qwen_evidence_binds_its_tag_style_only_in_v7`; `_load_with_binding` | configurable (derived) |
+| Route tag style (runtime) | `OpenAIImagesEditConfig.reference_tag_style` from `openai_images_config_from_settings` | Same rule; must equal the v7 evidence's | derived from the route | `test_qwen_evidence_binds_its_tag_style_only_in_v7`; `_load_with_binding` | configurable |
 | Prompt projections | `prompt_projection` values `qwen_image_indexed_v1`, `flux_reference_compact_v2` (`config.py`, `openai_images_editor.PromptProjection`) | Qwen requires indexed; FLUX reference requires v2; any reference route requires an indexed projection; v1 FLUX reference retired for routes and evidence | dev Qwen routes; FLUX examples; r1-private-flux | `test_wp12_b2b_settings.py`, `test_openai_images_route_fields.py`, both reference-route tests | protocol-bound |
 | Listener projections | `local_services.<flux>.flux_prompt_projections` accepts `flux_reference_compact_v2` (keeps v1 for bound listener evidence) | A route's projection must be in its managed listener's list | r1-private-flux `[v1 compact, v2]`; dev unchanged `[v1, v1]` | `test_wp8_evaluation.py` fixture; existing binding tests | protocol-bound |
 | SDXL negative prompt | `editor.local.negative_prompt` and its `local_services` mirror (`LocalEditorSettings`) | ≤1,024 characters, non-blank, printable, single line; "" means null; only on a managed SDXL listener; mirrors must agree; omitted from dumps when null (settings hash unchanged) | null with a comment in dev, linux-h200, 4 r1 examples, 3 `services/editor-sdxl*` examples | override and bounds, mirror refusal, FLUX refusal, dump omission; mutants M7, M8, M9 | configurable |
@@ -290,7 +290,12 @@ Each mutant ran in its own copied `src` tree with `-o pythonpath=<copy>`, a scra
 | Ordinal words 1-69 | `reference_prompt_compiler.py` | Above 69 refused | n/a | ordinal table and refusal; mutant M1 | protocol-bound |
 | `_MAX_PROMPT_UTF8_BYTES = 262,144` | `reference_prompt_compiler.py` | Same bound as V06 | n/a | `prompt_too_large` test | safety-bound |
 | Index-token digit run `\d{1,9}` | `_INDEX_TOKEN` | Bounded so that `int()` cannot overflow; a longer run still matches and is refused | n/a | "IMAGE 12345678901" refused | safety-bound |
-| Model, device, workers, geometry, steps, seeds, timeouts, directories, lifecycle | unchanged | — | — | — | not changed by R3-A1 |
+| English article stripping | `_ARTICLES` (`reference_prompt_compiler.py`) | Fixed English noun parsing; no translated inference | n/a | `test_reference_subject_comes_only_from_one_entity_text` | protocol-bound |
+| SDXL CLIP template | `SDXL_CLIP_TEMPLATE_V1` (`local_editor.py`) | Fixed text template bound by `template_sha256` | SDXL routes | `test_sdxl_clip_projection_binds_its_text_and_refuses_references` | protocol-bound |
+| Qwen tag-style vocabulary | `REFERENCE_TAG_STYLES` (`reference_prompt_compiler.py`) | Closed supported wire conventions; selected style is the configurable row above | Qwen profiles above | `test_qwen_refuses_an_unsupported_tag_style`, `test_qwen_tag_styles_name_the_canvas_and_each_reference` | protocol-bound |
+| Route prompt-id membership | `ROUTE_PROMPT_IDS` (`reference_prompt_compiler.py`) | Closed compiler/provenance allowlist | n/a | `test_compiled_instruction_for_text_refuses_unknown_ids_and_bad_sizes` | protocol-bound |
+| Recorded prompt-id membership | `RECORDED_PROMPT_IDS` (`reference_prompt_compiler.py`) | Indexed and SDXL text recorded; V06 and FLUX compact excluded | n/a | `test_editor_prompt_record_binds_text_style_and_ordered_image_hashes`, `test_earlier_prompts_keep_their_summary_shape` | protocol-bound |
+| Model, device, workers, geometry, steps, seeds, timeouts, directories, lifecycle | unchanged | — | — | — | configurable |
 
 No unclassified literal remains in the changed path. Test literals (placeholder nouns, colours, sizes) are `test-only`.
 
@@ -472,7 +477,7 @@ Return one edited version of image 1 showing the full scene.
 
 - **R1.** The FLUX correction compact projection's negative closing line is unchanged (out of scope: the reference-free form).
 - **R2.** The private V06 path still names references by id. It is not a route projection now; it is refused when references are sent.
-- **R3.** Pre-review budget fits return False before review, as before.
+- **R3.** Compiler/budget reason conflation is superseded by [the integration fixes](#integration-fixes-2026-10-07).
 - **R4.** There are no curated display labels yet (A2/A3).
 - **R5.** `do_not_transfer` items are not rendered one by one; the positive "take only" plus one preservation clause carries the intent.
 - **R6.** v2 carries `{{VAR}}` literals verbatim, where V06 refused them.
@@ -521,3 +526,78 @@ The review is in `tasks/R3_A1_REVIEW.md`. Its verdict was ACCEPT WITH RESIDUALS,
 | F4 | P3 | Fixed at integration. Report compiler refusals with their own reason code instead of "prompt budget unsupported" (confirms residual R3). Checked by the same reviewer as F2. |
 | F5 | P3 | Operator action, recorded in STATUS. Twelve ignored local Qwen profiles under `configs/evaluation/*.local.yaml` still use `edit_instruction_v06` and will refuse to load after the merge. The user or the PM updates them at the R3 merge. P10 is extended to cover them. |
 | F6 | P3 | Fixed by the PM at integration. Add literal class rows (protocol-bound) for `_ARTICLES`, `SDXL_CLIP_TEMPLATE_V1`, `REFERENCE_TAG_STYLES` and the prompt-id sets. |
+
+## Integration fixes (2026-10-07)
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name / responsible role:** R3-A1 integration-fix implementer.
+- **Task difficulty and assigned model / effort:** Codex, GPT-6.1 Sol, high (user assignment); small P3 fixes with failure-path and evidence regression coverage. No Claude definition or additional skill is available in this session.
+- **Objective / scope:** F2 sent-request evidence regression, F4 precise compiler refusal codes, F3 listed wording corrections, F6 literal rows. F1/F1b and F5 remain outside scope.
+- **Initial status:** IMPLEMENTING; clean branch `r3-auto-retrieval-20261006`, base `6be0760`.
+- **What was already done:** Read rules (worktree 0.20 and canonical parent 0.22), onboarding docs, lessons, review, compiler/budget callers and matching tests.
+- **Expected output / acceptance criteria:** Tracked regression kills R1; compiler codes survive review/registration/import without changing genuine budget refusals; affected tests, 3-10 targeted mutants and changed-file static checks pass; one-page completion report below.
+- **Constraints and security cautions / what must not be repeated:** Canonical read-only `.venv`, isolated source/temp, CPU only, no secrets, installs, live calls, full suite or Git publication. Do not replay unchanged A1 research or mutants.
+
+### Configuration impact
+
+None: only existing `ReferencePromptError.code` protocol literals change failure reporting in `correction_production.py`; no settings schema, profile, model, provider, resource, geometry, timeout, directory or lifecycle value changes. F2 adds labelled test doubles; F3/F6 correct documentation. The existing budget checks and codes remain intact.
+
+### Plan
+
+1. Preserve the boolean budget helpers and propagate `ReferencePromptError` separately from budget failures; map its code through the existing pre-review and authorization failure paths. Test both families, all relevant compiler reasons, mixed-route budget precedence and a later fitting route.
+2. Exercise coordinator persistence using a recording editor callback and the real route compiler, including sent reference bytes/order and V06 absence.
+3. Correct F3 wording and add F6 rows to the existing audit. Run affected tests, static checks and focused copied-source mutants with asserted import origins; remove owned scratch and record results once here (decision 165).
+
+### Check invocation details
+
+- Interpreter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe` (Python 3.12.10, pip 25.0.1), read-only. `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<wt>/src`; TEMP/TMP/TMPDIR and Hypothesis storage were under `.tmp/r3a1-integration/`.
+- Pytest used a scratch wrapper asserting `image_correction` origin before `pytest.main`, with `-n 0 -o pythonpath=<selected-src> --no-cov -p no:cacheprovider --basetemp=<wt>/.tmp/r3a1-integration/<run>`. Mutants used their copied source for both path settings.
+- Affected files (all `tests/unit/test_*.py`): `candidate_coordinator`, `correction_production`, `flux_correction_prompt_budget`, `reference_prompt_compiler`, `qwen_prompt_preflight`, `correction_gate`, `openai_images_production_and_geometry`. An initial negative `-k` expression matched no node; none was excluded.
+- Late checks: `test_flux_correction_prompt_budget.py -k candidate_budget_helper`; `test_correction_gate.py -k review_bundle_exists` (final four cases). Early fixture setup failures were superseded; the prevention rule is in `LESSONS_LEARNED.md`.
+- Static commands: `python -m ruff check --no-cache <changed-python>`, `python -m ruff format --check <changed-python>`, `python -m flake8 <changed-python>`; six-file batch, then gate delta. `python -m mypy --cache-dir .tmp/r3a1-integration/mypy` with explicit `src/image_correction/candidate_coordinator.py`, `correction_production.py`, `reference_prompt_compiler.py` arguments. Exact mutant replacements/selections are preserved in the report below; scratch runners were deleted.
+
+### Completion handoff
+
+**Result:** F2/F3/F4/F6 implemented. The tracked coordinator regression binds persisted prompt text/SHA-256 and ordered image hashes to captured dispatch bytes (Qwen, FLUX, SDXL; V06 key absent). Compiler refusals retain their precise codes through pre-review, registration and import; actual budget refusals and fitting alternatives keep their existing behavior. F3 wording and all five missing F6 rows are corrected in the original audit above.
+
+#### Checks
+
+| Check | Result / evidence |
+|---|---|
+| Affected CPU pytest batch | 508 passed, 16 artifact-absent skips; [affected.log](../.tmp/r3a1-integration-reports/affected.log) |
+| Late candidate-helper / gate deltas | 4 / 4 passed; [late.log](../.tmp/r3a1-integration-reports/late.log), [gate.log](../.tmp/r3a1-integration-reports/gate.log) |
+| Ruff lint/format; flake8 | All 7 changed Python files pass |
+| Strict mypy (configured runtime scope) | All 3 changed source files pass; [mypy.log](../.tmp/r3a1-integration-reports/mypy.log) |
+| Targeted copied-source mutants | 8 killed, 0 survived/invalid, origins asserted; R1 summary deletion, FLUX/Qwen code swallowing, review budget precedence, registration/import code erasure, candidate-helper code/precedence; [exact inventory](../.tmp/r3a1-integration-reports/mutants.json) and adjacent per-mutant logs |
+| Self-review; `git diff --check` | Pass: scope, binding, failure paths, audit, secrets boundary, lifecycle, tests and docs |
+
+#### Research evidence
+
+Code inspection at base `6be0760`; no external API or upstream assumption added.
+
+| Sources read | Evidence / disposition |
+|---|---|
+| `correction_production.py`: both budget helpers; pre-review/register/import; `_candidate_flux_budget_fits` | `ReferencePromptError` is a `ValueError` subclass swallowed by budget catches. All callers now distinguish it; real budget refusal retains precedence. |
+| `correction_gate.py`, `correction_pipeline.py`, `openai_images_correction_route.py` | Gate already forwards a string code; false retains the FLUX budget code. Pipeline already reports compiler codes. Check B counts compiled text/geometry, so its budget codes remain unchanged. |
+| Every budget-string match in tests: `correction_production`, `correction_gate`, `qwen_prompt_preflight`, `openai_images_correction_route`, `openai_images_production_and_geometry`; helper/authorization tests in `flux_correction_prompt_budget`; anchors in `qwen_prompt_mutations` | Read matching branches/assertions. Genuine overflow, character/geometry and input-error expectations preserved; compiler-refusal assertion updated; mutation anchors unchanged. |
+| `config.py` validators; `RECORDED_PROMPT_IDS` / `editor_prompt_record` | Confirmed FLUX compact/reference projection requirements, Qwen indexed/style requirements and SDXL recording for F3/F6. |
+
+#### Configuration audit
+
+Impact: **none** (evidence in the brief); F6's five literal rows are in the existing A1 audit, all `protocol-bound`.
+
+| Changed value / configuration path | Validation | Example/profile | Failure/override test | Literal class |
+|---|---|---|---|---|
+| Existing compiler codes / no setting | Forward `error.code`, never exception text | n/a: protocol | Real index refusal for both families; three-code review/register/import table; gate tests; IF2/3/5/6 | protocol-bound |
+| Aggregation `None`/`False`/`True` / no setting | Fitting alternative succeeds; actual budget keeps existing outcome | n/a: control flow | Compiler/budget/fitting-route table; candidate helper; IF4/7/8 | safety-bound |
+| Fixture prompts/images/ids/sizes/counters / tests only | Labelled doubles; validated context/plan/request; independent sent-byte hashes | n/a | Coordinator regression; R1 killed | test-only |
+
+**not_run:** full suite/CI, Linux, GPU/cloud, live requalification, quality/performance, installs, independent review, commit/push; outside scope. The 16 skips require approved local tokenizer/processor artifacts. Strict test-file mypy is outside the configured runtime scope. F1/F1b and F5 remain unchanged.
+
+- **Current status:** Code ready for one fresh P3 delta review; cleanup gate has the residual below. Branch `r3-auto-retrieval-20261006`, HEAD `6be0760`, 10 tracked files modified, uncommitted.
+- **What was already done:** Scoped fixes/checks above; 255,574,024 bytes reclaimed from 203 owned roots; only small cited reports retained under `.tmp/r3a1-integration-reports/`. No owned process remains; protected paths untouched. [Cleanup inventory](../.tmp/r3a1-integration-reports/cleanup.json).
+- **What the next agent must do:** Review this delta, remove the blocked cache, integrate working-tree changes, update PM-owned snapshots and perform the existing A1 hash-scope requalification at the R3 merge (including changed comment/docstring bytes).
+- **What must not be repeated:** Unchanged A1 research/review, broad batches or old mutants; reuse cited reports. No F1/F1b fix, F5 migration, stale-evidence rebinding or live/visual claim in this lane.
+
+Automatic approval review rejected `.ruff_cache` deletion twice with `blocked by policy`, including an explicit-path command after no-link/containment verification. Four files (870 bytes) remain; no permission escalation or bypass was attempted.

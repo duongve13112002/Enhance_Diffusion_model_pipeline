@@ -454,7 +454,7 @@ def compiled_instruction_for_text(
 
 
 def editor_prompt_record(compiled: CompiledEditorInstruction) -> dict[str, Any] | None:
-    """Return the evidence record of an indexed prompt, or None for an earlier prompt.
+    """Record indexed and SDXL CLIP prompts; return None for V06 and FLUX compact.
 
     The record holds the exact sent text, its tag style and the ordered image hashes with
     the 1-based positions the text names (the manifest's internal labels stay out).

@@ -493,7 +493,18 @@ async def test_edit_can_only_produce_non_executable_review_bundle(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_flux_prompt_budget_refuses_before_a_review_bundle_exists(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "compiler_code",
+    [
+        None,
+        "prompt_index_token_in_plan_text",
+        "reference_subject_missing",
+        "reference_discriminator_unavailable",
+    ],
+)
+async def test_flux_prompt_budget_refuses_before_a_review_bundle_exists(
+    tmp_path: Path, compiler_code: str | None
+) -> None:
     from prompt_token_fakes import fake_counter
 
     from image_correction.flux_correction_prompt import compile_flux_correction_plan
@@ -504,11 +515,15 @@ async def test_flux_prompt_budget_refuses_before_a_review_bundle_exists(tmp_path
     coordinator = RequirementAuditCoordinator(
         planner=base._planner,
         auditor=auditor,
-        pre_review_check=lambda plan, _invocation: counter.fits(compile_flux_correction_plan(plan)),
+        pre_review_check=lambda plan, _invocation: (
+            compiler_code
+            if compiler_code is not None
+            else counter.fits(compile_flux_correction_plan(plan))
+        ),
     )
     outcome = await coordinator.run(_gate_invocation(tmp_path))
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW
-    assert outcome.reason_codes == ("flux_prompt_budget_unsupported",)
+    assert outcome.reason_codes == (compiler_code or "flux_prompt_budget_unsupported",)
     assert outcome.review_bundle is None
 
 

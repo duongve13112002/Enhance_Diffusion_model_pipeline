@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import pytest
 from test_correction_pipeline import (
@@ -247,6 +248,131 @@ def route(
         execute=execute,
         cancel_and_cleanup=lambda _job_id: cleanup(),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("projection", ["qwen", "flux", "sdxl", "v06"])
+async def test_candidate_editor_prompt_evidence_binds_the_sent_request(
+    project_tmp, projection: str
+) -> None:
+    from test_correction_pipeline import audit_context
+    from test_reference_prompt_compiler import build_request
+
+    from image_correction.audit_plan import AuditPlan
+    from image_correction.edit_compiler import compile_edit_instruction
+    from image_correction.editor_contracts import (
+        EditRequest,
+        ReferenceSupport,
+        reference_input_manifest,
+    )
+    from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
+    from image_correction.local_editor import compile_sdxl_clip_instruction
+    from image_correction.reference_prompt_compiler import (
+        compile_flux_reference_edit_instruction,
+        compile_qwen_indexed_instruction,
+        editor_prompt_record,
+    )
+
+    work = pipeline_input()
+    assert work.edit_request is not None
+    payload = work.edit_request.model_dump(mode="python")
+    replay = work.reviewed_plan
+    if projection in {"qwen", "flux"}:
+        references = build_request(("hat", "scarf"), image_offset=2).references
+        payload["references"] = [
+            reference.model_copy(
+                update={"requirement_ids": ("q1",), "edit_ids": ("ed1",), "region_ids": ("r1",)}
+            )
+            for reference in references
+        ]
+        payload["edits"][0]["reference_ids"] = tuple(item.reference_id for item in references)
+        payload["capabilities"]["reference_support"] = ReferenceSupport.MULTIPLE
+        payload["capabilities"]["max_reference_images"] = 2
+        plan_payload = replay.plan.model_dump(mode="python")
+        reference_ids = payload["edits"][0]["reference_ids"]
+        plan_payload["edits"][0]["reference_ids"] = reference_ids
+        context_payload = audit_context().model_dump(mode="python")
+        context_payload.update(
+            reference_ids=reference_ids,
+            reference_requirement_allowlist=dict.fromkeys(reference_ids, ("q1",)),
+        )
+        context = type(audit_context()).model_validate(context_payload)
+        plan = AuditPlan.validate_payload(plan_payload, context=context)
+        replay = ReviewedPlanReplay(
+            plan=plan,
+            provenance=replay.provenance.model_copy(
+                update={"plan_sha256": canonical_plan_sha256(plan)}
+            ),
+        )
+        payload["plan_sha256"] = replay.provenance.plan_sha256
+    request = EditRequest.model_validate(payload)
+    work = pipeline_input(replay=replay, request=request)
+    compiler = {
+        "qwen": partial(compile_qwen_indexed_instruction, reference_tag_style="qwen_angle"),
+        "flux": compile_flux_reference_edit_instruction,
+        "sdxl": compile_sdxl_clip_instruction,
+        "v06": compile_edit_instruction,
+    }[projection]
+    sent = []
+
+    def recording_editor(sent_request, instruction):
+        # Labelled editor double captures the actual dispatch, not the reviewed input.
+        sent.append((sent_request, instruction))
+        result = editor_result()
+        assert result.provenance is not None
+        return result.model_copy(
+            update={
+                "provenance": result.provenance.model_copy(
+                    update={"reference_inputs": reference_input_manifest(sent_request)}
+                )
+            }
+        )
+
+    def execute(context):
+        return _with_job(
+            CorrectionPipeline(
+                editor=recording_editor,
+                compiler=compiler,
+                technical_verifier=lambda _request, _result: technical_report(),
+                visual_verifier=lambda _request, _result, _technical: visual_report(),
+                preservation=NATIVE_ONLY_PRESERVATION,
+            ).run(work),
+            context.job_id,
+        )
+
+    store = job_store(project_tmp)
+    selected = replace(
+        route(projection, execute, lambda: None), capability_id=request.capabilities.capability_id
+    )
+    job = queue_candidate(
+        store, "prompt-evidence", projection, capability_id=selected.capability_id
+    )
+    coordinator = CandidateCoordinator(
+        store=store, routes=(selected,), settings=settings(projection)
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, (
+        outcome.reason_code,
+        store.candidates_for_job(job.job_id),
+    )
+    (record,) = store.candidates_for_job(job.job_id)
+    summary = json.loads(store.read_artifact(record.result_artifact_id))
+    ((sent_request, sent_instruction),) = sent
+    assert sent_instruction == compiler(sent_request)
+    if projection == "v06":
+        assert "editor_prompt" not in summary
+    else:
+        evidence = summary["editor_prompt"]
+        assert evidence == editor_prompt_record(sent_instruction)
+        assert evidence["text"] == sent_instruction.text
+        assert evidence["sha256"] == hashlib.sha256(sent_instruction.text.encode()).hexdigest()
+        sent_images = (sent_request.source, *(item.image for item in sent_request.references))
+        assert [item["index"] for item in evidence["images"]] == list(
+            range(1, len(sent_images) + 1)
+        )
+        assert [item["sha256"] for item in evidence["images"]] == [
+            hashlib.sha256(image.data).hexdigest() for image in sent_images
+        ]
 
 
 @pytest.mark.parametrize(
