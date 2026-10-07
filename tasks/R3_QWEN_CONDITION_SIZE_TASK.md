@@ -463,3 +463,133 @@ The CPU/source acceptance recorded above is **withdrawn**. Opus review 3 ([R3_QC
 - **F3:** one tampered-field regression per comparison (provenance `source_sha256` omission for default bytes; client source, reference and raw-candidate hash checks; full plan equality in `_require_geometry_observation`).
 - **Tests to run (only):** `test_qwen_condition_size.py`, `test_editor_worker.py`, `test_sprint4_failure_contracts.py`, `test_editor_safetensors.py`, `test_qwen21_qualification.py`, `test_openai_images_editor.py`, `test_editor_contracts.py`, `test_qwen21_editor.py`; `.venv`-dependent lifecycle nodes stay `not_run`.
 - **Must not:** change default request/prompt bytes, enable B in production, add settings, rebind evidence, rerun reviews 1-3 replays.
+
+## Attempt 3 — JSON container interoperability and discriminating binding tests
+
+### Task brief (completed AGENT_TASK_TEMPLATE)
+
+- **Task name / role:** R3-QCS phase 2 attempt 3; implementer, no delegation.
+- **Task difficulty and assigned model:** Tier 2; user assigned GPT-6.1 Sol, high effort. Host identity/effort is not independently observable here.
+- **Reasoning effort and reason:** User-requested high; evidence-binding and wire-reader invariants.
+- **Preloaded skills:** None newly invoked; reuse the task's existing pinned research and template.
+- **Objective / expected output:** Close F1 as a container-interoperability class, repair F2 test consumers, discriminate every F3 comparison; tracked regressions, audit, checks, focused mutants and handoff.
+- **Current status:** REVIEWING local candidate. Initial branch `r3-qwen-condition-size-20261007`, clean HEAD `2b177325af1e5d410444d95a9856f27fe25ce633`.
+- **What was already done:** PM triage above is authoritative; earlier CPU acceptance was withdrawn. Earlier research/review evidence is reused, not replayed.
+- **Scope and affected files:** Two runtime files (`qwen_condition_size.py`, `qwen_condition_diagnostic.py`); four test files (`test_qwen_condition_size.py`, `test_qwen21_qualification.py`, `test_sprint4_failure_contracts.py`, `test_editor_safetensors.py`); this task file.
+- **Acceptance criteria:** Equal JSON round trips through real readers, strict scalar/Literal/bool refusal, default byte omission unchanged, mismatches still refused, F2 consumers green, each F3 guard discriminated.
+- **Constraints and security cautions:** Canonical venv read-only; no installs, GPU/model/provider/network calls, secrets access, evidence rebinding or push. No edits to STATUS, PROJECT_CONTEXT or IMPLEMENTATION_PLAN. Only the eight brief-listed test files run; worktree-venv lifecycle stays not_run.
+- **What must not be repeated:** Prior differential/review replays, broad/full suites, unchanged-target mutants, artifact acquisition or worktree-venv workarounds.
+
+### Research required before code
+
+Does installed Pydantic support per-container array decoding while retaining strict scalar elements, and which project readers carry these records? No new external API, sizing algorithm or integration; reuse phase-1 source research, no network research.
+
+### Configuration impact
+
+**None added or changed.** Existing policy/resolution schemas and profiles remain intact. Only geometry tuple containers accept decoded JSON arrays; model strictness, StrictInt, Literal and strict string fields remain. `QwenDiagnosticResult.diagnostic_only` explicitly uses StrictBool. Default request/prompt/PNG serialization and inference/resource/endpoint/path/deadline/lifecycle settings are unchanged. B stays diagnostic-only.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Container versus scalar strictness | Canonical venv Pydantic 2.13.5: `fields.py` Field(strict), `types.py` StrictInt/StrictBool; `version.py` | Raw | Field(strict=False) applies to tuple containers; Annotated Size applies it to nested pairs. StrictInt/StrictBool and model-level strict fields retain scalar refusals. Installed behavior verified below. | source-verified / experiment |
+| Wire/read consumers and bindings | Project source at `2b17732`: worker protocol, process decoder, editor_client, Images Edit endpoint/client, Qwen qualification and diagnostic parser | Raw | Python validation after JSON decoding carries arrays; JSON-mode readers already accept them. Central nested-model repair covers both without reader rewrites or serialization changes. | source-verified |
+| Geometry algorithm / external runtime API | Phase-1 Research evidence in this task, installed WeeLLM/Diffusers pins recorded there | Existing raw-source findings | No algorithm, pipeline arguments, device/dtype or lifecycle change; no repeated external research or compute. | source-verified, reused |
+
+### Implementation plan and completion report
+
+1. Before runtime edits, copied the template and completed Configuration impact/research/plan here. Added framed worker, client-body, report-file and strictness regressions; reproduced F1 and F2 against unchanged runtime/test consumers.
+2. Relaxed only tuple containers: the shared nested Size alias, plan input/expected arrays, observed VLM/VAE arrays and transported reference-hash array. Kept model strict/frozen/extra-forbid and every existing validator; made diagnostic boolean strictness explicit.
+3. Repaired only F2 fixtures: simulated worker source origin and safetensors helper policy allowlist. Added F3 default provenance byte omission, independent source/reference/raw-candidate hash tampering, and a self-consistent foreign full plan with equal policy/output.
+4. Ran the authorized CPU selection, static checks, eight focused mutants and self-review. No release, live quality, preservation, concurrency or performance qualification is claimed.
+
+### Implementer sibling sweep
+
+| Class / siblings | Inspection and tracked proof | Result |
+|---|---|---|
+| F1 tuple inventory | All four Qwen sizing/observation/transport/diagnostic models; every tuple field and nested pair, including empty/nonempty reference hashes | Central aliases/fields cover every tuple; diagnostic has no own tuple, uses repaired nested observation and explicit StrictBool |
+| F1 worker frame / parent binding | `test_a_result_crosses_real_worker_frame_and_parent_decode` (zero/one ordered reference), real encode_frame/read_frame/parse_results and parent decode | Both previously failed tuple_type; both pass. Each consuming decoder gets its own fresh frame because parse_results decodes candidate bytes in place |
+| F1 client body | `test_a_result_crosses_editor_client_json_body`, real EditorExternalClient.edit with labelled in-memory transport | Previously invalid_response caused by tuple_type; equal result after fix; no HTTP call |
+| F1 base/service report readers | `test_a_report_json_file_read_revalidates_nested_geometry[base/service]`, fresh test-owned synthetic reports, real _read_model | Both previously Qwen report is invalid/tuple_type; equal to JSON-mode model after fix. Codec evidence only, no historical report or binding changed |
+| F1 remaining readers | All model_validate/model_validate_json consumers of the carrier types: qualification _read_model; in-process Qwen21HttpReport.model_validate; base/service/HTTP validators' JSON-mode reads; RawCandidateProvenance reads (including shared FLUX consumers); diagnostic parser; HTTP extension parser; _require_geometry_observation | No additional strict tuple carrier found. Existing lax report/editor models need no change. Generic editor-smoke Python JSON reader also uses lax models and inherits repaired provenance where applicable |
+| F1 strictness/order/policy | Three-policy direct model round trips; new Hypothesis round-trip property with nondefault scalar, source sizes and two differently shaped ordered references; bad scalar property; string/float/Literal/extra and diagnostic 1/string/False refusals | Arrays normalize to equal immutable tuples, no scalar coercion or policy widening. HTTP path and existing real mismatch tests remain green |
+| F2 unchanged profile consumers | `rg` over tests for qwen_image iteration/key nulling and policy/resolution allowlists | Only _local_settings had the stale nulling allowlist; all nine Qwen consumers pass after test-only repair |
+| F2 worker origin consumers | `rg` over tests for editor_worker _run_generation and __file__; read test_editor_worker and sprint4 consumers | Only sprint4 success/OOM fixture reaches the new origin guard with simulated root. Two editor_worker refusal cases terminate earlier; both green. Fake-venv fixtures remain labelled doubles, no worktree environment created |
+| F3 default bytes | Explicit byte comparison excludes the optional source/hash and geometry keys; M4 removes the source omission | Baseline green; missing omission killed |
+| F3 independent hash bindings | Three one-field tampered extensions remain schema-valid and retain valid plan digest; positive actual server extension control | Source, ordered reference and raw-candidate mismatches each refuse; M5/M6/M7 each killed independently |
+| F3 full plan binding | Valid observation positive control, then configured resolution 1024 -> 512 with same A policy/effective sizes/output and recomputed digest | Full-plan equality refuses; policy-only M8 killed. Schema validation cannot mask the comparison |
+
+### Configuration audit delta
+
+Baseline phase-2 audit remains applicable. No profile, material default, dependency pin or deployment setting changed. Rows below enumerate every changed container/behavior; configuration paths are existing record/schema paths, not newly configurable values.
+
+| Operational value or behavior | Validated configuration/record path | Validation | Example/profile | Override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Source size pair | QwenSizingPlan.source_size (Size) | JSON pair -> tuple; StrictInt, exact source binding | Existing profiles unchanged | framed A result, bad-scalar property | protocol-bound container flag; safety-bound strict integers |
+| Ordered input pairs | QwenSizingPlan.condition_input_sizes | Outer and inner tuple normalization; existing 1..10 bound and source-first check | Existing profiles unchanged | referenced framed result; round-trip/order property | protocol-bound |
+| Expected condition pairs | QwenSizingPlan.expected_condition_sizes | Tuple normalization; existing algorithm/effective geometry equality and 1..10 bound | Existing profiles unchanged | all-policy round trips; nondefault-scalar property | protocol-bound |
+| Requested output pair | QwenSizingPlan.requested_output_size (Size) | Pair normalization, exact policy target | Existing profiles unchanged | framed A and diagnostic B round trips; existing B refusals | protocol-bound |
+| Observed vision pairs | QwenGeometryObservation.condition_vlm_sizes | Tuple normalization, nonempty/equal to expected | Existing profiles unchanged | direct/file/framed readers; existing missing/mismatch tests | protocol-bound |
+| Observed VAE pairs | QwenGeometryObservation.condition_vae_sizes | Tuple normalization, nonempty/equal to expected | Existing profiles unchanged | framed A; M2 | protocol-bound |
+| Actual output pair | QwenGeometryObservation.actual_output_size (Size) | Pair normalization, exact requested output | Existing profiles unchanged | framed and A/B diagnostic round trips | protocol-bound |
+| Ordered transported reference hashes | QwenGeometryTransport.reference_sha256s | Tuple normalization; max 9; strict strings, exact ordered request hashes | Existing endpoint extension unchanged | direct transport round trip, M3 and independent reference mismatch/M6 | protocol-bound |
+| Diagnostic-only boolean | QwenDiagnosticResult.diagnostic_only | Explicit StrictBool and existing must-be-True validator | Diagnostic projection only | A/B round trips; 1/string/False refusals | safety-bound |
+| Default provenance and request/response bindings | Existing RawCandidateProvenance optional fields and HTTP/full-plan comparison protocols | Existing omission and comparisons unchanged; new discriminating tests | Default profile unchanged | byte omission; independent hashes; foreign configured scalar; M4..M8 | protocol-bound fields; safety-bound binding comparisons |
+| Simulated worker source and Qwen helper policy | Test worker __file__; helper condition_size_policy allowlist | Existing production guards retained | Test-owned synthetic settings only | old worker success/OOM and nine safetensors Qwen nodes | test-only |
+| Existing permissive max_side argument | OpenAIImagesEditConfig.max_input_pixels passed to prompt plan max_side; no separate side field introduced | Existing configured pixel envelope; listener retains source-side bound | Existing profiles unchanged | Unchanged envelope tests in authorized files; new geometry properties do not raise production ceilings | configurable, existing value; residual recorded below |
+
+Literal inventory: `strict=False` is protocol-bound JSON-container decoding, not an operational default; retained model strict/frozen/extra-forbid and diagnostic True guards are safety-bound. Size arity, observation revision, field/error names, scalar 256..2048/alignment 32 and cardinalities 1/10/9 are protocol-bound. Existing policy/resolution/resource settings remain configurable. Every new fixture number, path, dummy identity/authorization string, image color and time bound is test-only. No artifact identity or deployment literal added; no known F1/F2 defect remains.
+
+### Checks table and commands
+
+Canonical Python/pip origin verified under `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv`; imported image_correction verified under this worktree src. Every pytest run sets `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, forward-slash `PYTHONPATH=<selected src>;<worktree>/.tmp/qcs-a3`, `QWEN_EXPECTED_SOURCE_ROOT=<selected src>`, offline flags, worktree `.tmp/qcs-a3/temp` for TMP/TEMP/TMPDIR and owned Hypothesis/Ruff/mypy caches. A scratch autouse plugin asserts origin in each pytest worker; sitecustomize asserts the selected import spec in child interpreters without importing heavy dependencies. CUDA_VISIBLE_DEVICES is unset for the mocked managed-CUDA admission tests (they deliberately reject ambient remapping); actual inference/GPU/resource boundaries are labelled doubles.
+
+Common pytest flags: `-o pythonpath=<selected src with forward slashes> -p no:cacheprovider -p a3_guard -n 2 --basetemp=.tmp/qcs-a3/<run> --tb=short -q`. Mutants use `-n 0` and copied-src overrides.
+
+| Check | Actual command / selection | Result |
+|---|---|---|
+| F1 red-before-fix | pytest QCS + qualification, `-k 'a_result_crosses or geometry_models_revalidate or json_array_geometry or diagnostic_json_arrays or a_report_json_file_read'`, basetemp red | 11 failed: framed, direct-model and diagnostic failures reproduce tuple_type; first client/report fixtures had setup gaps, separately corrected below |
+| Corrected reader/F2 red-before-fix | pytest QCS + qualification + sprint4 + safetensors, `-k 'a_result_crosses_editor_client or a_report_json_file_read or test_worker_generation_success_and_oom or (qwen_image_2_1 or community)'`, basetemp red-boundaries | **13 failed, 28 passed**: client + base/service readers reproduce tuple_type; all ten F2 failures reproduce |
+| Development delta after fix | Same four files with new regression/F2 selection, basetemp green | 52 passed, 2 harness failures: parse_results mutates the frame; second decode was fed already-decoded bytes. Fixed by reading the original encoded bytes into a fresh frame for each consumer |
+| Authorized final CPU selection | `python -m pytest tests/unit/test_qwen_condition_size.py tests/unit/test_editor_worker.py tests/unit/test_sprint4_failure_contracts.py tests/unit/test_editor_safetensors.py tests/unit/test_qwen21_qualification.py tests/unit/test_openai_images_editor.py tests/unit/test_editor_contracts.py tests/unit/test_qwen21_editor.py` + common flags, basetemp authorized | **574 passed, 4 skipped**, 40.16 s; only missing pinned processor files skipped |
+| Ruff changed Python files | `python -m ruff check <six changed Python files>`; `python -m ruff format --check <same>` | **pass**, six formatted. Initial import-order fix and two test formatting changes applied before final tests/static checks |
+| Mypy configured scope, once | `python -m mypy src/image_correction` | **pass**, no issues in **174 source files**; one invocation only |
+| Targeted mutants | `python .tmp/qcs-a3/run_mutants.py`; copied src, separate child origin assertion, one tabled tracked node each | **8/8 killed**, exit 1, each an expected test/invariant failure; no collection/setup failures |
+| Self-review / diff | Inspect all seven changed files; `git diff --check`; scalar/container/binding/default/B, security/config/lifecycle and allowed-file scope checks | **pass**; no settings/profiles/prompts/PM-state/historical evidence files edited |
+
+Fixture-development corrections: the first synthetic client URL lacked the required explicit port, and CPU-mocked managed admission rejected the ambient CUDA visibility remapping flag. Both were corrected before the red reader/F2 proof. The bad-scalar property initially fails with tuple_type before element validation, as expected on old code; on repaired code it specifically requires int_type. These harness failures are not production evidence.
+
+### Targeted mutants
+
+Each copy changes only the new tuple-code lines or the specific F3 comparison whose regression changed in this attempt. M4..M8 are new single-node coverage discriminators for F3, not replays of the earlier broad reviewer mutation runs. No unrelated mutants ran. Node names below are under `tests/unit/test_qwen_condition_size.py`.
+
+| Mutant | Fault | Focused node | Observed kill |
+|---|---|---|---|
+| M1 | Remove nested Size container relaxation | `test_a_result_crosses_real_worker_frame_and_parent_decode[references0]` | tuple_type -> protocol invalid result |
+| M2 | Restore strict VAE tuple container | same framed node | tuple_type -> protocol invalid result |
+| M3 | Restore strict transported reference tuple | `test_geometry_models_revalidate_json_arrays_to_equal_models[match_output]` | transport reference_sha256s tuple_type |
+| M4 | Remove default source_sha256 omission | `test_default_provenance_bytes_omit_optional_geometry_and_source_hash` | explicit byte mismatch |
+| M5 | Remove only extension source hash equality | `test_http_geometry_extension_refuses_each_foreign_hash_independently[source_sha256]` | foreign extension accepted; expected refusal missing |
+| M6 | Remove only ordered reference hash equality | same function `[reference_sha256s]` | expected refusal missing |
+| M7 | Remove only raw-candidate hash equality | same function `[raw_candidate_sha256]` | expected refusal missing |
+| M8 | Full-plan equality -> policy-only equality | `test_qualification_compares_full_plan_even_when_policy_and_output_agree` | DID NOT RAISE Qwen21QualificationError |
+
+### not_run and residuals
+
+- **not_run:** worktree-venv-dependent lifecycle nodes (absent .venv; no workaround), other test files/full suite, previous review/differential/attack replays, broad/unchanged mutants, network/provider/cloud/GPU/model calls, downloads/installations, diagnostic A/B live run, Linux/multi-GPU, quality/preservation/performance qualification, evidence rebinding and push. No lifecycle-dependent node occurs in the eight selected files; synthetic fixture venvs remain existing test doubles only.
+- **Skipped (separate):** four Qwen editor processor parity nodes; approved pinned processor files absent, no acquisition.
+- **Residuals:** fresh delta review, PM integration and requalification of affected frozen scopes. PM's non-blocking notes remain: validator error-code loss for extreme ratios (unchanged validators), permissive pixel-as-side envelope, 422 mapping of observation failures, production config accepts B then requests refuse, and operator validation/publication ordering. No runtime-default or B enablement change. The diagnostic/file-codec tests are CPU doubles, not deployable endpoint or GPU evidence.
+- Default child tokenizer/startup-budget movement and stricter capability resolution/token matching from earlier attempts still require requalification; this attempt does not change them.
+
+### Git delivery and cleanup
+
+- **Commit BLOCKED:** explicit seven-file `git add -- ...` failed: `Unable to create D:/Project_github/Enhance_Diffusion_model_pipeline/.git/worktrees/r3-qwen-cond/index.lock: Permission denied`. No commit followed the staging failure; staged diff empty, seven intended files unstaged at unchanged HEAD `2b177325af1e5d410444d95a9856f27fe25ce633`. Configured author/committer verified as `duongve13112002 <71595470+duongve13112002@users.noreply.github.com>`; no active hooks or attribution trailer. No metadata/permission workaround or push. Intended English message: `Fix Qwen geometry JSON round trips and binding regressions`.
+- **Cleanup BLOCKED:** automatic approval review rejected the contained native-PowerShell cleanup command with `blocked by policy` before execution. No deletion or alternate deletion route was attempted. **0 bytes reclaimed; 263,388,607 bytes remain**, 4,742 files and 2,708 directories across 106 owned roots, links 0. The read-only no-follow inventory covered `.tmp/qcs-a3` and 105 newly created children of `.tmp/tests`; no new child appeared in the other pre-inventoried temp/cache directories. `.tmp/qcs-a3/preexisting.json` distinguishes the pre-existing children to preserve; check logs and `mutants.json` remain there. PM can reconstruct the 105 owned names by subtracting that baseline from `.tmp/tests` before authorized cleanup. Never target real models/venv/secrets/runs evidence or ledgers. Python check/mutant workers completed; no service or compute child started.
+- Final `git diff --check` passes; staged diff empty; only the seven intended files modified. Protected PM-state files, profiles, prompts and historical evidence are unchanged.
+
+### Handoff
+
+- **Current status:** REVIEWING local candidate; F1/F2 fixed and F3 discriminating coverage added; bounded CPU/static checks pass; commit and scratch cleanup blocked by permissions/policy.
+- **What was already done:** Real frame/client/file-reader regressions proved red before repair; only tuple containers relaxed; strict fields/production guards kept; eight targeted mutants killed; audit and implementer sibling sweep above.
+- **What the next agent must do:** Review this delta, then PM commits/integrates and removes the inventoried owned scratch from an authorized context; separately authorize live A/B and requalification at frozen source. Acceptance docs/lessons stay PM work under lean delivery.
+- **What must not be repeated:** Full/broad/reviewer replays, installs/venv workaround, secrets/network/GPU/provider access, historical evidence rebinding, default request/prompt/byte changes, production B enablement, PM-state edits or push.

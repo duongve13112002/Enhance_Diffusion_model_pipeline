@@ -7,7 +7,7 @@ import json
 import math
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
@@ -17,7 +17,9 @@ SCALAR_MIN = 256
 SCALAR_MAX = 2048
 GEOMETRY_MULTIPLE = 32
 OBSERVATION_REVISION: Literal["qwen21-condition-observation-v1"] = "qwen21-condition-observation-v1"
-Size = tuple[StrictInt, StrictInt]
+# JSON readers use Python validation after decoding arrays. Relax only tuple
+# containers, including nested sizes; scalar identities remain strict.
+Size = Annotated[tuple[StrictInt, StrictInt], Field(strict=False)]
 
 
 class QwenSizingError(ValueError):
@@ -61,8 +63,8 @@ class QwenSizingPlan(BaseModel):
     configured_condition_resolution: StrictInt
     effective_condition_resolution: StrictInt
     source_size: Size
-    condition_input_sizes: tuple[Size, ...] = Field(min_length=1, max_length=10)
-    expected_condition_sizes: tuple[Size, ...] = Field(min_length=1, max_length=10)
+    condition_input_sizes: tuple[Size, ...] = Field(strict=False, min_length=1, max_length=10)
+    expected_condition_sizes: tuple[Size, ...] = Field(strict=False, min_length=1, max_length=10)
     requested_output_size: Size
 
     @model_validator(mode="after")
@@ -152,8 +154,8 @@ class QwenGeometryObservation(BaseModel):
     observation_revision: Literal["qwen21-condition-observation-v1"]
     plan: QwenSizingPlan
     plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-    condition_vlm_sizes: tuple[Size, ...]
-    condition_vae_sizes: tuple[Size, ...]
+    condition_vlm_sizes: tuple[Size, ...] = Field(strict=False)
+    condition_vae_sizes: tuple[Size, ...] = Field(strict=False)
     actual_output_size: Size
     size_mismatch_action: Literal["none"]
 
@@ -178,7 +180,7 @@ class QwenGeometryTransport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     geometry: QwenGeometryObservation
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    reference_sha256s: tuple[str, ...] = Field(max_length=9)
+    reference_sha256s: tuple[str, ...] = Field(strict=False, max_length=9)
     raw_candidate_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     capability_id: str
     provider_id: str

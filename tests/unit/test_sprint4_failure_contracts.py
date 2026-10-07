@@ -883,6 +883,9 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         def unload(self) -> None:
             state["unloads"] += 1
 
+    monkeypatch.setattr(
+        worker_module, "__file__", str(project_tmp / "src/image_correction/editor_worker.py")
+    )
     monkeypatch.setattr(worker_module.sys, "prefix", str(project_tmp / ".venv"))
     monkeypatch.setattr(worker_module.sys, "base_prefix", str(project_tmp / "base"))
     monkeypatch.setattr(local_module, "EditorBackendRegistry", FakeRegistry)

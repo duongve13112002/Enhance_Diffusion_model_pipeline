@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any, Self
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from .editor_contracts import EditorResult, EditRequest
 from .editor_process import EditorProcessAdapter
@@ -24,7 +24,7 @@ class QwenDiagnosticResult(BaseModel):
     """Never accepted as an EditorResult or production preservation candidate."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    diagnostic_only: bool
+    diagnostic_only: StrictBool
     request_id: str
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     raw_candidate_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

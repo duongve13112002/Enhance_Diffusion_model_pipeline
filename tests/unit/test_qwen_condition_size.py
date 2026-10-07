@@ -8,6 +8,7 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import inspect
+import io
 import json
 import math
 import os
@@ -60,7 +61,13 @@ from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import EditorResult, EditorResultStatus, EditRequest
 from image_correction.editor_process import EditorProcessAdapter, EditorProcessConfig
 from image_correction.editor_service import create_editor_app
-from image_correction.editor_worker_protocol import EditorWorkerProtocolError, result_payload
+from image_correction.editor_worker_protocol import (
+    EditorWorkerProtocolError,
+    encode_frame,
+    parse_results,
+    read_frame,
+    result_payload,
+)
 from image_correction.images_edit_endpoint import images_edit_response
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.openai_images_editor import (
@@ -916,6 +923,222 @@ def test_parent_worker_parser_binds_observations_to_exact_request(tmp_path: Path
     )
     with pytest.raises(EditorWorkerProtocolError, match="missing_geometry_observations"):
         parent._decode_generation_result(result_payload((absent,), 1), (req,))
+
+
+@pytest.mark.parametrize("references", [(), (png_bytes(512, 768, (4, 5, 6)),)])
+def test_a_result_crosses_real_worker_frame_and_parent_decode(
+    tmp_path: Path, references: tuple[bytes, ...]
+) -> None:
+    core, _, _ = configured_backend(tmp_path, "match_output")
+    if references:
+        core.config = replace(
+            core.config,
+            reference_evaluation_enabled=True,
+            reference_hard_limit=1,
+            reference_soft_limit=1,
+        )
+    req = request("match_output", references=references)
+    result = core.edit_batch((EditorWorkItem(req),))[0]
+    wire = encode_frame(result_payload((result,), 1), 4_000_000)
+    frame = read_frame(io.BytesIO(wire), 4_000_000)
+    assert parse_results(frame, 1, (req,), max_output_bytes=1_000_000) == (result,)
+    parent = object.__new__(EditorProcessAdapter)
+    parent._generation = 1
+    parent.config = process_config(core.config)
+    parent._admission = core
+    assert parent._decode_generation_result(read_frame(io.BytesIO(wire), 4_000_000), (req,)) == (
+        result,
+    )
+
+
+def test_a_result_crosses_editor_client_json_body(tmp_path: Path) -> None:
+    from image_correction.editor_client import (
+        EditorExternalClient,
+        EditorExternalClientConfig,
+        MultipartResponse,
+    )
+
+    core, _, _ = configured_backend(tmp_path, "match_output")
+    req = request("match_output")
+    result = core.edit_batch((EditorWorkItem(req),))[0]
+    body = json.dumps(result_payload((result,), 1)["results"][0]).encode()
+
+    class Transport:
+        """Labelled in-memory multipart boundary; no HTTP request occurs."""
+
+        def post(self, **kwargs: Any) -> MultipartResponse:
+            return MultipartResponse(200, "application/json", body)
+
+        def close(self) -> None:
+            pass
+
+    cfg = EditorExternalClientConfig(
+        base_url="https://editor.example.test:443/v1",
+        authorization_value="dummy-test-owned",
+        timeout_seconds=30.0,
+        max_image_bytes=1_000_000,
+        max_image_pixels=2048**2,
+        max_request_body_bytes=2_000_000,
+        max_candidate_bytes=1_000_000,
+        max_response_bytes=2_000_000,
+        reference_contract_version=req.schema_version,
+    )
+    with EditorExternalClient(cfg, transport=Transport()) as client:
+        assert client.edit(req) == result
+
+
+@pytest.mark.parametrize("policy", ["runtime_default", "match_output", "match_condition"])
+def test_geometry_models_revalidate_json_arrays_to_equal_models(policy: str) -> None:
+    from image_correction.qwen_condition_size import QwenGeometryTransport
+
+    selected = plan(policy, ((1536, 1024), (512, 768)), diagnostic=True)
+    measured = observation(selected)
+    transport = QwenGeometryTransport(
+        geometry=measured,
+        source_sha256="a" * 64,
+        reference_sha256s=("b" * 64,),
+        raw_candidate_sha256="c" * 64,
+        capability_id="test-capability",
+        provider_id="test-provider",
+        model_id="test-model",
+        runtime_revision="test-revision",
+    )
+    for record in (selected, measured, transport):
+        assert type(record).model_validate(json.loads(record.model_dump_json())) == record
+
+
+@given(bad=st.one_of(st.booleans(), st.text(), st.floats(allow_nan=False, allow_infinity=False)))
+def test_json_array_geometry_keeps_scalar_elements_strict(bad: Any) -> None:
+    payload = json.loads(plan().model_dump_json())
+    payload["source_size"][0] = bad
+    with pytest.raises(ValidationError) as error:
+        QwenSizingPlan.model_validate(payload)
+    assert any(e["type"] == "int_type" for e in error.value.errors())
+
+
+@given(
+    side=st.integers(8, 64).map(lambda value: value * 32),
+    resolution=st.integers(8, 64).map(lambda value: value * 32),
+)
+def test_sizing_json_round_trip_property_preserves_policy_and_order(
+    side: int, resolution: int
+) -> None:
+    for policy in ("runtime_default", "match_output", "match_condition"):
+        selected = build_sizing_plan(
+            policy,
+            resolution,
+            ((side, side), (512, 768), (768, 512)),
+            max_side=4096,
+            max_pixels=4096**2,
+            max_reference_pixels=2 * 4096**2,
+            diagnostic=True,
+        )
+        measured = observation(selected)
+        assert QwenGeometryObservation.model_validate(json.loads(measured.model_dump_json())) == (
+            measured
+        )
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("configured_condition_resolution", "1024"),
+        ("effective_condition_resolution", 1248.0),
+        ("condition_size_policy", "MATCH_OUTPUT"),
+        ("unknown_setting", 1),
+    ],
+)
+def test_json_array_plan_retains_strict_scalars_literals_and_extra_refusal(
+    field: str, bad: Any
+) -> None:
+    payload = json.loads(plan().model_dump_json())
+    with pytest.raises(ValidationError):
+        QwenSizingPlan.model_validate({**payload, field: bad})
+
+
+@pytest.mark.parametrize("policy", ["match_output", "match_condition"])
+def test_diagnostic_json_arrays_round_trip_without_boolean_coercion(
+    tmp_path: Path, policy: str
+) -> None:
+    from image_correction.qwen_condition_diagnostic import QwenDiagnosticResult
+
+    core, _, _ = configured_backend(tmp_path, policy)
+    result = diagnostic_inference(core, request(policy))
+    payload = json.loads(result.model_dump_json())
+    assert QwenDiagnosticResult.model_validate(payload) == result
+    for bad in (1, "true", False):
+        with pytest.raises(ValidationError):
+            QwenDiagnosticResult.model_validate({**payload, "diagnostic_only": bad})
+
+
+def test_default_provenance_bytes_omit_optional_geometry_and_source_hash(tmp_path: Path) -> None:
+    core, _, _ = configured_backend(tmp_path, "runtime_default")
+    result = core.edit_batch((EditorWorkItem(request("runtime_default")),))[0]
+    provenance = result.provenance
+    assert provenance is not None
+    expected = {
+        name: getattr(provenance, name)
+        for name in type(provenance).model_fields
+        if name not in {"qwen_geometry", "source_sha256"}
+    }
+    assert (
+        provenance.model_dump_json().encode()
+        == json.dumps(expected, separators=(",", ":")).encode()
+    )
+
+
+@pytest.mark.parametrize("field", ["source_sha256", "reference_sha256s", "raw_candidate_sha256"])
+def test_http_geometry_extension_refuses_each_foreign_hash_independently(
+    tmp_path: Path, field: str
+) -> None:
+    core, _, _ = configured_backend(tmp_path, "match_output")
+    core.config = replace(
+        core.config,
+        reference_evaluation_enabled=True,
+        reference_hard_limit=1,
+        reference_soft_limit=1,
+    )
+    req = request("match_output", references=(png_bytes(512, 768, (4, 5, 6)),))
+    result = core.edit_batch((EditorWorkItem(req),))[0]
+    wire = images_edit_response(result, req, max_output_bytes=1_000_000)
+    parser = _OpenAIImagesValidationCore()
+    parser._config = SimpleNamespace(
+        max_response_bytes=2_000_000,
+        max_candidate_bytes=1_000_000,
+        max_output_pixels=2048**2,
+        output_format="png",
+        qwen_prompt_contract=contract("match_output"),
+    )
+    assert parser._parse_response(req, wire, output_size=req.source.descriptor.size).status is (
+        EditorResultStatus.COMPLETED
+    )
+    wire["x_qwen_geometry_record"][field] = ["0" * 64] if field == "reference_sha256s" else "0" * 64
+    from image_correction.qwen_condition_size import QwenGeometryTransport
+
+    # The extension remains internally valid; only the request/response binding differs.
+    QwenGeometryTransport.model_validate_json(json.dumps(wire["x_qwen_geometry_record"]))
+    rejected = parser._parse_response(req, wire, output_size=req.source.descriptor.size)
+    assert rejected.reason_codes == ("geometry_record_digest_mismatch",)
+
+
+def test_qualification_compares_full_plan_even_when_policy_and_output_agree() -> None:
+    local = load_runtime_settings("configs/dev.yaml", ROOT).settings.editor.local_services[
+        "qwen-image"
+    ]
+    payload = local.model_dump()
+    for key in ("qwen_image", "qwen_prompt_contract"):
+        payload[key]["condition_size_policy"] = "match_output"
+    local = LocalEditorSettings.model_validate(payload)
+    sizes = ((1536, 1024),)
+    valid = qualification._local_sizing_plan(local, sizes)
+    qualification._require_geometry_observation(observation(valid), local, sizes, sizes[0])
+    # A ignores the configured scalar for geometry, so this foreign plan has identical
+    # measured sizes and policy, but a different (self-consistent) configuration binding.
+    foreign = QwenSizingPlan.model_validate(
+        {**valid.model_dump(), "configured_condition_resolution": 512}
+    )
+    with pytest.raises(qualification.Qwen21QualificationError, match="policy mismatch"):
+        qualification._require_geometry_observation(observation(foreign), local, sizes, sizes[0])
 
 
 def test_diagnostic_process_refuses_production_entry_before_compute() -> None:

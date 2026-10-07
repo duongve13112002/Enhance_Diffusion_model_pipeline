@@ -1473,6 +1473,42 @@ def _shifted(candidate: dict[str, Any], frames: int) -> dict[str, Any]:
     return changed
 
 
+@pytest.mark.parametrize("kind", ["base", "service"])
+def test_a_report_json_file_read_revalidates_nested_geometry(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    from test_qwen_condition_size import observation, plan
+
+    # Build new, test-owned reports with the existing labelled process/resource
+    # doubles. This tests the file codec, not qualification or historical rebinding.
+    _, _, base_path, service_path = _bound_qwen_route(
+        project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+    )
+    payload = json.loads((base_path if kind == "base" else service_path).read_bytes())
+    base = json.loads(base_path.read_bytes())
+    sizes = ((base["source_width"], base["source_height"]),)
+    geometry = observation(plan("match_output", sizes)).model_dump(mode="json")
+    if kind == "base":
+        payload["condition_size_policy"] = "match_output"
+        payload["cases"][0]["qwen_geometry"] = geometry
+        model = q.Qwen21QualificationReport
+    else:
+        for candidate in payload["candidates"]:
+            candidate["qwen_geometry"] = geometry
+            candidate["source_sha256"] = base["source_sha256"]
+        model = q.Qwen21ServiceReport
+    path = project_tmp / f"array-{kind}.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    expected = model.model_validate_json(path.read_bytes())
+    assert q._read_model(path, model) == expected
+
+
 def _without(payload: dict[str, Any], **updates: Any) -> dict[str, Any]:
     changed = json.loads(json.dumps(payload))
     changed.update(updates)
