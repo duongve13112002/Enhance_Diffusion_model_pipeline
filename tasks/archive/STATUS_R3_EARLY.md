@@ -222,3 +222,55 @@
   - **(C)** trim the slowest Hypothesis and copied-source tests. Even then, the estimated wall-clock gain is only 2-4 minutes, which is not enough on its own.
 - **Waiting on a green run:** P8, the R2 final report and the R2 artifact.
 
+
+
+## Moved from live STATUS on 2026-10-07 20:20 (superseded resume points)
+
+## RESUME POINT (2026-10-07, PM stopped: Claude usage limit)
+
+- **R3-A3.** Attempt 1 is committed on `r3-a3-20261007` (see `git log`): 8 new modules, `mode: off` everywhere, 1235 delta tests passed, lint and mypy clean, 8 of 12 mutants killed and 4 explained as unkillable.
+- **Next for A3.** Two fresh reviewers at least as strong as Opus 5.5 (high-risk). Then PM triage of decisions D1-D20 (pending user review).
+- **Pre-existing finding from A3, needs an owner (likely the A1 profile follow-up).** At `ebce2bb`, `configs/external-sglang-qwen-image-2-1.example.yaml` fails to load with "Qwen Images Edit route requires its explicit prompt contract".
+- **Waiting on the user:**
+  - CI timeout options A, B or C (decision 115);
+  - R3-P N057 option 1, 2 or 3;
+  - the NumPy runtime manifest;
+  - all logged PM decisions.
+- **Local main commits not pushed.** Pushing triggers an Ubuntu run that times out.
+- **Integration fixes still to do:**
+  - A1: F2, F4, the F3 wording and the F6 literal rows.
+  - A2: the RR1-1 test and the RR2-F1 Hangul fillers.
+- **After a green CI:** P8 (Fable), the R2 final report, the artifact, and the R3 batch merge plus requalification.
+- **Running agents:** none.
+
+
+## PM resume point (2026-10-07, usage limit reached)
+
+- **R2.** CI is closed: Windows green in run 37551919831, Ubuntu green in run 37556172005 attempt 2. The docs-only merge is pushed (`ffb759b`).
+  - **Running:** the P8 audit, Fable 5.1 via `opus-qa-high` with the model overridden to fable, in worktree `.tmp/worktrees/r2-p8-audit`.
+  - **Next:** save its report as `tasks/R2_P8_FABLE_AUDIT_REPORT.md`, triage it, then the R2 artifact (load artifact-design first), then the final Vietnamese report.
+- **R3-E2 attempt 1 done:** `339e4a7` on `r3-embedding-gemma2-20261007`, with all acceptance criteria met.
+  - **Next:** two fresh opus-qa-high reviewers, because the work is high-risk. Then E3, the GPU comparison from `.venv-embedding-gemma2` with `PYTHONPATH` set to the branch `src`. Then the A2 digest v2 task, using the `/v1/service-info` 0.2 fields listed in the E2 task file.
+  - **At the R3 merge:** add the 11 new embedding keys to the 120 ignored `configs/evaluation/*.local.yaml` files, and do not stage `.venv-embedding-gemma2/` on `main`.
+- **Running:**
+  - A3 attempt 2 (Opus, worktree `r3-a3`; the decision 162b ADD flag was sent);
+  - R3-STORE-1 (Opus, worktree `r3-store-race`).
+- **Waiting for the user:** R3-P labels in `.tmp/r3p-labels/index.html`.
+- **Deferred cleanup:** about 23 merged R2 worktrees (about 2.6 GB). Some hold sandbox-locked directories, which need the user's elevated takeown (decision 117). `wp8h` holds `runs/`. Archive the cited reports first.
+- **Resume-point addendum: R3-STORE-1 attempt 1 is done.** It is `7225d4d` on `r3-store-publish-race-20261007`.
+  - The new `publish_no_clobber` helper (`os.link` on Linux, `os.rename` on Windows) is used in `add_artifact`. The audit writer, a sibling with the same race, was fixed too.
+  - 11 of 11 mutants were killed. Five scope digests change.
+  - **Next:** two fresh high-risk reviewers. At the R3 merge, resolve the overlaps with `r3-a3`, `r3-depth` and `r3-semantic` (residual R4), and decide residual R1 (the `model_artifacts` marker lock).
+
+## PM update (2026-10-07, afternoon): platform split while Claude is at about 6% until 21:00
+
+- User report: Claude weekly quota at about 6% (resets 21:00 Asia/Ho_Chi_Minh); Codex quota reset, so the "Claude only" substitutions of 2026-10-06 end and the default "With Codex" mode returns. The user asked for fuller use of Codex and Gemini.
+- PM decision pending user review (P-163a): Claude-scarce rules of decision 135 apply until 21:00. Claude is reserved for the PM; Codex and Gemini implement and review.
+- The 12:20 rate-limit interruptions of A3 attempt 2 (Opus) and P8 (Fable) do not count as failed attempts.
+- Launched:
+  - Gemini 3.8 Flash high (agy-runner chain, sequential): A2 digest v2 pre-mortem, then E2 attempt 1 review, then STORE-1 attempt 1 review.
+  - GPT-6.1 Sol: E2 attempt 1 review (task-muy1dd8a-kpdrpj); STORE-1 attempt 1 review (task-muy1deiw-gikr7n).
+  - GPT-6 Astra: A3 attempt 2, continuing the interrupted Opus draft (task-muy1dflr-63y0xy). PM decision pending user review (P-163b): this follows the C2R precedent of decision 135 (next Codex rung instead of Opus).
+- Next, as slots free up: Sol implements A2 digest v2 from the pre-mortem; Sol implements the R3-P N3 ingestion checks (needed before scoring, independent of the labels); Gemini reviews the non-high-risk deltas.
+- Waiting for the user: P8 auditor (Fable after 21:00 per decision 152, or Astra now); R3-P labels; the three earlier R3-P questions.
+- After 21:00: Opus final-candidate reviews only, and P8 if the user keeps Fable.
