@@ -55,7 +55,7 @@ quote-style = "double"
 python_version = "3.12"
 strict = true
 files = ["src/image_correction"]
-exclude = ['^build/', '^\.tmp/', '^\.venv/']
+exclude = ['^build/', '^\.tmp/', '^\.venv/', '^\.venv-embedding-gemma2/']
 warn_unused_configs = true
 
 [[tool.mypy.overrides]]

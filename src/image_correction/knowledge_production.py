@@ -19,6 +19,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from image_correction.embedding_families import QWEN3_EMBEDDING_FAMILY
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
@@ -164,11 +165,21 @@ class _ExternalEmbeddingRuntime:
     def __init__(
         self,
         settings: ExternalEmbeddingRuntime,
-        instruction: str,
+        instruction: str | None,
         client_factory: Callable[[], AsyncOpenAIEmbeddingClient],
         *,
         supports_bounded_cancellation: bool,
     ) -> None:
+        # Exactly one prompt owner per path (R3-E2 PM decision 1): the client formats the
+        # Qwen query envelope, or the server applies every prompt from the role header.
+        if settings.prompt_owner == "client" and instruction is None:
+            raise KnowledgeRuntimeConfigurationError(
+                "client-owned embedding prompts require the Qwen instruction"
+            )
+        if settings.prompt_owner == "server" and instruction is not None:
+            raise KnowledgeRuntimeConfigurationError(
+                "server-owned embedding prompts take no client instruction"
+            )
         self._settings = settings
         self._instruction = instruction
         self._client_factory = client_factory
@@ -197,11 +208,15 @@ class _ExternalEmbeddingRuntime:
                 "embedding_input_too_large",
                 "Embedding input exceeds the configured aggregate character limit.",
             )
-        prepared = (
-            tuple(format_qwen_embedding_query(self._instruction, item) for item in texts)
-            if input_kind == "query"
-            else texts
-        )
+        server_owned = self._settings.prompt_owner == "server"
+        if server_owned:
+            # The server prefixes by role; formatting here too would double the prompt.
+            prepared = texts
+        elif input_kind == "query":
+            assert self._instruction is not None
+            prepared = tuple(format_qwen_embedding_query(self._instruction, item) for item in texts)
+        else:
+            prepared = texts
         async with self._admission_lock:
             if self._waiting >= self._settings.max_queue_requests:
                 raise KnowledgeApiError(
@@ -228,6 +243,8 @@ class _ExternalEmbeddingRuntime:
             client = await self._get_client()
             try:
                 async with asyncio.timeout_at(deadline):
+                    if server_owned:
+                        return await client.embed(prepared, input_kind=input_kind)
                     return await client.embed(prepared)
             except TimeoutError:
                 raise KnowledgeApiError(
@@ -309,6 +326,14 @@ def compose_production_embedding_runtime(
     if runtime.managed_embedding is not None:
         if runtime.external_embedding is not None:
             raise KnowledgeRuntimeConfigurationError("embedding providers are not disjoint")
+        if runtime.managed_embedding.family != QWEN3_EMBEDDING_FAMILY:
+            # embeddinggemma2 needs transformers 5.19.0 from .venv-embedding-gemma2, which
+            # the knowledge service's .venv cannot host (decision 160a). It runs only as
+            # its own embed-serve, reached through the external provider.
+            raise KnowledgeRuntimeConfigurationError(
+                "the in-process managed embedding supports only qwen3_embedding; run "
+                "embeddinggemma2 as embed-serve and reach it through openai_embeddings"
+            )
         backend_factory = managed_backend_factory or TransformersQwenEmbeddingBackendFactory()
         service = ManagedEmbeddingService(runtime.managed_embedding, backend_factory)
         return _ManagedEmbeddingRuntime(service, backend_factory)

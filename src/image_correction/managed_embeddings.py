@@ -6,15 +6,21 @@ import asyncio
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
+from image_correction.embedding_families import (
+    EMBEDDINGGEMMA2_FAMILY,
+    QWEN3_EMBEDDING_FAMILY,
+    validate_embedding_family_contract,
+)
+from image_correction.embedding_inputs import EmbeddingImage
 from image_correction.gpu_lease import (
     GPU_LEASE_CONFLICT_CODE,
     GpuLeaseConflictError,
@@ -27,6 +33,15 @@ QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = 
     "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
 )
 ManagedEmbeddingInputKind = Literal["query", "document"]
+# A batch key: query and document are text roles, image is the image role (N060 9).
+ManagedEmbeddingRole = Literal["query", "document", "image"]
+# Artifact-bound: the approved managed identities (embedding_families.py).
+ManagedEmbeddingFamily = Literal["qwen3_embedding", "embeddinggemma2"]
+ManagedEmbeddingModel = Literal["Qwen/Qwen3-Embedding-0.6B", "google/embeddinggemma-2"]
+ManagedEmbeddingRevision = Literal[
+    "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "914f7f89142e33e77833254d9c9b90c3cef7303b",
+]
 
 
 class ManagedEmbeddingError(RuntimeError):
@@ -38,18 +53,33 @@ class ManagedEmbeddingError(RuntimeError):
 
 
 class ManagedEmbeddingSettings(BaseModel):
-    """Injected settings for the exact approved managed embedding artifact."""
+    """Injected settings for the exact approved managed embedding artifact.
+
+    The family fields default to the Qwen values only so that this injected object stays
+    constructible by the pre-existing Qwen callers; the profile schema
+    (``KnowledgeEmbeddingSettings``) has no defaults, and
+    ``assemble_knowledge_runtime_settings`` passes every field explicitly.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     provider: Literal["managed_local"]
-    model: Literal["Qwen/Qwen3-Embedding-0.6B"]
-    revision: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"]
+    family: ManagedEmbeddingFamily = QWEN3_EMBEDDING_FAMILY
+    model: ManagedEmbeddingModel
+    revision: ManagedEmbeddingRevision
     project_root: Path
     snapshot_path: Path
     allow_download: Literal[False]
     dimensions: StrictInt = Field(ge=1, le=MAX_EMBEDDING_DIMENSIONS)
-    instruction: str = Field(min_length=1, max_length=4_096)
+    instruction: str | None = Field(min_length=1, max_length=4_096)
+    query_prompt_name: str | None = None
+    document_prompt_name: str | None = None
+    modalities: tuple[str, ...] = ("text",)
+    image_max_soft_tokens: StrictInt | None = None
+    max_images_per_input: StrictInt | None = None
+    max_image_bytes: StrictInt | None = None
+    max_image_pixels: StrictInt | None = None
+    allowed_image_media_types: tuple[str, ...] = ()
     device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
     dtype: Literal["float32", "float16", "bfloat16"]
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
@@ -101,6 +131,24 @@ class ManagedEmbeddingSettings(BaseModel):
         ):
             if not math.isfinite(getattr(self, name)):
                 raise ValueError(f"{name} must be finite")
+        validate_embedding_family_contract(
+            family=self.family,
+            model=self.model,
+            revision=self.revision,
+            managed=True,
+            instruction=self.instruction,
+            query_prompt_name=self.query_prompt_name,
+            document_prompt_name=self.document_prompt_name,
+            dimensions=self.dimensions,
+            dtype=self.dtype,
+            max_length_tokens=self.max_length_tokens,
+            modalities=self.modalities,
+            image_max_soft_tokens=self.image_max_soft_tokens,
+            max_images_per_input=self.max_images_per_input,
+            max_image_bytes=self.max_image_bytes,
+            max_image_pixels=self.max_image_pixels,
+            allowed_image_media_types=self.allowed_image_media_types,
+        )
 
 
 class ManagedEmbeddingBackend(Protocol):
@@ -112,6 +160,23 @@ class ManagedEmbeddingBackend(Protocol):
         *,
         instruction: str | None,
     ) -> Sequence[Sequence[float]] | ManagedEmbeddingBackendResult: ...
+
+    async def aclose(self) -> None: ...
+
+
+class RoleAwareManagedEmbeddingBackend(Protocol):
+    """A family backend that owns its prompts and selects them by request role.
+
+    ``inputs`` are strings for ``query`` and ``document`` and decoded ``EmbeddingImage``
+    objects for ``image``. The Qwen backend keeps the instruction-based ``encode``.
+    """
+
+    async def encode_role(
+        self,
+        inputs: Sequence[object],
+        *,
+        role: ManagedEmbeddingRole,
+    ) -> ManagedEmbeddingBackendResult: ...
 
     async def aclose(self) -> None: ...
 
@@ -151,8 +216,9 @@ class ManagedEmbeddingLifecycle:
 
 @dataclass(slots=True)
 class _Request:
-    texts: tuple[str, ...]
-    input_kind: ManagedEmbeddingInputKind
+    # Strings for the text roles, decoded images for the image role.
+    texts: tuple[object, ...]
+    input_kind: ManagedEmbeddingRole
     future: asyncio.Future[EmbeddingBatchResult]
     deadline: float
 
@@ -190,6 +256,12 @@ class ManagedEmbeddingService:
     async def __aexit__(self, *_: object) -> None:
         await self.close()
 
+    @property
+    def settings(self) -> ManagedEmbeddingSettings:
+        """The immutable validated settings this service was built with."""
+
+        return self._settings
+
     def snapshot(self) -> ManagedEmbeddingLifecycle:
         return ManagedEmbeddingLifecycle(
             admitted=self._admitted,
@@ -210,6 +282,36 @@ class ManagedEmbeddingService:
         *,
         input_kind: ManagedEmbeddingInputKind = "query",
     ) -> EmbeddingBatchResult:
+        return await self._admit(
+            input_texts,
+            input_kind,
+            self._validate_inputs,
+            allowed_kinds=frozenset({"query", "document"}),
+        )
+
+    async def embed_images(self, images: Sequence[EmbeddingImage]) -> EmbeddingBatchResult:
+        """Embed decoded images under the ``image`` role, which takes no prompt prefix."""
+
+        if "image" not in self._settings.modalities:
+            raise ManagedEmbeddingError(
+                "managed_embedding_modality_unsupported",
+                "Image embeddings are not enabled for this service.",
+            )
+        return await self._admit(
+            images,
+            "image",
+            self._validate_images,
+            allowed_kinds=frozenset({"image"}),
+        )
+
+    async def _admit(
+        self,
+        inputs: object,
+        input_kind: str,
+        validator: Callable[[Any], tuple[object, ...]],
+        *,
+        allowed_kinds: frozenset[str],
+    ) -> EmbeddingBatchResult:
         loop = asyncio.get_running_loop()
         async with self._lock:
             if self._closed:
@@ -228,16 +330,17 @@ class ManagedEmbeddingService:
                     "managed_embedding_overloaded",
                     "Managed embedding service has reached its configured capacity.",
                 )
-            texts = self._validate_inputs(input_texts)
-            if input_kind not in {"query", "document"}:
+            texts = validator(inputs)
+            if input_kind not in allowed_kinds:
                 raise ManagedEmbeddingError(
                     "managed_embedding_invalid_input",
                     "Embedding input kind is invalid.",
                 )
+            role = cast(ManagedEmbeddingRole, input_kind)
             future: asyncio.Future[EmbeddingBatchResult] = loop.create_future()
             request = _Request(
                 texts=texts,
-                input_kind=input_kind,
+                input_kind=role,
                 future=future,
                 deadline=loop.time() + self._settings.request_timeout_seconds,
             )
@@ -322,6 +425,43 @@ class ManagedEmbeddingService:
                 "Embedding inputs exceed the configured aggregate character bound.",
             )
         return texts
+
+    def _validate_images(self, images: Sequence[EmbeddingImage]) -> tuple[EmbeddingImage, ...]:
+        """Re-check decoded images against the configured bounds before queueing."""
+
+        if isinstance(images, (str, bytes, bytearray)):
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_input",
+                "Embedding images must be a sequence of decoded images.",
+            )
+        try:
+            values = tuple(islice(images, self._settings.max_batch_inputs + 1))
+        except Exception:
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_input",
+                "Embedding images could not be read safely.",
+            ) from None
+        if not values or len(values) > self._settings.max_batch_inputs:
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_input",
+                "Embedding image count is outside its configured bound.",
+            )
+        max_pixels = self._settings.max_image_pixels
+        media_types = frozenset(self._settings.allowed_image_media_types)
+        for image in values:
+            if (
+                not isinstance(image, EmbeddingImage)
+                or max_pixels is None
+                or image.width < 1
+                or image.height < 1
+                or image.width * image.height > max_pixels
+                or image.media_type not in media_types
+            ):
+                raise ManagedEmbeddingError(
+                    "managed_embedding_invalid_input",
+                    "An embedding image is outside its configured bounds.",
+                )
+        return values
 
     def _ensure_workers_locked(self) -> None:
         desired = min(
@@ -481,14 +621,25 @@ class ManagedEmbeddingService:
         if remaining <= 0.0:
             self._fail_batch(batch, "managed_embedding_timeout")
             return
-        encode_task = asyncio.create_task(
-            backend.encode(
-                texts,
+        operation: Coroutine[Any, Any, Sequence[Sequence[float]] | ManagedEmbeddingBackendResult]
+        if self._settings.family == QWEN3_EMBEDDING_FAMILY:
+            # The qualified Qwen call shape is unchanged: the service owns the instruction.
+            operation = backend.encode(
+                cast(tuple[str, ...], texts),
                 instruction=(
                     self._settings.instruction if batch[0].input_kind == "query" else None
                 ),
             )
-        )
+        else:
+            # Other families own their prompts and select them by role (N060 section 7).
+            encode_role = getattr(backend, "encode_role", None)
+            if self._settings.family != EMBEDDINGGEMMA2_FAMILY or not callable(encode_role):
+                self._fail_batch(batch, "managed_embedding_failed")
+                return
+            operation = cast(RoleAwareManagedEmbeddingBackend, backend).encode_role(
+                texts, role=batch[0].input_kind
+            )
+        encode_task = asyncio.create_task(operation)
         try:
             raw_result = await asyncio.wait_for(
                 asyncio.shield(encode_task),
