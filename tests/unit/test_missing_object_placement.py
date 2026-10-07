@@ -2527,6 +2527,7 @@ def _frozen_support_request(
             max_plural_candidates=8,
             preview_max_side=6,
             expected_external_sam_provenance=None,
+            relation_envelope_mode="disabled",
         ),
     )
     assert request.evidence is not None

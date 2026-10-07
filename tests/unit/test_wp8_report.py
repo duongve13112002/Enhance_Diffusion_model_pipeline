@@ -157,6 +157,12 @@ _EXPECTED_TERMINAL_STOPS = {
         "candidate_artifact_invalid",
         "plan_review_dispatch_refused",
         "candidate_support_probe_failed",
+        # R3-W editor-input and candidate-review refusals close a row as FAILED.
+        "editor_input_refused:openai_images_server_code_prompt_too_long",
+        "editor_input_refused:openai_images_server_code_reference_too_large",
+        "editor_input_refused:openai_images_server_code_reference_size_not_multiple",
+        "editor_input_refused:openai_images_server_code_reference_geometry_mismatch",
+        "review_refused:candidate_review_invalid",
     },
     Outcome.TIMED_OUT: {"job_deadline_exceeded", "candidate_deadline_exceeded"},
     Outcome.CANCELLED: {"cancellation_acknowledged"},

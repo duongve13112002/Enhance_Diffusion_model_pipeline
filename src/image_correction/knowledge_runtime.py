@@ -340,9 +340,7 @@ def load_external_embedding_capability_evidence(
             "external embedding capability evidence hash does not match configuration"
         )
     try:
-        evidence = validate_json_bounded(
-            evidence_type, encoded, max_depth=MAX_STORED_JSON_DEPTH
-        )
+        evidence = validate_json_bounded(evidence_type, encoded, max_depth=MAX_STORED_JSON_DEPTH)
     except ValueError as error:
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence is invalid for the configured extension policy"
