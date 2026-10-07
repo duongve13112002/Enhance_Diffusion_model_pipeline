@@ -4314,3 +4314,7 @@ The user returned briefly and answered:
   - The PM fixed it in `cd07505`: labels are bound to the package (the CSV sha256) and to each output digest, and the export carries a `package_id` column. The PM also fixed F2-F4: the wording, the literal classes and the escape test.
   - The package in `.tmp/r3p-labels` was rebuilt. `index.html` is now `af431ab3…`; the CSV and manifest bytes are unchanged.
   - The user has not labelled yet, so the earlier announcement still points to the right file. A delta re-review is running.
+
+- **CI fix 4 accepted** by one fresh opus-qa-high reviewer. The root cause was confirmed by mutants, and the sibling sweep of `tests/` found nothing else.
+  - Residual P3, recorded for R3: the `finally` block at `test_b3_cluster_smoke.py:1625-1630` skips stopping the child when `close()` raises.
+  - Pushing `main` now, and the push runs Ubuntu CI.
