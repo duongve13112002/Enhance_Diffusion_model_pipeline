@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import importlib.metadata
 import json
 import os
 import re
-import stat
 import warnings
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -19,6 +17,8 @@ from uuid import uuid4
 import hypothesis.configuration
 import pytest
 from hypothesis import settings
+
+from tests.fixture_cleanup import OwnedFixtureDirectory
 
 # Property-based tests (user decision 130). Hypothesis storage stays under the
 # project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
@@ -200,8 +200,10 @@ def _test_teardown_tracker() -> Generator[None, None, None]:
     try:
         yield
     finally:
-        if cleanups in _CURRENT_TEST_CLEANUPS:
-            _CURRENT_TEST_CLEANUPS.remove(cleanups)
+        for index, active in enumerate(_CURRENT_TEST_CLEANUPS):
+            if active is cleanups:
+                del _CURRENT_TEST_CLEANUPS[index]
+                break
         for cleanup in reversed(cleanups):
             try:
                 cleanup()
@@ -218,109 +220,14 @@ def register_test_cleanup(cleanup_fn: Callable[[], None]) -> bool:
     return False
 
 
-def _restore_write_permission(path: Path) -> None:
-    with contextlib.suppress(OSError):
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-
-
-def _safe_remove_entry(entry: Path) -> None:
-    _restore_write_permission(entry)
-    is_link = entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction())
-    if is_link:
-        try:
-            entry.unlink()
-        except OSError:
-            try:
-                os.rmdir(entry)
-            except OSError:
-                _restore_write_permission(entry)
-                entry.unlink()
-        return
-
-    if entry.is_dir():
-        try:
-            with os.scandir(entry) as it:
-                for child in list(it):
-                    _safe_remove_entry(Path(child.path))
-        except OSError:
-            pass
-        try:
-            entry.rmdir()
-        except OSError:
-            _restore_write_permission(entry)
-            entry.rmdir()
-    else:
-        try:
-            entry.unlink()
-        except OSError:
-            _restore_write_permission(entry)
-            entry.unlink()
-
-
-def _safe_cleanup_fixture_dir(directory: Path, *, project_root: Path | None = None) -> None:
-    """Safely delete a temporary test fixture directory at teardown.
-
-    Enforces the following safety rules:
-    - Never follows a junction or symlink while deleting (unlinks link only).
-    - Restores write permission on read-only entries before deleting.
-    - If deletion fails, warns rather than failing the test.
-    - Never deletes anything outside the fixture's own directory under .tmp/tests.
-    """
-
-    try:
-        dir_path = Path(directory).resolve()
-        if project_root is not None:
-            tests_tmp = (Path(project_root) / ".tmp" / "tests").resolve()
-            try:
-                rel = dir_path.relative_to(tests_tmp)
-                if rel == Path(".") or str(rel).startswith(".."):
-                    warnings.warn(
-                        f"Refusing to delete directory outside .tmp/tests: {dir_path}",
-                        stacklevel=2,
-                    )
-                    return
-            except ValueError:
-                warnings.warn(
-                    f"Refusing to delete directory outside .tmp/tests: {dir_path}",
-                    stacklevel=2,
-                )
-                return
-        else:
-            parts = dir_path.parts
-            if ".tmp" not in parts or "tests" not in parts:
-                warnings.warn(
-                    f"Refusing to delete directory not in .tmp/tests: {dir_path}",
-                    stacklevel=2,
-                )
-                return
-
-        is_link = dir_path.is_symlink() or (
-            hasattr(dir_path, "is_junction") and dir_path.is_junction()
-        )
-        if not dir_path.exists() and not is_link:
-            return
-
-        _safe_remove_entry(dir_path)
-        if dir_path.exists():
-            warnings.warn(
-                f"Temporary fixture directory still exists after cleanup: {dir_path}",
-                stacklevel=2,
-            )
-    except Exception as exc:
-        warnings.warn(
-            f"Failed to cleanup temporary fixture directory {directory}: {exc}",
-            stacklevel=2,
-        )
-
-
 @pytest.fixture
 def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Generator[Path, None, None]:
     """Create a per-test directory below the ignored project-local temporary root."""
 
     node_digest = hashlib.sha256(request.node.nodeid.encode("utf-8")).hexdigest()[:12]
-    path = project_root / ".tmp" / "tests" / f"{node_digest}-{uuid4().hex[:8]}"
-    path.mkdir(parents=True, exist_ok=True)
+    owned = OwnedFixtureDirectory.create(project_root, f"{node_digest}-{uuid4().hex[:8]}")
+    path = owned.directory
     try:
         yield path
     finally:
-        _safe_cleanup_fixture_dir(path, project_root=project_root)
+        owned.cleanup()
