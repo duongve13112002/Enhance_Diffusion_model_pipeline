@@ -52,7 +52,10 @@ ENV PATH="/opt/venv/bin:${PATH}"
 # starts with ``-r requirements-editor.txt`` (docs/dependencies-and-environments.md),
 # so installing it a second time with --no-deps --no-build-isolation only
 # reinstalls its already-satisfied editor pins as no-ops and adds av/torchao/
-# WeeLLM without WeeLLM's own (unpinned) transitive dependency resolution.
+# WeeLLM without WeeLLM's own (unpinned) transitive dependency resolution. Its
+# Linux triton pin matches the triton~=3.8.0 that the PyPI torch==2.14.0 wheel
+# requires; `pip check` below fails the build if the installed Torch build
+# requires another triton release (R3 decision 158, N031 addendum).
 #
 # WeeLLM license: R2 user decision 2 (2026-09-24) accepts WeeLLM as MIT (its
 # pyproject.toml declares MIT; the repository has no LICENSE text file). The

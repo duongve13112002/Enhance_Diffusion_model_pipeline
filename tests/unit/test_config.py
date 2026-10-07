@@ -316,13 +316,15 @@ def test_flux_package_identity_cannot_be_relabelled_by_configuration(
         RuntimeSettings.model_validate(payload)
 
 
-# Every WeeLLM value a FLUX or Qwen-Image profile must refuse: the superseded pre-R2
-# and R2 WP1 pins, an abbreviated form of the current pin, a branch name and an
-# absent value (R2 decision 39 moved the pin from df785ea5 to de0fa799).
+# Every WeeLLM value a FLUX or Qwen-Image profile must refuse: the superseded pre-R2,
+# R2 WP1 and R2 pins, an abbreviated form of the current pin, a branch name and an
+# absent value (R2 decision 39 moved the pin from df785ea5 to de0fa799; R3 decision
+# 158 moved it to f9330d1).
 _REFUSED_WEELLM_REVISIONS = [
     "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
     "df785ea5ed87b6bc3ef070e528ce1442157b9e35",
-    "de0fa799329d",
+    "de0fa799329d24448fbdad65fcea57eaa6d653ba",
+    "f9330d1edf9c",
     "main",
     None,
 ]
@@ -350,7 +352,7 @@ def test_flux_profiles_bind_only_the_approved_weellm_commit(
     )
     assert local["backend"] == "flux2_klein_native_mask"
     assert local["weellm_revision"] == config_module.WEELLM_REVISION
-    assert config_module.WEELLM_REVISION == "de0fa799329d24448fbdad65fcea57eaa6d653ba"
+    assert config_module.WEELLM_REVISION == "f9330d1edf9c93424ba156b278245f153abd6cf7"
     local["weellm_revision"] = revision  # type: ignore[index]
 
     with pytest.raises(ValueError, match="approved GGUF artifact bundle"):

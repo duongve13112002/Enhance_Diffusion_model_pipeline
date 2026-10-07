@@ -72,9 +72,9 @@ FLUX2_MODEL_ID = "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"
 FLUX2_PROVIDER_ID = "weellm_diffusers"
 # Artifact-bound runtime label: WeeLLM 0.1.0 at config.WEELLM_REVISION[:12] plus
 # runtime_pins.DIFFUSERS_RUNTIME_LABEL. The full commits are enforced at load time.
-FLUX2_RUNTIME_REVISION = "weellm-0.1.0-de0fa799329d-diffusers-0.41.0.dev0-e0118ade2f60"
+FLUX2_RUNTIME_REVISION = "weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60"
 # Report-schema type for the runtime label; it must name the same exact string.
-Flux2RuntimeRevision = Literal["weellm-0.1.0-de0fa799329d-diffusers-0.41.0.dev0-e0118ade2f60"]
+Flux2RuntimeRevision = Literal["weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60"]
 _EXPECTED_WEELLM_VERSION = "0.1.0"
 _EXPECTED_WEELLM_URL = "https://github.com/Jit-Roy/WeeLLM"
 # Artifact-bound: the user accepted WeeLLM under the MIT license its package metadata
@@ -863,9 +863,11 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
 def _verify_flux2_klein_gguf_coverage(pipeline: Any, gguf_path: Path) -> None:
     """Prove that the pinned WeeLLM key map covers the Diffusers transformer exactly.
 
-    The pinned WeeLLM (``config.WEELLM_REVISION``; its key maps are byte-identical
-    from ``df785ea5ed87`` to ``de0fa799329d``, N031 addendum) selects ``Flux2KeyMap``
-    for the BFL FLUX.2 Klein GGUF and maps ``time_in`` directly to
+    The pinned WeeLLM (``config.WEELLM_REVISION``) selects ``Flux2KeyMap`` for the BFL
+    FLUX.2 Klein GGUF. ``keymaps/transformers/flux2.py`` is byte-identical from
+    ``df785ea5ed87`` to ``f9330d1edf9c``, and the ``f9330d1edf9c`` registry still lists
+    ``Flux2KeyMap`` before ``LongCatKeyMap`` and ``FluxKeyMap``, which also detect this
+    file (N031 decision-158 addendum). It maps ``time_in`` directly to
     ``time_guidance_embed``, so the project-side alias bridge used with ``0a60b4d``
     is retired (N031, R2 WP3). Before any inference this
     check requires, from metadata only: the reviewed key-map class, exactly the
