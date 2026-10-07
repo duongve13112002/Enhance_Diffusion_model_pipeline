@@ -204,6 +204,11 @@ IMPLEMENTATION_FILES = (
     "editor_worker_protocol.py",
     "embedding_live_smoke.py",
     "embedding_server.py",
+    # R3-E2: the embedding family modules that embedding_server imports.
+    "embedding_families.py",
+    "embedding_gemma2_artifacts.py",
+    "embedding_gemma2_backend.py",
+    "embedding_inputs.py",
     "evaluation_replay.py",
     "external_openai_services.py",
     "flux2_artifacts.py",

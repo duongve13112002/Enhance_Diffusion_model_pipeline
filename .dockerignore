@@ -10,6 +10,7 @@ data/
 .tmp/
 .cache/
 .venv/
+.venv-embedding-gemma2/
 wheelhouse/
 build/
 .git/

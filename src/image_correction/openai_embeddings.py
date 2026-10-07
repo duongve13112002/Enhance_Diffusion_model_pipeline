@@ -59,7 +59,10 @@ class OpenAIEmbeddingConfig(BaseModel):
     max_input_characters: StrictInt
     max_response_bytes: StrictInt
     transport_retries: StrictInt
-    backend_extension_policy: Literal["forbid"]
+    # ``forbid`` sends the plain OpenAI request. ``input_kind_header_v1`` adds only the
+    # project role header for this project's own embed-serve, which then owns the prompts
+    # (R3-E2 PM decision 1); no other extension is ever sent.
+    backend_extension_policy: Literal["forbid", "input_kind_header_v1"]
     # Resolved, preflighted CA bundle of the binding (``tls_ca_bundle_file``); None
     # keeps the default trust store.
     tls_ca_bundle: Path | None = None
@@ -163,7 +166,13 @@ class EmbeddingProbeEvidence(BaseModel):
 
 
 class AsyncEmbeddingTransport(Protocol):
-    """Injectable seam matching the supported OpenAI async request shape."""
+    """Injectable seam matching the supported OpenAI async request shape.
+
+    Under ``input_kind_header_v1`` the client also passes ``extra_headers`` (a mapping
+    with the role header only), so a transport used with that policy must accept it, as
+    the official transports do; a transport without it fails the request closed. The
+    ``forbid`` call shape is unchanged.
+    """
 
     async def create_embeddings(
         self,
@@ -179,7 +188,10 @@ class AsyncEmbeddingTransport(Protocol):
 
 
 class EmbeddingTransport(Protocol):
-    """Injectable seam matching the supported OpenAI synchronous request shape."""
+    """Injectable seam matching the supported OpenAI synchronous request shape.
+
+    The ``extra_headers`` contract of ``AsyncEmbeddingTransport`` applies here too.
+    """
 
     def create_embeddings(
         self,
@@ -192,6 +204,35 @@ class EmbeddingTransport(Protocol):
     ) -> Any: ...
 
     def close(self) -> None: ...
+
+
+# Protocol-bound: the project role header and its values (embedding_server.py).
+EMBEDDING_INPUT_KIND_HEADER: Literal["X-Image-Correction-Input-Kind"] = (
+    "X-Image-Correction-Input-Kind"
+)
+_INPUT_KIND_VALUES = {"query": "query-v1", "document": "document-v1"}
+
+
+def embedding_extension_headers(
+    config: OpenAIEmbeddingConfig,
+    input_kind: str | None,
+) -> dict[str, str] | None:
+    """Return the only extension header the configured policy permits, or fail closed."""
+
+    if config.backend_extension_policy == "forbid":
+        if input_kind is not None:
+            raise OpenAIEmbeddingError(
+                "embedding_extension_forbidden",
+                "Embedding role extensions are forbidden by the configured policy.",
+            )
+        return None
+    value = _INPUT_KIND_VALUES.get(input_kind) if isinstance(input_kind, str) else None
+    if value is None:
+        raise OpenAIEmbeddingError(
+            "embedding_input_kind_required",
+            "Embedding requests under the role-header policy need a query or document role.",
+        )
+    return {EMBEDDING_INPUT_KIND_HEADER: value}
 
 
 class _OfficialEmbeddingTransport:
@@ -235,6 +276,7 @@ class _OfficialEmbeddingTransport:
         dimensions: int | None,
         encoding_format: Literal["float"],
         timeout_seconds: float,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {
             "input": list(input_texts),
@@ -244,6 +286,8 @@ class _OfficialEmbeddingTransport:
         }
         if dimensions is not None:
             kwargs["dimensions"] = dimensions
+        if extra_headers is not None:
+            kwargs["extra_headers"] = dict(extra_headers)
         return self._client.embeddings.create(**kwargs)
 
     def close(self) -> None:
@@ -291,6 +335,7 @@ class _OfficialAsyncEmbeddingTransport:
         dimensions: int | None,
         encoding_format: Literal["float"],
         timeout_seconds: float,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {
             "input": list(input_texts),
@@ -300,6 +345,8 @@ class _OfficialAsyncEmbeddingTransport:
         }
         if dimensions is not None:
             kwargs["dimensions"] = dimensions
+        if extra_headers is not None:
+            kwargs["extra_headers"] = dict(extra_headers)
         return await self._client.embeddings.create(**kwargs)
 
     async def close(self) -> None:
@@ -386,14 +433,24 @@ class AsyncOpenAIEmbeddingClient:
     async def __aexit__(self, *_: object) -> None:
         await self.close()
 
-    async def embed(self, input_texts: Sequence[str]) -> EmbeddingBatchResult:
-        """Embed one explicitly bounded batch without retry or order repair."""
+    async def embed(
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: Literal["query", "document"] | None = None,
+    ) -> EmbeddingBatchResult:
+        """Embed one explicitly bounded batch without retry or order repair.
+
+        ``input_kind`` is required under ``input_kind_header_v1`` and refused under
+        ``forbid``; it only selects the role header, never the request body.
+        """
 
         if self._closed:
             raise OpenAIEmbeddingError(
                 "embedding_client_closed",
                 "Embedding client is closed.",
             )
+        extension_headers = embedding_extension_headers(self._config, input_kind)
         if self._active_requests >= self._config.max_concurrent_requests:
             raise OpenAIEmbeddingError(
                 "embedding_overloaded",
@@ -411,15 +468,18 @@ class AsyncOpenAIEmbeddingClient:
                 release_here = False
                 self._detach_operation(input_future, cancel=False)
                 raise
-            transport_task = asyncio.create_task(
-                self._transport.create_embeddings(
-                    input_texts=texts,
-                    model=self._config.model,
-                    dimensions=self._config.dimensions,
-                    encoding_format=self._config.encoding_format,
-                    timeout_seconds=self._config.request_timeout_seconds,
+            try:
+                operation = self._transport.create_embeddings(
+                    **_transport_arguments(self._config, texts, extension_headers)
                 )
-            )
+            except TypeError:
+                # A transport without the ``extra_headers`` seam cannot carry the role
+                # header; fail with the documented code, as the synchronous client does.
+                raise OpenAIEmbeddingError(
+                    "embedding_request_failed",
+                    "Embedding request failed.",
+                ) from None
+            transport_task = asyncio.create_task(operation)
             try:
                 done, _ = await asyncio.wait(
                     (transport_task,),
@@ -477,10 +537,11 @@ class AsyncOpenAIEmbeddingClient:
         input_texts: Sequence[str],
         *,
         backend_revision: str,
+        input_kind: Literal["query", "document"] | None = None,
     ) -> EmbeddingProbeEvidence:
         """Exercise the configured route and retain only non-secret identity evidence."""
 
-        result = await self.embed(input_texts)
+        result = await self.embed(input_texts, input_kind=input_kind)
         return _embedding_probe_evidence(
             self._config,
             result,
@@ -567,9 +628,15 @@ class OpenAIEmbeddingClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def embed(self, input_texts: Sequence[str]) -> EmbeddingBatchResult:
+    def embed(
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: Literal["query", "document"] | None = None,
+    ) -> EmbeddingBatchResult:
         """Embed one bounded batch while permitting independent caller threads."""
 
+        extension_headers = embedding_extension_headers(self._config, input_kind)
         with self._condition:
             if self._closed:
                 raise OpenAIEmbeddingError(
@@ -586,11 +653,7 @@ class OpenAIEmbeddingClient:
             texts = _validate_embedding_inputs(self._config, input_texts)
             try:
                 response = self._transport.create_embeddings(
-                    input_texts=texts,
-                    model=self._config.model,
-                    dimensions=self._config.dimensions,
-                    encoding_format=self._config.encoding_format,
-                    timeout_seconds=self._config.request_timeout_seconds,
+                    **_transport_arguments(self._config, texts, extension_headers)
                 )
             except Exception as error:
                 if isinstance(error, OpenAIEmbeddingError):
@@ -620,15 +683,35 @@ class OpenAIEmbeddingClient:
         input_texts: Sequence[str],
         *,
         backend_revision: str,
+        input_kind: Literal["query", "document"] | None = None,
     ) -> EmbeddingProbeEvidence:
         """Exercise the synchronous route and retain non-secret identity evidence."""
 
-        result = self.embed(input_texts)
+        result = self.embed(input_texts, input_kind=input_kind)
         return _embedding_probe_evidence(
             self._config,
             result,
             backend_revision=backend_revision,
         )
+
+
+def _transport_arguments(
+    config: OpenAIEmbeddingConfig,
+    texts: tuple[str, ...],
+    extension_headers: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Build one transport call; ``forbid`` keeps the pre-R3-E2 keyword set exactly."""
+
+    arguments: dict[str, Any] = {
+        "input_texts": texts,
+        "model": config.model,
+        "dimensions": config.dimensions,
+        "encoding_format": config.encoding_format,
+        "timeout_seconds": config.request_timeout_seconds,
+    }
+    if extension_headers is not None:
+        arguments["extra_headers"] = extension_headers
+    return arguments
 
 
 def _validate_embedding_inputs(

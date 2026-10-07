@@ -95,34 +95,59 @@ def root(tmp_path: Path, project_root: Path) -> Path:
     return tmp_path
 
 
+# Test-only hang guard: a wait whose only job is to turn a stuck labelled double into a
+# failure instead of a hang. It is never the deadline under test, so it must be far above
+# any scheduling delay of a loaded two-core runner (decision 118 and the 2026-10-06 lesson
+# in tasks/LESSONS_LEARNED.md).
+HANG_GUARD_SECONDS = 60.0
+# Probe waves sit below the job and window bounds, as in the shipped profile.
+PROBE_GUARD_SECONDS = 30.0
+# How long a deliberately blocked double request holds on its own. It is a latency under
+# test, not a hang guard: a launcher that waits behind the request needs at least this
+# long to start teardown, a prompt one needs milliseconds.
+BLOCKED_REQUEST_SECONDS = 2.0
+# Teardown must start well inside the blocked request, not merely before it ends: the
+# request starts before the failure, so a launcher that waits behind it still shows a gap
+# just under BLOCKED_REQUEST_SECONDS. Half the hold keeps about 100x the real latency.
+TEARDOWN_LATENCY_BOUND_SECONDS = BLOCKED_REQUEST_SECONDS / 2
+
+
 @pytest.fixture
 def settings(root: Path) -> driver.LauncherSettings:
+    """Shared launcher settings whose wall-clock bounds can never expire in a healthy run.
+
+    The labelled doubles run real threads on the wall clock, so a millisecond bound here
+    expired on a loaded runner and reported `failed` or `incomplete` (CI runs 37446467035
+    and 37489438993). A test that checks a bound expiring must lower exactly that bound
+    with `expiring` and keep every other bound at its guard value.
+    """
     raw = json.loads((root / "scripts/b3-launcher.example.json").read_text())
     raw.update(
-        readiness_seconds=0.06,
+        readiness_seconds=HANG_GUARD_SECONDS,
         health_poll_seconds=0.005,
-        graceful_seconds=0.03,
-        kill_seconds=0.03,
-        port_release_seconds=0.03,
-        jobs_seconds=0.25,
-        gpu_return_seconds=0.03,
-        observation_window_seconds=0.06,
+        graceful_seconds=HANG_GUARD_SECONDS,
+        kill_seconds=HANG_GUARD_SECONDS,
+        port_release_seconds=HANG_GUARD_SECONDS,
+        jobs_seconds=2 * HANG_GUARD_SECONDS,
+        gpu_return_seconds=HANG_GUARD_SECONDS,
+        observation_window_seconds=2 * HANG_GUARD_SECONDS,
         observation_interval_seconds=0.005,
-        request_seconds=0.05,
+        request_seconds=HANG_GUARD_SECONDS,
+        # Configuration data only: the doubles never wait on a lease.
         lease_timeout_seconds=0.01,
         service_lease_timeout_seconds=None,
         sam_probe={
             "request_count": 1,
             "width": 64,
             "height": 64,
-            "deadline_seconds": 0.2,
+            "deadline_seconds": PROBE_GUARD_SECONDS,
             "prompt": "object",
         },
         editor_probe={
             "request_count": 1,
             "width": 64,
             "height": 64,
-            "deadline_seconds": 0.2,
+            "deadline_seconds": PROBE_GUARD_SECONDS,
             "prompt": "A red cube",
             "seed": 9,
             "strength": 0.7,
@@ -130,6 +155,11 @@ def settings(root: Path) -> driver.LauncherSettings:
         report_path=".tmp/report.json",
     )
     return driver.LauncherSettings.model_validate(raw)
+
+
+def expiring(current: driver.LauncherSettings, **bounds: Any) -> driver.LauncherSettings:
+    """Lower only the named bounds, for a test whose subject is that bound expiring."""
+    return driver.LauncherSettings.model_validate(current.model_dump() | bounds)
 
 
 class ProcessDouble:
@@ -219,7 +249,8 @@ class RuntimeDouble:
         self.readbacks = 0
         self.posts = 0
         self.overlap = threading.Barrier(settings.concurrency)
-        self.overlap_timeout = 1.0
+        # Hang guard only: both correction POSTs reach the barrier within scheduling delay.
+        self.overlap_timeout = HANG_GUARD_SECONDS
 
     def hold(self, service: str) -> None:
         """Keep a request active long enough for the launcher to sample it."""
@@ -375,9 +406,12 @@ class SampleGatedRuntimeDouble(RuntimeDouble):
     gate is open. Reads made by the probe worker threads (their before and after
     snapshots) do not open the gate: they are not recorded as device observations. The
     wait bound only turns a launcher that never samples into a failure instead of a hang.
+
+    A run that makes the double hide its devices (``miss``) is never sampled, so it keeps
+    the plain timed hold.
     """
 
-    gate_timeout_seconds = 60.0
+    gate_timeout_seconds = HANG_GUARD_SECONDS
 
     def __init__(self, settings: driver.LauncherSettings, owned: driver.OwnedScratch) -> None:
         super().__init__(settings, owned)
@@ -387,6 +421,9 @@ class SampleGatedRuntimeDouble(RuntimeDouble):
         self.observer = threading.current_thread()
 
     def hold(self, service: str) -> None:
+        if self.miss:
+            super().hold(service)
+            return
         assert self.sampled[service].wait(self.gate_timeout_seconds), service
 
     def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
@@ -437,7 +474,13 @@ def job_inputs(root: Path, settings: driver.LauncherSettings) -> driver.Launcher
     )
 
 
-def run_double(root: Any, settings: Any, double_class: Any = RuntimeDouble, **flags: Any) -> Any:
+def run_double(
+    root: Any, settings: Any, double_class: Any = SampleGatedRuntimeDouble, **flags: Any
+) -> Any:
+    """Run the launcher against a labelled double whose observation cannot be missed.
+
+    Pass ``double_class=RuntimeDouble`` only when the test needs the plain timed hold.
+    """
     instances = []
 
     def factory(current: Any, owned: Any) -> Any:
@@ -522,6 +565,31 @@ def test_overlay_identity_devices_and_shared_lease(root: Any, settings: Any) -> 
 def test_settings_refuse_unsafe_values(settings: Any, field: Any, value: Any) -> None:
     with pytest.raises(ValidationError):
         driver.LauncherSettings.model_validate(settings.model_dump() | {field: value})
+
+
+def test_shared_settings_keep_every_wall_clock_bound_at_its_guard_value(settings: Any) -> None:
+    """The class behind CI runs 37446467035 and 37489438993 must not be reintroduced.
+
+    A test that checks a bound expiring lowers it explicitly with `expiring`; the shared
+    fixture itself may not carry a bound a loaded runner can overtake.
+    """
+    bounds = {
+        name: getattr(settings, name)
+        for name in (
+            "readiness_seconds",
+            "request_seconds",
+            "graceful_seconds",
+            "kill_seconds",
+            "port_release_seconds",
+            "gpu_return_seconds",
+            "jobs_seconds",
+            "observation_window_seconds",
+        )
+    } | {
+        "sam_probe": settings.sam_probe.deadline_seconds,
+        "editor_probe": settings.editor_probe.deadline_seconds,
+    }
+    assert {name: value for name, value in bounds.items() if value < 30.0} == {}
 
 
 @pytest.mark.parametrize("service", ["sam_probe", "editor_probe"])
@@ -952,22 +1020,27 @@ def test_success_is_boundary_only_and_all_children_reaped(root: Any, settings: A
 
 
 @pytest.mark.parametrize(
-    "flags,reason",
+    "flags,reason,bounds",
     [
-        ({"timeout": True}, "startup_timeout"),
-        ({"crash": True}, "child_crashed"),
+        # The bound that expires is the behaviour under test; every other bound stays at
+        # its guard value, so only this one can end the run.
+        ({"timeout": True}, "startup_timeout", {"readiness_seconds": 0.06}),
+        ({"crash": True}, "child_crashed", {}),
         (
             {"inject": RuntimeError("private-looking message must not persist")},
             "unexpected_exception",
+            {},
         ),
-        ({"inject": KeyboardInterrupt()}, "interrupted"),
-        ({"busy_port": True}, "cleanup_failed"),
-        ({"gpu_leak": True}, "gpu_not_returned"),
-        ({"wrong_device": True}, "device_mismatch"),
+        ({"inject": KeyboardInterrupt()}, "interrupted", {}),
+        ({"busy_port": True}, "cleanup_failed", {"port_release_seconds": 0.03}),
+        ({"gpu_leak": True}, "gpu_not_returned", {"gpu_return_seconds": 0.03}),
+        ({"wrong_device": True}, "device_mismatch", {}),
     ],
 )
-def test_failure_exit_paths_teardown(root: Any, settings: Any, flags: Any, reason: Any) -> None:
-    report, runtime = run_double(root, job_inputs(root, settings), **flags)
+def test_failure_exit_paths_teardown(
+    root: Any, settings: Any, flags: Any, reason: Any, bounds: Any
+) -> None:
+    report, runtime = run_double(root, job_inputs(root, expiring(settings, **bounds)), **flags)
     assert report.outcome == "failed" and report.reason == reason
     assert all(
         child.process.closed and child.process.poll() is not None for child in runtime.children
@@ -1363,8 +1436,9 @@ def test_gpu_tolerance_override_changes_return_verdict(
         generous = driver.LauncherSettings.model_validate(
             settings.model_dump() | {"gpu_memory_tolerance_mib": 7}
         )
+        # The strict verdict is the return bound expiring; the generous one never waits.
         strict = driver.LauncherSettings.model_validate(
-            settings.model_dump() | {"gpu_memory_tolerance_mib": 6}
+            settings.model_dump() | {"gpu_memory_tolerance_mib": 6, "gpu_return_seconds": 0.03}
         )
         assert driver.gpu_return(runtime, {0: 0}, generous)
         assert not driver.gpu_return(runtime, {0: 0}, strict)
@@ -1445,7 +1519,7 @@ def test_serve_child_uses_existing_cli_and_graceful_mailbox(
     def serve(arguments: Any) -> Any:
         calls.append(arguments)
         stop.write_text("stop")
-        assert observed.wait(1)
+        assert observed.wait(HANG_GUARD_SECONDS)
         return 0
 
     monkeypatch.setattr(cli, "main", serve)
@@ -1531,7 +1605,7 @@ def test_native_owned_process_reaped_without_foreign_signals(
                 shutdown_seconds=0.2,
                 kill_seconds=2.0,
             )
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + HANG_GUARD_SECONDS
         while not origin_file.exists() and time.monotonic() < deadline:
             assert process.poll() is None
             time.sleep(0.01)
@@ -1766,7 +1840,7 @@ raise SystemExit(diagnostics.run_with_diagnostics(
         ],
         env=dict(os.environ),
         capture_output=True,
-        timeout=20,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert result.returncode == 2 and result.stdout == result.stderr == b""
     lines = log_path.read_text(encoding="ascii").splitlines()
@@ -1995,7 +2069,8 @@ def test_mailbox_failure_keeps_first_error_and_unproven_scratch(
     monkeypatch.setattr(driver.OwnedScratch, "write", write)
     try:
         report = driver.run_cluster(
-            job_inputs(root, settings),
+            # The kill bound expiring on a child that never reaps is the behaviour under test.
+            job_inputs(root, expiring(settings, kill_seconds=0.03)),
             root,
             dry_run=False,
             confirm_live=True,
@@ -2126,14 +2201,13 @@ def test_device_foreign_id_refused_after_exact() -> None:
 def test_abort_stops_children_promptly_and_no_queued_submission(
     root: Any, settings: Any, monkeypatch: Any, failure: Any
 ) -> None:
-    current = driver.LauncherSettings.model_validate(
-        settings.model_dump()
-        | {
-            "job_count": 4,
-            "jobs_seconds": 3.0,
-            "observation_window_seconds": 2.0,
-            "request_seconds": 0.2,
-        }
+    # Only the blocked request's own duration is a latency under test; the settings bounds
+    # stay at guard values (30 s keeps a regression from hanging for the 120 s fixture).
+    current = expiring(
+        settings,
+        job_count=4,
+        jobs_seconds=PROBE_GUARD_SECONDS,
+        observation_window_seconds=PROBE_GUARD_SECONDS,
     )
     instances = []
     failure_time = []
@@ -2160,7 +2234,7 @@ def test_abort_stops_children_promptly_and_no_queued_submission(
             ):
                 self.readbacks += 1
                 try:
-                    release.wait(1)
+                    release.wait(BLOCKED_REQUEST_SECONDS)
                 finally:
                     completed.set()
                 return 200, self.receipt(path.rsplit("/", 1)[1], "queued", 2)
@@ -2181,8 +2255,9 @@ def test_abort_stops_children_promptly_and_no_queued_submission(
         runtime_factory=factory,
     )
     assert report.reason == failure and report.scratch_removed
-    assert 0 <= stop_times[0] - failure_time[0] < current.request_seconds
-    assert completed.wait(1)
+    # Teardown began before the blocked request could have ended by itself.
+    assert 0 <= stop_times[0] - failure_time[0] < TEARDOWN_LATENCY_BOUND_SECONDS
+    assert completed.wait(HANG_GUARD_SECONDS)
     time.sleep(0.05)  # Let the test-owned current request finish; queued jobs remain cancelled.
     assert instances[0].posts == current.concurrency
     reads = instances[0].readbacks
@@ -2209,7 +2284,7 @@ def test_embedding_abort_does_not_wait_for_probe(
             if service == "embedding" and method == "POST":
                 self.active_requests[service] += 1
                 try:
-                    assert release.wait(2)
+                    assert release.wait(BLOCKED_REQUEST_SECONDS)
                     return super().request(service, method, path, **kwargs)
                 finally:
                     self.active_requests[service] -= 1
@@ -2236,10 +2311,11 @@ def test_embedding_abort_does_not_wait_for_probe(
             runtime_factory=BlockedEmbeddingDouble,
         )
         assert report.reason == failure
-        assert 0 <= stop_times[0] - failure_time[0] < settings.request_seconds
+        # Teardown began before the blocked probe request could have ended by itself.
+        assert 0 <= stop_times[0] - failure_time[0] < TEARDOWN_LATENCY_BOUND_SECONDS
     finally:
         release.set()
-        assert finished.wait(1)
+        assert finished.wait(HANG_GUARD_SECONDS)
 
 
 @pytest.mark.parametrize("service", ["sam_probe", "editor_probe"])
@@ -2257,27 +2333,12 @@ def test_probe_setting_override_applied(
     root: Any, settings: Any, service: Any, field: Any, value: Any
 ) -> None:
     raw = settings.model_dump()
-    # Test-only margins no scheduling delay can reach: every request ends only after the
-    # launcher sampled it (SampleGatedRuntimeDouble), so these bounds are never waited on
-    # in a passing run and the observation outcome cannot depend on wall-clock timing.
-    raw.update(
-        readiness_seconds=60.0,
-        request_seconds=60.0,
-        jobs_seconds=120.0,
-        graceful_seconds=60.0,
-        kill_seconds=60.0,
-        port_release_seconds=60.0,
-        gpu_return_seconds=60.0,
-        observation_window_seconds=120.0,
-        observation_interval_seconds=0.005,
-    )
-    raw["sam_probe"]["deadline_seconds"] = 30.0
-    raw["editor_probe"]["deadline_seconds"] = 30.0
+    # The shared fixture holds every bound at its guard value and every request ends only
+    # after the launcher sampled it (SampleGatedRuntimeDouble), so the observation outcome
+    # cannot depend on wall-clock timing.
     raw[service][field] = value
     current = driver.LauncherSettings.model_validate(raw)
-    report, runtime = run_double(
-        root, job_inputs(root, current), double_class=SampleGatedRuntimeDouble
-    )
+    report, runtime = run_double(root, job_inputs(root, current))
     observed = {
         name: (
             check.device_observation,
@@ -2322,26 +2383,10 @@ def test_gated_probe_observation_is_independent_of_the_sampling_interval(
     """Models a loaded runner: the sampling interval is far longer than a 30 ms window.
 
     A timed double would usually record no observation here (the CI symptom), so this
-    asserts only the gated double, whose outcome cannot depend on timing.
+    asserts the default gated double of `run_double`, whose outcome cannot depend on timing.
     """
-    raw = settings.model_dump()
-    raw.update(
-        readiness_seconds=60.0,
-        request_seconds=60.0,
-        jobs_seconds=120.0,
-        graceful_seconds=60.0,
-        kill_seconds=60.0,
-        port_release_seconds=60.0,
-        gpu_return_seconds=60.0,
-        observation_window_seconds=120.0,
-        observation_interval_seconds=0.4,
-    )
-    raw["sam_probe"]["deadline_seconds"] = 30.0
-    raw["editor_probe"]["deadline_seconds"] = 30.0
     report, _ = run_double(
-        root,
-        job_inputs(root, driver.LauncherSettings.model_validate(raw)),
-        double_class=SampleGatedRuntimeDouble,
+        root, job_inputs(root, expiring(settings, observation_interval_seconds=0.4))
     )
     assert report.outcome == "boundary_observed", report.reason
 
@@ -2671,13 +2716,23 @@ def test_sam_probe_is_accepted_by_the_real_segment_route(
 def test_stuck_probe_is_refused_at_its_wave_deadline(
     root: Any, settings: Any, monkeypatch: Any
 ) -> None:
+    wave = 1.0
     raw = settings.model_dump()
-    raw["sam_probe"]["deadline_seconds"] = 0.15
+    raw["sam_probe"]["deadline_seconds"] = wave
+    raw["editor_probe"]["deadline_seconds"] = wave
+    # A short window ends the sampling loop, so the probe wave deadline is what refuses.
+    raw["observation_window_seconds"] = 0.06
     current = job_inputs(root, driver.LauncherSettings.model_validate(raw))
     release = threading.Event()
+    entered: list[float] = []
     started: list[float] = []
     stopped: list[float] = []
     original = driver.stop_child
+    original_exercise = driver.exercise
+
+    def exercise(*args: Any, **kwargs: Any) -> Any:
+        entered.append(time.monotonic())
+        return original_exercise(*args, **kwargs)
 
     def stop(*args: Any) -> Any:
         stopped.append(time.monotonic())
@@ -2688,10 +2743,11 @@ def test_stuck_probe_is_refused_at_its_wave_deadline(
         def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
             if service == "sam3" and method == "POST":
                 started.append(time.monotonic())
-                release.wait(3)
+                release.wait(BLOCKED_REQUEST_SECONDS)
             return super().request(service, method, path, **kwargs)
 
     monkeypatch.setattr(driver, "stop_child", stop)
+    monkeypatch.setattr(driver, "exercise", exercise)
     try:
         report = driver.run_cluster(
             current,
@@ -2704,7 +2760,12 @@ def test_stuck_probe_is_refused_at_its_wave_deadline(
     finally:
         release.set()
     assert report.reason == "probe_refused" and report.scratch_removed
-    assert 0.1 <= stopped[0] - started[0] < 1.0
+    assert started, "the probe request never reached the double"
+    # The wave deadline runs from a submission after exercise started, so the refusal cannot
+    # come earlier than one wave after entry. It must come before the stuck request could
+    # have ended by itself, because the wave began no later than that request.
+    assert stopped[0] - entered[0] >= wave
+    assert stopped[0] - started[0] < BLOCKED_REQUEST_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -2714,11 +2775,9 @@ def test_late_worker_failure_starts_teardown_promptly(
     root: Any, settings: Any, monkeypatch: Any, failing: Any, reason: Any
 ) -> None:
     """A failure after the sampling window must not wait behind an earlier running request."""
-    raw = settings.model_dump()
-    raw["sam_probe"]["deadline_seconds"] = 0.8
-    raw["editor_probe"]["deadline_seconds"] = 0.8
-    raw.update(observation_window_seconds=0.06, request_seconds=0.3, jobs_seconds=1.0)
-    current = job_inputs(root, driver.LauncherSettings.model_validate(raw))
+    # The short window ends sampling before the failure; every other bound stays at its
+    # guard value so only the injected failure can end the run.
+    current = job_inputs(root, expiring(settings, observation_window_seconds=0.06))
     release = threading.Event()
     lock = threading.Lock()
     reads: list[int] = []
@@ -2735,7 +2794,7 @@ def test_late_worker_failure_starts_teardown_promptly(
         def request(self, service: Any, method: Any, path: Any, **kwargs: Any) -> Any:
             if failing == "editor_probe" and method == "POST":
                 if service == "sam3":
-                    release.wait(3)
+                    release.wait(BLOCKED_REQUEST_SECONDS)
                 if service == "editor":
                     time.sleep(0.1)
                     failure_at.append(time.monotonic())
@@ -2749,7 +2808,7 @@ def test_late_worker_failure_starts_teardown_promptly(
                     reads.append(len(reads))
                     first = len(reads) == 1
                 if first:
-                    release.wait(3)
+                    release.wait(BLOCKED_REQUEST_SECONDS)
                 else:
                     time.sleep(0.1)
                     failure_at.append(time.monotonic())
@@ -2769,7 +2828,8 @@ def test_late_worker_failure_starts_teardown_promptly(
     finally:
         release.set()
     assert report.reason == reason and report.scratch_removed
-    assert 0 <= stop_at[0] - failure_at[0] < current.request_seconds
+    # Teardown began before the earlier blocked request could have ended by itself.
+    assert 0 <= stop_at[0] - failure_at[0] < TEARDOWN_LATENCY_BOUND_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -2916,7 +2976,7 @@ def test_descendant_failure_survives_gateway_catch_and_thread(
         process = subprocess.Popen(
             [sys.executable, "-c", code, str(Path(driver.__file__).resolve().parent)], **kwargs
         )
-        process.wait(timeout=10)
+        process.wait(timeout=HANG_GUARD_SECONDS)
         children.append(process)
         return process
 
@@ -3530,21 +3590,21 @@ def test_snapshot_aborts_running_probe_and_blocks_late_update(
 
         def probe():
             running.set()
-            assert release.wait(10)
+            assert release.wait(HANG_GUARD_SECONDS)
 
         worker = threading.Thread(target=diagnostics.run, args=("sam3", "running", probe))
         worker.start()
-        assert running.wait(10)
+        assert running.wait(HANG_GUARD_SECONDS)
         frozen = diagnostics.snapshot()
         assert frozen[0].outcome == "aborted" and frozen[0].reason == "interrupted"
         release.set()
-        worker.join(10)
+        worker.join(HANG_GUARD_SECONDS)
         assert not worker.is_alive()
         assert diagnostics.snapshot() == frozen
     finally:
         release.set()
         if worker is not None:
-            worker.join(10)
+            worker.join(HANG_GUARD_SECONDS)
         owned.remove()
 
 
@@ -3702,7 +3762,7 @@ def test_correction_job_producer_keeps_http_identity_and_deadline_reason(
                 source,
                 selected,
                 threading.Barrier(1),
-                time.monotonic() + (-1 if failure == "deadline" else 1),
+                time.monotonic() + (-1 if failure == "deadline" else HANG_GUARD_SECONDS),
                 threading.Event(),
             )
         assert diagnostics.snapshot()[0].reason == expected

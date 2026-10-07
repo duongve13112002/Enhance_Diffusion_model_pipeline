@@ -13,6 +13,13 @@ import re
 from pathlib import Path
 
 _PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;#]+)")
+_INCLUDE = re.compile(r"^-r\s+(\S+)$")
+# R3-E2 (decision 160a): requirement files of a separate project-local environment. They
+# may pin another version than the shared .venv files (EmbeddingGemma 2 needs
+# transformers 5.19.0), but never two versions inside their own ``-r`` include closure.
+_SEPARATE_ENVIRONMENT_FILES = frozenset(
+    {"requirements-embedding-gemma2.txt", "requirements-embedding-gemma2-dev.txt"}
+)
 
 
 def _pins(path: Path) -> dict[str, str]:
@@ -25,18 +32,61 @@ def _pins(path: Path) -> dict[str, str]:
     return pins
 
 
-def test_a_package_pinned_in_two_requirement_files_has_one_version(project_root: Path) -> None:
+def _include_closure(path: Path) -> list[Path]:
+    """``path`` and every file it includes with ``-r``, depth first, each once."""
+
+    ordered: list[Path] = []
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        if current in ordered:
+            continue
+        ordered.append(current)
+        for line in current.read_text(encoding="utf-8").splitlines():
+            match = _INCLUDE.match(line.strip())
+            if match:
+                included = (current.parent / match.group(1)).resolve()
+                assert included.parent == path.parent.resolve(), included
+                stack.append(included)
+    return ordered
+
+
+def _conflicts(files: list[Path]) -> list[tuple[str, str, str]]:
     seen: dict[str, tuple[str, str]] = {}
     conflicts = []
-    files = sorted(project_root.glob("requirements*.txt"))
-    assert {path.name for path in files} >= {"requirements.txt", "requirements-editor.txt"}
     for path in files:
         for name, version in _pins(path).items():
             public = version.split("+", 1)[0]
             if name in seen and seen[name][0] != public:
                 conflicts.append((name, seen[name][1], path.name))
             seen.setdefault(name, (public, path.name))
-    assert conflicts == []
+    return conflicts
+
+
+def test_a_package_pinned_in_two_requirement_files_has_one_version(project_root: Path) -> None:
+    files = sorted(project_root.glob("requirements*.txt"))
+    assert {path.name for path in files} >= {"requirements.txt", "requirements-editor.txt"}
+    shared = [path for path in files if path.name not in _SEPARATE_ENVIRONMENT_FILES]
+    assert _conflicts(shared) == []
+
+
+def test_a_separate_environment_pins_one_version_in_its_own_closure(
+    project_root: Path,
+) -> None:
+    files = {path.name for path in project_root.glob("requirements*.txt")}
+    assert files >= _SEPARATE_ENVIRONMENT_FILES
+    for name in sorted(_SEPARATE_ENVIRONMENT_FILES):
+        closure = _include_closure(project_root / name)
+        assert (project_root / "requirements.txt").resolve() in closure, name
+        assert _conflicts(closure) == [], name
+
+
+def test_the_include_closure_reports_a_conflict(project_tmp: Path) -> None:
+    (project_tmp / "base.txt").write_text("transformers==5.17.0\n", encoding="utf-8")
+    (project_tmp / "extra.txt").write_text("-r base.txt\ntransformers==5.19.0\n", encoding="utf-8")
+    closure = _include_closure(project_tmp / "extra.txt")
+    assert [path.name for path in closure] == ["extra.txt", "base.txt"]
+    assert _conflicts(closure) == [("transformers", "extra.txt", "base.txt")]
 
 
 def test_the_correction_tokenizer_dependencies_are_runtime_pins(project_root: Path) -> None:

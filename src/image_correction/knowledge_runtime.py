@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, cast
 
 from image_correction.config import (
     KnowledgeApiSettings,
@@ -15,7 +16,11 @@ from image_correction.config import (
 )
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStoreLimits
-from image_correction.managed_embeddings import ManagedEmbeddingSettings
+from image_correction.managed_embeddings import (
+    ManagedEmbeddingModel,
+    ManagedEmbeddingRevision,
+    ManagedEmbeddingSettings,
+)
 from image_correction.openai_embeddings import EmbeddingProbeEvidence, OpenAIEmbeddingConfig
 from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.reference_bundles import ReferenceBundleSettings
@@ -36,7 +41,9 @@ class KnowledgeRuntimeConfigurationError(ValueError):
 class ExternalEmbeddingRuntime:
     config: OpenAIEmbeddingConfig
     project_root: Path
-    instruction: str
+    # The Qwen query instruction when the client owns the prompts; None when the server
+    # applies them by role (``prompt_owner == "server"``, R3-E2 PM decision 1).
+    instruction: str | None
     credential_configured_path: str
     capability_evidence_path: Path
     capability_evidence_sha256: str
@@ -44,6 +51,34 @@ class ExternalEmbeddingRuntime:
     close_timeout_seconds: float
     max_queue_requests: int
     max_total_characters: int
+    # Defaults keep this injected record constructible by the pre-R3-E2 Qwen callers; the
+    # profile schema has no defaults and the assembler passes both explicitly.
+    family: Literal["qwen3_embedding", "embeddinggemma2"] = "qwen3_embedding"
+    prompt_owner: Literal["client", "server"] = "client"
+
+    def __post_init__(self) -> None:
+        # One owner per path (PM decision 1): the client formats only Qwen queries with
+        # its instruction; the server owns every prompt under the role header.
+        if self.prompt_owner == "client":
+            if self.family != "qwen3_embedding" or self.instruction is None:
+                raise KnowledgeRuntimeConfigurationError(
+                    "client-owned embedding prompts need qwen3_embedding and an instruction"
+                )
+            if self.config.backend_extension_policy != "forbid":
+                raise KnowledgeRuntimeConfigurationError(
+                    "client-owned embedding prompts require the forbid extension policy"
+                )
+        elif self.prompt_owner == "server":
+            if self.instruction is not None:
+                raise KnowledgeRuntimeConfigurationError(
+                    "server-owned embedding prompts take no client instruction"
+                )
+            if self.config.backend_extension_policy != "input_kind_header_v1":
+                raise KnowledgeRuntimeConfigurationError(
+                    "server-owned embedding prompts require the input_kind_header_v1 policy"
+                )
+        else:
+            raise KnowledgeRuntimeConfigurationError("embedding prompt owner is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,15 +130,27 @@ def assemble_knowledge_runtime_settings(
         device_ids = embedding.device_ids
         if device_ids is None:
             raise KnowledgeRuntimeConfigurationError("managed embedding devices are unavailable")
+        # The profile validated (family, model, revision) against the approved identity;
+        # ManagedEmbeddingSettings re-validates the same contract, so the casts only
+        # narrow the static type.
         managed = ManagedEmbeddingSettings(
             provider="managed_local",
-            model="Qwen/Qwen3-Embedding-0.6B",
-            revision="97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+            family=embedding.family,
+            model=cast(ManagedEmbeddingModel, embedding.model),
+            revision=cast(ManagedEmbeddingRevision, embedding.revision),
             project_root=resolved.project_paths.root,
             snapshot_path=components["knowledge_embedding_snapshot"],
             allow_download=False,
             dimensions=embedding.dimensions,
             instruction=embedding.instruction,
+            query_prompt_name=embedding.query_prompt_name,
+            document_prompt_name=embedding.document_prompt_name,
+            modalities=embedding.modalities,
+            image_max_soft_tokens=embedding.image_max_soft_tokens,
+            max_images_per_input=embedding.max_images_per_input,
+            max_image_bytes=embedding.max_image_bytes,
+            max_image_pixels=embedding.max_image_pixels,
+            allowed_image_media_types=embedding.allowed_image_media_types,
             device_ids=device_ids,
             dtype=_required(embedding.dtype, "managed embedding dtype"),
             attention_implementation=_required(
@@ -196,7 +243,9 @@ def assemble_knowledge_runtime_settings(
                 tls_ca_bundle=_external_ca_bundle(resolved, embedding.tls_ca_bundle_file),
             ),
             project_root=resolved.project_paths.root,
+            family=embedding.family,
             instruction=embedding.instruction,
+            prompt_owner=_required(embedding.prompt_owner, "external embedding prompt owner"),
             credential_configured_path=_required(
                 embedding.service_api_key_file,
                 "external embedding credential configuration",

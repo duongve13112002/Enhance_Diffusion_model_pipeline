@@ -1,0 +1,16 @@
+-r requirements.txt
+
+# EmbeddingGemma 2 runtime for the separate .venv-embedding-gemma2 (user decision 160a).
+# transformers 5.19.0 is the first release with embedding_gemma2 (N060 section 3) and
+# cannot share the main .venv, which pins transformers 5.17.0 for the qualified Qwen
+# embedding route. Install the platform Torch profile first, from the PyTorch index:
+#   python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.14.0 torchvision==0.29.0
+# Those builds (+cu130) satisfy the public-version pins below; installing this file
+# alone would pull CPU-only wheels from PyPI instead.
+torch==2.14.0
+torchvision==0.29.0
+accelerate==1.15.0
+safetensors==0.8.0
+transformers==5.19.0
+# The tested NumPy of the main .venv, so both environments decode the same arrays.
+numpy==2.5.3

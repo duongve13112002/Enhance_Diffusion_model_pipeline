@@ -374,6 +374,13 @@ def _hostile_info_app(key: str) -> FastAPI:
     return app
 
 
+# Test-only bound for the operator-thread handshake. The operator waits from thread start
+# until the driver reaches its preflight check, which comes after the TLS endpoint starts.
+# That startup took about 24 s on a loaded Windows CI runner (run 37479964155), so the
+# earlier 5 s bound expired before the check ran.
+_HANDSHAKE_SECONDS = 120.0
+
+
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("logger_name", ["httpcore.http11", "httpcore2.http11"])
 def test_debug_enabled_after_the_preflight_check_records_nothing_of_a_keyed_request(
@@ -391,11 +398,11 @@ def test_debug_enabled_after_the_preflight_check_records_nothing_of_a_keyed_requ
     def pause_after_check() -> bool:
         result = original_check()
         checked.set()
-        assert changed.wait(5), "operator thread did not respond"
+        assert changed.wait(_HANDSHAKE_SECONDS), "operator thread did not respond"
         return result
 
     def operator() -> None:
-        if checked.wait(5):
+        if checked.wait(_HANDSHAKE_SECONDS):
             for name in POOL_LOGGERS:
                 logging.getLogger(name).setLevel(logging.DEBUG)
             changed.set()
@@ -412,7 +419,7 @@ def test_debug_enabled_after_the_preflight_check_records_nothing_of_a_keyed_requ
             assert logging.getLogger(logger_name).isEnabledFor(logging.DEBUG)
         finally:
             checked.set()
-            thread.join(timeout=6)
+            thread.join(timeout=_HANDSHAKE_SECONDS + 5)
         assert not thread.is_alive()
     # The keyed request never reached a pool library, so no trace of it exists at all.
     assert sink.records == []
