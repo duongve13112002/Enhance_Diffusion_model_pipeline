@@ -593,3 +593,9 @@ Each copy changes only the new tuple-code lines or the specific F3 comparison wh
 - **What was already done:** Real frame/client/file-reader regressions proved red before repair; only tuple containers relaxed; strict fields/production guards kept; eight targeted mutants killed; audit and implementer sibling sweep above.
 - **What the next agent must do:** Review this delta, then PM commits/integrates and removes the inventoried owned scratch from an authorized context; separately authorize live A/B and requalification at frozen source. Acceptance docs/lessons stay PM work under lean delivery.
 - **What must not be repeated:** Full/broad/reviewer replays, installs/venv workaround, secrets/network/GPU/provider access, historical evidence rebinding, default request/prompt/byte changes, production B enablement, PM-state edits or push.
+
+## Attempt 3 reviews and PM acceptance (2026-10-08)
+
+- Delta reviews of `2b17732..5aeb2b1`: Gemini READY ([R3_QCS_REVIEW_4_GEMINI.md](R3_QCS_REVIEW_4_GEMINI.md)) and Sol READY ([R3_QCS_REVIEW_4_SOL.md](R3_QCS_REVIEW_4_SOL.md)). The Opus F1 reproduction passes, 215 malformed-input probes stay refused, the ten F2 cases pass with both production guards, each F3 comparison discriminates; 574 passed, 4 skipped; 3/3 reviewer mutants killed.
+- **Accepted** in CPU/source scope. Residuals: Opus non-blocking notes (error-code loss inside model validators for extreme aspect ratios, `max_input_pixels` passed as `max_side`, 422 mapping of two server-side refusals, `match_condition` accepted by production config, operator validation order).
+- **PM decision pending user review:** the one-image A/B GPU run is not in the decision 161c list of GPU batches allowed while the user is away, so it waits for the user's return or is folded into the R3 requalification batch with the user's approval. The R3 batch merge requalifies the affected evidence scopes.
