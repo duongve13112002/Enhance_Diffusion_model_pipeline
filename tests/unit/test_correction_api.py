@@ -11,7 +11,10 @@ import time
 
 import httpx
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 from PIL import Image
+from pydantic import ValidationError
 
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
 from image_correction.contracts import CorrectionPolicy
@@ -853,3 +856,86 @@ def test_correction_api_deadline_ceiling(seconds: float) -> None:
     else:
         with pytest.raises(ValueError, match="deadline limit"):
             CorrectionApiLimits(max_deadline_seconds=seconds)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limit", "seconds", "status", "error"),
+    [
+        (None, 3600.0, 200, None),
+        (None, 3600.1, 422, "execution_deadline_exceeds_api_policy"),
+        (4800.0, 4800.0, 200, None),
+        (4800.0, 4800.1, 422, "execution_deadline_exceeds_api_policy"),
+        (86400.0, 86400.0, 200, None),
+        (86400.0, 86400.1, 422, "reviewed_execution_invalid"),
+    ],
+)
+async def test_reviewed_request_deadline_boundary(
+    limit: float | None, seconds: float, status: int, error: str | None
+) -> None:
+    """ASGI contract evidence; no inference or wall-clock deadline wait."""
+
+    work = no_op_work("job-deadline-boundary")
+    heavy_calls: list[str] = []
+    pipeline = no_op_pipeline(heavy_calls)
+    binding = ReviewedCorrectionBinding("execution-deadline-boundary", work, pipeline.run)
+    resolved: list[str] = []
+
+    def resolve(identity: str) -> ReviewedCorrectionBinding:
+        resolved.append(identity)
+        return binding
+
+    limits = (
+        CorrectionApiLimits() if limit is None else CorrectionApiLimits(max_deadline_seconds=limit)
+    )
+    if limit is None:
+        assert limits.max_deadline_seconds == 3600.0
+    app = create_correction_app(resolver=resolve, limits=limits)
+    # Deliberately bypass local model validation so invalid input reaches HTTP parsing.
+    item = envelope("execution-deadline-boundary", work).model_copy(
+        update={"timeout_seconds": seconds}
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        schema = await client.get("/v1/schemas/reviewed-correction")
+        validation = await client.post(
+            "/v1/reviewed-corrections/validate", json=item.model_dump(mode="json")
+        )
+        response = await client.post("/v1/reviewed-corrections/execute", files=multipart(item))
+    assert schema.status_code == 200
+    assert (
+        schema.json()["execution_envelope"]["properties"]["timeout_seconds"]["maximum"] == 86400.0
+    )
+    assert (
+        ReviewedCorrectionExecutionEnvelope.model_json_schema()["properties"]["timeout_seconds"][
+            "maximum"
+        ]
+        == 86400.0
+    )
+    assert validation.status_code == (200 if seconds <= 86400.0 else 422)
+    assert response.status_code == status
+    assert resolved == ([binding.execution_id] if status == 200 else [])
+    assert not heavy_calls
+    if error is not None:
+        assert response.json()["error"]["code"] == error
+    else:
+        assert response.json()["status"] == "no_op"
+
+
+@given(st.floats())
+@example(4800.0)
+@example(86400.0)
+@example(86400.1)
+def test_reviewed_timeout_matches_protocol_bound(seconds: float) -> None:
+    """Generated schema invariant, independent of any deployment's smaller cap."""
+
+    payload = envelope("execution-bound", no_op_work("job-bound")).model_dump(mode="python")
+    payload["timeout_seconds"] = seconds
+    if 0 < seconds <= 86400.0:
+        assert (
+            ReviewedCorrectionExecutionEnvelope.model_validate(payload).timeout_seconds == seconds
+        )
+    else:
+        with pytest.raises(ValidationError):
+            ReviewedCorrectionExecutionEnvelope.model_validate(payload)
