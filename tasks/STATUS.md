@@ -4199,3 +4199,22 @@ The user returned and answered the pending questions:
 - **Next.** Push `main` with the workflow change and dispatch CI once. In parallel:
   - two opus-qa-high reviewers are reviewing A3 attempt 1 (`8cfd721`);
   - a CPU diagnosis of the Qwen displacement runs for R3-P.
+
+## User decision 160 (2026-10-07): EmbeddingGemma 2 as a second embedding backend
+
+- **Request.** Integrate `google/embeddinggemma-2` into the embedding service branch, with an OpenAI-compatible wire that behaves like SGLang and vLLM, then compare it with the existing Qwen embedding. The model is 740M, Apache-2.0, not gated, and produces a shared 768d MRL space for text, image, video and audio. It runs in bf16 or fp32 only; fp16 gives NaN. It needs `transformers` 5.18.0.dev0 and `sentence-transformers`, while `.venv` has 5.17.0 and no sentence-transformers.
+- **Answers:**
+  - **160a, environment.** A separate project-local venv for the embedding service (`.venv-embedding-gemma2`). The main `.venv` is untouched. Versions are pinned, and caches and temp stay in the project.
+  - **160b, download.** Download `google/embeddinggemma-2` (about 1.5 GB) into `models/embeddings/`, pinned to a revision and hash-verified.
+  - **160c, modalities.** Text and image only; the audio encoder is not loaded. Video and audio return an explicit `unsupported`.
+  - **160d, rollout.** A selectable backend; `Qwen/Qwen3-Embedding-0.6B` stays the default. The comparison measures:
+    - text→text retrieval on the labelled synthetic knowledge set (recall@k, MRR, score separation for the threshold);
+    - text→image retrieval (Gemma only);
+    - latency and VRAM on the 8 GB GPU.
+
+    The user decides on any default switch after reading the report.
+- **Plan:**
+  - **E1.** Research note N060 (Sonnet 5.5): the model, the transformers and sentence-transformers versions, the vLLM and SGLang multimodal `/v1/embeddings` wire format, and the fit with our server.
+  - **E2.** Backend plus venv implementation, with review.
+  - **E3.** The live comparison on the GPU.
+  - The work runs on a new worktree branch, `r3-embedding-gemma2-20261007`, merged in the R3 batch.
