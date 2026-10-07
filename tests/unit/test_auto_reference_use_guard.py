@@ -267,7 +267,11 @@ def check_revoked_attempt(
     result: CorrectionPipelineResult,
     final: CorrectionPipelineResult | AutoReferenceRevokedError,
 ) -> None:
-    assert recorder.revoked
+    assert recorder.revoked, (
+        f"pipeline={result.status.value}/{result.terminal_stage.value} "
+        f"reasons={result.reason_codes}; entered={recorder.entered}; "
+        f"during={recorder.during}; after={recorder.after}; final={type(final).__name__}"
+    )
     if recorder.during is not None:
         # Nothing was dispatched after the consumer that was active at revocation.
         assert recorder.entered[-1] == recorder.during

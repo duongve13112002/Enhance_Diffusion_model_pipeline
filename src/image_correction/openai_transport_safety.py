@@ -7,6 +7,7 @@ import os
 from collections.abc import Callable
 from concurrent.futures import Future as ConcurrentFuture
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any
 
 FORBIDDEN_AMBIENT_OPENAI_VARIABLES = (
@@ -49,7 +50,7 @@ def submit_ephemeral_cpu_work[ResultT](
     loop = asyncio.get_running_loop()
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="openai-validation")
     try:
-        concurrent = executor.submit(function, *args, **kwargs)
+        concurrent = executor.submit(copy_context().run, function, *args, **kwargs)
     except BaseException:
         executor.shutdown(wait=False, cancel_futures=True)
         raise

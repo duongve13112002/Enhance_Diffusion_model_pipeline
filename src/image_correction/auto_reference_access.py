@@ -6,12 +6,15 @@ blob. Only a live dispatch scope can materialize it, through the store's bound r
 
 from __future__ import annotations
 
+import base64
 import hashlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, NoReturn, SupportsIndex
+from dataclasses import dataclass, field, replace
+from threading import RLock
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex
+from weakref import WeakSet
 
 if TYPE_CHECKING:
     from image_correction.correction_jobs import AutoReferenceLease, AutoReferenceUse
@@ -80,15 +83,18 @@ class MaterializedReferenceImage:
     A cached instance also loses its data accessor when its admitting dispatch ends.
     """
 
-    __slots__ = ("_data", "_descriptor", "_owner")
+    __slots__ = ("__weakref__", "_data", "_descriptor", "_owner")
     _data: bytes
     _descriptor: ImageDescriptor
     _owner: _Scope
 
     def __init__(self, descriptor: ImageDescriptor, data: bytes) -> None:
         object.__setattr__(self, "_descriptor", descriptor)
-        object.__setattr__(self, "_data", data)
         object.__setattr__(self, "_owner", _scope())
+        with self._owner.lock:
+            self._check_scope(_scope())
+            object.__setattr__(self, "_data", data)
+            self._owner.inputs.add(self)
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
         raise AttributeError("materialized automatic reference input is immutable")
@@ -103,14 +109,27 @@ class MaterializedReferenceImage:
 
     @property
     def data(self) -> bytes:
+        scope = _scope()
+        self._check_scope(scope)
+        scope.use.require_current()
+        # Durable resolution can cross the shorter lease deadline or scope exit.
+        # Nothing that can block belongs between this check and the byte return.
+        with self._owner.lock:
+            self._check_scope(_scope())
+            result: bytes = self._data
+            return result
+
+    def _check_scope(self, scope: _Scope) -> None:
         from image_correction.correction_jobs import AutoReferenceRevokedError
 
-        scope = _scope()
-        if scope is not self._owner or scope.registry.auto_reference_now() >= scope.lease.deadline:
+        now = scope.registry.auto_reference_now()
+        if (
+            scope is not self._owner
+            or not scope.active
+            or scope.lease not in scope.registry.store._auto_reference_leases
+            or now >= scope.lease.deadline
+        ):
             raise AutoReferenceRevokedError("automatic reference materialization has expired")
-        scope.use.require_current()
-        result: bytes = self._data
-        return result
 
     def __repr__(self) -> str:
         return "MaterializedReferenceImage(<redacted>)"
@@ -123,6 +142,8 @@ class _Scope:
     lease: AutoReferenceLease
     consumer: Callable[..., object]
     active: bool = True
+    inputs: WeakSet[MaterializedReferenceImage] = field(default_factory=WeakSet)
+    lock: RLock = field(default_factory=RLock)
 
 
 _SCOPE: ContextVar[_Scope | None] = ContextVar("automatic_reference_dispatch", default=None)
@@ -149,8 +170,96 @@ def materialization_scope(
     try:
         yield
     finally:
-        scope.active = False
+        with scope.lock:
+            scope.active = False
+            for value in list(scope.inputs):
+                object.__setattr__(value, "_data", b"")
         _SCOPE.reset(token)
+
+
+class ReferenceWireValue:
+    """An opaque encoding recipe, never an encoded automatic-reference carrier."""
+
+    __slots__ = ("_encoding", "_image")
+    _image: MaterializedReferenceImage
+    _encoding: Literal["bytes", "base64", "url"]
+
+    def __init__(
+        self, image: MaterializedReferenceImage, encoding: Literal["bytes", "base64", "url"]
+    ) -> None:
+        if not isinstance(image, MaterializedReferenceImage) or encoding not in {
+            "bytes",
+            "base64",
+            "url",
+        }:
+            raise ValueError("automatic reference wire input is invalid")
+        object.__setattr__(self, "_image", image)
+        object.__setattr__(self, "_encoding", encoding)
+
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError("automatic reference wire input is immutable")
+
+    def __repr__(self) -> str:
+        return "ReferenceWireValue(<redacted>)"
+
+    def __reduce_ex__(self, protocol: SupportsIndex, /) -> NoReturn:
+        raise TypeError("automatic reference wire input cannot be serialized")
+
+    def _resolve(self) -> bytes | str:
+        data = self._image.data
+        if self._encoding == "bytes":
+            return data
+        encoded = base64.b64encode(data).decode("ascii")
+        if self._encoding == "url":
+            return f"data:{self._image.descriptor.media_type.value};base64,{encoded}"
+        return encoded
+
+
+@contextmanager
+def transport_payload(plan: Any) -> Iterator[Any]:
+    """Unwrap scoped values only for a transport call; clear owned containers on exit.
+
+    Ordinary explicit-input plans keep their existing identity and lifetime. SDK or
+    remote copies made during the invocation are outside this container's ownership.
+    """
+
+    def contains(value: Any) -> bool:
+        if isinstance(value, ReferenceWireValue):
+            return True
+        if isinstance(value, dict):
+            return any(contains(item) for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(contains(item) for item in value)
+        return False
+
+    if not contains(plan):
+        yield plan
+        return
+    owned: list[Any] = []
+
+    def resolve(value: Any) -> Any:
+        if isinstance(value, ReferenceWireValue):
+            return value._resolve()
+        if isinstance(value, dict):
+            result: Any = {}
+            owned.append(result)
+            for key, item in value.items():
+                result[key] = resolve(item)
+            return result
+        if isinstance(value, (list, tuple)):
+            result = []
+            owned.append(result)
+            for item in value:
+                result.append(resolve(item))
+            # Multipart tuples are a wire constant required by the OpenAI SDK.
+            return tuple(result) if isinstance(value, tuple) else result
+        return value
+
+    try:
+        yield resolve(plan)
+    finally:
+        for container in reversed(owned):
+            container.clear()
 
 
 def materialize(image: AutomaticReferenceImage) -> MaterializedReferenceImage:

@@ -301,7 +301,7 @@ class QwenVisualVerifierTransport:
                 media_type=image.media_type,
                 width=image.width,
                 height=image.height,
-                data=image.data,
+                data=image.content,
             )
             for image in call.images
         )

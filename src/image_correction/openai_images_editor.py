@@ -30,7 +30,12 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.auto_reference_access import AutomaticReferenceImage
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    ReferenceWireValue,
+    materialize,
+    transport_payload,
+)
 from image_correction.config import (
     EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     FLUX_IMAGES_MODEL_VARIANTS,
@@ -156,11 +161,14 @@ class _ResponseTooLargeError(ValueError):
 class _PreparedEdit:
     """The validated multipart plan for one Images Edit request."""
 
-    images: tuple[MultipartFile, ...]
+    images: tuple[tuple[str, bytes | ReferenceWireValue, str], ...]
     mask: MultipartFile | None
     extension_fields: Mapping[str, ExtensionValue]
     output_size: ImageSize
     prompt: str
+
+    def __repr__(self) -> str:
+        return "_PreparedEdit(<redacted>)"
 
 
 class OpenAIImagesLifecycleError(RuntimeError):
@@ -976,7 +984,7 @@ class AsyncOpenAIImagesEditorAdapter:
 
             output_size = prepared.output_size
             transport_task = asyncio.create_task(
-                self._transport.edit_image(
+                self._invoke_transport(
                     images=prepared.images,
                     prompt=prepared.prompt,
                     mask=prepared.mask,
@@ -1059,6 +1067,13 @@ class AsyncOpenAIImagesEditorAdapter:
         self._active_requests -= 1
         if self._active_requests == 0:
             self._idle.set()
+
+    async def _invoke_transport(self, **kwargs: Any) -> Any:
+        # Own the outer sequence so retained invocation arguments are cleared too.
+        if any(isinstance(part[1], ReferenceWireValue) for part in kwargs["images"]):
+            kwargs["images"] = list(kwargs["images"])
+        with transport_payload(kwargs) as wire:
+            return await self._transport.edit_image(**wire)
 
     def _prepare_request(
         self,
@@ -1211,7 +1226,7 @@ class AsyncOpenAIImagesEditorAdapter:
             _multipart_file(image, order=index)
             for index, image in enumerate(input_images[: 1 + len(request.references)])
         )
-        total_bytes = sum(len(part[1]) for part in image_parts)
+        total_bytes = sum(len(image.data) for image in input_images[: 1 + len(request.references)])
         if multipart_mask is not None:
             total_bytes += len(multipart_mask[1])
         if total_bytes > self._config.max_total_input_bytes:
@@ -1459,16 +1474,22 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
 
             output_size = prepared.output_size
             try:
-                response = self._sync_transport.edit_image(
-                    images=prepared.images,
-                    prompt=prepared.prompt,
-                    mask=prepared.mask,
-                    model=self._config.model,
-                    output_format=self._config.output_format,
-                    size=f"{output_size.width}x{output_size.height}",
-                    timeout_seconds=self._config.request_timeout_seconds,
-                    extension_fields=prepared.extension_fields,
+                parts = (
+                    list(prepared.images)
+                    if any(isinstance(part[1], ReferenceWireValue) for part in prepared.images)
+                    else prepared.images
                 )
+                with transport_payload(parts) as wire_images:
+                    response = self._sync_transport.edit_image(
+                        images=wire_images,
+                        prompt=prepared.prompt,
+                        mask=prepared.mask,
+                        model=self._config.model,
+                        output_format=self._config.output_format,
+                        size=f"{output_size.width}x{output_size.height}",
+                        timeout_seconds=self._config.request_timeout_seconds,
+                        extension_fields=prepared.extension_fields,
+                    )
             except Exception as error:
                 return _transport_failure(request, error)
             try:
@@ -1766,7 +1787,9 @@ def _mask_filename() -> str:
     return "000-native-mask.png"
 
 
-def _multipart_file(image: ImagePayload | AutomaticReferenceImage, *, order: int) -> MultipartFile:
+def _multipart_file(
+    image: ImagePayload | AutomaticReferenceImage, *, order: int
+) -> tuple[str, bytes | ReferenceWireValue, str]:
     suffix = {
         ImageMediaType.PNG: "png",
         ImageMediaType.JPEG: "jpg",
@@ -1775,7 +1798,9 @@ def _multipart_file(image: ImagePayload | AutomaticReferenceImage, *, order: int
     role = image.descriptor.role.value.replace("_", "-")
     return (
         f"{order:03d}-{role}.{suffix}",
-        image.data,
+        ReferenceWireValue(materialize(image), "bytes")
+        if isinstance(image, AutomaticReferenceImage)
+        else image.data,
         image.descriptor.media_type.value,
     )
 

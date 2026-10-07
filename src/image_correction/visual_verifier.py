@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
@@ -23,7 +23,11 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import RequirementKind
-from image_correction.auto_reference_access import AutomaticReferenceImage
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    MaterializedReferenceImage,
+    materialize,
+)
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
@@ -229,7 +233,7 @@ class VisualVerifierSettings(VerificationModel):
         return self
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(frozen=True, slots=True, repr=False, init=False)
 class VisualImageAttachment:
     """One immutable inline attachment in exact V06 manifest order."""
 
@@ -240,10 +244,44 @@ class VisualImageAttachment:
     media_type: str
     width: int
     height: int
-    data: bytes = field(repr=False)
+    content: bytes | MaterializedReferenceImage
     role_description: str | None = None
     requirement_ids: tuple[str, ...] = ()
     preservation_ids: tuple[str, ...] = ()
+
+    def __init__(
+        self,
+        order: int,
+        label: str,
+        image_id: str,
+        sha256: str,
+        media_type: str,
+        width: int,
+        height: int,
+        data: bytes | MaterializedReferenceImage,
+        role_description: str | None = None,
+        requirement_ids: tuple[str, ...] = (),
+        preservation_ids: tuple[str, ...] = (),
+    ) -> None:
+        object.__setattr__(self, "order", order)
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "image_id", image_id)
+        object.__setattr__(self, "sha256", sha256)
+        object.__setattr__(self, "media_type", media_type)
+        object.__setattr__(self, "width", width)
+        object.__setattr__(self, "height", height)
+        object.__setattr__(self, "content", data)
+        object.__setattr__(self, "role_description", role_description)
+        object.__setattr__(self, "requirement_ids", requirement_ids)
+        object.__setattr__(self, "preservation_ids", preservation_ids)
+
+    @property
+    def data(self) -> bytes:
+        return (
+            self.content.data
+            if isinstance(self.content, MaterializedReferenceImage)
+            else self.content
+        )
 
     def __repr__(self) -> str:
         return (
@@ -671,7 +709,7 @@ def _attachment(
         media_type=descriptor.media_type.value,
         width=descriptor.size.width,
         height=descriptor.size.height,
-        data=image.data,
+        data=materialize(image) if isinstance(image, AutomaticReferenceImage) else image.data,
         role_description=role_description,
         requirement_ids=requirement_ids,
         preservation_ids=preservation_ids,

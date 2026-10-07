@@ -216,6 +216,22 @@ ROWS.update(
             "one_door::test_materialized_input_is_frozen_redacted_and_never_a_validation_input",
         ),
         "6a-clock-config": ("one_door::test_nondefault_lease_ttl_and_margin_are_enforced",),
+        "6a-fix-F1": (
+            "consumer_lifetime::test_real_images_adapter_transports_automatic_input",
+            "consumer_lifetime::test_worker_context_and_late_read_refusal",
+        ),
+        "6a-fix-F2": (
+            "consumer_lifetime::test_preparation_and_validation_inputs_do_not_retain_plain_bytes",
+            "consumer_lifetime::test_qwen_transport_is_the_only_plain_encoding_lifetime",
+            "consumer_lifetime::test_gemini_encoding_exists_only_during_real_invocation",
+        ),
+        "6a-fix-F3": (
+            "consumer_lifetime::test_fresh_resolution_cannot_return_bytes_after_admission_ends",
+        ),
+        "6a-fix-N1": (
+            "consumer_lifetime::test_maintenance_reads_are_classified_and_export_metadata_only",
+        ),
+        "6a-fix-N2": ("consumer_lifetime::test_interleaving_diagnostic_names_early_result",),
     }
 )
 

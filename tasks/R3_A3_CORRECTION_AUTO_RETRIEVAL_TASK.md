@@ -1192,3 +1192,110 @@ Reviews: Gemini READY (`5ae03f6`, `tasks/R3_A3_REVIEW_A6A_GEMINI.md`); Sol FAIL 
 - **Configuration impact:** none expected; the clock, TTL and safety margin already exist. A new setting needs a stop-and-report.
 - **Acceptance:** each finding has a tracked regression that fails on `5ae03f6`; sibling sweep table per class; 3-10 targeted mutants; focused suites from the 6a brief plus new tests; ruff, format, flake8, mypy once; scratch removed; one-page handoff with the four labels.
 - **Next:** delta re-review (round 2 of this chain) by a fresh Sol and Gemini; then 6b.
+
+## Attempt 6a fix
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name / responsible role:** R3-A3 attempt 6a fix; assigned implementer.
+- **Task difficulty and assigned model / reasoning:** user-assigned GPT-6 Astra, high; high-risk context, transport lifetime and deadline repair.
+- **Preloaded skills:** none required for project-owned code and installed-source research.
+- **Objective:** close triaged F1-F3 and N1-N2 as classes, preserving the 6a invariant and frozen 6b interfaces.
+- **Current status:** IMPLEMENTING; clean branch `r3-a3-20261007`, starting HEAD `f098781`.
+- **What was already done:** read the 6a handoff, PM triage/fix brief, Sol reproductions, local/parent rules, startup indexes and lessons; trace consumers, worker seams and installed libraries.
+- **Scope and affected files:** access/scope helper, CPU submission, Images Edit, Gemini, visual/identity/Qwen carriers and invocation boundaries; focused regressions, inventory, interleaving diagnostic and evidence.
+- **Expected output / acceptance criteria:** all five finding classes have tracked negative controls on `5ae03f6`, sibling sweeps, 3-10 targeted mutants, focused checks and a complete audit/handoff.
+- **Constraints and security cautions:** canonical venv read-only; no secret access, GPU/model/provider/network, installs, full suite, commit/push; scratch only `.tmp/a6a-fix`; forward-slash source overrides and pytest import-origin assertion.
+- **What must not be repeated:** unchanged mutants/research, review's exploratory FlakyFailure as a confirmed rights defect, historical evidence rebinding or 6b implementation.
+
+### Research required before code / Research evidence
+
+| Question | Source and version | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| Context propagation and cancellation | Python 3.12.10 installed `Lib/asyncio/threads.py`, `concurrent/futures/thread.py:_WorkItem.run`, `_base.py:Future.cancel`; `contextvars` local API | raw | `to_thread` copies context and submits `ctx.run(func, *args, **kwargs)`; plain submit invokes the callable without copying context. Cancelling a running future cannot stop its worker. Copy the context per submission, retaining the same invalidatable scope object; do not treat cancellation as worker termination. CPU primitive, no dtype/device. | source-verified |
+| OpenAI multipart arguments | Installed openai 3.13.0 `_types.py:FileTypes`, `resources/images.py:AsyncImages.edit` | raw | Accepts bytes or `(filename, bytes, content_type)` and sequences thereof. Extracts multipart files during the call and awaits posting. Prepare opaque values, unwrap only inside transport invocation; SDK-owned copies already handed off cannot be recalled. | source-verified |
+| Google inline input | Installed google-genai 2.23.0 `types.py:Part.from_bytes`; `_gaos/types/interactions/imagecontent.py:ImageContentParam` | raw | GenerateContent's `Part.from_bytes` constructs a byte-bearing Blob and is not this route's API. This route uses Interactions `input` blocks: `type=image`, `data` string or Base64FileInput, `mime_type`. Keep that protocol and defer base64 to `interactions.create`; no API substitution. | source-verified |
+| Frozen/redacted error inputs | Reused 6a research, Pydantic 2.13.5 | reused raw-source evidence | Dataclass repr hiding does not prevent error JSON expansion. Automatic payloads must stay opaque non-dataclass objects transitively through real preparation/attachment inputs. | source-verified |
+| Consumer seams and minimal inputs | Current project CPU submit, editor adapters, visual composition, identity audit and Qwen inline client | raw | Images Edit uses the plain executor; visual uses context-copying `to_thread`; route asyncio calls inherit context. Visual and identity converge on Qwen inline attachments/messages; both sync and async calls need scoped preparation. Lifecycle/watch threads do not consume automatic locators. | source-verified |
+| Cache cleanup across copied contexts | Python 3.12.10 installed `threading.RLock` documentation and `weakref.WeakSet` source | raw | One shared reentrant lock can serialize registration, final byte return and scope invalidation/cleanup. It is an internal ownership invariant, not a concurrency setting. | documented / source-verified |
+| SDK body logging | openai 3.13.0 `_base_client.py:_build_request`; google-genai 2.23.0 `_gaos/utils/logger.py`, `sdk.py`, `google_genai.py:build_google_genai_async_client`, `basesdk.py:do` | raw | Installed OpenAI request logging omits bodies/files. Google Interactions' existing `GOOGLE_GENAI_DEBUG` environment flag selects a logger that emits request bodies; reject that ambient mode for automatic references before constructing the SDK client and recheck at invocation. Do not mutate global loggers or replace the selected API. | source-verified |
+
+### Configuration impact
+
+None: repair context propagation, payload lifetime and ordering using the existing registry clock, TTL/margin, transport budgets and lifecycle. No model/provider/path/device/resource/concurrency/inference/timeout setting, schema or profile changes. Internal scope checks and wire encodings are safety/protocol invariants, not new deployment choices. New settings require stop-and-report. 6b rights outcomes/publication obligations remain untouched.
+
+### Implementation plan
+
+1. Copy context at the owned CPU seam; reject stale copied scopes and recheck active lease/deadline after durable resolution.
+2. Preserve opaque scoped data through multipart, visual/identity attachments and Gemini/Qwen encoding plans; unwrap and clear owned raw containers only around transport invocation, including failure/cancel exits.
+3. Inventory maintenance integrity reads without removing their checks; test metadata-only exports. Include early result/entered stages in interleaving assertion failures.
+4. Prove each class against base source, run focused retained contracts and targeted mutants; run each static checker once, inspect diff/hashes, retain small reports, remove only owned scratch.
+
+### Sibling sweep and evidence boundary
+
+| Class | Siblings inspected / regression |
+|---|---|
+| F1 context | Plain `submit_ephemeral_cpu_work` is the reachable missing-context seam: real async Images Edit plus response parsing share it. Sync editor runs inline; route `asyncio.run`/tasks and visual `asyncio.to_thread` inherit context. Tests exercise both worker mechanisms, cancelled futures and late reads after dispatch exit. Correction API/resources/Qwen pool `to_thread` seams already copy context; service scheduler/native process IO/watch/sampler threads do not receive automatic locators from these routes (service input crosses the admitted wire boundary). No unrelated scheduler changed. |
+| F2 carriers | Both Images Edit adapters, multipart preparation, visual attachment and `QwenVisualVerifierTransport` conversion, deferred identity `JudgedItem`, sync/async Qwen inline messages, Gemini block preparation and each retry's invocation. Automatic data remains an opaque scoped object or wire-encoding recipe; owned raw transport lists/dicts clear on success/error/cancellation. Five preparation paths test repr/DEBUG/error inputs and post-exit access; three Qwen paths and Gemini test real transport boundaries with labelled doubles. Explicit source/mask fields retain their existing contract. |
+| F3 return race | Cached materialized access and first locator `.data`; genuine registry resolution followed by deadline crossing, scope invalidation or lease removal. Assertions inspect an observation list outside dispatch, so exit-time rejection cannot hide an expired return. The existing store entry/return checks remain unchanged. |
+| N1 maintenance | Exact inventory now includes `_read_stable_artifact` under normal artifact decoding, both add/publication branches, and locked purge. Publication and purge integrity reads are a required **non-exporting maintenance exception** to the consumer-export invariant. Their returns contain metadata/creation flags or purge counts, never payloads. Test exercises existing-content verification, newly published verification and purge; integrity checks remain intact. This does not close 6b reconciliation. |
+| N2 observability | Interleaving assertion includes early pipeline status/stage/reasons, entered stages, requested revoke boundary and final result class. A synthetic early-stop assertion pins the diagnostic. The review's original `FlakyFailure` remains historical evidence, with cause unestablished. |
+
+### Configuration audit and literal classification
+
+No schema/profile change or new setting. The ten off profiles, existing TTL/margin overrides, 12 byte pins, T3 interrupt precedence, T5 error classes and deferred 6b interfaces remain acceptance gates.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| CPU submission context and one owned worker | Existing transport worker lifecycle; no added setting | Per-submission copied Context; existing shutdown and cancellation behavior retained | Existing editor profiles | Real async editor; ephemeral/to_thread success, cancellation and late read | safety-bound |
+| Active scope, live lease membership and last-return ordering | Existing registry clock; `correction.references.use_lease_ttl_seconds` and `expiry_safety_margin_seconds` unchanged | Check before and after fresh durable resolution | 300.0/1.0 retained in ten profiles | First/cached read x deadline/scope/lease; existing non-default TTL/margin cases | safety-bound |
+| Opaque materialization, immutable recipe and cleanup | Internal lifetime, no deployment setting | Byte access rechecks admitting scope; frozen metadata; materialized cache cleared on exit | All automatic consumers | Five real preparation/error-input paths and worker exit tests | safety-bound |
+| `bytes`, `base64`, data-URL encoding and multipart tuple shape | Existing SDK wire protocols | Encode only around admitted call, preserve image order/media type | Existing Images Edit, Qwen and Gemini profiles | Real adapters and sync/async/visual Qwen boundary matrices | protocol-bound |
+| Raw container cleanup, empty payload and fixed redacted representations | No setting; owned invocation lifetime | `finally` cleanup also on failure/cancellation | Explicit input behavior unchanged | Retained transport container assertions and post-exit accessor refusal | safety-bound |
+| Google SDK body-debug refusal | Existing third-party `GOOGLE_GENAI_DEBUG`, not a new supported setting | Automatic requests refuse before key/client work, after claim, and after destination revalidation; no logger mutation | All automatic Gemini calls; off/explicit behavior unchanged | Admission/claim/dispatch environment-change regression, zero sends and closed created client | safety-bound |
+| Per-image/total input budgets | Existing editor/Qwen config paths; no new default | Actual validated image lengths and existing count/geometry checks | Existing profiles unchanged | Existing consumer budget/override suites | configurable |
+| Maintenance reader site counts and metadata-only return | Secondary test inventory, no runtime option | Exact method-site count and exercised non-export contract | Publication/purge unchanged | N1 regression; inventory add/remove self-tests | test-only |
+| Diagnostic keys, synthetic fixtures and 30-second hang guard | Tests only | Redacted outcome fields; event handshakes, no production timing change | Not a deployment profile | N2 early-result regression, worker matrix | test-only |
+
+Model family/variant/task/format, providers/endpoints/paths, devices/dtype/RAM/VRAM, workers/batches, geometry/inference/seed, retries/deadlines, caches/temp/output paths and model lifecycle gain no user-controlled values. Immutable digests remain artifact-bound. No unclassified literal or accepted defect is introduced.
+
+### Checks and outcomes
+
+The `attempt_6a_fix` object in [R3_A3_A6A_EVIDENCE.json](R3_A3_A6A_EVIDENCE.json) records exact commands, selectors, copied-source controls, scripts, versions and outcomes. Its top-level **46 source/test/profile hashes now bind this fix**; prior 6a results remain historical, and changed prior hashes are retained. No historical qualification was rebound.
+
+`P` is the absolute canonical venv Python, `W` this worktree, `S=W/.tmp/a6a-fix`. Every pytest command used `P -B -m pytest -q -n 2` (individual mutants `-n 0`), `-o pythonpath=<selected src with forward slashes> -p no:cacheprovider -p tests.a6a_fix_origin --basetemp=S/pytest-<run>`. `PYTHONPATH` matched the selected src; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, and TEMP/TMP/tool caches were inside S. The plugin asserted source origin inside parent/worker pytest. No installs or venv writes.
+
+| Check | Observed result |
+|---|---|
+| Original 40 focused selectors plus new consumer lifetime, Qwen client and visual composition modules | **1,834 passed, 1 skipped, 2 failed**, 758.70 s. Skip: Windows directory links unavailable. Failures identified an explicit tuple-to-list regression and an old identity test reading retained bytes after dispatch. Both corrected; no source change during the run. |
+| Final runtime delta, retained one-door/authority/interrupt tests, corrected identity/explicit tuple cases, inventory/attack/off-mode suites | **198 passed, 4 fixture failures**, 165.08 s. The four new fixtures discarded the last strong issuer owner; keeping the fixture owner fixed them. No production boundary weakened. |
+| Final copied-source control / final SDK guard controls | **8 passed / 3 passed**. Covers all corrected new fixtures, final transport preparation and mutex/expiry changes. |
+| Unique positive accounting | **1,840 unique passing tests, 1 Windows skip** across the recorded focused/delta/control runs; repeated controls are not added. No remaining behavioral failure. |
+| Negative controls on `5ae03f6` | Initial **29 expected assertion failures, 2 existing to_thread controls passed**. Final **14/14 selected regressions fail**, covering F1, every F2 preparation family, cached/first F3, N1, N2, cache cleanup and SDK logging refusal. No import/collection failures counted. |
+| Targeted copied-source mutation | **8/8 assertion-killed**, with an 8-case unmutated copied-source control; exact targets below. |
+| Static tools, once each on 13 changed Python paths | `ruff format`: exit 0, 8 formatted/5 unchanged. `ruff check --fix`: four automatic fixes and one remaining C408 test dictionary construction; replaced it manually with the suggested literal. **Ruff was not rerun**, per once-only instruction, so its recorded exit is 1, not a claimed clean rerun. `flake8`: exit 0. `mypy --no-incremental`: exit 0, **188 source files**. No runtime edit after these checks. |
+| Preserved gates | 12 off-mode pins and ten off profiles pass; T3 interrupt precedence/T5 exact types and 6b interfaces retained. `git diff --check` passes. |
+
+| Mutant | Removed behavior | Killing assertion |
+|---|---|---|
+| M1 | Context copying at CPU submit | Real async editor completes and reaches the labelled transport |
+| M2 | Opaque multipart preparation | Validation input has no transitive plain automatic bytes |
+| M3 | Opaque visual attachment | Same public-field/error-input scan |
+| M4 | Final post-resolution admission check | Outside-dispatch observation list stays empty at deadline |
+| M5 | Owned wire-container cleanup | Retained Qwen messages become empty after the call |
+| M6 | Opaque identity input | JudgedItem/error input contains no plain automatic bytes |
+| M7 | Cached materialization cleanup | Retained internal cache is empty after scope exit |
+| M8 | Unsafe Google body-debug refusal | No automatic send; fixed logging-refusal reason |
+
+Self-review covered the complete triaged list, actual consumer call chains, cancellation/late worker reads, final expiry ordering, transitive repr/DEBUG/Pydantic inputs, explicit-mode compatibility, maintenance integrity and non-export returns, configuration/literals, import closure, ownership and the final diff. Initial fixture/harness mistakes are preserved in the evidence, not counted as production failures or passing checks. Fixture prevention: retain the real store/issuer owner, supply required constructor arguments and use approved test-local ledger directories before testing the boundary. The original review `FlakyFailure` remains recorded; no unproven root cause was assigned.
+
+### Cleanup, limits and handoff
+
+Cleanup counters and exact scope are recorded in `attempt_6a_fix.cleanup` in the evidence JSON. Only journaled/owned paths may be removed. The first focused run used an uninstrumented legacy `review_registry` helper outside its basetemp: **253 `visual-registry-*` roots exist under worktree `.tmp/tests` without an ownership journal**. They are left untouched; age/prefix alone is not authority to delete them. Later runs installed a journal and created no additional root-level entries. The PM must reconcile those inherited/unjournaled roots before deleting any. This is a cleanup limitation, not a runtime acceptance claim.
+
+Removed the exact owned `.tmp/a6a-fix` tree and unchanged temporary pytest plugin: **358,579,814 bytes, 8,408 files, 3,321 directories; zero links traversed and zero owned leftovers/failures**. The 46 evidence hashes were rechecked after cleanup. Only tracked handoff/evidence and intended code/tests remain from this attempt.
+
+- **Current status:** READY FOR 6a FIX DELTA REVIEW — scoped Windows CPU evidence, not release acceptance. Branch `r3-a3-20261007`, HEAD `f098781` unchanged; no commit or push.
+- **What was already done:** F1-F3/N1-N2 class fixes, installed-source research, sibling sweeps and configuration/literal audit; real-consumer CPU regressions, base failures, eight targeted kills, focused/static checks and hash refresh. All owned test invocations exited; no service was started.
+- **What the next agent must do:** PM assigns round-2 Sol/Gemini delta review, including the final container lifecycle and SDK debug refusal; reconcile the unjournaled legacy scratch. Then 6b implements the frozen durable rights/publication obligations. PM owns integration, central docs/status/context and source-bound live requalification.
+- **What must not be repeated:** full suite in this worktree, unchanged mutant/research replay, secret inspection, GPU/model/provider/network work, qualification rebinding, commit/push, or promotion of scoped CPU doubles to live/visual/release acceptance. Reflection/private-state forgery and recalling copies already handed to an SDK/remote service remain outside the declared boundary. All 6b work, Linux/live/quality/performance and independent review are `not_run` here.

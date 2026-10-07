@@ -1,5 +1,5 @@
 {
-  "scope": "R3-A3 attempt 6a; Windows CPU/store/contract/property evidence; not release",
+  "scope": "R3-A3 attempt 6a history plus 6a fix; top-level source hashes now bind the fix; prior results are historical",
   "head": "93a53d4aa7398f3ae0172839cdd85ccaf6c7c939",
   "branch": "r3-a3-20261007",
   "versions": {
@@ -19,9 +19,9 @@
     "configs/r1-private-flux-evaluation.example.yaml": "6b2e0963d0b36b3ccc5b8a16d97e164091892e83b3e6328be893123a9acf8c98",
     "configs/r1-white-mug-e2e.example.yaml": "02686a00f5d339cfc97d3552df4a86a027e1935b138fa48cc1d037f055812181",
     "configs/services/correction.example.yaml": "fc4099daef6e1ed0ee966a05527713b4f894b612df7171c7a4d9f79b7193f06b",
-    "src/image_correction/auto_reference_access.py": "91debebc8e2254aac1b4dc68b02fd4af124b6b2c47639d213492c2a3e9e5b334",
+    "src/image_correction/auto_reference_access.py": "6f95ea120e49b7bcb6033237d6c3399799a882485186ed97e3a40e7670dde0d6",
     "src/image_correction/auto_reference_execution.py": "5e2f53f4cef13543c3ca602a27d60e04f5dd9a081b4596871b6ea8b1ca183433",
-    "src/image_correction/auto_references.py": "f3f85d44f058b62a66984611d71345feac9c6ad327aa6e14d7ea64b8d0c4fbf2",
+    "src/image_correction/auto_references.py": "09f732fc7f773d3cc5897734f1b1f5d492e779f615d431e0584914018c67f8bb",
     "src/image_correction/composite_transport.py": "b0278b054723efb17b73f9576bdb6552f0833afb8d81da215678f1ea8005855a",
     "src/image_correction/config.py": "8dce4add9d80387fcec8afb8690f8c02b89a5a4edef40d6a6c8cca64dcdfdded",
     "src/image_correction/correction_api.py": "6f2a0c5d8584662d2a5c9a23a6ee4ba54f61baa30ed7d8c59a9f9142f413f136",
@@ -30,26 +30,30 @@
     "src/image_correction/correction_production.py": "11dd448c4f80914937985f499e5a7f692919a9b2243ff29c3840db6a31008e7f",
     "src/image_correction/editor_contracts.py": "9404df7feede20dd2a91f3c169ff86dd517d522cd8176c004ef3db4b26cf026c",
     "src/image_correction/flux2_private_http.py": "144af53d391ff470f230015c5c3078e210ae91245447ea3945a3edefe1b96f6b",
-    "src/image_correction/gemini_editor.py": "6b24e9eb419be83b817b7917e257585252432b1d0671a64739812117d1b7635a",
+    "src/image_correction/gemini_editor.py": "e9bf55fc5cf2ade69c95898f7a8d1e0c575e1970d77c24041d1669c9fa603a08",
     "src/image_correction/gemini_reference_smoke.py": "f72373a1d871e0ccd4aadc774c7f6faefe46741c0709653bb1ba43595053643d",
     "src/image_correction/images_edit_served_evidence.py": "8d679c0ca93dc31b05450ac87272f6278b6db263f59d3db69150d3d2dcaf4055",
     "src/image_correction/local_editor.py": "e4b3e1c3a175648ea9988a9519ede301df70687e46fe5af951fe4a5277a297b5",
-    "src/image_correction/openai_images_editor.py": "77f451af6aa63a5fa63a79edf7a8047fc3a3d05ec5c81785d35e96959587331a",
+    "src/image_correction/openai_images_editor.py": "381ea842f3619d179c18873897645118703fbc0c187918fa398495063ac49c3a",
+    "src/image_correction/openai_transport_safety.py": "56e0f8f75b662fcecb564ae38388d01c1878818b96a180677c4f7e99d1962a84",
     "src/image_correction/qwen21_qualification.py": "2c3cde55f9910c34ff18be559f2c5257b99e22cfb4f10ff31ca14b59307f0545",
+    "src/image_correction/qwen_client.py": "d291555f72ae3fa17d8f4f0a8b35c4dc2404862c2fcb379729c6ab34d20b08f1",
     "src/image_correction/reference_downscale.py": "1c6261521ceb2aca9ba3dad57cc6fd5a1a6aced293e6e44b8d042aaa0c6791d6",
     "src/image_correction/reviewed_authorizations.py": "2d425f5b12b2d04e1359ac287aa8674eed755b0e678f100df32afead1524e73c",
     "src/image_correction/support_assembly.py": "41daf2807e606cf3e03024fe4a1d808eacae85949dec797076333e021c972e90",
-    "src/image_correction/visual_verifier.py": "076e8e20ec5392e67aee13c5c1a925a9efb1da323c3ba168cfe191cc91584437",
+    "src/image_correction/visual_composition.py": "04682746c7a5e2526aa39b7a3e27ae088039f67dc5797ae288258d3cbb6568c6",
+    "src/image_correction/visual_verifier.py": "de274cb77c666cd935e62647a6be8a672a60c6bef43e219ffb5f52632065b9d8",
     "tests/unit/auto_reference_doubles.py": "ec1114632d7fcfd3afd8e66c872650538306145dd41a6327ecce5ebe1ce76c4c",
     "tests/unit/test_auto_reference_artifacts.py": "5ac736f08534295868573e19d399132c1de26a6fab672608bc76f963f3cdc5cf",
-    "tests/unit/test_auto_reference_atk_table.py": "f5c06724e45a691d3b0db9c5a5bfe3976d852aa0098affd6ae55cd4b05a291e0",
+    "tests/unit/test_auto_reference_atk_table.py": "6b9904dde1da5230554dba144bf3dd2c9deea1cf339b70a25df50968a36678bb",
     "tests/unit/test_auto_reference_config.py": "000173e052dbd01e3be7fa636d11b3b49513ef43912dab395b4f51da65c822ab",
-    "tests/unit/test_auto_reference_execution.py": "b44918ed379c8aba7d870de9547cf5e63ab08d3de4c3d4e1128d48a2dfe298dd",
+    "tests/unit/test_auto_reference_consumer_lifetime.py": "563599c966f5130d7a02a884db5076defebd72d1cffd1a8f3ece00c57015af62",
+    "tests/unit/test_auto_reference_execution.py": "6352f0b0828e19f8f9a58b3b1cf4176140add95b037673abf11e054bf4563246",
     "tests/unit/test_auto_reference_one_door.py": "b2fca79c023ffee2ab4eb4f3b9b3a19377a8f736f7c18ebd922d14f9997551eb",
-    "tests/unit/test_auto_reference_reader_inventory.py": "bab4d107d6ea2880db4402482b2eb81403a91f58a8b11f68b98bd4f942cf10bd",
+    "tests/unit/test_auto_reference_reader_inventory.py": "fa83e66557ef258844eb6039c7ece094c9f6d4c3a1d8a1529b86c2023661b948",
     "tests/unit/test_auto_reference_revocation.py": "20310897abf8f2117226bbdfb1d6a808c7304c8836b429502c1e4bce2ba41f73",
     "tests/unit/test_auto_reference_stage.py": "314e8afa5c0744ee0a56f2eba03dedb5db8f5c7a31bf5f8f368840237bf5ecc3",
-    "tests/unit/test_auto_reference_use_guard.py": "4d0995d09a3dd5e0cc088c4985df6618e0ae2288cb87b6895cad7fc5bedb54dc",
+    "tests/unit/test_auto_reference_use_guard.py": "8f767ba0c6f67cffbe55c12f521138d83c3b2c596ec7a7f47c61a82f7cf9f0b9",
     "tests/unit/test_auto_references.py": "238c734b9c914e9e2f055cf43748f3033586d948f1e5b25a2e24163af934be90"
   },
   "deleted": [
@@ -646,5 +650,869 @@
     "mypy": "Success: no issues found in 188 source files\r\n",
     "static": "ruff check, ruff format --check, flake8 passed on correction_jobs.py, reviewed_authorizations.py, test_auto_reference_one_door.py",
     "previous_door_delta": "bringing up nodes...\r\nbringing up nodes...\r\n\r\n...........................................                              [100%]\r\n43 passed in 63.05s (0:01:03)\r\n"
+  },
+  "attempt_6a_fix": {
+    "scope": "Attempt 6a fix: Windows CPU only; ready for delta review, not release",
+    "base_head": "f098781c34b8d9c4c7512fbcb7f32f192f02047d",
+    "negative_control_base": "5ae03f6",
+    "versions": {
+      "pip": "25.0.1",
+      "pytest": "9.1.1",
+      "pydantic": "2.13.5",
+      "hypothesis": "6.168.3",
+      "openai": "3.13.0",
+      "google-genai": "2.23.0"
+    },
+    "changed_from_prior_hashes": {
+      "src/image_correction/auto_reference_access.py": "91debebc8e2254aac1b4dc68b02fd4af124b6b2c47639d213492c2a3e9e5b334",
+      "src/image_correction/auto_references.py": "f3f85d44f058b62a66984611d71345feac9c6ad327aa6e14d7ea64b8d0c4fbf2",
+      "src/image_correction/gemini_editor.py": "6b24e9eb419be83b817b7917e257585252432b1d0671a64739812117d1b7635a",
+      "src/image_correction/openai_images_editor.py": "77f451af6aa63a5fa63a79edf7a8047fc3a3d05ec5c81785d35e96959587331a",
+      "src/image_correction/visual_verifier.py": "076e8e20ec5392e67aee13c5c1a925a9efb1da323c3ba168cfe191cc91584437",
+      "tests/unit/test_auto_reference_atk_table.py": "f5c06724e45a691d3b0db9c5a5bfe3976d852aa0098affd6ae55cd4b05a291e0",
+      "tests/unit/test_auto_reference_execution.py": "b44918ed379c8aba7d870de9547cf5e63ab08d3de4c3d4e1128d48a2dfe298dd",
+      "tests/unit/test_auto_reference_reader_inventory.py": "bab4d107d6ea2880db4402482b2eb81403a91f58a8b11f68b98bd4f942cf10bd",
+      "tests/unit/test_auto_reference_use_guard.py": "4d0995d09a3dd5e0cc088c4985df6618e0ae2288cb87b6895cad7fc5bedb54dc"
+    },
+    "results": {
+      "focused": {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "pytest",
+          "-q",
+          "-n",
+          "2",
+          "tests/unit/test_auto_reference_artifacts.py",
+          "tests/unit/test_auto_reference_atk_table.py",
+          "tests/unit/test_auto_reference_audit.py",
+          "tests/unit/test_auto_reference_authority.py",
+          "tests/unit/test_auto_reference_client.py",
+          "tests/unit/test_auto_reference_config.py",
+          "tests/unit/test_auto_reference_execution.py",
+          "tests/unit/test_auto_reference_keywords.py",
+          "tests/unit/test_auto_reference_negation.py",
+          "tests/unit/test_auto_reference_off_golden.py",
+          "tests/unit/test_auto_reference_one_door.py",
+          "tests/unit/test_auto_reference_reader_inventory.py",
+          "tests/unit/test_auto_reference_revocation.py",
+          "tests/unit/test_auto_reference_safety.py",
+          "tests/unit/test_auto_reference_stage.py",
+          "tests/unit/test_auto_reference_synthesis.py",
+          "tests/unit/test_auto_reference_use_guard.py",
+          "tests/unit/test_auto_references.py",
+          "tests/unit/test_candidate_coordinator.py",
+          "tests/unit/test_composite_pipeline.py",
+          "tests/unit/test_correction_jobs.py",
+          "tests/unit/test_correction_jobs_api.py",
+          "tests/unit/test_correction_pipeline.py",
+          "tests/unit/test_correction_pipeline_validation.py",
+          "tests/unit/test_correction_runtime.py",
+          "tests/unit/test_evidence_hash_scopes.py",
+          "tests/unit/test_gemini_correction_route.py",
+          "tests/unit/test_openai_images_correction_route.py",
+          "tests/unit/test_reference_downscale.py",
+          "tests/unit/test_reviewed_authorizations.py",
+          "tests/unit/test_support_assembly.py",
+          "tests/unit/test_composite_transforms.py",
+          "tests/unit/test_correction_api.py",
+          "tests/unit/test_correction_production.py",
+          "tests/unit/test_gemini_editor.py",
+          "tests/unit/test_openai_images_editor.py",
+          "tests/unit/test_local_editor.py",
+          "tests/unit/test_visual_verifier.py",
+          "tests/unit/test_editor_contracts.py",
+          "tests/unit/test_b3_best_effort.py::test_source_origin",
+          "tests/unit/test_auto_reference_consumer_lifetime.py",
+          "tests/unit/test_qwen_client.py",
+          "tests/unit/test_visual_composition.py",
+          "-o",
+          "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/src",
+          "-p",
+          "no:cacheprovider",
+          "-p",
+          "tests.a6a_fix_origin",
+          "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-focused",
+          "--tb=short",
+          "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/focused.xml"
+        ],
+        "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3",
+        "exit_code": 1,
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "2",
+            "skipped": "1",
+            "tests": "1837",
+            "time": "758.690",
+            "timestamp": "2026-10-08T03:47:20.099406+07:00",
+            "hostname": "LAPTOP-537ED1SL"
+          }
+        ],
+        "failures": [
+          "test_finalize_applies_the_configured_identity_bound",
+          "test_valid_native_mask_reference_request_uses_ordered_memory_tuples"
+        ]
+      },
+      "final-delta": {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "pytest",
+          "-q",
+          "-n",
+          "2",
+          "tests/unit/test_auto_reference_consumer_lifetime.py",
+          "tests/unit/test_auto_reference_one_door.py",
+          "tests/unit/test_auto_reference_authority.py",
+          "tests/unit/test_auto_reference_execution.py::test_finalize_applies_the_configured_identity_bound",
+          "tests/unit/test_openai_images_editor.py::test_valid_native_mask_reference_request_uses_ordered_memory_tuples",
+          "tests/unit/test_openai_images_editor.py::test_visual_guide_and_input_bounds_fail_before_transport",
+          "tests/unit/test_auto_reference_reader_inventory.py",
+          "tests/unit/test_auto_reference_atk_table.py",
+          "tests/unit/test_auto_reference_off_golden.py",
+          "-o",
+          "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/src",
+          "-p",
+          "no:cacheprovider",
+          "-p",
+          "tests.a6a_fix_origin",
+          "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-final-delta",
+          "--tb=short",
+          "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/final-delta.xml"
+        ],
+        "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3",
+        "exit_code": 1,
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "4",
+            "skipped": "0",
+            "tests": "202",
+            "time": "166.138",
+            "timestamp": "2026-10-08T04:01:57.546877+07:00",
+            "hostname": "LAPTOP-537ED1SL"
+          }
+        ],
+        "failures": [
+          "test_scope_exit_discards_cached_materializations",
+          "test_gemini_sdk_body_debug_refuses_automatic_references[admission]",
+          "test_gemini_sdk_body_debug_refuses_automatic_references[claim]",
+          "test_gemini_sdk_body_debug_refuses_automatic_references[dispatch]"
+        ]
+      },
+      "mutant-control": {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "pytest",
+          "-q",
+          "-n",
+          "2",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_real_images_adapter_transports_automatic_input[False]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_preparation_and_validation_inputs_do_not_retain_plain_bytes[images]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_preparation_and_validation_inputs_do_not_retain_plain_bytes[visual]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_qwen_transport_is_the_only_plain_encoding_lifetime[success-identity-sync]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_preparation_and_validation_inputs_do_not_retain_plain_bytes[identity]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_scope_exit_discards_cached_materializations",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_gemini_sdk_body_debug_refuses_automatic_references[admission]",
+          "-o",
+          "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+          "-p",
+          "no:cacheprovider",
+          "-p",
+          "tests.a6a_fix_origin",
+          "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-mutant-control",
+          "--tb=short",
+          "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant-control.xml"
+        ],
+        "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+        "exit_code": 0,
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "0",
+            "skipped": "0",
+            "tests": "8",
+            "time": "20.327",
+            "timestamp": "2026-10-08T04:06:29.076254+07:00",
+            "hostname": "LAPTOP-537ED1SL"
+          }
+        ],
+        "failures": []
+      },
+      "final-controls": {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "pytest",
+          "-q",
+          "-n",
+          "2",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_gemini_sdk_body_debug_refuses_automatic_references",
+          "-o",
+          "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/src",
+          "-p",
+          "no:cacheprovider",
+          "-p",
+          "tests.a6a_fix_origin",
+          "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-final-controls",
+          "--tb=short",
+          "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/final-controls.xml"
+        ],
+        "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3",
+        "exit_code": 0,
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "0",
+            "skipped": "0",
+            "tests": "3",
+            "time": "10.932",
+            "timestamp": "2026-10-08T04:08:23.947417+07:00",
+            "hostname": "LAPTOP-537ED1SL"
+          }
+        ],
+        "failures": []
+      },
+      "baseline": {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "pytest",
+          "-q",
+          "-n",
+          "2",
+          "tests/unit/test_auto_reference_consumer_lifetime.py",
+          "-o",
+          "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/baseline/src",
+          "-p",
+          "no:cacheprovider",
+          "-p",
+          "tests.a6a_fix_origin",
+          "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-baseline",
+          "--tb=short",
+          "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/baseline.xml"
+        ],
+        "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\baseline",
+        "exit_code": 1,
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "29",
+            "skipped": "0",
+            "tests": "31",
+            "time": "52.070",
+            "timestamp": "2026-10-08T03:47:05.028351+07:00",
+            "hostname": "LAPTOP-537ED1SL"
+          }
+        ],
+        "failures": [
+          "test_real_images_adapter_transports_automatic_input[False]",
+          "test_real_images_adapter_transports_automatic_input[True]",
+          "test_worker_context_and_late_read_refusal[True-ephemeral]",
+          "test_worker_context_and_late_read_refusal[False-ephemeral]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[images]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-True]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[visual]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[scope-False]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[identity]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[scope-True]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[gemini]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[lease-False]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[qwen]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[lease-True]",
+          "test_interleaving_diagnostic_names_early_result",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[success-identity-sync]",
+          "test_maintenance_reads_are_classified_and_export_metadata_only",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[success-visual]",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[success-identity-async]",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[error-identity-async]",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[error-identity-sync]",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[error-visual]",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[cancel-identity-sync]",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[cancel-visual]",
+          "test_qwen_transport_is_the_only_plain_encoding_lifetime[cancel-identity-async]",
+          "test_gemini_encoding_exists_only_during_real_invocation[error]",
+          "test_gemini_encoding_exists_only_during_real_invocation[success]",
+          "test_gemini_encoding_exists_only_during_real_invocation[cancel]"
+        ]
+      },
+      "baseline-final": {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "pytest",
+          "-q",
+          "-n",
+          "2",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_real_images_adapter_transports_automatic_input[False]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_preparation_and_validation_inputs_do_not_retain_plain_bytes",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-True]",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_maintenance_reads_are_classified_and_export_metadata_only",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_interleaving_diagnostic_names_early_result",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_scope_exit_discards_cached_materializations",
+          "tests/unit/test_auto_reference_consumer_lifetime.py::test_gemini_sdk_body_debug_refuses_automatic_references",
+          "-o",
+          "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/baseline/src",
+          "-p",
+          "no:cacheprovider",
+          "-p",
+          "tests.a6a_fix_origin",
+          "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-baseline-final",
+          "--tb=short",
+          "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/baseline-final.xml"
+        ],
+        "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\baseline",
+        "exit_code": 1,
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "14",
+            "skipped": "0",
+            "tests": "14",
+            "time": "22.513",
+            "timestamp": "2026-10-08T04:08:35.996753+07:00",
+            "hostname": "LAPTOP-537ED1SL"
+          }
+        ],
+        "failures": [
+          "test_real_images_adapter_transports_automatic_input[False]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[visual]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[images]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[identity]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[gemini]",
+          "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[qwen]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]",
+          "test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-True]",
+          "test_maintenance_reads_are_classified_and_export_metadata_only",
+          "test_scope_exit_discards_cached_materializations",
+          "test_interleaving_diagnostic_names_early_result",
+          "test_gemini_sdk_body_debug_refuses_automatic_references[claim]",
+          "test_gemini_sdk_body_debug_refuses_automatic_references[admission]",
+          "test_gemini_sdk_body_debug_refuses_automatic_references[dispatch]"
+        ]
+      }
+    },
+    "unique_passing_tests": 1840,
+    "skipped": [
+      "tests.unit.test_correction_jobs::test_artifact_write_rejects_replaced_job_directory_link"
+    ],
+    "mutants": [
+      {
+        "id": "M1-context",
+        "file": "openai_transport_safety.py",
+        "before": "executor.submit(copy_context().run, function, *args, **kwargs)",
+        "after": "executor.submit(function, *args, **kwargs)",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_real_images_adapter_transports_automatic_input[False]",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M1-context",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M1-context.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "5.805",
+              "timestamp": "2026-10-08T04:06:50.503216+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_real_images_adapter_transports_automatic_input[False]"
+          ]
+        }
+      },
+      {
+        "id": "M2-multipart",
+        "file": "openai_images_editor.py",
+        "before": "ReferenceWireValue(materialize(image), \"bytes\")",
+        "after": "image.data",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_preparation_and_validation_inputs_do_not_retain_plain_bytes[images]",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M2-multipart",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M2-multipart.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "7.938",
+              "timestamp": "2026-10-08T04:06:57.793756+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[images]"
+          ]
+        }
+      },
+      {
+        "id": "M3-visual",
+        "file": "visual_verifier.py",
+        "before": "data=materialize(image) if isinstance(image, AutomaticReferenceImage) else image.data,",
+        "after": "data=image.data,",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_preparation_and_validation_inputs_do_not_retain_plain_bytes[visual]",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M3-visual",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M3-visual.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "7.467",
+              "timestamp": "2026-10-08T04:07:07.351434+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[visual]"
+          ]
+        }
+      },
+      {
+        "id": "M4-final-check",
+        "file": "auto_reference_access.py",
+        "before": "            self._check_scope(_scope())\n            result: bytes = self._data",
+        "after": "            result: bytes = self._data",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M4-final-check",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M4-final-check.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "6.370",
+              "timestamp": "2026-10-08T04:07:16.395365+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]"
+          ]
+        }
+      },
+      {
+        "id": "M5-wire-cleanup",
+        "file": "auto_reference_access.py",
+        "before": "            container.clear()",
+        "after": "            pass",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_qwen_transport_is_the_only_plain_encoding_lifetime[success-identity-sync]",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M5-wire-cleanup",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M5-wire-cleanup.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "7.210",
+              "timestamp": "2026-10-08T04:07:24.523486+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_qwen_transport_is_the_only_plain_encoding_lifetime[success-identity-sync]"
+          ]
+        }
+      },
+      {
+        "id": "M6-identity",
+        "file": "auto_references.py",
+        "before": "materialize(self.image)",
+        "after": "self.image.data",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_preparation_and_validation_inputs_do_not_retain_plain_bytes[identity]",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M6-identity",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M6-identity.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "6.210",
+              "timestamp": "2026-10-08T04:07:33.273176+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_preparation_and_validation_inputs_do_not_retain_plain_bytes[identity]"
+          ]
+        }
+      },
+      {
+        "id": "M7-cache-cleanup",
+        "file": "auto_reference_access.py",
+        "before": "                object.__setattr__(value, \"_data\", b\"\")",
+        "after": "                pass",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_scope_exit_discards_cached_materializations",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M7-cache-cleanup",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M7-cache-cleanup.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "6.445",
+              "timestamp": "2026-10-08T04:07:41.152731+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_scope_exit_discards_cached_materializations"
+          ]
+        }
+      },
+      {
+        "id": "M8-sdk-logging",
+        "file": "gemini_editor.py",
+        "before": "return bool(os.environ.get(\"GOOGLE_GENAI_DEBUG\")) and any(",
+        "after": "return False and any(",
+        "result": {
+          "command": [
+            "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-n",
+            "0",
+            "tests/unit/test_auto_reference_consumer_lifetime.py::test_gemini_sdk_body_debug_refuses_automatic_references[admission]",
+            "-o",
+            "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/mutant/src",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.a6a_fix_origin",
+            "--basetemp=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/pytest-M8-sdk-logging",
+            "--tb=short",
+            "--junitxml=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3/.tmp/a6a-fix/M8-sdk-logging.xml"
+          ],
+          "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix\\mutant",
+          "exit_code": 1,
+          "suites": [
+            {
+              "name": "pytest",
+              "errors": "0",
+              "failures": "1",
+              "skipped": "0",
+              "tests": "1",
+              "time": "7.232",
+              "timestamp": "2026-10-08T04:07:49.053805+07:00",
+              "hostname": "LAPTOP-537ED1SL"
+            }
+          ],
+          "failures": [
+            "test_gemini_sdk_body_debug_refuses_automatic_references[admission]"
+          ]
+        }
+      }
+    ],
+    "mutation_result": "8 of 8 assertion-killed; 8-case unmutated copied-source control passed",
+    "static_once": [
+      {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "ruff",
+          "format",
+          "src/image_correction/auto_reference_access.py",
+          "src/image_correction/auto_references.py",
+          "src/image_correction/gemini_editor.py",
+          "src/image_correction/openai_images_editor.py",
+          "src/image_correction/openai_transport_safety.py",
+          "src/image_correction/qwen_client.py",
+          "src/image_correction/visual_composition.py",
+          "src/image_correction/visual_verifier.py",
+          "tests/unit/test_auto_reference_atk_table.py",
+          "tests/unit/test_auto_reference_consumer_lifetime.py",
+          "tests/unit/test_auto_reference_execution.py",
+          "tests/unit/test_auto_reference_reader_inventory.py",
+          "tests/unit/test_auto_reference_use_guard.py"
+        ],
+        "exit_code": 0,
+        "output": "8 files reformatted, 5 files left unchanged\n"
+      },
+      {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "ruff",
+          "check",
+          "--fix",
+          "src/image_correction/auto_reference_access.py",
+          "src/image_correction/auto_references.py",
+          "src/image_correction/gemini_editor.py",
+          "src/image_correction/openai_images_editor.py",
+          "src/image_correction/openai_transport_safety.py",
+          "src/image_correction/qwen_client.py",
+          "src/image_correction/visual_composition.py",
+          "src/image_correction/visual_verifier.py",
+          "tests/unit/test_auto_reference_atk_table.py",
+          "tests/unit/test_auto_reference_consumer_lifetime.py",
+          "tests/unit/test_auto_reference_execution.py",
+          "tests/unit/test_auto_reference_reader_inventory.py",
+          "tests/unit/test_auto_reference_use_guard.py"
+        ],
+        "exit_code": 1,
+        "output": "C408 Unnecessary `dict()` call (rewrite as a literal)\n   --> tests\\unit\\test_auto_reference_consumer_lifetime.py:354:18\n    |\n352 |       def consume():\n353 |           attachment = prepared.identity_items[0].materialize().reference\n354 |           kwargs = dict(\n    |  __________________^\n355 | |             system_text=\"system\",\n356 | |             user_text=\"user\",\n357 | |             images=(attachment,),\n358 | |             owner_run_id=\"test-identity\",\n359 | |             stage=\"verify\",\n360 | |             response_schema={},\n361 | |         )\n    | |_________^\n362 |           if mode == \"identity-async\":\n    |\nhelp: Rewrite as a literal\n\nFound 5 errors (4 fixed, 1 remaining).\nNo fixes available (1 hidden fix can be enabled with the `--unsafe-fixes` option).\n"
+      },
+      {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "flake8",
+          "src/image_correction/auto_reference_access.py",
+          "src/image_correction/auto_references.py",
+          "src/image_correction/gemini_editor.py",
+          "src/image_correction/openai_images_editor.py",
+          "src/image_correction/openai_transport_safety.py",
+          "src/image_correction/qwen_client.py",
+          "src/image_correction/visual_composition.py",
+          "src/image_correction/visual_verifier.py",
+          "tests/unit/test_auto_reference_atk_table.py",
+          "tests/unit/test_auto_reference_consumer_lifetime.py",
+          "tests/unit/test_auto_reference_execution.py",
+          "tests/unit/test_auto_reference_reader_inventory.py",
+          "tests/unit/test_auto_reference_use_guard.py"
+        ],
+        "exit_code": 0,
+        "output": ""
+      },
+      {
+        "command": [
+          "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+          "-B",
+          "-m",
+          "mypy",
+          "--no-incremental",
+          "--cache-dir",
+          ".tmp/a6a-fix/cache/mypy-final"
+        ],
+        "exit_code": 0,
+        "output": "Success: no issues found in 188 source files\n"
+      }
+    ],
+    "static_followup": "Ruff --fix corrected four import/style findings and reported C408 in one test dict construction. Changed it manually to the suggested dictionary literal. Ruff was not repeated, honoring the once-only instruction. Format, flake8 and mypy exited 0; mypy checked 188 files. No runtime edits after static checks.",
+    "intermediate_failures": [
+      "First new-test run: 22 passes, three fixture/diagnostic failures (explicit PNG error JSON cannot serialize UTF-8; Qwen required config arguments; pytest shortened a dictionary assertion). Corrected without changing production limits.",
+      "Second new-test run: 34 passes, three Gemini fixture failures (ledger outside approved storage). Corrected test-owned path to .tmp.",
+      "Focused run: 1834 passed, one Windows directory-link skip, two failures. Fixed explicit Images Edit tuple preservation and moved the old identity digest assertion inside the admitted judge, asserting post-exit refusal.",
+      "Final delta: 198 passes, four new fixture failures from dropping the last strong registry owner. Kept the fixture owner; final controls and copied-source control passed these cases.",
+      "Initial mutant harness import indexed argv at import; no tests ran. Added a main-mode guard before running controls/mutants."
+    ],
+    "environment": {
+      "interpreter": "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe",
+      "PYTHONNOUSERSITE": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONPATH_and_pytest_pythonpath": "same selected absolute forward-slash src; asserted inside parent/worker pytest",
+      "scratch": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix",
+      "workers": "focused/control/baseline -n 2; each isolated mutant -n 0"
+    },
+    "scripts": {
+      "run.ps1": "$ErrorActionPreference = 'Stop'\n$taskRoot = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3'\n$scratchRoot = \"$taskRoot/.tmp/a6a-fix\"\n$env:PYTHONNOUSERSITE = '1'\n$env:PYTHONDONTWRITEBYTECODE = '1'\n$env:PYTHONPATH = \"$taskRoot/src\"\n$env:CUDA_VISIBLE_DEVICES = '-1'\nforeach ($variable in @('TEMP','TMP','TMPDIR','HYPOTHESIS_STORAGE_DIRECTORY','RUFF_CACHE_DIR','MYPY_CACHE_DIR','HF_HOME','TORCH_HOME','PIP_CACHE_DIR','XDG_CACHE_HOME')) {\n    $directory = \"$scratchRoot/cache/$variable\"\n    New-Item -ItemType Directory -Force -Path $directory | Out-Null\n    [Environment]::SetEnvironmentVariable($variable, $directory, 'Process')\n}\n& 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe' -B @args\nexit $LASTEXITCODE\n",
+      "validate.py": "\"\"\"Owned focused-validation harness; canonical interpreter, explicit source origin.\"\"\"\nimport json\nimport os\nfrom pathlib import Path\nimport shutil\nimport subprocess\nimport sys\nimport xml.etree.ElementTree as ET\n\nROOT = Path(__file__).resolve().parents[2]\nWORK = ROOT / '.tmp/a6a-fix'\n\n\ndef run(label, cwd, selectors, workers=2):\n    source = (cwd / 'src').as_posix()\n    env = dict(os.environ, PYTHONPATH=source)\n    command = [sys.executable, '-B', '-m', 'pytest', '-q', '-n', str(workers), *selectors,\n               '-o', f'pythonpath={source}', '-p', 'no:cacheprovider', '-p', 'tests.a6a_fix_origin',\n               f'--basetemp={WORK.as_posix()}/pytest-{label}', '--tb=short',\n               f'--junitxml={WORK.as_posix()}/{label}.xml']\n    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)\n    (WORK / f'{label}.log').write_text(result.stdout + result.stderr, encoding='utf-8')\n    report = dict(command=command, cwd=str(cwd), exit_code=result.returncode, tail=result.stdout[-2200:])\n    xml = WORK / f'{label}.xml'\n    if xml.exists():\n        suites = ET.parse(xml).getroot()\n        report['suites'] = [node.attrib for node in suites.findall('testsuite')]\n        report['failures'] = [dict(name=node.attrib['name'], message=node.find('failure').attrib.get('message', ''))\n                              for node in suites.iter('testcase') if node.find('failure') is not None]\n    (WORK / f'{label}.json').write_text(json.dumps(report, indent=2), encoding='utf-8')\n    print(json.dumps(dict(label=label, exit_code=result.returncode, suites=report.get('suites'), failures=[item['name'] for item in report.get('failures', [])])), flush=True)\n    return report\n\n\ndef snapshot(name):\n    target = WORK / name\n    assert not target.exists()\n    target.mkdir()\n    for directory in ('src', 'tests', 'configs', 'prompts', 'contracts'):\n        shutil.copytree(ROOT / directory, target / directory, ignore=shutil.ignore_patterns('__pycache__'))\n    shutil.copy2(ROOT / 'pyproject.toml', target / 'pyproject.toml')\n    return target\n\n\nmode = sys.argv[1] if __name__ == '__main__' else ''\nif mode == 'baseline':\n    target = snapshot('baseline')\n    paths = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', '5ae03f6', 'src'], cwd=ROOT, text=True).splitlines()\n    paths += ['tests/unit/test_auto_reference_reader_inventory.py', 'tests/unit/test_auto_reference_use_guard.py']\n    for path in paths:\n        output = target / path\n        output.parent.mkdir(parents=True, exist_ok=True)\n        output.write_bytes(subprocess.check_output(['git', 'show', f'5ae03f6:{path}'], cwd=ROOT))\n    run('baseline', target, ['tests/unit/test_auto_reference_consumer_lifetime.py'])\nelif mode == 'focused':\n    evidence = json.loads((ROOT / 'tasks/R3_A3_A6A_EVIDENCE.json').read_text())\n    selectors = [item for item in evidence['affected_command'] if item.startswith('tests/unit/')]\n    selectors += ['tests/unit/test_auto_reference_consumer_lifetime.py', 'tests/unit/test_qwen_client.py', 'tests/unit/test_visual_composition.py']\n    run('focused', ROOT, selectors)\nelif mode == 'delta':\n    run('final-delta', ROOT, [\n        'tests/unit/test_auto_reference_consumer_lifetime.py',\n        'tests/unit/test_auto_reference_one_door.py',\n        'tests/unit/test_auto_reference_authority.py',\n        'tests/unit/test_auto_reference_execution.py::test_finalize_applies_the_configured_identity_bound',\n        'tests/unit/test_openai_images_editor.py::test_valid_native_mask_reference_request_uses_ordered_memory_tuples',\n        'tests/unit/test_openai_images_editor.py::test_visual_guide_and_input_bounds_fail_before_transport',\n        'tests/unit/test_auto_reference_reader_inventory.py',\n        'tests/unit/test_auto_reference_atk_table.py',\n        'tests/unit/test_auto_reference_off_golden.py',\n    ])\n",
+      "mutants.py": "\"\"\"One copied-source mutant at a time; exact changed-line targets and focused tests.\"\"\"\nimport json\nfrom validate import WORK, run, snapshot\n\ntarget = snapshot('mutant')\ncases = [\n    ('M1-context', 'openai_transport_safety.py', 'executor.submit(copy_context().run, function, *args, **kwargs)', 'executor.submit(function, *args, **kwargs)', 'test_real_images_adapter_transports_automatic_input[False]'),\n    ('M2-multipart', 'openai_images_editor.py', 'ReferenceWireValue(materialize(image), \"bytes\")', 'image.data', 'test_preparation_and_validation_inputs_do_not_retain_plain_bytes[images]'),\n    ('M3-visual', 'visual_verifier.py', 'data=materialize(image) if isinstance(image, AutomaticReferenceImage) else image.data,', 'data=image.data,', 'test_preparation_and_validation_inputs_do_not_retain_plain_bytes[visual]'),\n    ('M4-final-check', 'auto_reference_access.py', '            self._check_scope(_scope())\\n            result: bytes = self._data', '            result: bytes = self._data', 'test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]'),\n    ('M5-wire-cleanup', 'auto_reference_access.py', '            container.clear()', '            pass', 'test_qwen_transport_is_the_only_plain_encoding_lifetime[success-identity-sync]'),\n    ('M6-identity', 'auto_references.py', 'materialize(self.image)', 'self.image.data', 'test_preparation_and_validation_inputs_do_not_retain_plain_bytes[identity]'),\n    ('M7-cache-cleanup', 'auto_reference_access.py', '                object.__setattr__(value, \"_data\", b\"\")', '                pass', 'test_scope_exit_discards_cached_materializations'),\n    ('M8-sdk-logging', 'gemini_editor.py', 'return bool(os.environ.get(\"GOOGLE_GENAI_DEBUG\")) and any(', 'return False and any(', 'test_gemini_sdk_body_debug_refuses_automatic_references[admission]'),\n]\nreports = []\ncontrol = run('mutant-control', target, ['tests/unit/test_auto_reference_consumer_lifetime.py::' + case[4] for case in cases], workers=2)\nassert control['exit_code'] == 0, control\nfor label, filename, before, after, test in cases:\n    path = target / 'src/image_correction' / filename\n    original = path.read_text(encoding='utf-8')\n    assert original.count(before) == 1, (label, original.count(before))\n    try:\n        path.write_text(original.replace(before, after), encoding='utf-8', newline='\\n')\n        result = run(label, target, ['tests/unit/test_auto_reference_consumer_lifetime.py::' + test], workers=0)\n        assert result['exit_code'] == 1 and result.get('failures'), label\n        assert all(s['errors'] == '0' for s in result['suites']), label\n        reports.append(dict(id=label, file=filename, before=before, after=after, result=result))\n    finally:\n        path.write_text(original, encoding='utf-8', newline='\\n')\n(WORK / 'mutants.json').write_text(json.dumps(reports, indent=2), encoding='utf-8')\n",
+      "final_controls.py": "import shutil\nfrom validate import ROOT, WORK, run\n\ntest = 'tests/unit/test_auto_reference_consumer_lifetime.py'\nresult = run('final-controls', ROOT, [test + '::test_gemini_sdk_body_debug_refuses_automatic_references'], workers=2)\nassert result['exit_code'] == 0\n\nbase = WORK / 'baseline'\nshutil.copy2(ROOT / test, base / test)\nshutil.copy2(ROOT / 'tests/a6a_fix_origin.py', base / 'tests/a6a_fix_origin.py')\nselectors = [\n    'test_real_images_adapter_transports_automatic_input[False]',\n    'test_preparation_and_validation_inputs_do_not_retain_plain_bytes',\n    'test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-False]',\n    'test_fresh_resolution_cannot_return_bytes_after_admission_ends[deadline-True]',\n    'test_maintenance_reads_are_classified_and_export_metadata_only',\n    'test_interleaving_diagnostic_names_early_result',\n    'test_scope_exit_discards_cached_materializations',\n    'test_gemini_sdk_body_debug_refuses_automatic_references',\n]\nresult = run('baseline-final', base, [test + '::' + selector for selector in selectors], workers=2)\nassert result['exit_code'] == 1\nassert all(s['errors'] == '0' and s['failures'] == s['tests'] for s in result['suites'])\n",
+      "static.py": "import json\nfrom pathlib import Path\nimport subprocess\nimport sys\n\nroot = Path.cwd()\nchanged = subprocess.check_output(['git', 'diff', '--name-only', '--', 'src', 'tests'], text=True).splitlines()\nchanged.append('tests/unit/test_auto_reference_consumer_lifetime.py')\npaths = sorted({path for path in changed if path.endswith('.py')})\ncommands = [\n    ['ruff', 'format', *paths],\n    ['ruff', 'check', '--fix', *paths],\n    ['flake8', *paths],\n    ['mypy', '--no-incremental', '--cache-dir', '.tmp/a6a-fix/cache/mypy-final'],\n]\nreports = []\nfor arguments in commands:\n    command = [sys.executable, '-B', '-m', *arguments]\n    result = subprocess.run(command, capture_output=True, text=True)\n    report = dict(command=command, exit_code=result.returncode, output=result.stdout + result.stderr)\n    reports.append(report)\n    print(json.dumps(report), flush=True)\n(root / '.tmp/a6a-fix/static.json').write_text(json.dumps(reports, indent=2), encoding='utf-8')\n"
+    },
+    "origin_plugin": "\"\"\"Temporary A6a-fix run plugin: assert source and contain legacy fixture scratch.\"\"\"\nimport os\nfrom pathlib import Path\nfrom uuid import uuid4\n\nimport pytest\n\n\ndef pytest_sessionstart(session):\n    import image_correction\n    assert Path(image_correction.__file__).resolve().is_relative_to(Path(os.environ['PYTHONPATH']).resolve())\n    import tests.registry_authority_fixtures as fixtures\n    original_uuid = fixtures.uuid4\n    root = Path(__file__).resolve().parents[1]\n    journal = root / '.tmp/a6a-fix/legacy-roots.txt'\n    journal.parent.mkdir(parents=True, exist_ok=True)\n\n    def recorded_uuid():\n        value = original_uuid()\n        with journal.open('a', encoding='utf-8') as output:\n            output.write(str(root / '.tmp/tests' / f'visual-registry-{value.hex}') + '\\n')\n        return value\n\n    fixtures.uuid4 = recorded_uuid\n\n\n@pytest.hookimpl(tryfirst=True)\ndef pytest_fixture_setup(fixturedef, request):\n    if fixturedef.argname == 'project_tmp':\n        root = Path(__file__).resolve().parents[1]\n        path = root / '.tmp/a6a-fix/legacy/.tmp/tests' / uuid4().hex\n        path.mkdir(parents=True)\n        fixturedef.cached_result = (path, fixturedef.cache_key(request), None)\n        return path\n\n\n@pytest.fixture\ndef project_tmp(project_root):\n    path = project_root / '.tmp/a6a-fix/legacy/.tmp/tests' / uuid4().hex\n    path.mkdir(parents=True)\n    return path\n",
+    "not_run": [
+      "full suite",
+      "Linux",
+      "GPU/model/provider/network calls",
+      "installs",
+      "live qualification",
+      "quality/performance acceptance",
+      "independent QA",
+      "6b implementation",
+      "commits",
+      "pushes"
+    ],
+    "limits": [
+      "Maintenance integrity reads are explicitly non-exporting exceptions; store publication/purge checks were not removed.",
+      "Automatic payload carriers are protected. Explicit source/mask and planning-time retrieval inputs retain their separate contracts.",
+      "SDK/remote copies made inside an admitted invocation cannot be recalled; owned preparation and transport containers are guarded/cleared.",
+      "The initial focused run reached an uninstrumented legacy registry fixture that writes outside the basetemp; 253 visual-registry-prefixed roots exist under worktree .tmp/tests without an ownership journal. They are not deleted by age or guessed ownership. Later runs installed a journal; no root-level entries were created by those runs.",
+      "Historical review FlakyFailure is retained without attributing a runtime rights violation."
+    ],
+    "cleanup": {
+      "removed": {
+        "bytes": 358579814,
+        "files": 8408,
+        "directories": 3321,
+        "links": 0
+      },
+      "owned_root": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\a6a-fix",
+      "owned_root_remaining": false,
+      "owned_failures": [],
+      "unjournaled_legacy_roots_left_untouched": 253,
+      "legacy_location": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-a3\\.tmp\\tests",
+      "reason": "No ownership journal for the initial legacy helper roots; never delete by age/prefix or assume no inherited/parallel ownership.",
+      "services_started": 0,
+      "all_owned_test_invocations_returned": true
+    }
   }
 }

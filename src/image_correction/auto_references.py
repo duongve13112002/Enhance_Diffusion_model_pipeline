@@ -27,6 +27,8 @@ from image_correction.auto_reference_access import (
     AutomaticReferenceEvidence,
     AutomaticReferenceImage,
     AutoReferenceBlob,
+    MaterializedReferenceImage,
+    materialize,
 )
 from image_correction.auto_reference_audit import (
     JudgeCallable,
@@ -205,7 +207,7 @@ def positive_verifier_entry(
 
 
 def inline_reference(
-    entry: AutoBundleEntry, data: bytes, *, keyword_id: str
+    entry: AutoBundleEntry, data: bytes | MaterializedReferenceImage, *, keyword_id: str
 ) -> InlineImageAttachment:
     """One judged reference; the image id names the keyword, so ids never repeat in a call."""
 
@@ -350,7 +352,9 @@ class DeferredIdentityItem:
         return JudgedItem(
             keyword_id=self.keyword_id,
             description=self.description,
-            reference=inline_reference(self.entry, self.image.data, keyword_id=self.keyword_id),
+            reference=inline_reference(
+                self.entry, materialize(self.image), keyword_id=self.keyword_id
+            ),
             stated_attributes=self.stated_attributes,
         )
 

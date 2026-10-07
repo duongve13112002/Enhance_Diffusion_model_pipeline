@@ -15,6 +15,10 @@ EXPECTED = Counter(
         ("auto_reference_access.py", "materialize", "read_auto_reference_image"): 1,
         ("correction_jobs.py", "read_artifact", "_read_artifact_record"): 1,
         ("correction_jobs.py", "read_auto_reference_image", "_read_artifact_record"): 1,
+        ("correction_jobs.py", "_read_artifact_record", "_read_stable_artifact"): 1,
+        # Integrity reads compare content/digest and export metadata/counts only.
+        ("correction_jobs.py", "add_artifact", "_read_stable_artifact"): 2,
+        ("correction_jobs.py", "_purge_auto_reference_images_locked", "_read_stable_artifact"): 1,
         (
             "reviewed_authorizations.py",
             "_dispatch_auto_reference_grant",

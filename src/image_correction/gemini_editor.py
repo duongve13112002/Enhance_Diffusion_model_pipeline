@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
@@ -17,7 +18,12 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
-from image_correction.auto_reference_access import AutomaticReferenceImage
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    ReferenceWireValue,
+    materialize,
+    transport_payload,
+)
 from image_correction.config import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
@@ -197,6 +203,8 @@ class GeminiEditorPreflight:
         request: EditRequest,
         instruction: CompiledEditorInstruction,
     ) -> tuple[EditorResultStatus, str] | None:
+        if _unsafe_reference_logging(request):
+            return EditorResultStatus.FAILED, "gemini_reference_logging_unsafe"
         rejection = self._validate_request(request, instruction)
         if rejection is not None:
             status = (
@@ -332,6 +340,10 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             EditorResultStatus.FAILED,
                             "gemini_call_already_attempted",
                         )
+                    if _unsafe_reference_logging(request):
+                        return _failed(
+                            request, EditorResultStatus.FAILED, "gemini_reference_logging_unsafe"
+                        )
                     client = self._new_client(loaded.value)
                     result = None
                     try:
@@ -341,20 +353,27 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 pre_dispatch_validate()
                             except Exception as error:
                                 raise GeminiPreDispatchRejectedError() from error
-                        response = await client.aio.interactions.create(
-                            model=self._settings.model_id,
-                            input=input_blocks,
-                            response_format={
-                                "type": "image",
-                                "image_size": f"{self._settings.output_resolution // 1024}K",
-                                "mime_type": "image/jpeg",
-                            },
-                            generation_config={"thinking_level": self._settings.thinking_level},
-                            background=False,
-                            store=False,
-                            stream=False,
-                            timeout=self._settings.timeout_seconds,
-                        )
+                        if _unsafe_reference_logging(request):
+                            return _failed(
+                                request,
+                                EditorResultStatus.FAILED,
+                                "gemini_reference_logging_unsafe",
+                            )
+                        with transport_payload(input_blocks) as wire_blocks:
+                            response = await client.aio.interactions.create(
+                                model=self._settings.model_id,
+                                input=wire_blocks,
+                                response_format={
+                                    "type": "image",
+                                    "image_size": f"{self._settings.output_resolution // 1024}K",
+                                    "mime_type": "image/jpeg",
+                                },
+                                generation_config={"thinking_level": self._settings.thinking_level},
+                                background=False,
+                                store=False,
+                                stream=False,
+                                timeout=self._settings.timeout_seconds,
+                            )
                         try:
                             result = self._parse_response(request, response)
                         except Exception:
@@ -501,10 +520,18 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         )
 
 
+def _unsafe_reference_logging(request: EditRequest) -> bool:
+    # The installed Interactions SDK logs the complete request body in this mode.
+    # Refuse automatic data before client creation and at invocation; never alter loggers.
+    return bool(os.environ.get("GOOGLE_GENAI_DEBUG")) and any(
+        isinstance(reference.image, AutomaticReferenceImage) for reference in request.references
+    )
+
+
 def _input_blocks(
     request: EditRequest,
     instruction: CompiledEditorInstruction,
-) -> list[dict[str, str]]:
+) -> list[dict[str, str | ReferenceWireValue]]:
     """Interleave each compiled caption with its image, then the compiled final text.
 
     R3-A1: every text block is compiled text (``compile_gemini_instruction``), bound by
@@ -520,7 +547,7 @@ def _input_blocks(
         for entry, payload in zip(entries, payloads, strict=True)
     ):
         raise ValueError("compiled Gemini manifest differs from the request images")
-    blocks: list[dict[str, str]] = []
+    blocks: list[dict[str, str | ReferenceWireValue]] = []
     for entry, payload in zip(entries, payloads, strict=True):
         if entry.caption is not None:
             blocks.append({"type": "text", "text": entry.caption})
@@ -529,10 +556,16 @@ def _input_blocks(
     return blocks
 
 
-def _image_block(image: ImagePayload | AutomaticReferenceImage) -> dict[str, str]:
+def _image_block(
+    image: ImagePayload | AutomaticReferenceImage,
+) -> dict[str, str | ReferenceWireValue]:
     return {
         "type": "image",
-        "data": base64.b64encode(image.data).decode("ascii"),
+        "data": (
+            ReferenceWireValue(materialize(image), "base64")
+            if isinstance(image, AutomaticReferenceImage)
+            else base64.b64encode(image.data).decode("ascii")
+        ),
         "mime_type": image.descriptor.media_type.value,
     }
 

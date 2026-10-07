@@ -555,12 +555,20 @@ def test_a_stored_authorization_never_carries_an_overlay(tmp_path: Path) -> None
 
 
 def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
+    from image_correction.correction_jobs import AutoReferenceRevokedError
     from tests.unit.test_auto_references import _passed
 
     support = _support()
     stored = Stored(tmp_path, support)
     _, prepared = _prepare(stored, support, _resolved())
-    judge = ScriptedJudge(default="match")
+    observed_digests: list[str] = []
+
+    class ScopedJudge(ScriptedJudge):
+        def __call__(self, **kwargs: Any) -> tuple[str, str]:
+            observed_digests.append(hashlib.sha256(kwargs["images"][1].data).hexdigest())
+            return super().__call__(**kwargs)
+
+    judge = ScopedJudge(default="match")
     result = finalize_auto_reference_result(
         _passed(),
         prepared,
@@ -574,7 +582,9 @@ def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
     )
     assert result.status.value == "passed_automated_checks"
     assert [len(call["images"]) for call in judge.calls] == [2]
-    assert hashlib.sha256(judge.calls[0]["images"][1].data).hexdigest() in stored.built.blobs
+    assert len(observed_digests) == 1 and observed_digests[0] in stored.built.blobs
+    with pytest.raises(AutoReferenceRevokedError):
+        _ = judge.calls[0]["images"][1].data
     with pytest.raises(AutoReferenceIntegrityError, match="mode auto"):
         finalize_auto_reference_result(
             _passed(),
