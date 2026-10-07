@@ -93,7 +93,6 @@ from image_correction.qwen_client import CredentialProvider, validate_base_url
 from image_correction.qwen_condition_size import (
     QwenGeometryTransport,
     QwenSizingError,
-    build_sizing_plan,
 )
 from image_correction.qwen_prompt_contract import (
     QWEN_PROMPT_RUNTIME_REVISION,
@@ -101,7 +100,11 @@ from image_correction.qwen_prompt_contract import (
     require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
-from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
+from image_correction.qwen_prompt_tokens import (
+    QwenPromptCounter,
+    QwenPromptError,
+    prompt_sizing_plan,
+)
 
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
@@ -1128,10 +1131,10 @@ class AsyncOpenAIImagesEditorAdapter:
                         target_size=sizes[0],
                         max_prompt_characters=self._config.max_prompt_characters,
                         sizing_plan=(
-                            build_sizing_plan(
-                                counter.contract.condition_size_policy,
-                                counter.contract.condition_resolution,
-                                sizes,
+                            prompt_sizing_plan(
+                                counter.contract,
+                                condition_sizes=sizes,
+                                target_size=sizes[0],
                                 max_side=self._config.max_input_pixels,
                                 max_pixels=self._config.max_input_pixels,
                                 max_reference_pixels=self._config.max_input_pixels

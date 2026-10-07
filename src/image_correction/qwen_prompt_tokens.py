@@ -14,7 +14,7 @@ from typing import Any
 from .config import QWEN21_METADATA_MANIFEST_PATH, QWEN21_METADATA_MANIFEST_SHA256
 from .model_artifacts import ArtifactManifestError, load_artifact_manifest
 from .paths import ProjectPathError, ProjectPaths
-from .qwen_condition_size import QwenSizingPlan
+from .qwen_condition_size import QwenSizingError, QwenSizingPlan, build_sizing_plan
 from .qwen_condition_size import condition_dimensions as condition_dimensions
 from .qwen_prompt_contract import QWEN_PROCESSOR_FILES, QwenPromptContract
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
@@ -26,6 +26,31 @@ _ROPE_POSITION_LIMIT = 8192  # Pinned QwenImage21Rope positive frame table.
 _VAE_SCALE = 16  # Pinned QwenImage21 VAE latent scale.
 _GEOMETRY_MULTIPLE = 32  # Pinned calculate_dimensions rounding multiple.
 _MAX_PROCESSOR_FILE_BYTES = 64 * 1024 * 1024  # Bounded parser input.
+
+
+def prompt_sizing_plan(
+    contract: QwenPromptContract,
+    *,
+    condition_sizes: Sequence[tuple[int, int]],
+    target_size: tuple[int, int],
+    max_side: int,
+    max_pixels: int,
+    max_reference_pixels: int,
+) -> QwenSizingPlan | None:
+    """Bind every non-default recount to the same production sizing contract."""
+    if contract.condition_size_policy == "runtime_default":
+        return None
+    plan = build_sizing_plan(
+        contract.condition_size_policy,
+        contract.condition_resolution,
+        condition_sizes,
+        max_side=max_side,
+        max_pixels=max_pixels,
+        max_reference_pixels=max_reference_pixels,
+    )
+    if plan.requested_output_size != target_size:
+        raise QwenSizingError("sizing_plan_mismatch")
+    return plan
 
 
 class QwenPromptError(ValueError):

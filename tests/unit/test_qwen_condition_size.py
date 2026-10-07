@@ -85,7 +85,11 @@ from image_correction.qwen_prompt_contract import (
     QwenPromptContract,
     require_supported_qwen_prompt_mapping,
 )
-from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
+from image_correction.qwen_prompt_tokens import (
+    QwenPromptCounter,
+    QwenPromptError,
+    prompt_sizing_plan,
+)
 from tests.config_factories import gguf_package_identity
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1056,3 +1060,242 @@ def test_comparison_junction_or_link_escape_refuses_before_child(
             link.rmdir()
         else:
             link.unlink()
+
+
+@pytest.mark.parametrize("policy", ["runtime_default", "match_output", "match_condition"])
+def test_shared_prompt_plan_preserves_default_and_refuses_production_b(policy: str) -> None:
+    kwargs = {
+        "condition_sizes": ((1536, 1024), (512, 768), (768, 512)),
+        "target_size": (1536, 1024),
+        "max_side": 2048,
+        "max_pixels": 2048**2,
+        "max_reference_pixels": 2048**2,
+    }
+    if policy == "match_condition":
+        with pytest.raises(QwenSizingError, match="condition_output_size_mismatch"):
+            prompt_sizing_plan(contract(policy), **kwargs)
+    else:
+        sizing_plan = prompt_sizing_plan(contract(policy), **kwargs)
+        if policy == "runtime_default":
+            assert sizing_plan is None
+        else:
+            assert sizing_plan == plan(sizes=kwargs["condition_sizes"])
+
+
+@pytest.mark.parametrize("policy", ["runtime_default", "match_output"])
+def test_shared_plan_propagates_through_pre_review_and_adapter(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    from test_audit_plan import valid_plan, validate
+    from test_openai_images_editor import config, evidence
+
+    import image_correction.correction_production as production
+    from image_correction.editor_contracts import CancellationSupport, ConcurrencyMode
+    from image_correction.openai_images_editor import managed_listener_budget
+    from image_correction.qwen_prompt_contract import QWEN_PROMPT_RUNTIME_REVISION
+
+    counted: list[dict[str, Any]] = []
+
+    class RecordingCounter(QwenPromptCounter):
+        def check(self, prompt: str, **kwargs: Any) -> Any:
+            counted.append(kwargs)
+            return super().check(prompt, **kwargs)
+
+    counter = RecordingCounter(FakeTokenizer(), contract(policy, resolution=512))
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []
+    audit_plan = validate(payload)
+    route = production._QwenRouteBudget(counter, 65536, None, 32, 0)
+    assert production._qwen_route_budget_fits(audit_plan, ImageSize(width=1536, height=1024), route)
+    pre_review = counted.pop()
+
+    req = request(policy)
+    caps = _qwen_capabilities().model_copy(
+        update={
+            "provider_id": "project-editor-serve",
+            "qwen_prompt_contract": counter.contract,
+            "runtime_revision": QWEN_PROMPT_RUNTIME_REVISION,
+            "concurrency_evidence": None,
+            "concurrency_mode": ConcurrencyMode.REQUEST_OVERLAP,
+            "cancellation": CancellationSupport.NONE,
+        }
+    )
+    req = req.model_copy(update={"capabilities": caps})
+    selected = evidence(
+        evidence_revision="openai_images_edit_probe_v6",
+        extension_fields_tested=frozenset({"seed"}),
+        model_variant="qwen-image-2.1",
+        capability_id=caps.capability_id,
+        backend_id=caps.backend_id,
+        provider_id=caps.provider_id,
+        model=caps.model_id,
+        model_revision=caps.model_revision,
+        runtime_id="editor-serve",
+        runtime_revision=caps.runtime_revision,
+        mask_transport=caps.mask_transport,
+        reference_support=caps.reference_support,
+        max_reference_images=2,
+        observed_reference_images=2,
+        canvas_modes=caps.canvas_modes,
+        cancellation=caps.cancellation,
+        idempotency=caps.idempotency,
+        concurrency_mode=caps.concurrency_mode,
+        mask_empty_full_partial_tested=False,
+        mask_source_canvas_tested=False,
+        qwen_prompt_contract=counter.contract,
+        source_size_multiple=32,
+        managed_listener_budget=managed_listener_budget(
+            load_runtime_settings("configs/dev.yaml", ROOT).settings.editor.local_for_route(
+                "qwen-image"
+            )
+        ),
+    )
+    adapter = AsyncOpenAIImagesEditorAdapter(
+        config(
+            capability_evidence=selected,
+            extension_fields=frozenset({"seed"}),
+            model=caps.model_id,
+            provider_id=caps.provider_id,
+            runtime_id="editor-serve",
+            runtime_revision=caps.runtime_revision,
+            qwen_prompt_contract=counter.contract,
+            max_reference_images=2,
+            max_input_pixels=2048**2,
+            max_output_pixels=2048**2,
+            max_input_image_bytes=100_000,
+            max_total_input_bytes=100_000,
+        ),
+        lambda: "test-owned-dummy-key",
+        transport=SimpleNamespace(),
+        prompt_token_counter=counter,
+    )
+    instruction = compile_edit_instruction(req)
+    prepared = adapter._prepare_request(req, instruction)
+    assert not isinstance(prepared, str), prepared
+    assert prepared.prompt == instruction.text and prepared.images[0][1] == req.source.data
+    client = counted.pop()
+    if policy == "runtime_default":
+        assert "sizing_plan" not in pre_review and client["sizing_plan"] is None
+    else:
+        assert pre_review["sizing_plan"] == client["sizing_plan"]
+        assert client["sizing_plan"].configured_condition_resolution == 512
+        assert client["sizing_plan"].effective_condition_resolution == 1248
+
+
+@given(st.integers(8, 64), st.integers(8, 64))
+def test_shared_prompt_plan_binds_exact_target_property(width: int, height: int) -> None:
+    size = (width * 32, height * 32)
+    kwargs = {
+        "condition_sizes": (size,),
+        "max_side": 2048,
+        "max_pixels": 2048**2,
+        "max_reference_pixels": 2048**2,
+    }
+    try:
+        sizing_plan = prompt_sizing_plan(contract("match_output"), target_size=size, **kwargs)
+    except QwenSizingError as error:
+        assert error.code == "no_exact_condition_scalar"
+        return
+    assert sizing_plan is not None and sizing_plan.requested_output_size == size
+    with pytest.raises(QwenSizingError, match="sizing_plan_mismatch"):
+        prompt_sizing_plan(contract("match_output"), target_size=(size[0] + 32, size[1]), **kwargs)
+
+
+@pytest.mark.parametrize("arm", ["A", "B"])
+@pytest.mark.parametrize(
+    "stage",
+    ["close", "gpu_return", "board", "ports", "sample", "stop", "peaks", "snapshot"],
+)
+def test_comparison_completed_result_survives_post_result_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: str, stage: str
+) -> None:
+    module, arguments, children = comparison_fixture(tmp_path, monkeypatch)
+    process_type, sampler_type = module.QwenDiagnosticProcess, module._ResourceSampler
+    results: dict[str, Any] = {}
+    original_run = process_type.run
+    output = tmp_path / arguments.output_directory
+
+    def run(self: Any, req: EditRequest) -> Any:
+        result = original_run(self, req)
+        results[req.request_id.rsplit("-", 1)[1]] = result
+        return result
+
+    monkeypatch.setattr(process_type, "run", run)
+    method = {
+        "close": (process_type, "close"),
+        "gpu_return": (module, "_await_gpu_return"),
+        "board": (module, "_board_state"),
+        "ports": (module, "_listeners"),
+        "sample": (sampler_type, "sample_now"),
+        "stop": (sampler_type, "stop"),
+        "peaks": (sampler_type, "peaks"),
+        "snapshot": (process_type, "snapshot"),
+    }
+    owner, name = method[stage]
+    original = getattr(owner, name)
+
+    def fail_after_result(*args: Any, **kwargs: Any) -> Any:
+        value = original(*args, **kwargs)
+        if arm in results:
+            # These must exist before even the first post-result operation can fail.
+            assert (output / f"candidate-{arm}.png").is_file()
+            assert (output / f"result-{arm}.json").is_file()
+            raise RuntimeError("labelled post-result failure")
+        return value
+
+    monkeypatch.setattr(owner, name, fail_after_result)
+    report = module.compare(arguments)
+    entry = report["arms"][arm]
+    assert report["status"] == entry["status"] == "failed"
+    assert entry["error_code"] == (
+        "cleanup_failed" if stage in {"close", "stop", "peaks", "snapshot"} else "RuntimeError"
+    )
+    assert len(children) == (1 if arm == "A" else 2) and all(child.closed for child in children)
+    if arm == "A":
+        assert report["arms"]["B"]["status"] == "not_run"
+    else:
+        assert report["arms"]["A"]["status"] == "completed"
+    result = results[arm]
+    raw = (output / f"candidate-{arm}.png").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == entry["raw_candidate_sha256"]
+    assert entry["raw_candidate_sha256"] == result.raw_candidate_sha256
+    assert entry["source_sha256"] == report["source_sha256"] == result.source_sha256
+    assert entry["geometry"] == result.geometry.model_dump(mode="json")
+    retained = json.loads((output / f"result-{arm}.json").read_text())
+    assert retained["geometry"] == entry["geometry"]
+    assert retained["raw_candidate_sha256"] == entry["raw_candidate_sha256"]
+    assert retained["wall_seconds"] == entry["wall_seconds"] >= 0
+    with Image.open(output / f"candidate-{arm}.png") as image:
+        assert image.size == ((1536, 1024) if arm == "A" else (1248, 832))
+    if stage != "snapshot":
+        timing = json.loads((output / f"timing-{arm}.json").read_text())
+        assert timing == entry["inference_process"]
+        assert timing["last_startup_seconds"] == 0.1 and timing["last_inference_seconds"] == 0.2
+    assert json.loads((output / f"arm-{arm}.json").read_text()) == json.loads(json.dumps(entry))
+    assert json.loads((output / "comparison.json").read_text()) == json.loads(json.dumps(report))
+    manifest = json.loads((output / "manifest.json").read_text())
+    for name, digest in manifest.items():
+        assert hashlib.sha256((output / name).read_bytes()).hexdigest() == digest
+    assert report["diagnostic_only"] is True and report["production_capability_minted"] is False
+
+
+@pytest.mark.parametrize("name", ["candidate-A.png", "result-A.json", "timing-A.json"])
+def test_comparison_retention_never_overwrites_existing_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    module, arguments, children = comparison_fixture(tmp_path, monkeypatch)
+    original = module.QwenDiagnosticProcess.run
+    output = tmp_path / arguments.output_directory
+
+    def run(self: Any, req: EditRequest) -> Any:
+        result = original(self, req)
+        (output / name).write_bytes(b"test-owned-existing-evidence")
+        return result
+
+    monkeypatch.setattr(module.QwenDiagnosticProcess, "run", run)
+    report = module.compare(arguments)
+    assert report["arms"]["A"]["error_code"] == "FileExistsError"
+    assert report["arms"]["A"]["status"] == "failed"
+    assert report["arms"]["B"]["status"] == "not_run" and len(children) == 1
+    assert children[0].closed
+    assert (output / name).read_bytes() == b"test-owned-existing-evidence"

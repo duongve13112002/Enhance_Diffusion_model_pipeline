@@ -262,6 +262,16 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
                 started = time.monotonic()
                 result = adapter.run(request)
                 entry["wall_seconds"] = time.monotonic() - started
+                # Retention is independent of every subsequent cleanup/probe outcome.
+                retained = result.model_dump(mode="json", exclude={"raw_png_base64"})
+                retained["wall_seconds"] = entry["wall_seconds"]
+                entry.update(retained)
+                raw = base64.b64decode(result.raw_png_base64, validate=True)
+                with (output / f"candidate-{arm}.png").open("xb") as stream:
+                    stream.write(raw)
+                _write_json(output / f"result-{arm}.json", retained)
+                entry["inference_process"] = asdict(adapter.snapshot())
+                _write_json(output / f"timing-{arm}.json", entry["inference_process"])
                 sampler.sample_now()
                 adapter.close()
                 snapshot = adapter.snapshot()
@@ -288,13 +298,8 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
                                 strict=True,
                             )
                         ),
-                        "geometry": result.geometry.model_dump(mode="json"),
                     }
                 )
-                raw = base64.b64decode(result.raw_png_base64, validate=True)
-                with (output / f"candidate-{arm}.png").open("xb") as stream:
-                    stream.write(raw)
-                entry["raw_candidate_sha256"] = result.raw_candidate_sha256
                 if (
                     snapshot.compute_child_alive
                     or not snapshot.compute_child_reaped
@@ -314,23 +319,42 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
             entry["error_code"] = getattr(error, "code", type(error).__name__)
             failed = True
         finally:
-            if sampler is not None:
-                sampler.stop()
-                entry["sampled_peaks"] = dict(
-                    zip(
-                        ("board_vram_mib", "owned_tree_rss_bytes"),
-                        sampler.peaks(),
-                        strict=True,
-                    )
+
+            def cleanup_failed(
+                stage: str, error: Exception, arm_entry: dict[str, Any] = entry
+            ) -> None:
+                arm_entry.setdefault("cleanup_errors", {})[stage] = getattr(
+                    error, "code", type(error).__name__
                 )
+                arm_entry["status"] = "failed"
+                arm_entry["error_code"] = "cleanup_failed"
+
+            if sampler is not None:
+                try:
+                    sampler.stop()
+                except Exception as error:
+                    cleanup_failed("sampler_stop", error)
+                try:
+                    entry["sampled_peaks"] = dict(
+                        zip(
+                            ("board_vram_mib", "owned_tree_rss_bytes"),
+                            sampler.peaks(),
+                            strict=True,
+                        )
+                    )
+                except Exception as error:
+                    cleanup_failed("sampler_peaks", error)
             if adapter is not None:
                 try:
                     adapter.close()
-                except Exception:
-                    entry["status"] = "failed"
-                    entry["error_code"] = "cleanup_failed"
-                    failed = True
-                entry["final_process"] = asdict(adapter.snapshot())
+                except Exception as error:
+                    cleanup_failed("adapter_close", error)
+                try:
+                    entry["final_process"] = asdict(adapter.snapshot())
+                except Exception as error:
+                    cleanup_failed("adapter_snapshot", error)
+            if entry["status"] == "failed":
+                failed = True
             _write_json(output / f"arm-{arm}.json", entry)
     report["status"] = "failed" if failed else "completed"
     _write_json(output / "comparison.json", report)

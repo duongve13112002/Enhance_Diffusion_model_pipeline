@@ -320,3 +320,119 @@ Canonical interpreter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv
 - **Configuration impact:** none expected (no new setting); if a literal is added, classify it.
 - **Checks:** ruff, format, mypy once; affected test files only (`test_qwen_condition_size.py`, `test_openai_images_editor.py`, `test_qwen_prompt_preflight.py`, the correction route tests and the compare script tests) with `-o pythonpath=<worktree>/src`, `-n` at most 2, worktree basetemp; 3-10 mutants on the changed lines.
 - **Must not repeat:** full suite, broad mutation replay, default changes, B production enablement, evidence rebinding, network, GPU or provider calls, worktree `.venv` workarounds.
+
+## Attempt 2
+
+### Task brief (AGENT_TASK_TEMPLATE)
+
+- **Task name / responsible role:** R3-QCS Phase 2 Attempt 2; delegated implementer.
+- **Task difficulty and assigned model:** Tier 2, GPT-6.1 Sol / high effort as requested; request/evidence binding warrants source and failure-path analysis. No delegation.
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md`, `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** close F1 mandatory-plan propagation and F2 completed-result retention as classes.
+- **Current status:** IMPLEMENTING.
+- **What was already done:** PM accepted both Sol review findings; first-attempt research and default parity remain historical evidence.
+- **Scope and affected files:** shared prompt-plan helper and its three callers; comparison script; tracked QCS/correction-route regressions; this handoff. Base `776fdd8`, branch `r3-qwen-condition-size-20261007`.
+- **Expected output / acceptance criteria:** valid A reaches labelled production transport; dynamic overflow refuses; every completed diagnostic survives subsequent operational failures; default calls/bytes unchanged; 3-10 focused mutants killed; affected CPU tests and static checks recorded.
+- **Constraints and security cautions / What must not be repeated:** no network, GPU, artifacts/models/providers, secrets, installs, evidence rebinding, production B or default changes; canonical venv read-only; six worktree-venv lifecycle nodes not_run; commit here without push.
+
+### Research required before code
+
+Project-owned contract propagation and failure ordering only: locate every counter caller, its geometry/resource envelope, and all post-result failure siblings. No new external API or algorithm. Reuse Phase 1/2 pinned Diffusers/WeeLLM research; no network refresh is authorized.
+
+### Research evidence
+
+| Question | Source and version | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Mandatory-plan callers | `qwen_prompt_tokens.py`, `correction_production.py`, `openai_images_editor.py`, `openai_images_correction_route.py` at `776fdd8` | Raw | Three production counter callers; two separately build non-default plans, final executor builds none. Centralize their optional plan construction, retaining default call shapes and each existing envelope. | source-verified |
+| Retention/cleanup order | `scripts/qwen21_condition_size_compare.py`, `qwen_condition_diagnostic.py`, `editor_process.py` at `776fdd8` | Raw | `run` returns an immutable hash/PNG/geometry-validated result; snapshot exposes completed startup/inference durations. Sampling, close, snapshot, GPU return, ports, board, finalizer methods can fail after return. Retain before those operations and guard finalization so reports survive. | source-verified |
+| External interfaces | Phase 1 and Phase 2 Research evidence above | Reused summary | No selected runtime API, model identity, geometry formula, tokenizer, SDK or dependency changes. Existing exclusive file writes/JSON/base64/dataclass APIs are reused. | source-verified (reused) |
+
+### Configuration impact
+
+**None added or changed.** `QwenPromptContract.condition_size_policy/condition_resolution` and existing validated route input/reference/character limits continue to drive plans; model/provider/endpoint/device/dtype/resources/workers/steps/guidance/seed/retry/deadline/path/lifecycle settings and profiles remain unchanged. The comparison changes only diagnostic evidence ordering and failure reporting. Default counter calls retain their original keyword shapes; B remains diagnostic-only. New report keys/filenames are protocol-bound, exclusive retention and stop-before-B are safety-bound, regression values test-only.
+
+### Implementation plan
+
+1. Add one shared optional prompt-plan builder binding contract policy/resolution, ordered inputs and target, using the existing strict sizing builder; propagate through all three callers with their existing envelopes.
+2. Save native PNG and immutable result record immediately after `run`; save completed process timings before sampling/close/baseline verification. Guard each finalization sibling, retain failure classification and stop before another arm.
+3. Track real executor-entry tests with labelled composer/transport boundaries; valid/default/reference cases and overflow/geometry/B refusals. Parameterize post-result failures across both arms and finalizers, and test exclusive writes.
+4. Run only affected files/non-network nodes with source-origin isolation; ruff check/format and configured mypy once; 3-10 copied-source focused mutants. Self-review, append results/audit/handoff, clean owned scratch, inspect and commit without push.
+
+### Completion report
+
+- **Work completed:** `qwen_prompt_tokens.prompt_sizing_plan` centralizes non-default plan construction and binds the target. Pre-review, adapter preparation and the production executor use it with their existing envelopes. The final executor passes the plan into the real counter, retaining default keyword omission. Comparison retains native PNG plus exclusive `result-{arm}.json` immediately after validated return, then exclusive `timing-{arm}.json` before sampling/close/probes; finalizer exceptions are recorded per stage and cannot suppress arm/comparison/manifest publication or allow B after A fails.
+- **Result and evidence:** bounded Windows CPU unit/mock-contract tests only; exact checks and mutants below. No runtime or quality qualification is claimed.
+- **Important changes and reasons:** use the existing strict sizing algorithm; no new deployment setting or geometry approximation. Separate immutable result/timing records from final operational status so failed cleanup never grants acceptance. Guard sampler stop/peaks and final snapshot as F2 siblings, rather than repairing only close/GPU-return examples.
+- **Problems, risks and remaining work:** fresh delta review and PM integration/requalification remain. No evidence was rebound. A storage failure can prevent a write; exclusive collisions fail closed without overwrite or inference retry. If snapshot itself fails, native result, geometry, hash and wall duration survive, but unavailable process timing is not invented.
+
+### Implementer sibling sweep
+
+| Class / sibling | Source inspection and tracked proof | Result |
+|---|---|---|
+| F1: final production dispatch | `OpenAIImagesCorrectionRouteExecutor.execute`, real entry/composer callback/counter/transport gate; labelled authorization/composer/async transport boundaries (constructor identity is covered separately). `test_qwen_executor_dispatches_with_request_bound_plan_and_preserves_default_call` covers default/A, zero/two differently shaped ordered references. | A reaches transport; default omits the new keyword; exact ordered inputs, target and plan asserted; owned gate/call released. This is not full authorization/SAM/provider execution. |
+| F1: dynamic budget/failure siblings | `test_qwen_executor_refuses_dynamic_rope_overflow_before_transport`: same text reaches frame 8191 at configured resolution but overflows at effective 1248. `test_qwen_executor_refuses_unrepresentable_over_budget_or_production_b_before_transport` covers unrepresentable rectangle, 1,000,000-pixel override and B. | All refuse before labelled transport. |
+| F1: pre-review, registration/import | `_qwen_route_budget_fits` uses shared helper only for non-default policy; registration/import still recount exact hash-bound references through this function. `test_shared_plan_propagates_through_pre_review_and_adapter` checks A/default, configured 512 and effective 1248; existing preflight registration/import reference tests run. | Same immutable plan reaches real counter; default call shape unchanged. Existing conservative square pre-review versus exact registration behavior retained. |
+| F1: adapter and other consumers | `_prepare_request` uses shared helper with existing pixel/reference limits; same sibling test builds synthetic validated HTTP evidence/config and reaches preparation without transport, asserting exact instruction/source bytes. `rg` sweep of `QwenPromptCounter`, `counter.check`, `build_sizing_plan`, `prompt_sizing_plan` in `src/image_correction` finds these three recount callers; `external_openai_services` only constructs counters. Backend/worker/qualification use the existing strict geometry builder/budget functions separately. | No fourth shared-counter caller found. Backend/listener effective geometry, external refusal and B isolation remain unchanged. |
+| F1: helper invariant | `test_shared_prompt_plan_preserves_default_and_refuses_production_b`; Hypothesis `test_shared_prompt_plan_binds_exact_target_property`. Existing scaled/reference/plan binding regressions run in QCS file. | Default yields absent plan; A binds exact target/ordered inputs; production B refuses. |
+| F2: common A/B body | `test_comparison_completed_result_survives_post_result_failures` parameterizes both arms across close, GPU return, board, ports, immediate sampling, sampler stop, peaks and snapshot (16 cases). | Native PNG, bound source/candidate hash, measured geometry, immutable result and wall duration retained; completed process timing retained whenever snapshot returns; final reports/manifest match disk hashes. A failure leaves B not_run; B failure retains completed A. |
+| F2: cleanup and storage siblings | Same matrix verifies finalizer errors remain failed, every started process double closes, and no capability is minted. `test_comparison_retention_never_overwrites_existing_evidence` covers PNG/result/timing collision; existing no-return inference failure, false cleanup snapshot and distinct-child tests run. | Exclusive writes preserve existing bytes, fail closed and stop; operational failure never returning a result does not invent one. |
+
+### Configuration audit delta
+
+No schema, profile, package pin, model/provider/endpoint, device/dtype/resource/concurrency/inference/timeout/path or lifecycle setting changed. Phase 2's ten-row audit remains the baseline; these rows cover every changed behavior and retained literal in this delta.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Policy and configured/effective resolution at every recount | Existing `*.qwen_prompt_contract.condition_size_policy/condition_resolution`, `QwenPromptContract`; same backend policy | Shared strict plan; default returns None without adding a counter keyword; B builder refuses production | Existing Qwen dev/example profiles unchanged | `test_shared_plan_propagates_through_pre_review_and_adapter` (512 -> 1248), `test_qwen_executor_dispatches_with_request_bound_plan_and_preserves_default_call`, helper A/default/B test | configurable (existing policy values); absence/control sentinels safety-bound |
+| Ordered input sizes and requested target | Existing request source/reference descriptors and source-size canvas | Immutable plan, exact target equality; no reorder or approximate scalar | Existing Qwen profiles | executor zero/two-reference cases; exact-target Hypothesis property; unrepresentable dispatch case | protocol-bound (request/plan field names and `sizing_plan_mismatch`) |
+| Source/scaled/reference geometry limits | Existing `OpenAIImagesEditConfig.max_input_pixels/max_reference_images`; pre-review existing global side/pixel bounds | Shared builder checks raw/scaled limits, scaled reference total and output; unchanged envelope arguments | Existing route profiles; no ceilings increased | dispatch non-default 1,000,000-pixel refusal; existing GEOM-05/07 and bounds property in QCS | configurable; no new numeric runtime literal |
+| Prompt characters/tokens/RoPE | Existing route `max_prompt_characters`, contract `max_prompt_tokens` | Real counter consumes effective resolution; existing reserved-token/overflow guards | Existing Qwen profiles | dynamic frame-8191/default-versus-A executor refusal; sibling real counter tests | configurable; existing refusal reason/keyword protocol-bound |
+| Completed raw/geometry/hash/timing retention | Existing required operator output directory, diagnostic result protocol | Validated frozen result; native exclusive PNG, result JSON, then process-timing JSON; no resizing or rebinding | Existing explicit comparison CLI; no production profile enables B | post-result failure matrix; PNG/result/timing collision tests | protocol-bound (result/timing filenames, JSON/schema keys); exclusive creation safety-bound |
+| Cleanup outcomes and A-before-B stop | Existing transient process/sampler lifecycle and inherited deadlines | Each finalizer guarded; failures append stage codes, mark failed and prevent next arm; no accepted cleanup/qualification invented | Existing comparison A/B scope; no timeout or retry change | matrix close/stop/peaks/snapshot on both arms; existing PROTO-05 | protocol-bound (status/error/stage keys); per-arm bound capture and stop sentinel safety-bound |
+| Regression-only values | None in runtime | Tiny fixtures and labelled doubles; no successful fake service | Tests only | affected selection and seven mutants | test-only |
+
+Retained-literal inventory: no new configurable default or artifact identity. All new runtime strings name existing policies or report/error/field/file protocols; None/control/closure values implement default compatibility, exclusive retention and failure stop. All added test numbers, paths, identities, colors and transport labels are test-only. **defect:** no known F1/F2 defect remains after self-review.
+
+### Checks and targeted mutants
+
+Canonical read-only Python/pip origins verified: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe` and that venv's `Lib/site-packages/pip`. Every pytest command uses `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<selected src>;<owned guard>`, `QWEN_EXPECTED_SOURCE_ROOT=<selected src>`, `CUDA_VISIBLE_DEVICES=-1`, offline flags, owned TMP/TEMP/TMPDIR/Hypothesis/Ruff/mypy paths. `-o pythonpath=` uses forward slashes, `-p no:cacheprovider -p attempt2_guard`, at most two workers and owned `.tmp/r3-qcs-attempt2/pytest-*` basetemps. The autouse scratch guard asserts source origin in each worker; each mutant also asserts origin in a separate child before pytest. No installs.
+
+| Check | Actual command/selection | Result |
+|---|---|---|
+| Affected CPU tests | `python -m pytest tests/unit/test_qwen_condition_size.py tests/unit/test_openai_images_editor.py tests/unit/test_qwen_prompt_preflight.py tests/unit/test_correction_production.py`, plus correction-route nodes: three `test_qwen_executor_*` functions and `test_example_profiles_fail_composition_without_real_evidence`, `test_production_composition_refuses_the_example_before_any_service_starts`, `test_production_composition_builds_the_executor_from_bound_evidence`, `test_executor_refuses_identity_drift_and_changed_controls`, `test_transport_gate_and_owned_call_are_bounded_and_idempotent`; `-n 2 --basetemp=.tmp/r3-qcs-attempt2/pytest-affected --tb=short -q` and flags above | **219 passed, 14 skipped**, 15.50 s. Skips require absent approved processor files; no artifact acquisition. |
+| Final lint-delta tests | QCS file `-k 'shared_prompt_plan or completed_result_survives or retention_never_overwrites'`, same flags, `-n 2 --basetemp=.tmp/r3-qcs-attempt2/pytest-final-delta` | **23 passed**, 8.25 s; checks explicit per-arm closure binding and final test dictionary edits. Unchanged sibling/route cases reuse the affected run. |
+| Ruff | `python -m ruff check <7 changed Python files>`; `python -m ruff format --check <same>` | **pass**, seven files formatted. Initial import-only fix/format applied; first full lint found loop-entry closure binding and two dict-call styles, repaired before final lint. |
+| Mypy (configured runtime scope plus operator, one invocation) | `python -m mypy src/image_correction scripts/qwen21_condition_size_compare.py`, worktree-local cache | **pass**, no issues in 175 source files. No repeat. |
+| Mutants | `python .tmp/r3-qcs-attempt2/run_mutants.py`; each copy runs only the tabled node, `-o pythonpath=<M#/src> -n 0 --basetemp=<M#/pytest> --tb=short -q`, guard/environment above | **7/7 killed**, pytest exit 1 for regression failures, no collection/import failure. |
+| Diff/self-review | `git diff --check`; inspected all eight-file changes, literal inventory, every recount sibling, no-return/post-return/storage/finalization paths, A/B gates, default call/byte preservation, config/security and test limits | **pass**; default instruction/source bytes and unchanged call shapes asserted, no runtime settings/profiles/prompts/protected evidence edited. |
+
+Initial regression-development runs are not passing evidence: first 7 passed/24 failed (JSON tuples versus lists; missing `placement_planning` in isolated executor); corrected run 27 passed/4 failed because an overly broad scratch socket guard intercepted asyncio's Windows internal socketpair (blocked before connection). The source-only guard and no-I/O labelled coroutine runner fixed that harness. Executor/sibling run then 8 passed/2 failed: HTTP fixture reused the managed backend's full runtime label instead of the prompt protocol label; the next two-node run reproduced that fixture gap, then the corrected-identity run refused the fixture's unapproved seed. Adding the existing synthetic seed permission fixed it; final affected run above passes. No failure is relabelled runtime evidence. Lesson for PM acceptance: construct synthetic endpoint identity from its exact HTTP contract and exercise existing required permissions; a backend diagnostic identity is not an HTTP endpoint identity. Normalize JSON before comparing decoded records.
+
+| Mutant | Changed-line fault | Focused killing test (all under `tests/unit/`) | Observed failure |
+|---|---|---|---|
+| M1 | Omit executor `sizing_plan` keyword | `test_openai_images_correction_route.py::test_qwen_executor_dispatches_with_request_bound_plan_and_preserves_default_call[False-match_output]` | valid A unsupported instead of transport reached |
+| M2 | Disable shared helper target equality | `test_qwen_condition_size.py::test_shared_prompt_plan_binds_exact_target_property` | mismatched target accepted; Hypothesis minimum 256x256 |
+| M3 | Ignore configured executor pixel limit by multiplying it | correction-route `::test_qwen_executor_refuses_unrepresentable_over_budget_or_production_b_before_transport[match_output-size1-limits1]` | over-budget request reaches transport |
+| M4 | Move retention back after cleanup/probes | QCS `::test_comparison_completed_result_survives_post_result_failures[close-A]` | completed candidate missing |
+| M5 | Replace exclusive PNG `xb` with overwrite `wb` | QCS `::test_comparison_retention_never_overwrites_existing_evidence[candidate-A.png]` | collision no longer refuses |
+| M6 | Remove sampler-stop finalizer guard | QCS `::test_comparison_completed_result_survives_post_result_failures[stop-A]` | finalizer exception escapes and suppresses final reports |
+| M7 | Disable failed-state propagation from finalization | same stop-A node | comparison reports completed despite failure |
+
+### not_run and residuals
+
+- **not_run:** six unchanged Windows worktree-venv lifecycle nodes listed in Sol Review 1 (worktree `.venv` absent, no workaround); all socket/loopback correction-route tests; full suite; old/reviewer/broad mutants (unchanged targets); network, provider/cloud, GPU/model/artifact calls or downloads; real diagnostic A/B, Linux/multi-GPU, visual/preservation/performance/live qualification; evidence rebinding; push.
+- The 14 processor-dependent skips are separate from those six lifecycle not_run nodes. No compute child, service server, provider or GPU job was started. CPU Python test workers/probe processes ran and exited; compute/process/resource boundaries are labelled doubles.
+- **Residuals:** independent delta review, PM integration, final runtime pins/evidence revision, fresh qualification of stale affected scopes and acceptance documentation remain external gates. Pre-existing reviewer helper-only reference observation is unchanged and non-blocking per PM triage. No default change or production B enablement.
+
+### Git delivery and cleanup
+
+- Intended branch verified as `r3-qwen-condition-size-20261007`, base/unchanged HEAD `776fdd816d15b77e1d628bace0702efb3bcfc808`; initial tracked status clean. Eight intended changed files; no unrelated changes, profile/prompt/secret/model/evidence files staged. Configured identity verified as `duongve13112002 <71595470+duongve13112002@users.noreply.github.com>`; no active pre-commit/message/post-commit hooks found.
+- **Commit BLOCKED:** explicit eight-file `git add -- ...` failed: `Unable to create 'D:/Project_github/Enhance_Diffusion_model_pipeline/.git/worktrees/r3-qwen-cond/index.lock': Permission denied`. The canonical Git metadata is outside this worktree's writable root. No staged diff, commit or push exists; no index/metadata relocation or permissions workaround was attempted. PM must commit the reviewed candidate from an authorized context, e.g. English message `Fix Qwen sizing recount and diagnostic evidence retention`, without an attribution trailer.
+- Cleanup completed: **281,579,680 bytes (268.54 MiB), 5,049 files and 840 directories removed**, zero links, no owned scratch retained. Removed owned `.tmp/r3-qcs-attempt2` (mutants, basetemps, caches, guard/runner/setup/logs) and the nine new test-owned roots under `.tmp/tests`; these roots were absent before this attempt. Each absolute root and every descendant was checked for resolved containment and non-link/reparse status before deletion. Small evidence is embedded in this task; no real project protected tree was a cleanup target. Final `git diff --check` passes; staged diff empty; exactly eight intended modified files remain at unchanged HEAD `776fdd8`.
+
+### Handoff
+
+- **Current status:** REVIEWING local candidate; F1/F2 implementation, tracked regressions, static checks and seven mutants complete; Git delivery BLOCKED by canonical index permissions.
+- **What was already done:** three recount callers share one bound plan builder; both diagnostic arms retain completed native evidence across post-result failure siblings; audit/check/mutation evidence is embedded here.
+- **What the next agent must do:** fresh review of this delta and its invariants; commit from an authorized Git context without attribution or push; PM integrates/requalifies only after acceptance and separately authorized live work.
+- **What must not be repeated:** full suite/broad mutations, first-attempt research/default parity, original reviewer scratch probes superseded by tracked regressions, installs or worktree-venv workaround, secrets/network/GPU/provider calls, historical rebinding, default/B production changes or push.
