@@ -523,6 +523,24 @@ def _build_parser() -> argparse.ArgumentParser:
     placement_show.add_argument("--proposal-id", required=True)
     placement_show.add_argument("--output", type=Path, required=True)
 
+    placement_final_show = subparsers.add_parser(
+        "correction-placement-final-count-show",
+        help="Write an offline final-count review of a placement child's current candidate",
+    )
+    placement_final_show.add_argument("--project-root", type=Path, default=Path.cwd())
+    placement_final_show.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    placement_final_show.add_argument("--child-job-id", required=True)
+    placement_final_show.add_argument("--output", type=Path, required=True)
+
+    placement_final = subparsers.add_parser(
+        "correction-placement-final-count",
+        help="Record the human count of a placement child's displayed candidate image",
+    )
+    placement_final.add_argument("--project-root", type=Path, default=Path.cwd())
+    placement_final.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    placement_final.add_argument("--attestation", type=Path, required=True)
+    placement_final.add_argument("--confirm-final-count", action="store_true")
+
     retention = subparsers.add_parser(
         "correction-retention-plan",
         help="List bounded terminal correction jobs eligible for operator archival",
@@ -1993,6 +2011,107 @@ def _correction_placement_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _correction_placement_final_count_show(args: argparse.Namespace) -> int:
+    from image_correction.correction_jobs import CorrectionJobState
+    from image_correction.correction_runtime import correction_store_from_runtime
+    from image_correction.reviewed_placement import placement_final_count_review_html
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        store = correction_store_from_runtime(resolved)
+        child = store.get_job(args.child_job_id)
+        if child is None or child.state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
+            raise ValueError("placement child is not awaiting candidate review")
+        current = [
+            item
+            for item in store.candidates_for_job(child.job_id)
+            if item.ordinal == child.candidate_index and item.reviewable
+        ]
+        if len(current) != 1:
+            raise ValueError("placement child has no current reviewable candidate")
+        content = placement_final_count_review_html(store, current[0])
+        output = resolved.project_paths.resolve(args.output, approved_directories={"runs"})
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("xb") as destination:
+            destination.write(content)
+    except (ConfigurationError, OSError, ValueError, RuntimeError):
+        print(json.dumps({"status": "failed", "reason": "placement_final_count_display"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "display_written",
+                "child_job_id": child.job_id,
+                "candidate_ordinal": current[0].ordinal,
+                "output": output.relative_to(resolved.project_paths.root).as_posix(),
+            }
+        )
+    )
+    return 0
+
+
+def _correction_placement_final_count(args: argparse.Namespace) -> int:
+    from image_correction.correction_review_operator import record_placement_final_count
+
+    try:
+        if not args.confirm_final_count:
+            raise OperatorReviewError("final count confirmation is required")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        correction = resolved.settings.correction
+        if correction is None or correction.service.development_actor_id is None:
+            raise OperatorReviewError("local final count requires a loopback development actor")
+        path = resolved.project_paths.resolve(
+            args.attestation, approved_directories={"runs"}, require_exists=True
+        )
+        maximum = correction.service.max_metadata_bytes
+        with path.open("rb") as handle:
+            payload = handle.read(maximum + 1)
+        if len(payload) > maximum:
+            raise OperatorReviewError("final count attestation exceeds the configured bound")
+        composition = correction_production_from_settings(resolved)
+        try:
+            child_id = json.loads(payload).get("child_job_id")
+            child = (
+                composition.runtime.store.get_job(child_id) if isinstance(child_id, str) else None
+            )
+            if child is None or child.actor_id != correction.service.development_actor_id:
+                raise OperatorReviewError("final count actor differs from the local service actor")
+            result = record_placement_final_count(
+                composition,
+                payload,
+                evaluated_at=datetime.now(UTC),
+                reviewer_id=correction.service.development_actor_id,
+            )
+        finally:
+            asyncio.run(composition.runtime.close())
+    except (
+        ConfigurationError,
+        CorrectionProductionError,
+        OperatorReviewError,
+        OSError,
+        ValueError,
+        AttributeError,
+        RuntimeError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "correction_placement_final_count"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "recorded",
+                "child_job_id": result.child_job_id,
+                "candidate_ordinal": result.candidate_ordinal,
+                "attestation_artifact_id": result.attestation_artifact_id,
+                "model_or_editor_invoked": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _correction_retention_plan(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -2102,6 +2221,10 @@ def main(
         return _correction_relation_envelope_proposal(args)
     if args.command == "correction-placement-show":
         return _correction_placement_show(args)
+    if args.command == "correction-placement-final-count-show":
+        return _correction_placement_final_count_show(args)
+    if args.command == "correction-placement-final-count":
+        return _correction_placement_final_count(args)
     if args.command == "correction-retention-plan":
         return _correction_retention_plan(args)
     if args.command == "service-info":

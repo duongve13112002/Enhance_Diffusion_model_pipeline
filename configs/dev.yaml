@@ -1173,6 +1173,38 @@ placement_planning:
   max_instance_scale_ratio: 3.0
   max_schema_repairs: 1
   request_timeout_seconds: 90.0
+# R3 (user decision 148): attested placement. Every placement addition needs the human
+# SOURCE-count and clause attestation of a v2 F4 decision, and a placement candidate
+# needs a human count of its displayed final image. null keeps attested acceptance off.
+# The table can only add vetoes: a NEGATIVE naming a listed relative of the target
+# refuses the addition, and a missing edge never proves that two words are unrelated.
+placement_semantic_guard:
+  supported_languages: [en]
+  veto_hypernyms:
+    - term: animal
+      covers: [mammal, bird, fish, reptile, insect, pet]
+    - term: mammal
+      covers: [dog, cat, horse, cow, sheep, rabbit, mouse, bear]
+    - term: pet
+      covers: [dog, cat, puppy, kitten, rabbit, hamster]
+    - term: dog
+      covers: [puppy]
+    - term: cat
+      covers: [kitten]
+    - term: bird
+      covers: [parrot, duck, chicken, owl, pigeon]
+    - term: vehicle
+      covers: [car, truck, bus, bicycle, motorcycle, boat, train]
+    - term: person
+      covers: [man, woman, child, baby]
+    - term: furniture
+      covers: [chair, table, sofa, bed, desk, shelf]
+    - term: plant
+      covers: [tree, flower, bush, grass]
+  veto_synonyms:
+    - [car, automobile]
+    - [sofa, couch]
+    - [child, kid]
 # R2 WP9: evaluation-only Gemini diagnostic arm (third-party data boundary).
 # Disabled here; only an ignored configs/evaluation/*.local.yaml may enable it
 # (scripts/wp9_gemini_diagnostic.py profile). Never a production fallback.

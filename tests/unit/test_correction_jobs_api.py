@@ -162,7 +162,11 @@ def register_route_authorization(runtime, job_id: str) -> CorrectionAuthorizatio
         job.job_id,
         CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
         "application/json",
-        b'{"reviewed":"test-only"}',
+        # Test-only: just enough plan structure for the shared I1 content predicate to
+        # read an ordinary, non-introducing edit (unreadable plans require a count).
+        b'{"reviewed":"test-only","support_request":{"reviewed_plan":{"plan":'
+        b'{"entities":[],"regions":[],"edits":[{"operation":"attribute",'
+        b'"target_entity_ids":[],"region_ids":[]}]}}}}',
     )
     record = CorrectionAuthorizationRecord(
         authorization_id=f"route-authorization-{job_id}",

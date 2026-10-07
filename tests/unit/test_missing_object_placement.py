@@ -2164,10 +2164,28 @@ def _scripted_cat_calls(target: str = "cat") -> list[str]:
     return [json.dumps(observed), json.dumps(proposed)]
 
 
+def reviewed(**changes: Any) -> CorrectionPolicy:
+    # R3: only the review_required (F4 proposal) path spends a placement call.
+    return approved(placement_approval="review_required", **changes)
+
+
+def test_approved_scope_spends_no_placement_call_and_routes_to_review(project_tmp: Path) -> None:
+    # R3 (user decision 148): no policy places autonomously; even an implicit total of
+    # one needs a human SOURCE-count attestation that only an F4 decision carries.
+    transport = ScriptedTransport(_scripted_cat_calls())
+    execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
+        _invocation(project_tmp, approved(max_extra_vlm_calls=1))
+    )
+    assert len(transport.calls) == 2
+    assert execution.plan.recommendation is Recommendation.REVIEW
+    assert execution.review_reason_codes == (PlacementCode.NOT_PERMITTED.value,)
+    assert execution.placement_proposal is None
+
+
 def test_service_spends_one_placement_call_with_its_own_timeout(project_tmp: Path) -> None:
     transport = ScriptedTransport([*_scripted_cat_calls(), json.dumps(cat_reply())])
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, approved(max_extra_vlm_calls=1))
+        _invocation(project_tmp, reviewed(max_extra_vlm_calls=1))
     )
 
     assert len(transport.calls) == 3
@@ -2175,8 +2193,10 @@ def test_service_spends_one_placement_call_with_its_own_timeout(project_tmp: Pat
     assert transport.calls[2]["timeout_seconds"] == LIMITS.request_timeout_seconds
     assert transport.calls[2]["response_schema"]["properties"]["object"]["const"] == "cat"
     assert "scene_objects" in transport.calls[2]["response_schema"]["required"]
-    assert execution.plan.recommendation is Recommendation.EDIT
-    assert execution.review_reason_codes == ()
+    # The accepted reply becomes a frozen, non-executable proposal; the plan reviews.
+    assert execution.plan.recommendation is Recommendation.REVIEW
+    assert execution.review_reason_codes == (PlacementCode.NOT_PERMITTED.value,)
+    assert execution.placement_proposal is not None
     assert len(execution.raw_response_artifacts) == 3
     assert execution.qwen_live_receipt is not None
     assert (
@@ -2205,12 +2225,13 @@ def test_one_bounded_schema_repair_recovers_a_structural_slip(project_tmp: Path)
         [*_scripted_cat_calls(), json.dumps(broken), _repair_envelope(cat_reply())]
     )
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, approved(max_extra_vlm_calls=1))
+        _invocation(project_tmp, reviewed(max_extra_vlm_calls=1))
     )
 
     assert len(transport.calls) == 4
     assert transport.calls[3]["timeout_seconds"] == LIMITS.request_timeout_seconds
-    assert execution.plan.recommendation is Recommendation.EDIT
+    assert execution.plan.recommendation is Recommendation.REVIEW
+    assert execution.placement_proposal is not None
     assert len(execution.raw_response_artifacts) == 4
 
 
@@ -2225,7 +2246,7 @@ def test_no_repair_budget_routes_a_broken_reply_to_review(
     del broken["scene_objects"]
     transport = ScriptedTransport([*_scripted_cat_calls(), json.dumps(broken)])
     execution: AuditExecution = _service(project_tmp, transport, limits).audit(
-        _invocation(project_tmp, approved(max_extra_vlm_calls=policy_calls))
+        _invocation(project_tmp, reviewed(max_extra_vlm_calls=policy_calls))
     )
 
     assert len(transport.calls) == 3
@@ -2241,7 +2262,7 @@ def test_failed_repair_routes_to_review_and_keeps_both_replies(project_tmp: Path
         [*_scripted_cat_calls(), json.dumps(broken), _repair_envelope(broken)]
     )
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, approved(max_extra_vlm_calls=1))
+        _invocation(project_tmp, reviewed(max_extra_vlm_calls=1))
     )
 
     assert len(transport.calls) == 4
@@ -2303,7 +2324,7 @@ def test_placement_transport_failure_still_fails_the_audit(project_tmp: Path) ->
     transport = FailingThirdCall(_scripted_cat_calls())
     with pytest.raises(AuditExecutionError) as caught:
         _service(project_tmp, transport, LIMITS).audit(
-            _invocation(project_tmp, approved(max_extra_vlm_calls=1))
+            _invocation(project_tmp, reviewed(max_extra_vlm_calls=1))
         )
     assert caught.value.code == "service_unavailable"
     assert len(caught.value.artifacts) == 2
@@ -3080,9 +3101,14 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
         qwen_planner_client_context=_unused_async_qwen_context,
     )
     try:
-        assert runtime.auditor._placement == placement_limits_from_settings(changed)
+        guard = resolved.settings.placement_semantic_guard
+        assert guard is not None
+        assert runtime.auditor._placement == placement_limits_from_settings(changed, guard)
         assert runtime.auditor._placement is not None
         assert runtime.auditor._placement.max_occlusion_fraction == 0.05
+        # R3: the configured veto table reaches the auditor, not the empty default.
+        assert runtime.auditor._placement != placement_limits_from_settings(changed)
+        assert "animal" in runtime.auditor._placement.semantic_vetoes.related_terms("dog")
     finally:
         runtime.close()
 

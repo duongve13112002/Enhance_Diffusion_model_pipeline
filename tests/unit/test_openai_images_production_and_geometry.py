@@ -556,7 +556,7 @@ def _with_reference(support: Any, reference: bytes) -> Any:
     """Bind one accepted reference of the given bytes to a placement support request."""
 
     base = support_request(
-        kind="placement", reference=True, capabilities=support.capabilities, editor_seed=11
+        kind="footprint", reference=True, capabilities=support.capabilities, editor_seed=11
     )
     assert base.evidence is not None
     binding = _reference_binding(BindingDecision.ACCEPTED).model_copy(

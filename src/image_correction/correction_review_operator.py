@@ -916,12 +916,30 @@ class ReviewedForkResult:
 
 
 class PlacementAcceptancePacket(_OperatorFileModel):
-    """The F4 operator may accept or reject; no editable plan or support is admitted."""
+    """The F4 operator may accept or reject; no editable plan or support is admitted.
 
-    schema_version: Literal["correction-placement-decision-v1"]
+    R3 (user decision 148): a v1 packet keeps its meaning as data, but its bare accept
+    is refused because it carries no attestation; a v1 reject still records. A v2 accept
+    must carry the complete human SOURCE-count and clause attestation, and a v2 reject
+    must not carry one.
+    """
+
+    schema_version: Literal["correction-placement-decision-v1", "correction-placement-decision-v2"]
     proposal_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
     proposal_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     decision: Literal["accept", "reject"]
+    attestation: dict[str, JsonValue] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def attestation_matches_version(self) -> PlacementAcceptancePacket:
+        if self.schema_version == "correction-placement-decision-v1":
+            if self.attestation is not None:
+                raise ValueError("a v1 placement decision cannot carry an attestation")
+        elif (self.decision == "accept") != (self.attestation is not None):
+            raise ValueError("a v2 accept needs an attestation and a reject forbids one")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -2039,10 +2057,10 @@ def parse_reviewed_fork_packet(
         raise OperatorReviewError("reviewed fork packet is empty or exceeds the configured bound")
     try:
         raw = _strict_json(payload)
-        if (
-            isinstance(raw, dict)
-            and raw.get("schema_version") == "correction-placement-decision-v1"
-        ):
+        if isinstance(raw, dict) and raw.get("schema_version") in {
+            "correction-placement-decision-v1",
+            "correction-placement-decision-v2",
+        }:
             return PlacementAcceptancePacket.model_validate(raw, strict=True)
         return ReviewedForkPacketFile.model_validate(raw)
     except (TypeError, ValueError) as error:
@@ -2076,7 +2094,10 @@ def _verify_placement_lineage(
     *,
     evaluated_at: datetime,
 ) -> None:
-    from image_correction.reviewed_placement import validate_stored_proposal
+    from image_correction.reviewed_placement import (
+        resolve_attested_decision,
+        validate_stored_proposal,
+    )
 
     store = composition.runtime.store
     if lineage.placement_proposal_id is None:
@@ -2115,6 +2136,8 @@ def _verify_placement_lineage(
         )
     ):
         raise OperatorReviewError("placement lineage differs from immutable acceptance")
+    # R3: the acceptance must still bind one complete, valid human attestation.
+    resolve_attested_decision(store, proposal, decision)
 
 
 def _fork_accepted_placement(
@@ -2126,14 +2149,23 @@ def _fork_accepted_placement(
 ) -> PlacementDecisionResult:
     from image_correction.correction_jobs import PlacementDecisionRecord
     from image_correction.reviewed_placement import (
+        ATTESTATION_RECORD_SCHEMA,
+        PLACEMENT_ATTESTATION_MEDIA_TYPE,
+        PlacementAttestationRecord,
+        attested_decision_id,
+        encode_attestation_record,
+        parse_source_attestation,
         placement_support_masks,
         proposal_sha256,
         validate_proposal_configuration,
+        validate_source_attestation,
         validate_stored_proposal,
     )
 
     if not isinstance(composition, CorrectionProductionComposition) or not reviewer_id:
         raise OperatorReviewError("placement requires an authenticated operator identity")
+    if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
+        raise OperatorReviewError("placement evaluation time must include a timezone")
     store = composition.runtime.store
     resolved = composition.resolved
     claimed_child_id: str | None = None
@@ -2151,7 +2183,36 @@ def _fork_accepted_placement(
         publication = store.get_placement_publication(packet.proposal_id)
         if publication is None:
             raise ValueError("placement publication is missing")
-        decision_id = "decision-" + packet.proposal_sha256[:32]
+        if store.placement_decision(packet.proposal_id) is not None:
+            # Checked before storing an attestation, so a repeated packet adds no orphan.
+            raise ValueError("placement proposal is already decided")
+        if packet.decision == "accept":
+            # R3 (decision 148): no bare accept. The complete attestation is validated
+            # first, stored immutably on the parent, and bound by the decision identity;
+            # the registry revalidates it at every resolution.
+            if (
+                packet.schema_version != "correction-placement-decision-v2"
+                or packet.attestation is None
+            ):
+                raise ValueError("a placement accept requires a v2 attested decision")
+            attestation = parse_source_attestation(packet.attestation)
+            validate_source_attestation(proposal, attestation)
+            stored, _ = store.add_artifact(
+                proposal.parent_job_id,
+                CorrectionArtifactKind.PLACEMENT_ATTESTATION,
+                PLACEMENT_ATTESTATION_MEDIA_TYPE,
+                encode_attestation_record(
+                    PlacementAttestationRecord(
+                        schema_version=ATTESTATION_RECORD_SCHEMA,
+                        reviewer_id=reviewer_id,
+                        attested_at=evaluated_at,
+                        attestation=attestation,
+                    )
+                ),
+            )
+            decision_id = attested_decision_id(packet.proposal_sha256, stored.sha256)
+        else:
+            decision_id = "decision-" + packet.proposal_sha256[:32]
         store.record_placement_decision(
             PlacementDecisionRecord(
                 packet.proposal_id,
@@ -2331,6 +2392,84 @@ def _fork_accepted_placement(
         raise OperatorReviewError("placement acceptance refused") from error
 
 
+@dataclass(frozen=True, slots=True)
+class PlacementFinalCountResult:
+    child_job_id: str
+    candidate_ordinal: int
+    attestation_artifact_id: str
+
+
+def record_placement_final_count(
+    composition: CorrectionProductionComposition,
+    payload: bytes,
+    *,
+    evaluated_at: datetime,
+    reviewer_id: str | None,
+) -> PlacementFinalCountResult:
+    """Store one human count of a placement child's displayed candidate (decision 148).
+
+    It certifies count truth for that exact displayed image only and grants no edit or
+    execution authority. Candidate review requires it before accepting the candidate.
+    A second count for the same child is refused rather than replacing the first.
+    """
+
+    from image_correction.reviewed_placement import (
+        FINAL_RECORD_SCHEMA,
+        PLACEMENT_FINAL_ATTESTATION_MEDIA_TYPE,
+        PlacementFinalAttestationRecord,
+        encode_attestation_record,
+        parse_final_count_attestation,
+        validate_final_count_attestation,
+    )
+
+    if not isinstance(composition, CorrectionProductionComposition) or not reviewer_id:
+        raise OperatorReviewError("placement final count requires an operator identity")
+    if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
+        raise OperatorReviewError("placement final count time must include a timezone")
+    store = composition.runtime.store
+    try:
+        attestation = parse_final_count_attestation(
+            payload, max_bytes=_proposal_metadata_limit(composition.resolved)
+        )
+        child = store.get_job(attestation.child_job_id)
+        if (
+            child is None
+            or child.state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+            or child.cancel_requested
+            or evaluated_at >= child.deadline_at
+        ):
+            raise ValueError("placement child is not awaiting candidate review")
+        if any(
+            item.kind is CorrectionArtifactKind.PLACEMENT_FINAL_ATTESTATION
+            for item in store.artifacts_for_job(child.job_id)
+        ):
+            raise ValueError("placement child already has a final count attestation")
+        matching = [
+            item
+            for item in store.candidates_for_job(child.job_id)
+            if item.ordinal == child.candidate_index
+        ]
+        if len(matching) != 1 or not matching[0].reviewable:
+            raise ValueError("placement child has no reviewable current candidate")
+        validate_final_count_attestation(store, matching[0], attestation)
+        stored, _ = store.add_artifact(
+            child.job_id,
+            CorrectionArtifactKind.PLACEMENT_FINAL_ATTESTATION,
+            PLACEMENT_FINAL_ATTESTATION_MEDIA_TYPE,
+            encode_attestation_record(
+                PlacementFinalAttestationRecord(
+                    schema_version=FINAL_RECORD_SCHEMA,
+                    reviewer_id=reviewer_id,
+                    attested_at=evaluated_at,
+                    attestation=attestation,
+                )
+            ),
+        )
+    except (CorrectionJobStoreError, TypeError, ValueError, RecursionError) as error:
+        raise OperatorReviewError("placement final count refused") from error
+    return PlacementFinalCountResult(child.job_id, matching[0].ordinal, stored.artifact_id)
+
+
 def _proposal_metadata_limit(resolved: object) -> int:
     if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
         raise OperatorReviewError("placement requires current correction settings")
@@ -2347,5 +2486,6 @@ __all__ = [
     "fork_reviewed_child",
     "parse_operator_review_decision",
     "parse_reviewed_fork_packet",
+    "record_placement_final_count",
     "register_human_reviewed_plan",
 ]

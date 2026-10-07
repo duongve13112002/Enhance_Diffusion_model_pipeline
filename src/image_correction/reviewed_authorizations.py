@@ -64,6 +64,8 @@ from image_correction.placement_authority import (
     _PLACEMENT_RESOLUTION_KEY,
     RegistryResolvedPlacement,
     placement_authorizes_plan,
+    plan_content,
+    plan_edit_facts,
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
@@ -440,6 +442,7 @@ class ReviewedExecutionRegistry:
             return None
         from image_correction.config import ResolvedRuntimeSettings
         from image_correction.reviewed_placement import (
+            resolve_attested_decision,
             validate_placement_child_lineage,
             validate_proposal_configuration,
             validate_stored_proposal,
@@ -492,6 +495,9 @@ class ReviewedExecutionRegistry:
             )
             validate_proposal_configuration(proposal, self._resolved)
             validate_placement_child_lineage(self._store, proposal)
+            # R3 (decision 148): authority exists only for a v2 proposal whose accept
+            # binds one complete, valid human attestation; rechecked at every resolution.
+            resolve_attested_decision(self._store, proposal, decision)
         except (TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("placement proposal binding changed") from error
         request = proposal.child_request
@@ -686,6 +692,27 @@ class ReviewedExecutionRegistry:
         support = authorization.support_request
         replay = support.reviewed_plan
         provenance = replay.provenance
+        # R3 invariant I1 (decision 148): an edit that introduces content (a declared ADD,
+        # or any edit touching an entity SOURCE does not show) is executable only under the
+        # registry authority of an attested v2 F4 decision, whatever its label or region
+        # family. A placement footprint or host subregion is otherwise allowed only for a
+        # spatial edit of observed content. This runs at registration (operator, CLI and
+        # jobs API all register here) and on every load, so an older stored authorization
+        # without that authority refuses instead of being silently upgraded.
+        content = plan_content(plan_edit_facts(replay.plan))
+        if content == "forbidden":
+            raise ReviewedAuthorizationError(
+                "placement or host support requires an attested addition or an observed "
+                "spatial edit"
+            )
+        if content == "introduces":
+            addition_authority = self.resolve_placement(
+                authorization.job_id, actor_id=authorization.actor_id
+            )
+            if addition_authority is None or not placement_authorizes_plan(
+                addition_authority, replay.plan, support.policy
+            ):
+                raise ReviewedAuthorizationError("addition requires attested placement authority")
         ledger_lineage = review_binding.get("ledger_lineage")
         if ledger_lineage is not None and (
             provenance.planner_provider_id != ledger_lineage.planner_provider_id

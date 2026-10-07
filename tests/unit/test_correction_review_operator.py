@@ -7,10 +7,11 @@ import json
 import shutil
 import sys
 from argparse import Namespace
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -116,6 +117,7 @@ def _resolved(project_root: Path):
 def _test_qwen_auditor(
     project_root: Path,
     invocation: CorrectionGateInvocation,
+    mutate: Callable[[dict[str, Any]], None] | None = None,
 ) -> QwenAuditService:
     ledger = build_structured_requirement_ledger(
         invocation.planning.original_prompt, max_atomic_excerpt_units=4
@@ -124,6 +126,11 @@ def _test_qwen_auditor(
         replace(invocation.audit, trusted_requirement_ledger=ledger)
     )
     encoded_plan = reviewed_fixture.plan.model_dump_json()
+    if mutate is not None:
+        # Test-only: a labelled variant of the scripted plan for the R3 I1 rows.
+        variant = reviewed_fixture.plan.model_dump(mode="json")
+        mutate(variant)
+        encoded_plan = json.dumps(variant)
 
     class FakeTransport:
         def create_completion(self, **_kwargs: object) -> dict[str, object]:
@@ -564,3 +571,233 @@ async def test_scripted_auditor_cannot_register_qwen_live_authorization(
         assert runtime.store.get_authorization(decision.authorization_id) is None
     finally:
         await runtime.close()
+
+
+_EXTRA_OBJECT_INSTRUCTION = "Keep the visible cat and introduce one new dog inside the region."
+
+
+def _r3_operator_variant(variant: str) -> Callable[[dict[str, Any]], None]:
+    """Test-only plan relabels from Sol's round-2 operator rows (R2-F1)."""
+
+    def mutate(plan: dict[str, Any]) -> None:
+        edit = plan["edits"][0]
+        edit["operation"] = "replace"
+        edit["change_instruction"] = _EXTRA_OBJECT_INSTRUCTION
+        if variant == "unobserved_target":
+            plan["entities"].append(
+                {
+                    "id": "entity-2",
+                    "description": "One new dog absent from SOURCE.",
+                    "visibility": "not_observed",
+                    "box_xyxy_norm": None,
+                }
+            )
+            edit["target_entity_ids"] = ["entity-2"]
+
+    return mutate
+
+
+def _decision_file(decision: HumanPlanReview) -> bytes:
+    evidence = decision.support_evidence
+    assert decision.expected_sam_provenance is not None
+    return json.dumps(
+        {
+            "schema_version": "correction-operator-review-v1",
+            "reviewed_plan_confirmed": True,
+            "support_scope_confirmed": True,
+            "rights_confirmed": True,
+            "job_id": decision.job_id,
+            "actor_id": decision.actor_id,
+            "reviewer_id": decision.reviewer_id,
+            "expected_job_etag": decision.expected_job_etag,
+            "expected_bundle_sha256": decision.expected_bundle_sha256,
+            "approved_plan_sha256": decision.approved_plan_sha256,
+            "authorization_id": decision.authorization_id,
+            "idempotency_key": decision.idempotency_key,
+            "service_id": decision.service_id,
+            "capability_id": decision.capability_id,
+            "reviewed_at": decision.reviewed_at.isoformat(),
+            "support_evidence": {
+                "evidence_id": evidence.evidence_id,
+                "plan_sha256": evidence.plan_sha256,
+                "source_image_id": evidence.source_image_id,
+                "source_sha256": evidence.source_sha256,
+                "config_sha256": evidence.config_sha256,
+                "policy_sha256": evidence.policy_sha256,
+                "reviewed_by": evidence.reviewed_by,
+                "reviewed": True,
+                "frozen": True,
+                "accepted_candidates": {
+                    region: {
+                        "candidate_id": approval.candidate_id,
+                        "sam_response_sha256": approval.sam_response_sha256,
+                    }
+                    for region, approval in evidence.accepted_candidates.items()
+                },
+                "approved_placement_region_ids": [],
+                "approved_global_region_ids": [],
+                "protected_masks": [],
+                "protected_evidence_complete": True,
+            },
+            "expected_sam_provenance": decision.expected_sam_provenance.model_dump(mode="json"),
+            "editor_seed": decision.editor_seed,
+        }
+    ).encode()
+
+
+@pytest.mark.parametrize("variant", ["unobserved_target", "accepted_free_text_residual"])
+@pytest.mark.asyncio
+async def test_r3_operator_and_cli_registration_apply_the_content_predicate(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, variant: str
+) -> None:
+    """R3 invariant I1 at the operator and CLI registration entry points (Sol R2-F1).
+
+    A ``replace`` whose target is absent from SOURCE introduces content, so neither the
+    operator call nor the CLI handler registers it without attested F4 authority. The
+    same label on the observed, existing cat with free text asking for an extra dog is
+    the accepted, recorded residual: the predicate never reads instruction text, so it
+    registers, and the human plan review and candidate review remain the control.
+    """
+
+    original_root = project_root
+    project_root = project_tmp / "operator-project"
+    project_root.mkdir()
+    for directory in ("configs", "prompts"):
+        shutil.copytree(original_root / directory, project_root / directory)
+
+    def require_test_environment(_resolved) -> None:
+        assert sys.prefix != sys.base_prefix
+
+    monkeypatch.setattr(cli_module, "_require_project_environment", require_test_environment)
+    resolved = _resolved(project_root)
+    config_hash = runtime_config_sha256(resolved)
+    source = png_bytes()
+    initial_request = request(source)
+    correction_request = initial_request.model_copy(
+        update={
+            "policy": initial_request.policy.model_copy(update={"preservation_mode": "semantic"}),
+            "output_dir": f"runs/operator-tests/{project_tmp.name}",
+        }
+    )
+    invocation = gate_invocation(project_tmp, correction_request, source)
+    run_source = project_root / correction_request.output_dir / "source.png"
+    run_source.parent.mkdir(parents=True, exist_ok=True)
+    run_source.write_bytes(source)
+    invocation = replace(
+        invocation,
+        audit=replace(
+            invocation.audit,
+            source_image=LocalImageAttachment(invocation.audit.source_image.manifest, run_source),
+        ),
+    )
+    auditor = _test_qwen_auditor(project_root, invocation, _r3_operator_variant(variant))
+    runtime = composed_runtime(project_tmp, auditor=cast(ScriptedAuditor, auditor))
+    runtime._settings = replace(runtime_settings(), config_sha256=config_hash)
+    submission = runtime.submit(
+        correction_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key=f"operator-r3-{variant}",
+        evaluated_at=datetime.now(UTC),
+    )
+    try:
+        planned, outcome = await runtime.execute_planning(submission, invocation)
+        assert planned.state is CorrectionJobState.AWAITING_PLAN_REVIEW
+        assert outcome is not None and isinstance(outcome.review_bundle, CorrectionReviewBundle)
+        edit = outcome.review_bundle.audit_plan.edits[0]
+        assert edit.operation.value == "replace"
+        assert edit.change_instruction == _EXTRA_OBJECT_INSTRUCTION
+        review = next(
+            item
+            for item in runtime.store.artifacts_for_job(planned.job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        )
+        capability = _capabilities()
+        monkeypatch.setattr(operator_module, "_load_route_capabilities", lambda *_: capability)
+        registry = ReviewedExecutionRegistry(runtime.store, config_sha256=config_hash)
+        composition = CorrectionProductionComposition(
+            app=cast(FastAPI, object()),
+            runtime=runtime,
+            registry=registry,
+            resolved=resolved,
+            route_capability_ids={"sdxl-images-edit": capability.capability_id},
+        )
+        decision = HumanPlanReview(
+            job_id=planned.job_id,
+            actor_id="actor-1",
+            reviewer_id="reviewer-1",
+            expected_job_etag=planned.etag,
+            expected_bundle_sha256=review.sha256,
+            approved_plan_sha256=outcome.review_bundle.audit_plan_sha256,
+            authorization_id=f"reviewed-r3-{variant}",
+            idempotency_key=f"register-r3-{variant}",
+            service_id="sdxl-images-edit",
+            capability_id=capability.capability_id,
+            reviewed_at=datetime.now(UTC),
+            support_evidence=SupportAssemblyEvidence(
+                evidence_id="operator-support-r3",
+                plan_sha256=outcome.review_bundle.audit_plan_sha256,
+                source_image_id=correction_request.source_image_id,
+                source_sha256=correction_request.source_sha256,
+                config_sha256=config_hash,
+                policy_sha256=policy_sha256(correction_request.policy),
+                reviewed_by="reviewer-1",
+                reviewed=True,
+                frozen=True,
+                accepted_candidates={
+                    "region-1": CandidateApproval(
+                        candidate_id="sam-candidate-1", sam_response_sha256="a" * 64
+                    )
+                },
+                protected_evidence_complete=True,
+            ),
+            expected_sam_provenance=SamProvenance(
+                model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+                transformers_version="5.17.0",
+                device="cuda",
+                dtype="bfloat16",
+            ),
+            editor_seed=1729,
+        )
+        if variant == "accepted_free_text_residual":
+            assert register_human_reviewed_plan(
+                composition, decision, evaluated_at=datetime.now(UTC)
+            ) == (decision.authorization_id, True)
+            return
+        with pytest.raises(OperatorReviewError, match="placement_not_permitted"):
+            register_human_reviewed_plan(composition, decision, evaluated_at=datetime.now(UTC))
+        operator_dir = project_root / "runs" / "operator-tests"
+        decision_path = operator_dir / f"{project_tmp.name}-r3-review.json"
+        decision_path.write_bytes(_decision_file(decision))
+        monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_: resolved)
+        monkeypatch.setattr(
+            cli_module, "correction_production_from_settings", lambda *_: composition
+        )
+        refusals: list[str] = []
+
+        def observed_registration(*args: Any, **kwargs: Any) -> tuple[str, bool]:
+            # Test-only spy: the CLI prints a generic failure, so record why it refused.
+            try:
+                return register_human_reviewed_plan(*args, **kwargs)
+            except OperatorReviewError as error:
+                refusals.append(str(error))
+                raise
+
+        monkeypatch.setattr(cli_module, "register_human_reviewed_plan", observed_registration)
+        try:
+            args = Namespace(
+                project_root=project_root,
+                config=Path("configs/dev.yaml"),
+                review_decision=decision_path,
+                confirm_reviewed_plan=True,
+            )
+            assert await asyncio.to_thread(cli_module._correction_review_register, args) == 2
+        finally:
+            decision_path.unlink()
+        assert len(refusals) == 1 and "placement_not_permitted" in refusals[0]
+        assert runtime.store.get_authorization(decision.authorization_id) is None
+    finally:
+        await runtime.close()
+        _remove_test_run(run_source.parent, project_root / "runs" / "operator-tests")

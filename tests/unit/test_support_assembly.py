@@ -5,14 +5,15 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+from collections.abc import Callable
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from PIL import Image
 
 import image_correction.support_assembly as assembly_module
-from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, EditOperationKind
 from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from image_correction.contracts import CorrectionPolicy
 from image_correction.correction_composition import (
@@ -105,9 +106,16 @@ def _mask(box: tuple[int, int, int, int]) -> bytes:
 
 
 def _policy(kind: str = "visible") -> CorrectionPolicy:
+    # ``footprint`` is a relation edit that moves an observed entity onto a reviewed
+    # placement footprint, and ``host`` a relation edit inside an observed host's
+    # subregion: the only non-introducing uses of those region families that R3
+    # invariant I1 keeps (anything introducing content needs attested F4 authority).
     return CorrectionPolicy(
         allow_global_edit=kind == "global",
-        placement_approval="approved_scope" if kind == "placement" else "review_required",
+        allow_layout_change=kind in {"footprint", "host"},
+        placement_approval=(
+            "approved_scope" if kind in {"placement", "footprint"} else "review_required"
+        ),
         preservation_mode="semantic",
     )
 
@@ -143,18 +151,22 @@ def _reviewed_plan(
             target_ids: list[str] = []
             region_ids = ["r-global"]
         else:
-            visibility = "not_observed" if kind == "placement" else "visible"
+            footprint = kind in {"placement", "footprint"}
+            # Only the ADD fixture targets content SOURCE does not show (R3 I1).
+            unobserved = kind == "placement"
             entities = [
                 {
                     "id": "e1",
                     "description": "The target item.",
-                    "visibility": visibility,
-                    "box_xyxy_norm": None if kind == "placement" else [0.0, 0.0, 1.0, 1.0],
+                    "visibility": "not_observed" if unobserved else "visible",
+                    "box_xyxy_norm": None if unobserved else [0.0, 0.0, 1.0, 1.0],
                 }
             ]
-            operation = "add" if kind == "placement" else "attribute"
+            operation = {"placement": "add", "footprint": "relation", "host": "relation"}.get(
+                kind, "attribute"
+            )
             target_ids = ["e1"]
-            if kind == "placement":
+            if footprint:
                 regions = [
                     {
                         "id": "r-placement",
@@ -318,7 +330,7 @@ def _request(
 ) -> SupportAssemblyRequest:
     approvals = {
         "approved_placement_region_ids": frozenset({"r-placement"})
-        if kind == "placement"
+        if kind in {"placement", "footprint"}
         else frozenset(),
         "approved_global_region_ids": frozenset({"r-global"}) if kind == "global" else frozenset(),
     }
@@ -539,7 +551,139 @@ def test_disjoint_host_subregion_requires_review() -> None:
     assert work.edit_request is None
 
 
-@pytest.mark.parametrize("kind,expected_area", [("placement", 16), ("global", 64)])
+def test_approved_scope_placement_without_registry_authority_is_refused() -> None:
+    # R3 (decision 148): approved_scope no longer exempts placement support; only the
+    # registry authority of an attested F4 decision can admit a placement region.
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = _request("placement")
+    assert request.policy.placement_approval == "approved_scope"
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert executor.calls == 0 and work.edit_request is None
+    assert work.support_status is SupportStatus.UNSUPPORTED
+    assert work.support_reason_code == "placement_not_permitted"
+
+
+def with_operation(
+    request: SupportAssemblyRequest,
+    operation: str,
+    policy: CorrectionPolicy | None = None,
+) -> SupportAssemblyRequest:
+    """Test-only: the same reviewed plan with another edit operation, rebound by digest."""
+
+    def relabel(payload: dict[str, Any]) -> None:
+        payload["edits"][0]["operation"] = operation
+
+    return with_plan(request, relabel, policy)
+
+
+def with_plan(
+    request: SupportAssemblyRequest,
+    mutate: Callable[[dict[str, Any]], None],
+    policy: CorrectionPolicy | None = None,
+    *,
+    approved_placement_region_ids: frozenset[str] | None = None,
+) -> SupportAssemblyRequest:
+    """Test-only: the reviewed plan after ``mutate`` edits its JSON, rebound by digest."""
+
+    active_policy = policy or request.policy
+    replay = request.reviewed_plan
+    payload = replay.plan.model_dump(mode="json")
+    mutate(payload)
+    plan = AuditPlan.validate_payload(
+        payload,
+        context=AuditPlanValidationContext(original_prompt=PROMPT, policy=active_policy),
+    )
+    digest = canonical_plan_sha256(plan)
+    rebound = replay.model_copy(
+        update={
+            "plan": plan,
+            "provenance": replay.provenance.model_copy(update={"plan_sha256": digest}),
+        }
+    )
+    assert request.evidence is not None
+    evidence = replace(
+        request.evidence,
+        plan_sha256=digest,
+        policy_sha256=assembly_module.policy_sha256(active_policy),
+        approved_placement_region_ids=(
+            request.evidence.approved_placement_region_ids
+            if approved_placement_region_ids is None
+            else approved_placement_region_ids
+        ),
+    )
+    return replace(request, reviewed_plan=rebound, policy=active_policy, evidence=evidence)
+
+
+@pytest.mark.parametrize("kind", ["visible", "host"])
+def test_r3_addition_on_any_region_family_needs_attested_authority(kind: str) -> None:
+    # R3 S1 (decision 148): the gate keys on the declared ADD, so an addition grounded
+    # on an EXISTING or HOST_SUBREGION region (no placement region at all) is refused
+    # before SAM, exactly like an unattested placement footprint.
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = with_operation(_approved(_request(kind), executor), "add")
+    assert request.reviewed_plan.plan.edits[0].operation is EditOperationKind.ADD
+    assert not any(
+        region.kind.value == "placement" for region in request.reviewed_plan.plan.regions
+    )
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert executor.calls == 0 and work.edit_request is None
+    assert work.support_status is SupportStatus.UNSUPPORTED
+    assert work.support_reason_code == "placement_not_permitted"
+    # The same plan without the ADD operation still executes: the refusal is the ADD.
+    control = assemble_correction_pipeline_input(
+        _approved(_request(kind), executor),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert control.support_status is SupportStatus.READY
+
+
+@pytest.mark.parametrize("operation", ["reshape_pose", "relation", "interaction"])
+def test_r3_observed_spatial_footprint_keeps_approved_scope(operation: str) -> None:
+    # R3 invariant I1: a spatial edit that moves observed content onto a reviewed
+    # placement footprint introduces nothing, so it keeps its pre-R3 ``approved_scope``
+    # behaviour. The same labels on an unobserved entity are additions (attack table in
+    # ``test_r3_content_predicate.py``).
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    policy = CorrectionPolicy(
+        allow_pose_change=True,
+        allow_layout_change=True,
+        placement_approval="approved_scope",
+        preservation_mode="semantic",
+    )
+    request = with_operation(_request("footprint"), operation, policy)
+    assert {entity.visibility.value for entity in request.reviewed_plan.plan.entities} == {
+        "visible"
+    }
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
+    assert work.support_status is SupportStatus.READY, work.support_reason_code
+    assert work.edit_request is not None and executor.calls == 0
+    assert work.edit_request.regions[0].support_kind is RegionSupportKind.PLACEMENT
+    # Under ``review_required`` the same footprint is not even a valid plan without
+    # registry authority, and support assembly would refuse it as well.
+    review_policy = CorrectionPolicy(
+        allow_pose_change=True,
+        allow_layout_change=True,
+        placement_approval="review_required",
+        preservation_mode="semantic",
+    )
+    with pytest.raises(ValueError, match="trusted placement approval"):
+        with_operation(_request("footprint"), operation, review_policy)
+    refused = assemble_correction_pipeline_input(
+        replace(request, policy=review_policy),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
+    assert refused.support_status is not SupportStatus.READY and refused.edit_request is None
+
+
+@pytest.mark.parametrize("kind,expected_area", [("global", 64)])
 def test_reviewed_placement_and_global_support_do_not_call_sam(
     kind: str, expected_area: int
 ) -> None:

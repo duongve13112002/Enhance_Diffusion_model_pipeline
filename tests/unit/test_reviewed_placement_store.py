@@ -1,4 +1,9 @@
-"""F4 durable lifecycle tests; only proposal decoding is a labelled test double."""
+"""F4 durable lifecycle tests.
+
+Labelled test doubles: proposal decoding, and the two R3 I3 proof checks
+(child lineage and the attested SOURCE decision), which only record or refuse.
+The real proof checks are covered end to end in test_r3_semantic_attestation.
+"""
 
 from __future__ import annotations
 
@@ -67,6 +72,23 @@ def publication(
 
     monkeypatch.setattr(codec, "decode_proposal", decode, raising=False)
     monkeypatch.setattr(codec, "proposal_sha256", lambda _: "a" * 64, raising=False)
+    # R3 I3: COMPLETED re-checks the bound proof through the transaction reader.
+    # These labelled doubles record that call; the real attestation and lineage
+    # checks are covered end to end in test_r3_semantic_attestation.
+    proof_calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(codec, "proof_calls", proof_calls, raising=False)
+    monkeypatch.setattr(
+        codec,
+        "validate_placement_child_lineage",
+        lambda reader, proposal: proof_calls.append(("lineage", reader)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        codec,
+        "resolve_attested_decision",
+        lambda reader, proposal, decision: proof_calls.append(("attestation", reader)),
+        raising=False,
+    )
     monkeypatch.setitem(sys.modules, "image_correction.reviewed_placement", codec)
     parent, _ = store.create_job(
         "parent",
@@ -503,6 +525,44 @@ def test_authorized_normal_child_completes_without_mutating_parent(
     parent = store.get_job(publication.parent_job_id)
     assert parent is not None and parent.etag == publication.parent_etag
     assert store.placement_dispatch(publication.proposal_id) is not None
+    calls = sys.modules["image_correction.reviewed_placement"].proof_calls
+    assert [kind for kind, _ in calls] == ["lineage", "attestation"]
+    assert all(reader is calls[0][1] for _, reader in calls)
+
+
+@pytest.mark.parametrize("lost", ["lineage", "attestation"])
+def test_r3_completion_without_bound_proof_refuses_inside_the_store(
+    store: CorrectionJobStore,
+    publication: PlacementPublicationRecord,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+) -> None:
+    """R3 I3: a direct COMPLETED transition cannot persist a child whose proof is lost."""
+
+    def refuse(*_: object) -> None:
+        raise ValueError(f"{lost} no longer resolves")
+
+    codec = sys.modules["image_correction.reviewed_placement"]
+    target = (
+        "validate_placement_child_lineage" if lost == "lineage" else "resolve_attested_decision"
+    )
+    monkeypatch.setattr(codec, target, refuse)
+    child = ready_child(store, publication)
+    register(store, publication)
+    for state in (
+        CorrectionJobState.CANDIDATE_RUNNING,
+        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+    ):
+        child = store.transition(child.job_id, state, expected_etag=child.etag)
+    with pytest.raises(CorrectionJobConflictError, match="bound SOURCE attestation"):
+        store.transition(child.job_id, CorrectionJobState.COMPLETED, expected_etag=child.etag)
+    unchanged = store.get_job(child.job_id)
+    assert unchanged is not None and unchanged.etag == child.etag
+    assert unchanged.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    stopped = store.transition(
+        child.job_id, CorrectionJobState.NEEDS_REVIEW, expected_etag=child.etag
+    )
+    assert stopped.state is CorrectionJobState.NEEDS_REVIEW
 
 
 def test_new_proposal_nonce_child_and_artifact_cannot_reissue_same_parent(

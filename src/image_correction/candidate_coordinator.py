@@ -57,6 +57,8 @@ COMPOSITE_EMPTY_MASK_JOB_REASON = "candidate_support_mask_empty"
 COMPOSITE_EVIDENCE_UNBOUND = "composite_evidence_unbound"
 # Protocol-bound refusal: a paused candidate no longer matches its live route.
 CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
+# Protocol-bound reason: a placement child's candidate needs a human final count.
+PLACEMENT_FINAL_COUNT_REQUIRED = "placement_final_count_required"
 
 
 class CandidateCoordinatorError(RuntimeError):
@@ -667,6 +669,16 @@ class CandidateCoordinator:
                         expected_etag=current.etag,
                         reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
                     )
+                # R3 (decision 148): an added object's count is true only after a human
+                # counts the displayed final image, so a candidate of an ADD plan never
+                # completes automatically, composite or not.
+                if self._requires_final_count(job_id, route.service_id):
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code=PLACEMENT_FINAL_COUNT_REQUIRED,
+                    )
                 if (
                     self._settings.review_mode is CandidateReviewMode.AUTOMATIC
                     and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -797,6 +809,14 @@ class CandidateCoordinator:
                 or routes[job.candidate_index].preservation_strategy is not strategy
             ):
                 raise CandidateCoordinatorError(CANDIDATE_REVIEW_ROUTE_MISMATCH)
+            if self._requires_final_count(job_id, candidate.service_id):
+                from image_correction.reviewed_placement import require_placement_final_count
+
+                try:
+                    require_placement_final_count(self._store, candidate)
+                except (CorrectionJobStoreError, ValueError, TypeError, OSError):
+                    # A reviewer accepts quality, but cannot waive the final count.
+                    raise CandidateCoordinatorError(PLACEMENT_FINAL_COUNT_REQUIRED) from None
             if candidate.production_eligible and not candidate.evaluation_only:
                 return self._store.transition(
                     job_id,
@@ -892,6 +912,28 @@ class CandidateCoordinator:
         active_route = self._active_routes.get(job_id)
         if active_route is not None:
             await run_non_abandonable_thread(active_route.cancel_and_cleanup, job_id)
+
+    def _requires_final_count(self, job_id: str, service_id: str) -> bool:
+        """R3 invariant I1: the final count keys on the shared content predicate.
+
+        A placement child always needs it. Any other candidate needs it when its stored
+        route authorization introduces content (a declared ADD or an edit touching an
+        unobserved entity), uses a footprint the gates forbid, or cannot be read, so
+        doubt pauses for a count that only an attested placement child can supply.
+        """
+
+        if self._store.placement_for_child(job_id) is not None:
+            return True
+        from image_correction.reviewed_placement import authorization_requires_final_count
+
+        try:
+            record = self._store.authorization_for_job_route(job_id, service_id)
+            if record is None:
+                return True
+            payload = self._store.read_artifact(record.payload_artifact_id)
+        except (CorrectionJobStoreError, ValueError, TypeError, OSError):
+            return True
+        return authorization_requires_final_count(payload)
 
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         if self._store.placement_for_child(job_id) is not None:
@@ -1572,6 +1614,7 @@ __all__ = [
     "RELATION_ATTESTATION_REQUIRED",
     "RELATION_ATTESTATION_UNEXPECTED",
     "RELATION_CANDIDATE_REVIEW_REQUIRED",
+    "PLACEMENT_FINAL_COUNT_REQUIRED",
     "CandidateAdmissionError",
     "CandidateCoordinator",
     "CandidateCoordinatorError",

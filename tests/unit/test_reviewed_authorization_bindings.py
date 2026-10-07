@@ -264,13 +264,21 @@ def test_each_support_evidence_cross_artifact_field_is_bound(field):
         registry.resolve_authority(authorization)
 
 
-@pytest.mark.parametrize("kind", ["placement", "global"])
+_REGION_SET = {"footprint": "placement", "global": "global"}
+
+
+@pytest.mark.parametrize("kind", ["footprint", "global"])
 def test_approved_region_sets_must_equal_reviewed_plan(kind):
+    # ``footprint`` is a non-ADD edit on a placement region; an ADD needs F4 (R3).
     store, registry, authorization, raw = _stored_review_probe(_request(kind))
     assert registry.resolve_authority(authorization)
     support = authorization.support_request
     support = replace(
-        support, evidence=replace(support.evidence, **{f"approved_{kind}_region_ids": frozenset()})
+        support,
+        evidence=replace(
+            support.evidence,
+            **{f"approved_{_REGION_SET[kind]}_region_ids": frozenset()},
+        ),
     )
     authorization = _bind(store, replace(authorization, support_request=support), raw)
     with pytest.raises(ReviewedAuthorizationError, match="support region binding changed"):

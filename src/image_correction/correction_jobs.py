@@ -106,6 +106,11 @@ class CorrectionArtifactKind(StrEnum):
     PLANNING_EVIDENCE = "planning_evidence"
     PLACEMENT_PROPOSAL = "placement_proposal"
     PLACEMENT_RESPONSE = "placement_response"
+    # R3: the human SOURCE-count and clause attestation of one F4 accept (parent job),
+    # and the human final-count attestation of one displayed candidate (placement child).
+    # Both are non-executable evidence; only the registry mints placement authority.
+    PLACEMENT_ATTESTATION = "placement_attestation"
+    PLACEMENT_FINAL_ATTESTATION = "placement_final_attestation"
     PLAN_REVIEW_BUNDLE = "plan_review_bundle"
     REVIEWED_PLAN = "reviewed_plan"
     REVIEWED_AUTHORIZATION = "reviewed_authorization"
@@ -928,6 +933,40 @@ class CorrectionJobStore:
         self.read_artifact(str(evidence[0][0]))
         return parent
 
+    def _require_completion_proof(
+        self,
+        connection: sqlite3.Connection,
+        publication: PlacementPublicationRecord,
+        decision: PlacementDecisionRecord,
+    ) -> None:
+        """R3 invariant I3: a durable COMPLETED needs the decision-bound proof.
+
+        The exact SOURCE attestation the accept decision binds and the child lineage are
+        re-resolved read-only through this transaction's own connection (no nested
+        transaction), so evidence lost or corrupted after the final count can never be
+        persisted as a success. Stopping states never reach this check.
+        """
+
+        from image_correction.reviewed_placement import (
+            PROPOSAL_MAX_BYTES,
+            decode_proposal,
+            resolve_attested_decision,
+            validate_placement_child_lineage,
+        )
+
+        reader = _TransactionPlacementReader(self, connection)
+        try:
+            proposal = decode_proposal(
+                reader.read_artifact(publication.proposal_artifact_id),
+                max_bytes=PROPOSAL_MAX_BYTES,
+            )
+            validate_placement_child_lineage(reader, proposal)
+            resolve_attested_decision(reader, proposal, decision)
+        except (CorrectionJobStoreError, ValueError, TypeError) as error:
+            raise CorrectionJobConflictError(
+                "placement completion lacks its bound SOURCE attestation or lineage"
+            ) from error
+
     def _placement_transition(
         self,
         connection: sqlite3.Connection,
@@ -987,6 +1026,9 @@ class CorrectionJobStore:
             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
         }:
             raise CorrectionJobConflictError("placement dispatch is spent; fallback is forbidden")
+        if to_state is CorrectionJobState.COMPLETED:
+            self._require_completion_proof(connection, publication, decision)
+            return
         if to_state is not CorrectionJobState.CANDIDATE_RUNNING:
             return
         self._require_transaction_capacity(3)
@@ -1176,6 +1218,14 @@ class CorrectionJobStore:
             if media_type != PLACEMENT_PROPOSAL_MEDIA_TYPE:
                 raise CorrectionJobConflictError("placement proposal media type differs")
             decode_proposal(data, max_bytes=PROPOSAL_MAX_BYTES)
+        elif kind in {
+            CorrectionArtifactKind.PLACEMENT_ATTESTATION,
+            CorrectionArtifactKind.PLACEMENT_FINAL_ATTESTATION,
+        }:
+            from image_correction.reviewed_placement import decode_attestation_record
+
+            # Strict canonical decoding only; binding is checked by its consumers.
+            decode_attestation_record(kind.value, media_type, data)
         self._require_transaction_capacity(1)
         digest = hashlib.sha256(data).hexdigest()
         identity_digest = hashlib.sha256(f"{job_id}\0{kind.value}\0{digest}".encode()).hexdigest()
@@ -1342,14 +1392,20 @@ class CorrectionJobStore:
     def artifacts_for_job(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]:
         _validate_identifier(job_id, "job_id")
         with self._connection() as connection:
-            rows = connection.execute(
-                """
-                SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
-                       relative_path, created_at
-                FROM correction_artifacts WHERE job_id = ? ORDER BY created_at, artifact_id
-                """,
-                (job_id,),
-            ).fetchall()
+            return self._artifacts_for_job(connection, job_id)
+
+    @staticmethod
+    def _artifacts_for_job(
+        connection: sqlite3.Connection, job_id: str
+    ) -> tuple[CorrectionArtifactRecord, ...]:
+        rows = connection.execute(
+            """
+            SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                   relative_path, created_at
+            FROM correction_artifacts WHERE job_id = ? ORDER BY created_at, artifact_id
+            """,
+            (job_id,),
+        ).fetchall()
         return tuple(_artifact_from_row(row) for row in rows)
 
     def read_artifact(self, artifact_id: str) -> bytes:
@@ -1357,14 +1413,17 @@ class CorrectionJobStore:
 
         _validate_identifier(artifact_id, "artifact_id")
         with self._connection() as connection:
-            row = connection.execute(
-                """
-                SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
-                       relative_path, created_at
-                FROM correction_artifacts WHERE artifact_id = ?
-                """,
-                (artifact_id,),
-            ).fetchone()
+            return self._read_artifact(connection, artifact_id)
+
+    def _read_artifact(self, connection: sqlite3.Connection, artifact_id: str) -> bytes:
+        row = connection.execute(
+            """
+            SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                   relative_path, created_at
+            FROM correction_artifacts WHERE artifact_id = ?
+            """,
+            (artifact_id,),
+        ).fetchone()
         if row is None:
             raise CorrectionJobConflictError("correction artifact does not exist")
         record = _artifact_from_row(row)
@@ -2631,6 +2690,45 @@ class CorrectionJobStore:
         if row is None:
             raise CorrectionJobConflictError("correction job does not exist")
         return _job_from_row(row)
+
+
+class _TransactionPlacementReader:
+    """Read-only view of the store bound to one open write transaction (R3 I3).
+
+    It offers exactly the read methods the placement evidence validators use, answered
+    through the transaction's own connection, so a terminal transition re-resolves its
+    proof against the same snapshot it is about to commit, without a nested
+    transaction. It has no write method.
+    """
+
+    __slots__ = ("_connection", "_store")
+
+    def __init__(self, store: CorrectionJobStore, connection: sqlite3.Connection) -> None:
+        self._store = store
+        self._connection = connection
+
+    def get_job(self, job_id: str) -> DurableCorrectionJob | None:
+        _validate_identifier(job_id, "job_id")
+        row = self._connection.execute(
+            "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        return None if row is None else self._store._load_job(self._connection, job_id)
+
+    def artifacts_for_job(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]:
+        _validate_identifier(job_id, "job_id")
+        return self._store._artifacts_for_job(self._connection, job_id)
+
+    def read_artifact(self, artifact_id: str) -> bytes:
+        _validate_identifier(artifact_id, "artifact_id")
+        return self._store._read_artifact(self._connection, artifact_id)
+
+    def placement_decision(self, proposal_id: str) -> PlacementDecisionRecord | None:
+        _validate_identifier(proposal_id, "proposal_id")
+        return self._store._load_placement_decision(self._connection, proposal_id)
+
+    def get_placement_publication(self, proposal_id: str) -> PlacementPublicationRecord | None:
+        _validate_identifier(proposal_id, "proposal_id")
+        return self._store._load_placement_publication(self._connection, proposal_id)
 
 
 def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:

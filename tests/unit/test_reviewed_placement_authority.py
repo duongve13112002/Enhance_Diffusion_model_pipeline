@@ -267,12 +267,16 @@ def test_support_requires_authority_and_preserves_exact_box_mask() -> None:
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=token,
     )
+    # R3: approved_scope is no longer an authority-free baseline, so the exact box mask
+    # is compared with the independently rasterized fixture box (0.25-0.75 of 8 px).
     baseline = assemble_correction_pipeline_input(
         _request("placement", editor_seed=37),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
+    assert baseline.edit_request is None
+    assert baseline.support_reason_code == "placement_not_permitted"
     assert result.edit_request is not None
-    assert result.diagnostic_support_mask_png == baseline.diagnostic_support_mask_png
+    assert result.diagnostic_support_mask_png == _mask((2, 2, 6, 6))
 
 
 @pytest.mark.parametrize(
