@@ -39,6 +39,29 @@ def test_a_package_pinned_in_two_requirement_files_has_one_version(project_root:
     assert conflicts == []
 
 
+def test_numpy_is_one_runtime_pin_shared_by_every_manifest(project_root: Path) -> None:
+    # User decision 159c: the bounded-drift metrics import NumPy at runtime, so the
+    # correction service's runtime manifest pins it. requirements-dev.txt includes the
+    # runtime file instead of repeating the pin, and every platform lock that resolves
+    # NumPy (editor, SAM 3) records the same version.
+    runtime = _pins(project_root / "requirements.txt")
+    assert "numpy" in runtime
+    assert "numpy" not in _pins(project_root / "requirements-dev.txt")
+    others = sorted(project_root.glob("requirements*.txt")) + sorted(
+        project_root.glob("requirements*.lock")
+    )
+    versions = {
+        path.name: pins["numpy"].split("+", 1)[0]
+        for path in others
+        if "numpy" in (pins := _pins(path))
+    }
+    assert {
+        "requirements-editor-windows-cu130.lock",
+        "requirements-sam3-windows-cu130.lock",
+    } <= set(versions)
+    assert set(versions.values()) == {runtime["numpy"]}
+
+
 def test_the_correction_tokenizer_dependencies_are_runtime_pins(project_root: Path) -> None:
     runtime = _pins(project_root / "requirements.txt")
     editor = _pins(project_root / "requirements-editor.txt")

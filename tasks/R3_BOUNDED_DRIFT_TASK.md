@@ -772,3 +772,281 @@ Per the pre-registration nothing was retuned, and the thresholds are **not** rec
   - retuning on the held-out results;
   - the research rows;
   - the Fable consultation and the WP8 regeneration.
+
+## Attempt 3
+
+### Assignment (attempt 3)
+
+- **Host and model:** Claude Code, Opus 5.5 (`claude-opus-5-5`), tier 3, attempt 3 of 4, Claude-only mode. The PM records the agent definition and effort.
+- **Basis:** user decision 159 (2026-10-07).
+  - 159b: N057 option 1, real-data calibration per route. First diagnose the Qwen 2 px displacement on the stored raws (CPU only). Then the user labels a small real set per route, and the sets are pre-registered before any run.
+  - 159c: NumPy joins the runtime manifest at the version already in the canonical `.venv`. Nothing is installed.
+- **Scope:**
+  1. research evidence;
+  2. the displacement diagnosis;
+  3. the NumPy manifest change;
+  4. a labelling package per route under the main checkout's `.tmp/r3p-labels/`, and the pre-registration.
+- **Out of scope:** any calibration run, phase A, any GPU work, and any change to an evidence-hashed route.
+
+### Configuration impact (attempt 3)
+
+- **No runtime configuration changes.** No service, backend, profile, schema or tracked threshold changes. The new module `bounded_drift_realdata.py` is offline CPU tooling. Only its CLI imports it, and it takes its inputs from CLI flags (audited below).
+- **NumPy is now a runtime dependency pin.** This changes a dependency manifest, not a setting. Every image that installs `requirements.txt` (correction, VLM and knowledge) now pins `numpy==2.5.3` explicitly. Before this change it arrived transitively, or through `requirements-dev.txt` in the development profile.
+
+### Research evidence (attempt 3, primary sources before code)
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| What canvas does Qwen-Image-2.1 encode a condition image at? | `.venv` diffusers `0.41.0.dev0`, commit `e0118ade2f60234c41bacf40330a7e2f61108849`: `pipelines/qwenimage21/pipeline_qwenimage21.py` lines 149-154, 621-627, 656-662 | raw | The condition canvas is `calculate_dimensions(output_resolution², w / h)`, rounded to multiples of 32. It is independent of the requested `height`/`width`. For a 1536x1024 source at `output_resolution` 1024 it is 1248x832, scale 0.8125. For a 2048² source it is 1024², scale 0.5. | documented (source) |
+| What canvas does it generate? | Same file, lines 624-633; `self.vae_scale_factor = 16` (line 201) | raw | The caller's `height`/`width` are used when given, floored to a multiple of 32 (`vae_scale_factor * 2`). | documented (source) |
+| How is the condition resized? | Same file, line 660 (`self.image_processor.resize`); diffusers `image_processor.py` `VaeImageProcessor.resize` with `resize_mode="default"` | raw | Plain PIL `Image.resize` with Lanczos. There is no crop and no padding. | documented (source) |
+| Is PIL's Lanczos resize centre-aligned? | Experiment: `.venv` Pillow 12.3.0, a 1-D feature resized 1536 → 1248 | experiment | The feature's resized position equalled the centre-aligned prediction `(x + 0.5) * s - 0.5` (325.4062 px). The resize adds no half-pixel offset. | experiment |
+| Where do RoPE positions place each grid? | diffusers `models/transformers/transformer_qwenimage21.py` lines 698-699 | raw | Positions run `range(-(n - n // 2), n // 2)`, so every grid is zero-centred: centre -0.5 for even n, -1 for odd n. A condition grid and a target grid of different token counts share a centre, not a scale. The half-token offset this implies was turned into a prediction (`Qwen21ConditionGeometry.half_token_dx/dy`) and refuted by measurement (below). | documented (source); experiment |
+| Does the VAE pad asymmetrically? | diffusers `models/autoencoders/autoencoder_kl_qwenimage21.py` lines 273-275 | raw | `ZeroPad2d((0, 1, 0, 1))` before each stride-2 conv. It is asymmetric (right and bottom), but identical on both axes, so it cannot produce the measured x-dominant shift. | documented (source) |
+| Does the serving runtime resize the source? | WeeLLM `de0fa799` (R2 pin), `weellm/pipelines/weebasepipeline.py` lines 185-209 | raw | The source is auto-resized with Lanczos only when a side is not a multiple of the divisor (64; 16 for Flux). 1024x1536, 1536x1024 and 2048² are passed unchanged. | documented (source) |
+| What does our adapter pass? | `src/image_correction/qwen21_editor.py` lines 469-486; WP8 profile `configs/evaluation/wp8-wp8-final-q-qwen-image-images-edit-plan.local.yaml` (sha256 `e9108d3b…`) lines 491 and 529 | raw | `height`/`width` = the source size, and `output_resolution` = `config.condition_resolution`, which is 1024 in the WP8 profile. The condition canvas (1248x832) therefore differs from the target canvas (1536x1024). | code inspection |
+| Sub-pixel registration method | Guizar-Sicairos, Thurman and Fienup, "Efficient subpixel image registration algorithms", Opt. Lett. 33(2):156-158, 2008 | summary | Upsampled matrix-multiply DFT around the integer peak gives 1/k px accuracy without a full upsampled FFT. Used with k = 20 over ±1.5 px. | documented (paper, summary) |
+| Accuracy of the windowed estimator on our tile sizes | Experiment: `phase_correlation` on band-limited textures, 4 seeds | experiment | Worst error 0.025 px for sub-pixel shifts up to 3 px, cropped from a larger image (realistic edge content), on 128 and 256 px tiles. The 64 px tiles reach 0.30 px for circular shifts up to 8 px (Hann bias). The diagnosis therefore uses 256 and 512 px tiles. | experiment |
+| Robust fit scale | MAD consistency constant 1.4826 (Rousseeuw and Croux 1993, standard) | summary | MAD × 1.4826 estimates σ for Gaussian residuals. Tiles beyond 3σ + median (at least 0.25 px) are rejected for up to 3 rounds. | documented (summary) |
+| Luma used for registration | Pillow 12.3.0 `Image.convert("L")` (ITU-R 601-2, fixed point) | experiment | `luma()` matches Pillow exactly (`test_luma_matches_pillow`). | experiment |
+| Where must the NumPy pin go? | `docs/dependencies-and-environments.md`; `requirements.txt`, `requirements-dev.txt` (`-r requirements.txt`); `requirements.lock` header; `tests/unit/test_requirement_pins.py`; `MANIFEST.json` | raw | Runtime pins live in `requirements.txt`. `requirements.lock` is the historical Sprint 2 foundation snapshot, which the doc says to regenerate from `requirements-dev.txt` and never maintain independently; the R2 WP12-B2d runtime pins did not touch it. `MANIFEST.json` is a stale release-0.15 snapshot. The Windows CUDA editor and SAM 3 locks already pin `numpy==2.5.3`. | documented (repo) |
+| Installed NumPy | `python -m pip show numpy`; `python -m pip check` (read-only, canonical `.venv`) | raw | `numpy 2.5.3` imported from `<root>/.venv/Lib/site-packages`; `No broken requirements found.` | environment |
+
+### Qwen displacement diagnosis
+
+**Tool.** `scripts/bounded_drift_realdata.py displacement` (new, CPU only; method in `bounded_drift_realdata.py`):
+- It phase-correlates luma tiles of the source and the raw candidate.
+- Tiles within `exclude_margin_px` of the support are skipped, and tiles below `min_peak` are dropped.
+- It fits `d = t + (s - 1)(pos - centre)` per axis, peak-weighted, with MAD rejection.
+- It reports the far-field difference before and after removing the fitted translation with a band-limited Fourier shift. That shift is diagnosis only and is never applied to a delivered image.
+- Sign: `moved(x) = reference(x - d)`, so a negative `tx` means the raw's content sits to the left of the source's.
+
+**Inputs.** The wp8-final-q, e, d and c raws, plus five Qwen qualification pairs from `runs/r2-final/20261005-071500`. The tool deduplicates by (source, raw); wp8-final-d and c are byte-identical to e. The two SDXL vi-mug rows are skipped because they have no stored raw.
+
+**Reports** (both cited):
+- `<worktree>/.tmp/calibration/displacement-a3.json`: sha256 `ce78d7b00a477a47216ea482f5a7f7488109ddfd82087a7793a86c3d2db4a91e`, defaults (tile 256, stride 128, min peak 0.1).
+- `<worktree>/.tmp/calibration/displacement-a3-512.json`: sha256 `299a1d86e5ad9eb8e43f2b1f046d2f9f46d55f8b235ba93d994317e3aef8d373`, tile 512, min peak 0.05.
+- Each has 32 rows and 2 skipped, and took about 74 s.
+
+| Row (Qwen route) | Size | Condition canvas | tx, ty (256) | tx, ty (512) | Scale x, y (256) | Far over-16 fraction, before → after |
+|---|---|---|---|---|---|---|
+| wp8 C01 | 1024x1536 | 832x1248 | -2.55, +0.36 | -2.65, +0.13 | 0.9987, 0.9984 | 0.056 → 0.038 |
+| wp8 C12 | 1024x1536 | 832x1248 | -2.60, +0.32 | -2.73, +0.19 | 0.9986, 0.9982 | 0.057 → 0.039 |
+| wp8 C06 (global) | 1536x1024 | 1248x832 | -2.44, +0.66 | -2.35, +0.70 | 0.9986, 0.9997 | relight, n/a |
+| wp8 C07 | 1536x1024 | 1248x832 | -1.10, +1.00 | no tiles | 0.9995, 0.9999 | 0.244 → 0.171 |
+| wp8 C10 | 1536x1024 | 1248x832 | -1.58, -0.13 | -1.79, -0.12 | 0.9988, 0.9991 | 0.149 → 0.111 |
+| wp8 C03 | 1536x1024 | 1248x832 | no confident tile (whole-scene change) | no fit | – | – |
+| qual base 1536x1024, instruction | 1536x1024 | 1248x832 | -1.33, +0.05 | -1.54, -0.09 | 1.0004, 1.0008 | – |
+| qual base 1536x1024, reference | 1536x1024 | 1248x832 | -1.35, -0.51 | -1.38, -0.51 | – | – |
+| qual images-edit, instruction | 1536x1024 | 1248x832 | -0.41, +0.79 | -0.81, +0.48 | – | – |
+| qual base 2048, instruction | 2048² | 1024² | no fit | -3.30, -0.43 | – | – |
+| qual 2048 images-edit, instruction | 2048² | 1024² | no fit | -2.74, +1.36 | – | – |
+
+**Controls on the same tool.**
+- **SDXL raws** (8 fitted rows): |t| ≤ 0.13 px, scale 1.000.
+- **FLUX.2 Klein raws:**
+  - 10 local rows: |t| ≤ 0.04 px, scale 1.000, peaks 0.15-0.59, and a far-field over-16 fraction of at most 0.026;
+  - the C06 relight: 0.13 px.
+
+**Findings.**
+1. **Qwen output is displaced.**
+   - The shift is mostly leftward: 0.4-2.7 px at a 0.8125 condition scale (1.1-2.7 px on the WP8 rows), and 2.7-3.3 px at 0.5.
+   - The y offset is small and of mixed sign (-0.5 to +1.4 px).
+   - The scale is about 0.998-0.999, about 1 px at the image edge.
+   - SDXL and FLUX raws through the same tool show no displacement, so the tool does not cause it.
+2. **The half-token hypothesis is refuted.** Zero-centred RoPE grids of different token counts predict a symmetric shift on both axes: -1.85 px at scale 0.8125 and -8 px at 0.5. The measurements are x-dominant, show no matching y shift, and reach about -3 px at 0.5.
+3. **The VAE padding and the runtime are ruled out.** The VAE padding is identical on both axes, and WeeLLM passes these sizes unchanged.
+4. **Cause: model-side, with the adapter's canvas mismatch as the only adapter-side factor.** The only adapter-side geometry factor is our adapter's mismatch between the condition canvas and the target canvas (`condition_resolution` 1024 against the source size).
+   - The largest shifts grow as the condition scale falls: up to 2.7 px at 0.8125, and 2.7-3.3 px at 0.5. That fits a contribution from the mismatch, but proving it needs a GPU run with matched canvases.
+   - The rest is the model's own regeneration geometry.
+   - Evidence class: CPU measurement on stored raws plus source inspection. The causal split between mismatch and model is a hypothesis.
+5. **Registration would not fix it.** Removing the fitted translation lowers the far-field over-16 fraction by only about 30% (C01 0.056 → 0.038, C10 0.149 → 0.111). That stays 10-40 times above FLUX's at most 0.026. Qwen native raws regenerate texture far from the edit as well as shifting it. A declared per-route registration step would not make them pass an outside-pixel bound. It would only remove the alignment-tolerance failure.
+
+**Proposed fix (not applied; PM decision).** `qwen21_editor.py` is evidence-hashed, and the fix needs GPU requalification.
+- **Change.** Make the adapter's condition canvas equal the target canvas. Either derive `output_resolution` so that `calculate_dimensions(r², w / h)` equals the target floored to 32 (1248 for 1536x1024 and 1024x1536; 2048 for 2048²), or validate with `qwen21_condition_geometry(...).canvases_match` and refuse a mismatched profile.
+- **Cost.** About 1.5 times the condition tokens at 1536x1024 (canvas area 1536x1024 against 1248x832) and 4 times at 2048², with matching VRAM and time.
+- **Budget.** The prompt-position budget uses the condition dimensions (`qwen21_editor.condition_frames` and `qwen_prompt_tokens`), so `max_positions` must be re-checked.
+- **Tests.**
+  - A unit test that the adapter's condition canvas equals the target canvas, or that the mismatch is refused, for the profile sizes.
+  - A GPU rerun of the Qwen WP8 rows C01, C10 and C12 with the matched canvas, measured with `displacement`. Acceptance: |tx| and |ty| at most 0.5 px.
+  - If the displacement persists, it is model-side and Qwen native stays `pixel_exact` or review-only.
+- **Hidden fixes rejected.** No realignment or compositing of the raw was applied or proposed to hide the drift.
+
+### NumPy runtime pin (decision 159c)
+
+- `requirements.txt`: `numpy==2.5.3` added, with a comment citing 159c. It is the version installed in the canonical `.venv` (`pip show`) and the one already pinned in `requirements-editor-windows-cu130.lock` and `requirements-sam3-windows-cu130.lock`.
+- `requirements-dev.txt`: its own `numpy==2.5.3` line was removed. It includes `-r requirements.txt`, so the pin is not duplicated. The dev profile resolves the same version.
+- `tests/unit/test_requirement_pins.py`: new `test_numpy_is_one_runtime_pin_shared_by_every_manifest`. It checks that the runtime file pins NumPy, the dev file does not repeat it, both Windows CUDA locks pin it, and every NumPy pin across `requirements*.txt` and `requirements*.lock` equals the runtime pin.
+- **Deviation from the brief's "runtime lock" wording.** `requirements.lock` was not edited. The repository's documented rule makes it a regenerated historical foundation snapshot, never hand-maintained, and the R2 runtime pins did not touch it either. No other runtime lock exists for the correction image. The PM decides whether to regenerate the lock.
+- No install was made. `pip check` reports no broken requirements.
+
+### Labelling package (decision 159b)
+
+**Command** (main checkout as `--project-root`; the stored runs are read-only):
+
+`python scripts/bounded_drift_realdata.py label-package --project-root <main> --run runs/r2-editor-comparison/wp8-final-e --run .../wp8-final-q --run .../wp8-final-d --run .../wp8-final-c --held-out-report .tmp/worktrees/r3-bounded-drift/.tmp/calibration/held-out-3.json --group sdxl_composite=sdxl-images-edit:composite_final --group flux_native=flux2-klein-images-edit:native_raw --group qwen_native=qwen-image-images-edit:native_raw --group global_relight=*:global_raw --group sdxl_native=sdxl-images-edit:native_raw --output-dir .tmp/r3p-labels`
+
+**Output** in the main checkout's `.tmp/r3p-labels/`, written create-only with LF endings. Images are referenced by relative path only: nothing is copied, and nothing is tracked.
+
+| File | sha256 | Content |
+|---|---|---|
+| `labels.csv` | `f416056545e3a7c68e00fbe68ca200ff1c666c7ce206de35cbb2624c60adf1a5` | One row per item: `item_id`, `group`, `case`, `route`, `role`, the output, source, mask and raw paths with their sha256, `held_out_3_seen`, `split`, and empty `label` and `note` columns |
+| `index.html` | `6e2dd9463ebfafb5968eeb3b8e66e258fc1771f75fabf9b92af737f8d490772c` | Contact sheet: source, output and mask per item, a Flicker toggle, good/bad/unsure buttons, a note field, and "Export labels CSV" |
+| `manifest.json` | `1527b9313e6dfa18623f3e4a5c4cf4c13fd68ef9ca90dd2f0d4fd7addeb7f582` | Schema `bounded-drift-label-package-v1`: the groups, runs, instructions, per-group counts, the held-out report digest (`83afc4e7…`), the CSV digest, and every item with its digests |
+
+| Group | Route and role | Items | Cases |
+|---|---|---|---|
+| `sdxl_composite` | SDXL, composite final | 9 | C01, C03, C07, C10, C12, json-lake, tags-mug, xml-umbrella, zh-mug |
+| `flux_native` | FLUX.2 Klein, native raw (decision 154 `native_only`) | 10 | C01, C03, C07, C10, C12 and five diagnostics |
+| `qwen_native` | Qwen-Image, native raw | 5 | C01, C03, C07, C10, C12 |
+| `global_relight` | any route, global raw | 3 | C06 on FLUX, Qwen and SDXL |
+| `sdxl_native` | SDXL, native raw (lets the calibration test decision 154's "SDXL keeps composite unless calibration says otherwise") | 9 | as `sdxl_composite` |
+
+- **Every referenced file was re-read and verified against its recorded digest** when the package was built.
+- **Browser check** (a scratch loopback server limited to `.tmp/r3p-labels` and `runs/r2-editor-comparison`, stopped afterwards): all 105 images load, including the `.blob` sources; there is no horizontal scroll; a label updates the counter; Flicker alternates source and output; the export produces 37 lines (header plus 36).
+- **Held-out flag.** All 36 items have `held_out_3_seen=yes` and `split=calibration`. Every stored WP8 candidate (27 unique rows) was measured by the attempt-2 held-out run, so none of them may enter a future test split. The CLI derives the flag from the held-out report's keys and refuses an unknown key.
+- **Shortfall against the brief's target** of about 10-20 items per route, balanced good and bad:
+  - The stored WP8 pool holds only 5 Qwen and 3 global items.
+  - Whether the items are good or bad is unknown until the user labels them; the PM's earlier labels covered 16 items only as general statements.
+  - The package uses every stored item. A balanced set needs a new GPU batch, which is the test split below.
+
+### Attempt 3 pre-registration (written before any calibration run)
+
+1. **Labels.** The user labels each item `good`, `bad` or `unsure` for preservation only, following the page's instructions. `unsure` items are excluded. A label applies to the exact bytes named by the CSV digests, and changed bytes invalidate the label.
+2. **Split.**
+   - **Calibration split:** the 36 items above, all already seen by the attempt-2 held-out run.
+   - **Test split:** a new GPU batch (PM decision, GPU required). Per calibrated route it needs at least 10 fresh items on sources and prompts not used in WP8, with at least 3 user-labelled bads.
+     - Real failures come first. If they are short, the test reports how many real bads it has and does not substitute synthetic ones.
+     - The test items are labelled before any metric is computed on them and are evaluated once.
+3. **Per-route derivation.**
+   - The run-3 rule (`derive_thresholds`, inputs geometry v2 as in `N057-bounded-drift-calibration-inputs.json`, unchanged) is run separately per route.
+   - **Known goods:** the route's user-labelled real goods together with the run-3 synthetic decisive goods.
+   - **Known bads:** the route's user-labelled real bads together with the synthetic decisive bads.
+   - **Placement:** the same headroom (×1.5 plus the field's step) and the midpoint to the nearest decisive bad beyond that bound, clipped to the safety range.
+   - **Routes and roles:** SDXL and FLUX are calibrated on the role each route delivers (SDXL composite final, FLUX native raw). `sdxl_native` is calibrated only if the user asks to test SDXL native.
+4. **Calibration acceptance per route (resubstitution).**
+   - The route needs at least 5 real goods and at least 3 bads (real, or synthetic decisive bads of that route's scope).
+   - Every labelled good must pass, and every labelled bad must be refused by a violation of its own scope.
+   - Otherwise the route gets no thresholds and stays `pixel_exact`.
+5. **Route exceptions.**
+   - **Qwen native:** not calibrated until the PM decides the displacement fix and a matched-canvas GPU rerun is measured, because the current raws exceed the 2 px alignment tolerance by construction.
+   - **Global relight:** 3 stored items cannot meet step 4. It stays review-only until the test batch adds items.
+6. **Test acceptance** (frozen thresholds, one evaluation): no labelled bad may pass, and at least 7 of 10 labelled goods must pass, per route. The 7/10 bar is a PM proposal for the PM and the user to confirm before the test batch runs.
+7. **Never:** retune on the test split, reuse the run-3 thresholds `2dcad4b8…` as a result, or move a calibration item into the test split.
+
+### Completion report (attempt 3)
+
+**Changed files** (base `c78bebb`):
+- new `src/image_correction/bounded_drift_realdata.py`:
+  - the displacement diagnosis: phase correlation, robust affine fit, Fourier residual and the pinned Qwen-Image-2.1 canvas arithmetic;
+  - the labelling package: held-out identities, digest-verified items, CSV, contact sheet and manifest.
+- new `scripts/bounded_drift_realdata.py`: the `displacement` and `label-package` CLI. Outputs go only under `<root>/.tmp`, create-only, with LF endings. The import origin is asserted.
+- new `tests/unit/test_bounded_drift_realdata.py`: 32 collected test items (parametrized cases included) and two Hypothesis properties.
+- `requirements.txt`, `requirements-dev.txt` and `tests/unit/test_requirement_pins.py`: the NumPy pin.
+- `docs/note/N057-bounded-drift-calibration.md` and its index row in `docs/note/README.md`: an attempt-3 section.
+- Not changed: every runtime module, profile and evidence-hashed file, and `requirements.lock`.
+
+**Checks** (canonical `.venv` read-only, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, TEMP, TMP, basetemps and caches under `<worktree>/.tmp/r3p-att3`):
+
+| Check | Result | Label |
+|---|---|---|
+| `ruff check` and `ruff format --check` (src, tests, scripts), `flake8` (src, tests), `mypy` (CI scope) on the final bytes | all pass; mypy reports no issues in 176 source files | static |
+| Delta tests: `test_bounded_drift_realdata.py` and `test_requirement_pins.py` | 35 passed; `bounded_drift_realdata.py` coverage 96.87% | unit |
+| Import origin, parent and child process | `<worktree>/src/image_correction` | environment |
+| `pip show numpy`, `pip check` (read-only) | 2.5.3; no broken requirements | environment |
+| Displacement diagnosis, twice (256 and 512 px tiles) | as above | CPU measurement on stored artifacts |
+| Label package build and browser check | 36 items, digests verified, 105/105 images load | CPU tooling; manual UI check |
+| Targeted mutants (`<worktree>/.tmp/r3p-att3/mutants.json`) | 6/6 killed; control 35 passed | mutation |
+
+| Mutant | Change | Focused test | Result |
+|---|---|---|---|
+| M1 | phase-correlation cross-power sign flipped | `test_phase_correlation_recovers_integer_and_subpixel_shifts` | killed |
+| M2 | robust gate keeps every tile | `test_fit_recovers_translation_and_scale_and_drops_outliers` | killed |
+| M3 | `_grid_centre` drops the `- 1` | `test_qwen21_condition_geometry_follows_the_pinned_arithmetic` | killed |
+| M4 | `split` is always `unassigned` | `test_label_items_dedupe_reruns_flag_seen_items_and_bind_digests` | killed |
+| M5 | the source digest re-check is removed | `test_label_items_refuse_any_tampered_referenced_file` | killed. This mutant would have survived the first test, which tampered only the mask; the sibling sweep now tampers each of the four referenced files. |
+| M6 | `requirements.txt` pins `numpy==2.5.2` | `test_numpy_is_one_runtime_pin_shared_by_every_manifest` | killed |
+
+**Configuration audit.** No runtime configuration changed. The rows below are the new offline CLI's inputs and the dependency pin.
+
+| Value | Validation | Example or profile | Override or failure test | Class |
+|---|---|---|---|---|
+| `--tile-px` (256) | int ≥ `MIN_TILE_PX` 32 and ≤ the image (`DisplacementSettings`) | this section's commands | `test_cli_displacement_reports_rows_and_reaches_every_setting` (64); `test_displacement_settings_are_validated`; `--tile-px 8` refused | configurable |
+| `--stride-px` (128) | positive int | same | same CLI test (32); settings test | configurable |
+| `--min-peak` (0.1) | finite, in (0, 1] | the 512 report uses 0.05 | CLI test (1.0 gives no fit); settings test | configurable |
+| `--exclude-margin-px` (32) | non-negative int | same | CLI test (0); settings test | configurable |
+| `--far-px` (64) | non-negative int | same | CLI test (4); settings test | configurable |
+| `--pixel-tolerance` (16) | int 0..255 | same | CLI test (0); settings test | configurable |
+| `--max-image-pixels` (16 777 216) | positive; the decoder refuses larger images | same | CLI test (1000 is refused, exit 1, nothing written) | configurable |
+| `--route-condition-resolution ROUTE=N` | positive int, a new ROUTE | `qwen-image-images-edit=1024` (WP8 profile value) | CLI test (`route-a=1024`; `route-a=0` and `noequals` refused) | configurable |
+| `--pair KEY SOURCE RAW N\|none` | paths inside the root and existing; N positive | the qualification pairs | CLI test (896) | configurable |
+| `--group NAME=ROUTE:ROLE` | `GroupSpec.parse`; unique names; known role | the five groups above | Hypothesis parse property; duplicate refused | configurable |
+| `--max-per-group` (20) | int ≥ 1 | same | `label-package` CLI test (1 leaves 1 out; 0 refused) | configurable |
+| `--output`, `--output-dir`, `--held-out-report` | resolved under `<root>/.tmp`; outputs create-only | same | CLI create-only test; another checkout and unknown held-out keys refused | configurable |
+| `numpy==2.5.3` | pin test across all manifests | `requirements.txt` | `test_numpy_is_one_runtime_pin_shared_by_every_manifest`; M6 | artifact-bound (dependency identity, decision 159c) |
+
+**Retained literals in the changed path.** No defects were found.
+- **protocol-bound:**
+  - the method constants `UPSAMPLE_FACTOR` 20, `REFINE_HALF_WIDTH_PX` 1.5, `SPECTRUM_FLOOR`, `ROBUST_SCALE` 3, `MAD_TO_SIGMA` 1.4826, `MIN_GATE_PX` 0.25, `FIT_ROUNDS` 3, `MIN_FIT_TILES` 4 and `REPORT_DECIMALS` 4;
+  - the schema strings `bounded-drift-displacement-v1` and `bounded-drift-label-package-v1`;
+  - `CSV_COLUMNS`, `LABEL_VALUES` and `LABEL_INSTRUCTIONS`;
+  - the CLI exit codes 0, 1 and 2.
+- **safety-bound:** `MIN_TILE_PX` 32 (the estimator's validity floor) and the 8 px minimum of `phase_correlation`.
+- **artifact-bound:** `QWEN21_VAE_SCALE` 16 and `QWEN21_DIMENSION_MULTIPLE` 32 (pinned diffusers `e0118ade`).
+- **test-only:** fixture textures, sizes and shifts.
+
+**Self-review** (every dimension):
+- **Correctness:**
+  - the sign convention is pinned by tests and the M1 mutant;
+  - the sub-pixel bias was measured and the test tolerances follow it;
+  - the fit falls back to `None` below 4 tiles and reports no scale without spread;
+  - the Qwen arithmetic was checked against the pinned source.
+- **Edge and failure paths:**
+  - flat tiles, missing tiles, unknown held-out keys, tampered files, bad flags and existing outputs all refuse;
+  - an `assert` in `build_label_items` became an explicit `CalibrationError`.
+- **Security and secrets:**
+  - `.secrets/` was not touched;
+  - outputs are confined to `<root>/.tmp`;
+  - the contact sheet JSON-escapes `</` and links only relative paths;
+  - the scratch server served only two allowlisted prefixes on loopback and was stopped.
+- **Evidence binding:** every package item carries its digests, which were re-verified at build time. The manifest binds the CSV and the held-out report.
+- **Lifecycle:** CPU only. The loopback server and its launcher were stopped, port 8765 is free, and no process is left running.
+- **Docs:** N057 and its index row only. Other docs wait for acceptance.
+- **Acceptance steps 1-5 of the assignment:** all met. No calibration run and no phase A.
+
+**Hash-scope impact.**
+- The new module is in `src/image_correction`, so it joins the WP8 `implementation_closure` digest, which is already stale on this branch.
+- `requirements.txt` is in no evidence scope.
+- The NumPy version recorded by served evidence is unchanged.
+
+**not_run:**
+- Any calibration run, phase A and the test-split GPU batch: out of scope, and they need user labels and a PM decision.
+- The GPU rerun with a matched Qwen canvas: proposed, needs GPU and a PM decision.
+- The full suite: worktrees never run it.
+- Linux: Ubuntu CI.
+- The Hypothesis `explore` profile: it is for reviewers.
+- Regenerating `requirements.lock`: by convention a PM or regeneration task.
+- A manual check in the user's own browser over `file://`: the check above used a loopback server, so the `file://` path, where relative links and `localStorage` are expected to work in Chromium browsers, is unverified.
+
+**Lessons learned** (proposed for `tasks/LESSONS_LEARNED.md` at acceptance):
+- **A digest test that tampers one file proves one check.**
+  - **Symptom:** M5, which removes the source re-check, would have survived the first tamper test.
+  - **Root cause:** the test tampered only the mask.
+  - **Prevention:** a binding test tampers each bound file (a parametrized sibling sweep).
+- **Test the source-derived model before trusting it.**
+  - **Symptom:** the half-token offset derived from the pinned RoPE source predicted -8 px at 2048², but -3 px was measured.
+  - **Prevention:** label a derived prediction as a hypothesis until a measurement confirms it, and keep the measurement tool independent of the hypothesis.
+
+### Handoff (attempt 3)
+
+- **Current status:** REVIEWING. The diagnosis, the NumPy pin, the labelling package and the pre-registration are done. No calibration run. The worktree holds uncommitted changes for the PM.
+- **What was already done:** see the completion report above.
+- **What the next agent must do:**
+  1. The user labels the 36 items in the main checkout's `.tmp/r3p-labels/index.html` and returns the exported `labels-filled.csv`.
+  2. The PM decides on the Qwen matched-canvas fix (GPU requalification), confirms the 7/10 test bar, and plans the test-split GPU batch.
+  3. Run the per-route calibration on the calibration split exactly as pre-registered.
+- **What must not be repeated:**
+  - the displacement diagnosis on the same raws;
+  - the research rows above;
+  - runs 1-3 and the held-out evaluation with `2dcad4b8…`;
+  - moving any of the 36 items into a test split.

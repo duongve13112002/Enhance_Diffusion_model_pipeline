@@ -4,8 +4,8 @@ Status:
 - **Run 3 (attempt 2) separated** the synthetic sets on every scope.
 - **The held-out WP8 evaluation agreed with only 4 of 16 labels.** The thresholds were frozen first. Every labelled bad was caught, but 12 of 12 labelled goods were refused.
 - **Outcome.** No threshold is adopted, and no profile selects `bounded_drift`.
-- **Pending a user decision** (see the end).
-- **Owners.** R3-P attempt 1 (runs 1 and 2, 2026-10-06) and attempt 2 (run 3, the held-out evaluation and the noise floor, 2026-10-07). Both were Opus 5.5 in Claude-only mode.
+- **User decision 159 (2026-10-07) chose option 1**, real-data calibration per route. Attempt 3 diagnosed the Qwen-Image displacement on CPU, built the user's labelling package and pre-registered the real-data calibration; no calibration has run yet (see the attempt-3 section).
+- **Owners.** R3-P attempt 1 (runs 1 and 2, 2026-10-06), attempt 2 (run 3, the held-out evaluation and the noise floor, 2026-10-07) and attempt 3 (the displacement diagnosis and the labelling package, 2026-10-07). All were Opus 5.5 in Claude-only mode.
 
 ## Question and purpose
 
@@ -256,9 +256,71 @@ Until the user decides:
 
 The run-3 thresholds (`2dcad4b8…`) are recorded evidence, not an adopted configuration.
 
+## Attempt 3: Qwen displacement and the real-data labelling package (decision 159b)
+
+Evidence type: CPU measurement on the stored WP8 and qualification raws, plus inspection of the pinned diffusers `e0118ade` and WeeLLM `de0fa799` source. No GPU, network or provider call. The task file's attempt-3 section has the research rows, the full tables and the commands.
+
+**Tool.** `scripts/bounded_drift_realdata.py displacement`:
+- windowed phase correlation per 256 or 512 px luma tile, refined to 0.05 px (Guizar-Sicairos et al. 2008), clear of the support;
+- a robust affine fit per axis;
+- the far-field difference before and after removing the fitted translation (diagnosis only).
+
+Measured estimator error: at most 0.025 px on 128-256 px tiles.
+
+Reports, `<worktree>/.tmp/calibration/`:
+- `displacement-a3.json`: sha256 `ce78d7b0…`;
+- `displacement-a3-512.json`: sha256 `299a1d86…`.
+
+| Route | Translation (x, y) | Scale | Far over-16 fraction, before → after registration |
+|---|---|---|---|
+| Qwen-Image, WP8 (condition 1248x832 for a 1536x1024 source) | x -1.1 to -2.7 px; y -0.1 to +1.0 px | 0.998-0.999 | C01 0.056 → 0.038; C10 0.149 → 0.111; C07 0.244 → 0.171 |
+| Qwen-Image, qualification 1536x1024 | x -0.4 to -1.5 px; y -0.5 to +0.8 px | about 1.000 | – |
+| Qwen-Image, qualification 2048² (condition 1024²) | x -2.7 to -3.3 px; y -0.4 to +1.4 px | about 1.000 | – |
+| FLUX.2 Klein (10 local rows) | ≤ 0.04 px | 1.000 | ≤ 0.026 |
+| SDXL (8 rows) | ≤ 0.13 px | 1.000 | – |
+
+**Findings.**
+- **The Qwen-Image native raws are displaced** by a mostly leftward translation and a slight contraction. SDXL and FLUX raws, measured by the same tool, are not.
+- **The source-derived explanations are refuted.**
+  - A half-token offset from zero-centred RoPE grids predicts -1.85 px on both axes at 1248x832 and -8 px at 1024². The measurements are x-dominant and about -3 px at 1024².
+  - The VAE's `ZeroPad2d((0, 1, 0, 1))` acts on both axes alike.
+  - WeeLLM does not resize these sizes.
+- **The only adapter-side factor is our canvas mismatch.** Our Qwen adapter passes the source size as the target but `condition_resolution` 1024. The pipeline therefore encodes the condition at a smaller canvas (`calculate_dimensions`), and the largest shifts grow as that canvas shrinks.
+- **The cause is not settled on CPU.** Whether the mismatch causes the shift, or the model's regeneration geometry does, needs a GPU run with matched canvases.
+- **Registration does not rescue Qwen native.** It removes only about 30% of the far-field change, which stays 10-40 times FLUX's. Qwen native also regenerates texture far from the edit.
+
+**Proposed fix (PM decision, GPU requalification; not applied).**
+- **Change.** Make the adapter's condition canvas equal the target canvas: derive `condition_resolution` (1248 for 1536x1024, 2048 for 2048²), or refuse a mismatch using `qwen21_condition_geometry(...).canvases_match`.
+- **Cost.** About 1.5 times the condition tokens at 1536x1024, and 4 times at 2048².
+- **Acceptance.** A matched-canvas rerun measured with this tool shows |t| ≤ 0.5 px. Otherwise Qwen native stays `pixel_exact` or review-only.
+
+**Labelling package.** In the main checkout's `.tmp/r3p-labels/`:
+- **Files:**
+  - `labels.csv`, sha256 `f4160565…`;
+  - `index.html`, the contact sheet with a flicker toggle, label buttons and a CSV export;
+  - `manifest.json`, sha256 `1527b931…`.
+- **Items:** 36, all digest-verified and referenced by path only:
+  - SDXL composite finals: 9;
+  - FLUX native raws: 10;
+  - Qwen native raws: 5;
+  - global relights: 3;
+  - SDXL native raws: 9.
+- **Split:** the attempt-2 held-out run measured every stored WP8 candidate. So every item is flagged `held_out_3_seen=yes`, `split=calibration`, and none may join a future test split.
+
+**Pre-registration** (summary; the full text is in the task file):
+- **Calibration:** per route, from the user's real labels together with the run-3 synthetic sets, using the run-3 derivation rule. A route needs at least 5 real goods and at least 3 bads, and complete resubstitution separation; otherwise it stays `pixel_exact`.
+- **Test:** a new GPU batch of at least 10 fresh items per route with at least 3 bads, labelled first and evaluated once. Acceptance: no bad passes, and at least 7 of 10 goods pass (the 7/10 bar is pending PM and user confirmation).
+- **Deferred:** the Qwen native calibration (until the fix decision) and the global relight (until more items exist).
+- **Never:** retune on the test split.
+
+**NumPy (decision 159c).**
+- `numpy==2.5.3` is now pinned in `requirements.txt` (the installed version) and is no longer repeated in `requirements-dev.txt`.
+- A test keeps every manifest's NumPy pin equal to it.
+- `requirements.lock` (the historical foundation snapshot) was not hand-edited.
+
 ## Validation still required
 
 - The user's choice among the options above; any new calibration is pre-registered first.
-- Under option 1: per-image real-editor labels, the Qwen displacement diagnosis and a new held-out set.
-- The profile flip (phase A) and the decision 156 profile strategies. These are blocked on calibrated thresholds and on the NumPy runtime-manifest decision.
+- Under option 1 (chosen): the user's labels for the attempt-3 package, the PM's decision on the Qwen matched-canvas fix with its GPU rerun, and the test-split GPU batch.
+- The profile flip (phase A) and the decision 156 profile strategies. These are blocked on calibrated thresholds. The NumPy runtime pin was added in attempt 3 (decision 159c), pending review.
 - Linux determinism of the metrics: Ubuntu CI. The golden report digest was regenerated for report schema v2 on Windows only.
