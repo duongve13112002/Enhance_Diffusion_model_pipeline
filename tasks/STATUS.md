@@ -4177,3 +4177,25 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - A2: the RR1-1 test and the RR2-F1 Hangul fillers.
 - **After a green CI:** P8 (Fable), the R2 final report, the artifact, and the R3 batch merge plus requalification.
 - **Running agents:** none.
+
+## User decision 159 (2026-10-07)
+
+The user returned and answered the pending questions:
+
+- **159a, CI.** Raise only the Ubuntu job limit to 90 minutes; Windows keeps 60. This supersedes decision 115 for Ubuntu. `cpu-ci.yml` now uses `timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 90 || 60 }}`.
+- **159b, R3-P.** N057 option 1: real-data calibration per route.
+  - First, the PM diagnoses the Qwen 2 px displacement on the stored raws (CPU only).
+  - Then the user labels a small real set per route, and the sets are pre-registered before any run.
+- **159c, NumPy.** Add NumPy to the runtime manifest, pinned to the version already in `.venv`. Nothing is installed. This is done on the R3-P branch before phase A.
+- **159d, PM decisions.** Every PM decision logged as "pending user review" is approved, including:
+  - A2 D2 and D7;
+  - the A3 brief decisions (`mode: off`, outage capped at NEEDS_REVIEW, the prompt-safety allowlist);
+  - A1 P1-P10;
+  - R3-P option 1;
+  - CI fix 3;
+  - the earlier R2 items.
+
+  The A3 implementer's D1-D20 are still under review; the PM triages them with the A3 reviews.
+- **Next.** Push `main` with the workflow change and dispatch CI once. In parallel:
+  - two opus-qa-high reviewers are reviewing A3 attempt 1 (`8cfd721`);
+  - a CPU diagnosis of the Qwen displacement runs for R3-P.
