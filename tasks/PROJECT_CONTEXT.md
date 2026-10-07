@@ -20,9 +20,12 @@ Authoritative compact snapshot, rewritten 2026-10-07 (documentation release 0.22
 | R3-P (`r3-bounded-drift-20261006`) | Optional pixel-exact preservation: `bounded_drift` check, per-route real-data calibration (decision 159b) | Attempt 3 done; waits for the user's relabelling (labels must judge preservation outside the mask) |
 | A1 (`r3-auto-retrieval`) | Reference-aware prompt compiler (Qwen indexed, FLUX compact v2, Gemini, SDXL) | Accepted with residuals |
 | A2 (`r3-retrieval-a2`) | Automatic bundle route `POST /knowledge-v1/auto-bundles` | Accepted with residuals; digest v2 reopened (decision 162c) |
-| A3 (`r3-a3-20261007`) | Orchestration of automatic retrieval, `references.mode: off` in every tracked profile until A4/A5 | Attempt 2 by Astra running; decisions 161e, 162b apply |
+| A3 (`r3-a3-20261007`) | Orchestration of automatic retrieval, `references.mode: off` in every tracked profile until A4/A5 | Attempt 5 FAIL (round 2); redesign chain: 6a by Astra running (bytes by reference, one lease-bound store door), 6b next; decisions 161e, 162b apply |
 | A4/A5 | Threshold calibration and live qualification of references | Not started |
-| E1-E3 (`r3-embedding-gemma2-20261007`) | EmbeddingGemma 2 as a selectable backend in `.venv-embedding-gemma2`, compare with Qwen embedding | E1 done; E2 reviews running; E3 GPU comparison next |
+| E1-E3 (`r3-embedding-gemma2-20261007`) | EmbeddingGemma 2 as a selectable backend in `.venv-embedding-gemma2`, compare with Qwen embedding | E1, E2 accepted; E2 merged into `r3-a2-digest-v2` (DV2+E2 accepted `4ce6bf8`); E3 GPU comparison running there |
+| QCS (`r3-qwen-condition-size-20261007`) | Qwen condition-size policy A (`match_output`), sizing plan, A/B diagnostic | Phase 2 accepted after attempt 3 (`17bb08c`); one-image A/B GPU run waits for the user |
+| QPREF (`r3-qpref-20261008`) | Dev prefers Qwen, then FLUX, SDXL; 3 rounds; 1400 s / 4500 s budgets (decision 169a) | Accepted `13b15a1` |
+| Fixture cleanup (`test-fixture-cleanup-20261007`) | Test fixtures delete their `.tmp/tests` trees | Round 2 Sol FAIL (concurrent-rename races); PM proposes accept with a threat model (pending user) |
 | R3-STORE-1 (`r3-store-publish-race-20261007`) | `publish_no_clobber` fix for the `add_artifact` race | Accepted `0dea745` with residuals |
 | R2-P8FIX (`r2-p8fix-20261007`) | P8 audit F1/F2: timeout bound, operator-child cleanup, scheduler restart refusal | Accepted `4bc3f0e`; merges and requalifies with the R3 batch |
 | WeeLLM bump (`r3-weellm-bump-20261006`) | Pin `f9330d1`, `triton`/`triton-windows` | Phase 1 accepted; phase 2 (install + GPU requalification) merges together with phase 1 |
