@@ -1869,12 +1869,17 @@ guardian = root / 'guardian.txt'
 owner = subprocess.Popen([sys.executable, '-c', owner_program, sys.argv[1],
     str(marker), sys.argv[2], str(guardian)])
 try:
+    # A child's write_text creates each file before writing it, so retry the
+    # parse until both texts are complete, as _wait_marker does.
     deadline = time.monotonic() + 8
-    while not (marker.exists() and guardian.exists()):
+    while True:
         assert time.monotonic() < deadline
-        time.sleep(.01)
-    ids = json.loads(marker.read_text())
-    guardian_pid = int(guardian.read_text())
+        try:
+            ids = json.loads(marker.read_text())
+            guardian_pid = int(guardian.read_text())
+            break
+        except (OSError, ValueError):
+            time.sleep(.01)
     owner.kill()
     owner.wait(timeout=3)
     deadline = time.monotonic() + 5

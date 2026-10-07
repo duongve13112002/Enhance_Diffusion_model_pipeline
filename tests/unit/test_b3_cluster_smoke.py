@@ -1605,11 +1605,16 @@ def test_native_owned_process_reaped_without_foreign_signals(
                 shutdown_seconds=0.2,
                 kill_seconds=2.0,
             )
+        # The child's write_text creates the file before it writes the text, so
+        # existence alone can expose an empty file (CI run 37551919831); wait for text.
         deadline = time.monotonic() + HANG_GUARD_SECONDS
-        while not origin_file.exists() and time.monotonic() < deadline:
+        reported = ""
+        while not reported and time.monotonic() < deadline:
             assert process.poll() is None
-            time.sleep(0.01)
-        assert origin_file.read_text() == str(expected_origin)
+            reported = origin_file.read_text() if origin_file.exists() else ""
+            if not reported:
+                time.sleep(0.01)
+        assert reported == str(expected_origin)
         child = driver.Child("vlm", process, owned.run / "vlm.stop", job)
         owned.child_owners[id(child)] = (process, process.pid)
         current = driver.LauncherSettings.model_validate(
