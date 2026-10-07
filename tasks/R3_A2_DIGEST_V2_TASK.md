@@ -301,7 +301,7 @@ Five changed-line mutants in copied src trees; focused combined tests only, no x
 
 #### not_run / limits
 
-Full suite, old mutants, fresh external research, live serving sockets, provider/network/model/GPU/Linux/H200, quality/performance/calibration and source-evidence requalification: not_run, outside this merge brief. Canonical venv unchanged/read-only; no dependency installation or real credential access. All Git mutations, staging, commit, push and merge completion: not_run, PM-owned. No service or persistent worker started; pytest/mutant subprocesses completed.
+Full suite, old mutants, fresh external research, remote serving, provider/network/model/GPU/Linux/H200, quality/performance/calibration and source-evidence requalification: not_run, outside this merge brief. Canonical venv unchanged/read-only; no dependency installation or real credential access. All Git mutations, staging, commit, push and merge completion: not_run, PM-owned. The recorded 17-module selection includes test-owned CPU loopback integration tests (one B3 loopback test, one external process-boundary test, four WP12 transport/TLS tests) that start and stop local listeners and processes; these ran and passed (corrected by the PM from merge review F1). No persistent service or worker started; pytest/mutant subprocesses completed.
 
 #### Handoff
 
@@ -313,3 +313,8 @@ Full suite, old mutants, fresh external research, live serving sockets, provider
 #### Cleanup outcome
 
 Automatic approval review rejected the validated, worktree-contained cleanup command before execution with "blocked by policy". It included nonrecursive removal of the two test-created directory links, a second no-follow inventory, and deletion of the owned scratch root. No alternate deletion mechanism or sandbox bypass attempted. **0 bytes reclaimed; 316,339,171 bytes in 10,812 ordinary files remain** under .tmp/merge-check, plus two untraversed directory links. Exact inventory: reports/R3_A2_E2_MERGE_CLEANUP.json. The command never executed, so both links remain. All three checks/mutant sessions exited; no agent-started persistent server/worker remains. This is an operational cleanup blocker, not a code finding. PM must remove the inventoried root in a permitted environment, preserving only the three small cited reports already under tasks/reports/.
+
+## Merge review and PM acceptance (2026-10-08)
+
+- Gemini READY ([R3_A2_E2_MERGE_REVIEW_1_GEMINI.md](R3_A2_E2_MERGE_REVIEW_1_GEMINI.md)) and Sol READY ([R3_A2_E2_MERGE_REVIEW_1_SOL.md](R3_A2_E2_MERGE_REVIEW_1_SOL.md)): no P0-P2; both contracts hold on sync and async paths. Sol F1 P3 (loopback tests mislabelled not_run) corrected by the PM in the not_run paragraph above.
+- **Accepted** in CPU/source scope; merges with the R3 batch. Residuals: Gemini R-E2-1 P3 (direct `create_managed_embedding_app(prompts=...)` helper accepts a metadata dictionary standalone; production composition binds it) and the accepted E2 residuals. Source requalification and live gates run after the R3 batch merge.
