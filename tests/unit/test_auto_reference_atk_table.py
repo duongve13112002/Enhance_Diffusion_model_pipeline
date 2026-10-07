@@ -235,6 +235,139 @@ ROWS.update(
     }
 )
 
+# Attempt 7: the single release gate. Both reproduced P1 classes and every attack of the
+# Gemini pre-mortem (`tasks/R3_A3_A7_PREMORTEM_GEMINI.md`) map to tracked tests; the
+# attacks declared out of scope are listed in A7_DECLARED_BOUNDARY with their reason.
+ROWS.update(
+    {
+        "A7-R2-F1": (
+            "release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains",
+            "release_gate::test_cancelling_admitted_work_revokes_synchronously_before_any_drain",
+            "consumer_lifetime::test_worker_context_and_late_read_refusal",
+        ),
+        "A7-R2-F2": (
+            "release_gate::test_f2_encoding_that_crosses_the_deadline_is_refused_at_the_gate",
+            "release_gate::"
+            "test_f2_gemini_transport_is_not_invoked_when_encoding_crosses_the_deadline",
+            "release_gate::"
+            "test_f2_qwen_transport_is_not_invoked_when_encoding_crosses_the_deadline",
+            "reader_inventory::test_critical_section_computes_no_encoding_after_the_checks",
+        ),
+        "A7-ATK-CON-01": (
+            "release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains",
+        ),
+        "A7-ATK-CON-02": (
+            "consumer_lifetime::test_worker_context_and_late_read_refusal",
+            "release_gate::test_visual_verifier_timeout_refuses_the_late_qwen_call",
+        ),
+        "A7-ATK-CON-03": (
+            "release_gate::test_cancel_racing_the_gate_never_admits_after_cancel_returned",
+            "release_gate::test_release_interleavings_property",
+            "release_gate::test_every_event_at_every_point_is_pinned",
+        ),
+        "A7-ATK-CON-04": ("release_gate::test_gemini_retry_passes_the_gate_again_or_is_refused",),
+        "A7-ATK-CON-05": (
+            "release_gate::"
+            "test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting",
+        ),
+        "A7-ATK-CON-06": (
+            "release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains",
+            "release_gate::test_cancelling_admitted_work_revokes_synchronously_before_any_drain",
+        ),
+        "A7-ATK-CON-07": (
+            "release_gate::test_base_exceptions_propagate_unchanged_and_clear_the_release",
+        ),
+        "A7-ATK-CON-08": ("release_gate::test_admitted_worker_thread_ends_after_its_work",),
+        "A7-ATK-TOC-01": (
+            "release_gate::test_f2_encoding_that_crosses_the_deadline_is_refused_at_the_gate",
+            "reader_inventory::test_critical_section_computes_no_encoding_after_the_checks",
+        ),
+        "A7-ATK-TOC-02": (
+            "release_gate::test_multi_field_plan_is_refused_whole_and_partial_material_is_cleared",
+        ),
+        "A7-ATK-TOC-03": ("release_gate::test_gemini_retry_passes_the_gate_again_or_is_refused",),
+        "A7-ATK-TOC-04": (
+            "release_gate::"
+            "test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting",
+            "consumer_lifetime::test_real_images_adapter_transports_automatic_input",
+        ),
+        "A7-ATK-TOC-05": (
+            "release_gate::test_sync_invocation_holds_the_scope_lock_and_delays_dispatch_exit",
+        ),
+        "A7-ATK-TOC-06": (
+            "release_gate::test_refusal_errors_carry_no_reference_bytes",
+            "release_gate::test_release_interleavings_property",
+        ),
+        "A7-ATK-ID-01": ("release_gate::test_concurrent_admissions_are_distinct",),
+        "A7-ATK-ID-02": (
+            "release_gate::test_finished_admission_and_copied_worker_context_are_refused",
+        ),
+        "A7-ATK-ID-03": (
+            "release_gate::test_finished_admission_and_copied_worker_context_are_refused",
+        ),
+        "A7-ATK-ID-04": ("use_guard::test_dispatch_never_nests_or_waits",),
+        "A7-ATK-ID-05": (
+            "one_door::test_every_store_lease_binding_is_required",
+            "authority::test_foreign_store_or_job_never_dispatches_revoked_bytes",
+        ),
+        "A7-ATK-PRO-01": (
+            "consumer_lifetime::test_real_images_adapter_transports_automatic_input",
+            "release_gate::test_sync_images_transport_failure_clears_the_multipart_parts",
+        ),
+        "A7-ATK-PRO-02": (
+            "consumer_lifetime::test_gemini_sdk_body_debug_refuses_automatic_references",
+        ),
+        "A7-ATK-PRO-03": ("release_gate::test_visual_verifier_timeout_refuses_the_late_qwen_call",),
+        "A7-ATK-PRO-04": ("release_gate::test_identity_split_calls_each_pass_the_gate",),
+        "A7-ATK-PRO-05": (
+            "release_gate::test_release_boundary_is_exactly_the_lease_deadline",
+            "one_door::test_nondefault_lease_ttl_and_margin_are_enforced",
+        ),
+        "A7-ATK-PRO-06": (
+            "release_gate::test_sync_images_transport_failure_clears_the_multipart_parts",
+        ),
+        "A7-ATK-FAIL-01": (
+            "release_gate::test_multi_field_plan_is_refused_whole_and_partial_material_is_cleared",
+        ),
+        "A7-ATK-FAIL-02": (
+            "release_gate::test_release_refusals_are_never_masked_as_consumer_failures",
+        ),
+        "A7-ATK-FAIL-03": ("release_gate::test_refusal_releases_the_lease_so_a_purge_can_proceed",),
+        "A7-ATK-FAIL-04": (
+            "release_gate::test_admission_state_machine_is_thread_safe_and_irreversible",
+        ),
+        "A7-ATK-FAIL-05": ("release_gate::test_refusal_errors_carry_no_reference_bytes",),
+        "A7-ATK-BYP-01": (
+            "release_gate::test_no_accessor_outside_the_gate_returns_automatic_bytes",
+            "one_door::test_serialization_vars_variadics_and_copies_cannot_extract_bytes",
+        ),
+        "A7-ATK-BYP-02": (
+            "reader_inventory::test_release_recipe_exposes_no_byte_returning_method",
+        ),
+        "A7-ATK-BYP-03": (
+            "reader_inventory::test_only_the_materializer_can_call_the_store_automatic_image_door",
+            "reader_inventory::"
+            "test_every_byte_return_and_transport_path_goes_through_the_release_gate",
+        ),
+        "A7-ATK-BYP-04": (
+            "release_gate::test_no_accessor_outside_the_gate_returns_automatic_bytes",
+        ),
+    }
+)
+
+# Declared boundary (brief, 2026-10-08): reflection and private-state forgery are out of
+# scope, so the AST inventory is a secondary allowlist and ATK-BYP-05 has no runtime test.
+A7_DECLARED_BOUNDARY = {
+    "A7-ATK-BYP-05": "reflection/private-state forgery is outside the declared boundary",
+}
+
+
+def test_declared_boundary_attacks_are_named_and_not_promoted_to_pass():
+    assert set(A7_DECLARED_BOUNDARY) == {"A7-ATK-BYP-05"}
+    assert not set(A7_DECLARED_BOUNDARY) & set(ROWS)
+    assert all(A7_DECLARED_BOUNDARY.values())
+
+
 # Explicitly deferred by PM: these are open, not claimed fixed by a passing test.
 DEFERRED_REVIEW_FINDINGS = {
     "A5-F3": "6b pending publication obligation and reconciliation before purge completion",
@@ -255,6 +388,7 @@ _MODULES = {
     "references": "test_auto_references",
     "flux_budget": "test_flux_correction_prompt_budget",
     "qwen_preflight": "test_qwen_prompt_preflight",
+    "release_gate": "test_auto_reference_release_gate",
 }
 
 

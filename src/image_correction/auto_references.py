@@ -27,8 +27,6 @@ from image_correction.auto_reference_access import (
     AutomaticReferenceEvidence,
     AutomaticReferenceImage,
     AutoReferenceBlob,
-    MaterializedReferenceImage,
-    materialize,
 )
 from image_correction.auto_reference_audit import (
     JudgeCallable,
@@ -207,7 +205,7 @@ def positive_verifier_entry(
 
 
 def inline_reference(
-    entry: AutoBundleEntry, data: bytes | MaterializedReferenceImage, *, keyword_id: str
+    entry: AutoBundleEntry, data: bytes | AutomaticReferenceImage, *, keyword_id: str
 ) -> InlineImageAttachment:
     """One judged reference; the image id names the keyword, so ids never repeat in a call."""
 
@@ -348,13 +346,12 @@ class DeferredIdentityItem:
     image: AutomaticReferenceImage
     stated_attributes: tuple[str, ...]
 
-    def materialize(self) -> JudgedItem:
+    def judged_item(self) -> JudgedItem:
+        """The judge's item over the carrier; the bytes are released only at the call."""
         return JudgedItem(
             keyword_id=self.keyword_id,
             description=self.description,
-            reference=inline_reference(
-                self.entry, materialize(self.image), keyword_id=self.keyword_id
-            ),
+            reference=inline_reference(self.entry, self.image, keyword_id=self.keyword_id),
             stated_attributes=self.stated_attributes,
         )
 
@@ -655,7 +652,7 @@ def finalize_result(
             run = run_identity_judgement(
                 judge,
                 candidate=delivered,
-                items=tuple(item.materialize() for item in prepared.identity_items),
+                items=tuple(item.judged_item() for item in prepared.identity_items),
                 max_references_per_call=max_identity_reference_images,
                 max_extra_calls=max_extra_calls,
                 owner_run_id=owner_run_id,

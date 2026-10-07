@@ -8,6 +8,7 @@ import gc
 import hashlib
 import logging
 import os
+import pickle
 from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import replace
@@ -25,8 +26,8 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from image_correction.auto_reference_access import (
     _SCOPE,
     AutomaticReferenceImage,
-    MaterializedReferenceImage,
-    materialize,
+    ReferenceWireValue,
+    release_to_transport,
 )
 from image_correction.config import CorrectionReferenceSettings
 from image_correction.correction_jobs import AutoReferencePurgeError, AutoReferenceRevokedError
@@ -45,6 +46,11 @@ from tests.unit.test_auto_reference_use_guard import OPERATIONS, attempt_for
 
 def first_image(prepared):
     return next(iter(prepared.images.values())).image
+
+
+def gate_read(image):
+    """Read through the release gate; the recording invocation is the test transport."""
+    return release_to_transport(ReferenceWireValue(image, "bytes"), lambda value: value)
 
 
 @pytest.mark.parametrize("change", ["unregistered", "expired_claim", "route", "config", "actor"])
@@ -93,7 +99,7 @@ def test_generic_store_surfaces_refuse_even_during_an_admitted_call(tmp_path, su
     def consumer():
         with pytest.raises(AutoReferenceRevokedError):
             read(image.blob.artifact_id)
-        assert hashlib.sha256(image.data).hexdigest() == image.blob.sha256
+        assert hashlib.sha256(gate_read(image)).hexdigest() == image.blob.sha256
 
     prepared.use.dispatch(consumer)
 
@@ -135,7 +141,7 @@ def test_every_store_lease_binding_is_required(tmp_path, field):
         )
         with pytest.raises(AutoReferenceRevokedError):
             stored.store.read_auto_reference_image(image.blob.artifact_id, **values)
-        assert image.data == stored.built.blobs[image.blob.sha256]
+        assert gate_read(image) == stored.built.blobs[image.blob.sha256]
 
     prepared.use.dispatch(consumer)
 
@@ -193,17 +199,20 @@ def test_serialization_vars_variadics_and_copies_cannot_extract_bytes(tmp_path):
         return carrier.model_dump(mode="python")["references"][0]["image"]["data"]
 
     def variadic(*values, **kwargs):
-        return values[0].data if values else kwargs["carrier"].data
+        return gate_read(values[0]) if values else gate_read(kwargs["carrier"])
 
     with pytest.raises(KeyError):
         indirect(attempt.work.edit_request)
     with pytest.raises(TypeError):
         vars(image)
+    # The carrier has no byte accessor at all; the gate refuses outside a dispatch.
+    with pytest.raises(AttributeError):
+        _ = image.data
     for reader in (
-        lambda: image.data,
+        lambda: gate_read(image),
         lambda: variadic(image),
         lambda: variadic(carrier=image),
-        lambda: replace(image).data,
+        lambda: gate_read(replace(image)),
     ):
         with pytest.raises(AutoReferenceRevokedError):
             reader()
@@ -215,7 +224,7 @@ def test_captured_context_and_lease_expire_on_dispatch_exit(tmp_path):
     image = first_image(prepared)
     context = prepared.use.dispatch(copy_context)
     with pytest.raises(AutoReferenceRevokedError):
-        context.run(lambda: image.data)
+        context.run(gate_read, image)
     assert not stored.store._auto_reference_leases
 
 
@@ -224,10 +233,10 @@ def test_every_read_resolves_again_inside_one_dispatch(tmp_path):
     image = first_image(prepared)
 
     def consumer():
-        assert image.data
+        assert gate_read(image)
         stored.registry._config_sha256 = "f" * 64
         with pytest.raises(AutoReferenceRevokedError):
-            materialize(image)
+            gate_read(image)
 
     with pytest.raises(AutoReferenceRevokedError):
         prepared.use.dispatch(consumer)
@@ -238,7 +247,7 @@ def test_async_consumer_inherits_only_the_live_scope(tmp_path):
     image = first_image(prepared)
 
     async def consume():
-        return hashlib.sha256(image.data).hexdigest()
+        return hashlib.sha256(gate_read(image)).hexdigest()
 
     assert prepared.use.dispatch(lambda: asyncio.run(consume())) == image.blob.sha256
 
@@ -253,15 +262,15 @@ def test_transform_provenance_is_recreated_and_never_caches_bytes(tmp_path):
     assert isinstance(image, AutomaticReferenceImage) and image.transforms
     assert all(not isinstance(getattr(image, f.name), bytes) for f in dataclasses.fields(image))
     with pytest.raises(AutoReferenceRevokedError):
-        _ = image.data
-    digest = attempt.prepared.use.dispatch(lambda: hashlib.sha256(image.data).hexdigest())
+        gate_read(image)
+    digest = attempt.prepared.use.dispatch(lambda: hashlib.sha256(gate_read(image)).hexdigest())
     assert digest == records[0].sent_sha256
     forged = replace(image, transforms=())
     with pytest.raises(AutoReferenceRevokedError):
-        attempt.prepared.use.dispatch(lambda: forged.data)
+        attempt.prepared.use.dispatch(gate_read, forged)
     revoke(attempt.stored)
     with pytest.raises(AutoReferenceRevokedError):
-        attempt.prepared.use.dispatch(lambda: image.data)
+        attempt.prepared.use.dispatch(gate_read, image)
 
 
 def test_materialized_input_is_frozen_redacted_and_never_a_validation_input(tmp_path, caplog):
@@ -271,12 +280,16 @@ def test_materialized_input_is_frozen_redacted_and_never_a_validation_input(tmp_
     with caplog.at_level(logging.DEBUG):
 
         def consume():
-            value = materialize(image)
+            value = ReferenceWireValue(image, "bytes")
             assert not isinstance(value, BaseModel)
-            assert type(value) is MaterializedReferenceImage
-            logger.debug("material=%r carrier=%r", value, image)
+            assert type(value) is ReferenceWireValue
+            # The recipe holds the carrier and the encoding name, never bytes.
+            assert not hasattr(value, "data") and not hasattr(value, "_data")
+            logger.debug("wire=%r carrier=%r", value, image)
             with pytest.raises(AttributeError, match="immutable"):
                 value.data = b"changed"
+            with pytest.raises(TypeError, match="serialized"):
+                pickle.dumps(value)
             with pytest.raises(ValidationError) as caught:
                 TypeAdapter(int).validate_python(value)
             logger.debug("validation=%s errors=%r", caught.value, caught.value.errors())
@@ -309,10 +322,10 @@ def test_nondefault_lease_ttl_and_margin_are_enforced(tmp_path, ttl, margin):
     read_after_deadline = []
 
     def consume():
-        assert image.data
+        assert gate_read(image)
         clock[0] += timedelta(seconds=ttl - margin)
         with pytest.raises(AutoReferenceRevokedError):
-            read_after_deadline.append(image.data)
+            read_after_deadline.append(gate_read(image))
 
     with pytest.raises(AutoReferenceRevokedError):
         use.dispatch(consume)
@@ -328,10 +341,10 @@ def test_durable_authorization_expiry_caps_the_bundle_lifetime(tmp_path):
     image = first_image(prepared)
 
     def consumer():
-        assert image.data
+        assert gate_read(image)
         clock[0] += timedelta(seconds=29)
         with pytest.raises(AutoReferenceRevokedError):
-            _ = image.data
+            gate_read(image)
 
     with pytest.raises(AutoReferenceRevokedError):
         prepared.use.dispatch(consumer)
@@ -407,24 +420,24 @@ def test_composite_and_cap_transform_chain_recreates_each_bound_digest(tmp_path)
     capped, _ = prepared.use.dispatch(cap_request_references, request, cap)
     image = capped.references[0].image
     assert [step.algorithm for step in image.transforms] == ["bicubic", "lanczos"]
-    data = prepared.use.dispatch(lambda: image.data)
+    data = prepared.use.dispatch(gate_read, image)
     assert hashlib.sha256(data).hexdigest() == image.descriptor.sha256
     with pytest.raises(AutoReferenceRevokedError):
-        _ = image.data
+        gate_read(image)
 
 
-def test_materialized_objects_and_store_leases_cannot_be_reused_after_exit(tmp_path):
+def test_wire_values_and_store_leases_cannot_be_reused_after_exit(tmp_path):
     stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
     captured = []
 
     def consumer():
-        captured.extend((materialize(image), _SCOPE.get().lease))
-        assert captured[0].data
+        captured.extend((ReferenceWireValue(image, "bytes"), _SCOPE.get().lease))
+        assert release_to_transport(captured[0], lambda value: value)
 
     prepared.use.dispatch(consumer)
     with pytest.raises(AutoReferenceRevokedError):
-        _ = captured[0].data
+        release_to_transport(captured[0], lambda value: value)
     with pytest.raises(AutoReferenceRevokedError):
         stored.store.read_auto_reference_image(
             image.blob.artifact_id,
@@ -550,18 +563,18 @@ class ReferenceAuthorityMachine(RuleBasedStateMachine):
     @rule()
     def read_without_lease(self):
         with pytest.raises(AutoReferenceRevokedError):
-            _ = self.image.data
+            gate_read(self.image)
 
     @rule()
     def lease_and_read(self):
         if self.current():
             assert (
-                self.prepared.use.dispatch(lambda: self.image.data)
+                self.prepared.use.dispatch(gate_read, self.image)
                 == (self.stored.built.blobs[self.image.blob.sha256])
             )
         else:
             with pytest.raises(AutoReferenceRevokedError):
-                self.prepared.use.dispatch(lambda: self.image.data)
+                self.prepared.use.dispatch(gate_read, self.image)
 
     @rule(seconds=st.integers(min_value=0, max_value=3600))
     def clock_advance(self, seconds):
@@ -586,7 +599,7 @@ class ReferenceAuthorityMachine(RuleBasedStateMachine):
             return
 
         def consume():
-            assert self.image.data
+            assert gate_read(self.image)
             with pytest.raises(AutoReferencePurgeError):
                 self.stored.store.purge_auto_reference_images("job-1", reason="rights_revoked")
             self.revoked = True
@@ -609,12 +622,12 @@ class ReferenceAuthorityMachine(RuleBasedStateMachine):
             ),
         )
         if self.current() and not tamper:
-            assert self.prepared.use.dispatch(lambda: clone.data)
+            assert self.prepared.use.dispatch(gate_read, clone)
         else:
             with pytest.raises(AutoReferenceRevokedError):
-                self.prepared.use.dispatch(lambda: clone.data)
+                self.prepared.use.dispatch(gate_read, clone)
         with pytest.raises(AutoReferenceRevokedError):
-            _ = clone.data
+            gate_read(clone)
 
     @invariant()
     def no_lease_or_bytes_survive_a_rule(self):

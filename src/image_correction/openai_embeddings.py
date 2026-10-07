@@ -17,9 +17,9 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
 
+from image_correction.admitted_threads import OwnedOperation, submit_ephemeral_cpu_work
 from image_correction.openai_transport_safety import (
     reject_ambient_openai_configuration,
-    submit_ephemeral_cpu_work,
     validate_openai_model_identifier,
 )
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
@@ -332,7 +332,7 @@ class AsyncOpenAIEmbeddingClient:
         self._idle.set()
         self._close_lock = asyncio.Lock()
         self._close_task: asyncio.Task[None] | None = None
-        self._detached_operations: set[asyncio.Future[Any]] = set()
+        self._detached_operations: set[OwnedOperation] = set()
 
     def __repr__(self) -> str:
         return (
@@ -406,7 +406,8 @@ class AsyncOpenAIEmbeddingClient:
         try:
             input_future = submit_ephemeral_cpu_work(self._validate_inputs, input_texts)
             try:
-                texts = await asyncio.shield(input_future)
+                # Awaiting admitted work is shielded; cancellation revokes its admission.
+                texts = await input_future
             except asyncio.CancelledError:
                 release_here = False
                 self._detach_operation(input_future, cancel=False)
@@ -463,7 +464,7 @@ class AsyncOpenAIEmbeddingClient:
                 expected_count=len(texts),
             )
             try:
-                return await asyncio.shield(response_future)
+                return await response_future
             except asyncio.CancelledError:
                 release_here = False
                 self._detach_operation(response_future, cancel=False)
@@ -497,13 +498,13 @@ class AsyncOpenAIEmbeddingClient:
             expected_count=expected_count,
         )
 
-    def _detach_operation(self, operation: asyncio.Future[Any], *, cancel: bool) -> None:
+    def _detach_operation(self, operation: OwnedOperation, *, cancel: bool) -> None:
         self._detached_operations.add(operation)
         operation.add_done_callback(self._finish_detached_operation)
         if cancel:
             operation.cancel()
 
-    def _finish_detached_operation(self, operation: asyncio.Future[Any]) -> None:
+    def _finish_detached_operation(self, operation: OwnedOperation) -> None:
         self._detached_operations.discard(operation)
         with suppress(asyncio.CancelledError, Exception):
             operation.result()

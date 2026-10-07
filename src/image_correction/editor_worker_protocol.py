@@ -10,6 +10,7 @@ from typing import Any, BinaryIO
 
 from pydantic import ValidationError
 
+from .auto_reference_access import explicit_bytes
 from .editor_contracts import EditorResult, EditRequest
 
 PROTOCOL_VERSION = "editor-worker-1"
@@ -245,8 +246,9 @@ def _request_to_wire(request: EditRequest) -> dict[str, Any]:
             request.native_mask.image.data
         ).decode("ascii")
     for index, reference in enumerate(request.references):
+        # The worker wire carries explicit bytes only; an automatic carrier is refused.
         payload["references"][index]["image"]["data"] = base64.b64encode(
-            reference.image.data
+            explicit_bytes(reference.image)
         ).decode("ascii")
     if request.region_guide is not None:
         payload["region_guide"]["image"]["data"] = base64.b64encode(

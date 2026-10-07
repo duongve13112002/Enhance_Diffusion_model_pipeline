@@ -280,28 +280,31 @@ def cap_reference(
     target = _planned_bound_reference(reference, cap)
     sent = reference
     if target != (size.width, size.height):
-        data = downscale_reference_png(
-            reference.image.data, target, max_decode_pixels=cap.max_decode_pixels
-        )
-        descriptor = ImageDescriptor(
-            image_id=sent_image_id(original.image_id),
-            role=ImageRole.REFERENCE,
-            sha256=hashlib.sha256(data).hexdigest(),
-            media_type=ImageMediaType.PNG,
-            size=ImageSize(width=target[0], height=target[1]),
-            byte_count=len(data),
-        )
-        replacement = (
-            transformed_reference(
+        replacement: ImagePayload | AutomaticReferenceImage
+        if isinstance(reference.image, AutomaticReferenceImage):
+            # The access layer derives the same Lanczos PNG; its bytes never leave it.
+            replacement = transformed_reference(
                 reference.image,
-                descriptor,
+                image_id=sent_image_id(original.image_id),
                 algorithm="lanczos",
+                width=target[0],
+                height=target[1],
                 max_decode_pixels=cap.max_decode_pixels,
                 png_compress_level=_PNG_COMPRESS_LEVEL,
             )
-            if isinstance(reference.image, AutomaticReferenceImage)
-            else ImagePayload(descriptor=descriptor, data=data)
-        )
+        else:
+            data = downscale_reference_png(
+                reference.image.data, target, max_decode_pixels=cap.max_decode_pixels
+            )
+            descriptor = ImageDescriptor(
+                image_id=sent_image_id(original.image_id),
+                role=ImageRole.REFERENCE,
+                sha256=hashlib.sha256(data).hexdigest(),
+                media_type=ImageMediaType.PNG,
+                size=ImageSize(width=target[0], height=target[1]),
+                byte_count=len(data),
+            )
+            replacement = ImagePayload(descriptor=descriptor, data=data)
         sent = reference.model_copy(update={"image": replacement})
     descriptor = sent.image.descriptor
     record = SentReferenceRecord(

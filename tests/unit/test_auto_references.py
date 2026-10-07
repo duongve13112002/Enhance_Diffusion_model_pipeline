@@ -940,7 +940,7 @@ def labelled_identity_materializer(monkeypatch):
     from image_correction.auto_reference_audit import JudgedItem
     from image_correction.auto_references import DeferredIdentityItem, inline_reference
 
-    def materialize(item):
+    def judged_item(item):
         return JudgedItem(
             keyword_id=item.keyword_id,
             description=item.description,
@@ -950,4 +950,4 @@ def labelled_identity_materializer(monkeypatch):
             stated_attributes=item.stated_attributes,
         )
 
-    monkeypatch.setattr(DeferredIdentityItem, "materialize", materialize)
+    monkeypatch.setattr(DeferredIdentityItem, "judged_item", judged_item)

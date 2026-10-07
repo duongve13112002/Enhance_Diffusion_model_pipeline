@@ -45,6 +45,7 @@ from typing import Any, Literal, Self
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
+from .auto_reference_access import explicit_bytes
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
     FLUX_REFERENCE_MAX_PIXELS,
@@ -238,6 +239,7 @@ IMPLEMENTATION_FILES = (
     "audit_plan.py",
     "audit_service.py",
     # R3-A3: correction-side automatic reference retrieval.
+    "admitted_threads.py",
     "auto_reference_access.py",
     "auto_reference_artifacts.py",
     "auto_reference_audit.py",
@@ -1842,8 +1844,8 @@ def _exercise_reference_request(
     ):
         original_file = f"reference-original-{index}.png"
         sent_file = f"reference-sent-{index}.png"
-        _write_exclusive_bytes(output / original_file, original.image.data)
-        _write_exclusive_bytes(output / sent_file, sent.image.data)
+        _write_exclusive_bytes(output / original_file, explicit_bytes(original.image))
+        _write_exclusive_bytes(output / sent_file, explicit_bytes(sent.image))
         sent_references.append(
             HttpSentReference.model_validate(
                 {

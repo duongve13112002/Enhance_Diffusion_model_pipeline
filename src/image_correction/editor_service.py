@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 from starlette.requests import Request
 
+from .auto_reference_access import explicit_bytes
 from .concurrency import (
     ConcurrencySnapshot,
     ConcurrentBatchScheduler,
@@ -527,7 +528,7 @@ class EditorManagedService:
         if (
             len(request.source.data)
             + mask_bytes
-            + sum(len(ref.image.data) for ref in request.references)
+            + sum(len(explicit_bytes(ref.image)) for ref in request.references)
             > self.config.max_request_body_bytes
         ):
             raise LocalEditorError("request_too_large", "Editor request exceeds its body bound.")

@@ -239,6 +239,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "audit_plan.py",
     "audit_service.py",
     # R3-A3: correction-side automatic reference retrieval.
+    "admitted_threads.py",
     "auto_reference_access.py",
     "auto_reference_artifacts.py",
     "auto_reference_audit.py",

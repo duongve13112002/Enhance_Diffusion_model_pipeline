@@ -1333,3 +1333,219 @@ Reviews: Gemini READY (`9d362e0`, `tasks/R3_A3_REVIEW_A6A_R2_GEMINI.md`); Sol FA
   - F2/N1/N2 regressions, the 12 off-mode pins, ten off profiles, T3/T5 and the 6b frozen interfaces stay green.
   - 3-10 targeted mutants; focused suites only; ruff, format, flake8 and mypy once on changed files; scratch removed; one-page handoff with the four labels.
 - **Next:** round-1 review of attempt 7 by a fresh Sol and Gemini (exhaustive, single pass); then 6b. Opus reviews once, on the final 6a+6b integration candidate.
+
+## Attempt 7 (2026-10-08): single release gate
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name / responsible role:** R3-A3 attempt 7, redesign; implementer.
+- **Difficulty and model:** hard, high-risk (authorization, concurrency, lifecycle). Claude Code, Claude Fable 5.1 (`claude-fable-5-1`), definition `fable-escalation-high`, tier 4 attempt 1 of 2 (Fable for design).
+- **Effort and reason:** the definition's effort; the invariant spans every consumer seam and thread boundary.
+- **Preloaded skills:** `config-audit`, `handoff-report`; `gpu-live-run` loaded, not used (no live work).
+- **Objective:** make the brief's single-release-gate invariant structurally true (an allowlist), closing R2-F1 and R2-F2 as classes.
+- **Current status:** READY FOR ROUND-1 REVIEW (see Handoff).
+- **What was already done:** read the brief, PM triage, Sol round-2 reproductions, the Gemini pre-mortem (`tasks/R3_A3_A7_PREMORTEM_GEMINI.md`, data from another agent), 6a and 6a-fix research tables, rules and lessons; traced every consumer transport call and thread seam.
+- **Scope and affected files:** `src/image_correction/auto_reference_access.py` (rewritten), new `admitted_threads.py`, every automatic-reference consumer and byte-only path, the four evidence manifests, focused tests, one new test module. No docs outside this file (docs once, at acceptance).
+- **Expected output / acceptance:** as the brief; all items below.
+- **Constraints and security cautions:** canonical `.venv` read-only; project-local TEMP/TMP/caches under `.tmp/a7`; no secrets, GPU, model, provider or network; no full suite, commit or push.
+- **What must not be repeated:** per-call-site patches; `.data` accessors on carriers; deadline checks before encoding; token revocation deferred to drain or dispatch exit.
+
+### Research evidence
+
+| Question | Source and version | Read | Finding | Class |
+|---|---|---|---|---|
+| When does an asyncio cancellation hook run? | Python 3.12.10 installed `Lib/asyncio/futures.py` (`Future.cancel`, `__schedule_callbacks`), `tasks.py` (`Task.cancel`, `__step`) | raw | `Future.cancel` only schedules done callbacks through `call_soon`; `Task.cancel` cancels `_fut_waiter` and throws `CancelledError` at the task's next step. A done-callback hook therefore runs after the owner's `except CancelledError` may already have started draining. Revocation must happen synchronously in the cancellation path itself, not in a callback. | source-verified |
+| Can a shield keep the worker observable after the caller is cancelled? | `Lib/asyncio/tasks.py:shield` | raw | Cancelling the outer future leaves the inner future running. `AdmittedWork._await` shields the owned future, revokes on any `BaseException` and re-raises; the thread finishes and is refused at the gate. | source-verified |
+| What does `asyncio.to_thread` own? | `Lib/asyncio/threads.py` | raw | `copy_context()` then `run_in_executor(None, ctx.run, ...)` on the unowned default executor; cancelling the awaiting task never stops the thread. Byte-releasing paths use `run_admitted_thread` instead. | source-verified |
+| `concurrent.futures` cancel semantics | `Lib/concurrent/futures/_base.py:Future.cancel`, `thread.py:ThreadPoolExecutor.shutdown` | raw | `cancel()` returns `False` once RUNNING or FINISHED; `shutdown(cancel_futures=True)` drops only pending items. Revocation lives in the admission token, not in the future. | source-verified |
+| Cross-thread settlement | `Lib/asyncio/futures.py:_chain_future`, `wrap_future` | raw | Results cross threads only through `call_soon_threadsafe`; `AdmittedWork._settle` does the same for its owned asyncio future and tolerates a closed loop. | source-verified |
+| `asyncio.wait_for` on the visual seam | `Lib/asyncio/tasks.py:wait_for`; tracked test `test_visual_verifier_timeout_refuses_the_late_qwen_call` | raw, experiment | Cancels the inner task and raises `TimeoutError`; the late worker is refused at the gate, `sent == []`. | source-verified, experiment |
+| How does each consumer invoke its transport? | Project source: `openai_images_editor.py:1082` (async `_invoke_transport`), `:1515` (sync `edit`), `gemini_editor.py:387`, `qwen_client.py:757` (sync) and `:971` (async), `visual_composition.py:296` (`run_admitted_thread` to the sync Qwen client), `auto_references.py:judged_item` (identity, through the Qwen client) | raw | Five gate call sites; visual and identity converge on the Qwen client. The gate is the last statement before each SDK call. | source-verified |
+| OpenAI multipart `images` and Google Interactions `input` | openai 3.13.0, google-genai 2.23.0: reused 6a-fix rows | reused | `(filename, bytes, content_type)` tuples; base64 `data` strings. Encoded in `_Release.__init__`, before the gate. | source-verified (reused) |
+| Context propagation to workers | `contextvars.copy_context` / `Context.run`: reused 6a-fix row | reused | A copied context carries the `_ADMISSION` value; the token object is shared, so a copy of a finished or revoked admission is refused. | source-verified (reused) |
+| Reentrant lock for the section | `threading.RLock`: reused 6a-fix row | reused | The dispatch thread may re-enter `scope.lock`; the lock orders release, scope exit and cleanup. | documented (reused) |
+| Hypothesis profile and health checks | Hypothesis 6.168.3, `tests/conftest.py:27-29` | raw | `ci` is derandomized; `suppress_health_check=[function_scoped_fixture, too_slow]` for a per-example `tmp_path` subdirectory. | source-verified |
+
+### Configuration impact
+
+None. The clock (`auto_reference_now`), `use_lease_ttl_seconds`, `expiry_safety_margin_seconds`, transport budgets and worker lifecycles already exist and are unchanged. No schema, profile, path, device, concurrency, inference or timeout value was added; the gate checks and wire encodings are safety and protocol invariants. No new setting was needed, so nothing was reported.
+
+### Design: the invariant as code
+
+Carriers (`AutomaticReferenceImage`, attachments, `ReferenceWireValue`) have no byte accessor; `explicit_bytes` and every attachment `.data` call `refuse_direct_read()` for a carrier. The only store-door caller is the private `_read` (admission, validation, bound store read, transform re-derivation, digest and header identity). Bytes exist only inside the two gate functions:
+
+```python
+def _admitted(scope):                    # allowlist
+    admission = current_admission()      # ContextVar set only by admitted_threads
+    if admission is not None:
+        return admission.live()          # not revoked, not closed, parents live
+    return threading.get_ident() == scope.thread_ident
+
+def _check_release(scope):               # under scope.lock, last step before handoff
+    if not _admitted(scope) or not scope.active or scope.lease not in leases:
+        raise AutoReferenceRevokedError(...)
+    scope.use.require_current()          # purge token
+    if scope.registry.auto_reference_now() >= scope.lease.deadline:  # margin already inside
+        raise AutoReferenceRevokedError(...)
+
+def release_to_transport(plan, invoke):
+    release = _Release(plan)             # reads and encodes every field now, before the gate
+    try:
+        with release.critical_section() as wire:   # lock, checks, handoff; invoke runs inside
+            return invoke(wire)
+    finally:
+        release.clear()
+
+async def release_to_transport_async(plan, invoke):
+    release = _Release(plan)
+    try:
+        with release.critical_section() as wire:
+            pending = invoke(wire)       # only creates the awaitable inside the section
+        return await pending
+    finally:
+        release.clear()
+```
+
+- `admitted_threads.OperationAdmission` is a thread-safe, irreversible state machine (`live` -> `revoked` | `closed`) with parent chaining. `AdmittedWork.cancel()` revokes before cancelling; `_await` revokes on any `BaseException` before the caller resumes; the executor's done callback closes the token. `submit_ephemeral_cpu_work` (moved from `openai_transport_safety`) and `run_admitted_thread` (the owned `to_thread` replacement) are the only minting sites.
+- `dispatch_scope` exit takes `scope.lock`, deactivates the scope and clears every tracked `_Release`. A release built before a refusal clears itself.
+- **Decision (ATK-TOC-05):** the synchronous gate holds `scope.lock` through the transport call, so no handoff can follow a scope exit; the price is that a dispatch exit waits for an in-flight sync invocation, bounded by that transport's own configured timeout. The async gate covers only the creation of the awaitable; bytes the SDK copies while awaiting are the declared boundary.
+- Removed: `AutomaticReferenceImage.data`, `MaterializedReferenceImage`, `materialize`, `materialization_scope`, `transport_payload`, `ReferenceWireValue._resolve`. Editor worker, client, service, FLUX.2 and Gemini smoke paths use `explicit_bytes` (a carrier is refused, never read); `editor_process` returns `LocalEditorError("unsupported", ...)`.
+- `is_release_refusal` lets Images (sync and async), Gemini and Qwen consumers re-raise a refusal instead of mapping it to a request-failure code.
+
+### Gate inventory (tracked by `test_auto_reference_reader_inventory.py`)
+
+| Path | Exact sites | Test |
+|---|---|---|
+| Store door `read_auto_reference_image` | 1 caller: `auto_reference_access._read` | `test_only_the_materializer_can_call_the_store_automatic_image_door` |
+| Private reader `_read` | `verify_material` 1, `_encode` 1, `transformed_reference` 2 | `test_every_byte_return_and_transport_path_goes_through_the_release_gate` |
+| Gate calls | Images `_invoke_transport` (async) 1, Images `edit` (sync) 1, Gemini `edit` 1, Qwen `request_inline_completion` sync 1 and async 1 | same |
+| `ReferenceWireValue` constructions | Images `_multipart_file`, Gemini `_image_block`, Qwen `_build_inline_messages` | same |
+| Thread seams in gate-consumer modules | only `qwen_client._release` and `.lease` (`to_thread` around server context enter/exit; no carrier crosses them) | same; `test_an_added_gate_caller_or_thread_seam_changes_the_inventory` |
+| Recipe and carrier surface | `ReferenceWireValue` methods are exactly `__init__`, `image`, `encoding`, `__setattr__`, `__repr__`, `__reduce_ex__`; carriers have no methods | `test_release_recipe_exposes_no_byte_returning_method` |
+| Ordering | `critical_section` calls only `_check_release`; `__init__` calls `_resolve` | `test_critical_section_computes_no_encoding_after_the_checks` |
+
+### Sibling sweep per class
+
+| Class | Sweep |
+|---|---|
+| Concurrency and lifecycle | Every executor or thread seam a consumer reaches: Images async preflight and response parsing (`submit_ephemeral_cpu_work`), visual verifier (`run_admitted_thread`), identity (same Qwen client), embeddings (`submit_ephemeral_cpu_work`, no carrier), Qwen server lease enter/exit (`to_thread`, no carrier); correction API, runtime, gate, SAM, VLM gateway and knowledge `to_thread` uses carry no automatic carriers (service input crosses the admitted wire boundary). Cancellation before drain, cancel racing the gate, retry re-gating, close during flight, `BaseException` precedence, worker termination. |
+| Time of check versus release | Encodings before the gate for `bytes`, `base64` and `url`; whole-plan refusal; retry re-gating; async section covers awaitable creation; sync section holds the lock through the call; wire string built inside `_encode`, nothing formats after the gate. |
+| Identity and binding | Distinct tokens per submission; closed or copied tokens refused; nested dispatch refused (existing); store door bound to job, bundle, blob digest, route and authorization (existing one-door and authority tests). |
+| Protocol and platform | Multipart tuple rebuilt per release and cleared on every exit; Gemini body-debug refusal rechecked before every attempt's gate call; sync Qwen client under the admitted thread; split identity calls each gated; exact deadline boundary (-1 us passes, 0 refuses); sync Images failure path clears parts. |
+| Failure paths | Partial materialization cleared on mid-plan refusal; refusals never masked by Images, Gemini or Qwen failure codes; refusal releases the lease so purge proceeds; token state machine under 10 racing threads; refusal messages carry no bytes for digest, media-type and transform forgeries. |
+| Bypass | No accessor outside the gate returns automatic bytes (carriers, attachments, `explicit_bytes`, `vars`, copies, pickling); recipe exposes no resolver; store door caller count pinned. |
+
+### Tracked attack table
+
+`A7-*` rows live in `tests/unit/test_auto_reference_atk_table.py` (`ROWS`), each naming the tracked tests. `release_gate::` is `test_auto_reference_release_gate.py`; other prefixes are the existing `test_auto_reference_*` modules.
+
+| ID | Tracked tests |
+|---|---|
+| R2-F1 | `release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains`, `::test_cancelling_admitted_work_revokes_synchronously_before_any_drain`, `consumer_lifetime::test_worker_context_and_late_read_refusal` (ephemeral, `to_thread`, unowned) |
+| R2-F2 | `release_gate::test_f2_encoding_that_crosses_the_deadline_is_refused_at_the_gate[base64,url]`, `::test_f2_gemini_transport_is_not_invoked_when_encoding_crosses_the_deadline`, `::test_f2_qwen_transport_is_not_invoked_when_encoding_crosses_the_deadline[sync,async]`, `reader_inventory::test_critical_section_computes_no_encoding_after_the_checks` |
+| ATK-CON-01 | `release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains` |
+| ATK-CON-02 | `consumer_lifetime::test_worker_context_and_late_read_refusal`, `release_gate::test_visual_verifier_timeout_refuses_the_late_qwen_call` |
+| ATK-CON-03 | `release_gate::test_cancel_racing_the_gate_never_admits_after_cancel_returned` (30 barrier rounds), `::test_release_interleavings_property` (Hypothesis), `::test_every_event_at_every_point_is_pinned` (20 pins: deadline, scope, lease, admission, purge x before, read, encode, invoke) |
+| ATK-CON-04 | `release_gate::test_gemini_retry_passes_the_gate_again_or_is_refused[expire]` |
+| ATK-CON-05 | `release_gate::test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting[complete,cancel]`; the gate never yields across a generator pause |
+| ATK-CON-06 | `release_gate::test_f1_...`, `::test_cancelling_admitted_work_revokes_synchronously_before_any_drain` (close during flight is refused by the revoked token) |
+| ATK-CON-07 | `release_gate::test_base_exceptions_propagate_unchanged_and_clear_the_release[KeyboardInterrupt,SystemExit,CancelledError]` |
+| ATK-CON-08 | `release_gate::test_admitted_worker_thread_ends_after_its_work` |
+| ATK-TOC-01 | as R2-F2 |
+| ATK-TOC-02 | `release_gate::test_multi_field_plan_is_refused_whole_and_partial_material_is_cleared` |
+| ATK-TOC-03 | `release_gate::test_gemini_retry_passes_the_gate_again_or_is_refused` |
+| ATK-TOC-04 | `release_gate::test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting`, `consumer_lifetime::test_real_images_adapter_transports_automatic_input`; recalling SDK copies is the declared boundary |
+| ATK-TOC-05 | `release_gate::test_sync_invocation_holds_the_scope_lock_and_delays_dispatch_exit` |
+| ATK-TOC-06 | `release_gate::test_refusal_errors_carry_no_reference_bytes[media_type]`, `::test_release_interleavings_property`; the URL is built inside `_encode`, nothing formats after the gate |
+| ATK-ID-01 | `release_gate::test_concurrent_admissions_are_distinct` |
+| ATK-ID-02 | `release_gate::test_finished_admission_and_copied_worker_context_are_refused` (a closed token is refused; tokens are minted per submission) |
+| ATK-ID-03 | same test (copied context of a finished worker) |
+| ATK-ID-04 | `use_guard::test_dispatch_never_nests_or_waits` (existing) |
+| ATK-ID-05 | `one_door::test_every_store_lease_binding_is_required`, `authority::test_foreign_store_or_job_never_dispatches_revoked_bytes` (existing) |
+| ATK-PRO-01 | `consumer_lifetime::test_real_images_adapter_transports_automatic_input`, `release_gate::test_sync_images_transport_failure_clears_the_multipart_parts` |
+| ATK-PRO-02 | `consumer_lifetime::test_gemini_sdk_body_debug_refuses_automatic_references` (6a fix). Not added inside the lock: `_unsafe_reference_logging` runs at `gemini_editor.py:368` and `:381`, after the client is built and immediately before the gate call in the same task; the SDK selects its logger when the client is built (6a-fix research row), so a flag flipped after that point by another in-process thread cannot change the built client, and in-process environment forgery is outside the declared boundary. |
+| ATK-PRO-03 | `release_gate::test_visual_verifier_timeout_refuses_the_late_qwen_call` |
+| ATK-PRO-04 | `release_gate::test_identity_split_calls_each_pass_the_gate` |
+| ATK-PRO-05 | `release_gate::test_release_boundary_is_exactly_the_lease_deadline[-1,0]`, `one_door::test_nondefault_lease_ttl_and_margin_are_enforced`. A minimum margin on Windows would be a new validated configuration bound (stop-and-report territory); not implemented, left to the PM. The clock is the registry's injected `auto_reference_now`, not a wall-clock read inside the gate. |
+| ATK-PRO-06 | `release_gate::test_sync_images_transport_failure_clears_the_multipart_parts` |
+| ATK-FAIL-01 | `release_gate::test_multi_field_plan_is_refused_whole_and_partial_material_is_cleared` |
+| ATK-FAIL-02 | `release_gate::test_release_refusals_are_never_masked_as_consumer_failures[images-async,images-sync,qwen-sync,qwen-async,gemini]` (the consumer call itself raises `AutoReferenceRevokedError`) |
+| ATK-FAIL-03 | `release_gate::test_refusal_releases_the_lease_so_a_purge_can_proceed` |
+| ATK-FAIL-04 | `release_gate::test_admission_state_machine_is_thread_safe_and_irreversible` |
+| ATK-FAIL-05 | `release_gate::test_refusal_errors_carry_no_reference_bytes[digest,media_type,transform]` |
+| ATK-BYP-01 | `release_gate::test_no_accessor_outside_the_gate_returns_automatic_bytes`, `one_door::test_serialization_vars_variadics_and_copies_cannot_extract_bytes` |
+| ATK-BYP-02 | `reader_inventory::test_release_recipe_exposes_no_byte_returning_method` (no `_resolve` exists on the recipe) |
+| ATK-BYP-03 | `reader_inventory::test_only_the_materializer_can_call_the_store_automatic_image_door`, `::test_every_byte_return_and_transport_path_goes_through_the_release_gate` |
+| ATK-BYP-04 | `release_gate::test_no_accessor_outside_the_gate_returns_automatic_bytes` (Qwen and visual attachments refuse) |
+| ATK-BYP-05 | **Not tested, stated reason:** reflection and private-state forgery is the declared boundary (brief). `A7_DECLARED_BOUNDARY` in the attack table names it and `test_declared_boundary_attacks_are_named_and_not_promoted_to_pass` keeps it out of the pass rows. The design still leaves nothing to reflect on: carriers and recipes hold no bytes (`one_door::test_serialization_vars_variadics_and_copies_cannot_extract_bytes`). |
+
+### Checks and commands
+
+`P` is the canonical venv Python, `W` this worktree, `S=W/.tmp/a7`. Every pytest run: `PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=W/src TEMP=TMP=S/tmp HYPOTHESIS_STORAGE_DIRECTORY=S/cache/hypothesis`, `P -m pytest -o pythonpath=W/src -p no:cacheprovider --basetemp S/<run> -n 2 -q` (mutants `-B ... -n 0`). The import-origin assertion ran inside pytest (`tests/conftest.py`).
+
+| Check | Result |
+|---|---|
+| Final focused run, 21 modules: the 19 of the brief plus `test_auto_reference_release_gate.py` and `test_evidence_hash_scopes.py` | **904 passed in 576.56 s** (-n 2, basetemp S/basetemp-final); no failure, no skip. Includes the 57 release-gate tests, the Hypothesis property (40 examples, ci profile), F2/N1/N2 regressions, 12 off-mode pins, ten off profiles, T3/T5 and the 6b frozen interfaces. |
+| Post-lint recheck of `test_auto_reference_atk_table.py` and `test_auto_reference_one_door.py` (string splits and one line join only) | **140 passed in 101.33 s** |
+| Negative controls on base `9d362e0` (`git archive` of src, tests, configs, contracts, prompts, examples into `S/base`; `PYTHONPATH=S/base/src`, `--rootdir S/base`) | **7/7 expected failures:** NC1 F1 Images `observed == [True]`; NC2 ephemeral and `to_thread` `late == [True]`; NC3 base64 and url `_resolve()` returned material after the deadline; NC4 Gemini `sent == [True]`; NC5 Qwen sync `sent == [True]`. |
+| Targeted mutants (copied `src` per mutant, one exact replacement asserted, focused selector, `-n 0`) | **10/10 killed** (table below) |
+| `ruff format --check` on the 29 changed Python files | first pass exit 1: one wrapped call in `test_auto_reference_one_door.py:266`; joined by hand; recheck on that file exit 0 |
+| `ruff check` on the 29 files | exit 0 |
+| `flake8` on the 29 files | first pass exit 1: five E501 selector strings in `test_auto_reference_atk_table.py`; split into implicit concatenations (values unchanged) by `S/patch_lint_lines.py`; recheck on that file exit 0 |
+| `mypy --no-incremental src` | exit 0, 189 source files |
+| `git diff --check` | exit 0; task file and all written files are LF |
+
+| Mutant | Target | Killed by |
+|---|---|---|
+| M1 | `_check_release`: `>=` deadline -> `>` | `release_gate::test_release_boundary_is_exactly_the_lease_deadline[0]` |
+| M2 | `_admitted`: unowned thread admitted | `consumer_lifetime::test_worker_context_and_late_read_refusal` |
+| M3 | `AdmittedWork.cancel` without revoke | `release_gate::test_cancelling_admitted_work_revokes_synchronously_before_any_drain` |
+| M4 | `AdmittedWork._await` cancel without revoke | `release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains` |
+| M5 | async release not cleared after await | `release_gate::test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting` |
+| M6 | critical section without `scope.lock` | `release_gate::test_sync_invocation_holds_the_scope_lock_and_delays_dispatch_exit` |
+| M7 | scope exit keeps releases | `consumer_lifetime::test_scope_exit_clears_owned_release_containers` |
+| M8 | admission ignores its parent | `release_gate::test_admission_state_machine_is_thread_safe_and_irreversible` |
+| M9 | Images async preflight maps a refusal to `openai_images_input_invalid` | `release_gate::test_release_refusals_are_never_masked_as_consumer_failures` |
+| M10 | `_read` without the admission check | `consumer_lifetime::test_worker_context_and_late_read_refusal` |
+
+M1 and M9 survived their first run (the store door refused before the gate; the dispatch-exit recheck raised the same type). Both tests were sharpened (clock set after `_read`; the consumer call itself must raise) and the mutants re-run: killed. The first runs are recorded here, not hidden.
+
+**Harness notes (not product failures):** the Gemini F2 hook must advance the clock only inside a dispatch (`_SCOPE.get() is not None`), because the fixture encodes outside it; `registry.resolve` runs at dispatch entry, so multi-field hooks sit on `access._read`; `prepared.identity_items` holds one item, so the split test duplicates it with a second `keyword_id`.
+
+### Configuration audit
+
+No schema, profile, example or setting changed. The ten off profiles, the 12 off-mode pins, non-default TTL and margin overrides, T3 precedence, T5 types and the 6b frozen interfaces stay as acceptance gates and passed in the focused run.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Release deadline (`now >= lease.deadline` refuses) | `correction.references.use_lease_ttl_seconds`, `expiry_safety_margin_seconds` (unchanged; the margin is inside the lease deadline) | registry clock, under `scope.lock` | ten profiles unchanged | `release_gate::test_release_boundary_is_exactly_the_lease_deadline`, `one_door::test_nondefault_lease_ttl_and_margin_are_enforced` | safety-bound |
+| Admission allowlist (dispatch thread or live token) | none; ownership invariant | `_admitted`, `OperationAdmission.live` | all automatic consumers | CON-01/02/03, ID-01/02/03, M2, M8, M10 | safety-bound |
+| Synchronous revocation on cancel and on `_await` exit | none; lifecycle invariant | revoke before cancel or re-raise | Images async, visual, identity | CON-01, CON-06, M3, M4 | safety-bound |
+| One owned worker per submission, released by the done callback | existing transport worker lifecycle | `ThreadPoolExecutor(max_workers=1)` shut down when done | existing editor profiles | CON-08, `consumer_lifetime` worker matrix | safety-bound (1 worker is the ownership invariant of ephemeral CPU work, unchanged from 6a) |
+| Sync gate holds the lock through the invocation | none | bounded by the transport's own configured timeout | Images sync, Qwen sync | TOC-05 | safety-bound |
+| Wire encodings `bytes`, `base64`, data URL and the multipart tuple | SDK protocols | built in `_encode` before the gate | Images, Gemini, Qwen profiles | F2 tests, PRO-01, real-adapter tests | protocol-bound |
+| Refusal message texts | fixed | no bytes, no identifiers | all | FAIL-05 | protocol-bound (stable error text) |
+| Refusal passthrough (`is_release_refusal`) | none | re-raise, never map to a failure code | Images, Gemini, Qwen | FAIL-02, M9 | safety-bound |
+| `WAIT = 30` s hang guard, 30 race rounds, 40 Hypothesis examples, 0.05 s and 0.2 s probe timeouts | tests only | not product timing | none | the tests themselves | test-only |
+| Per-image and total input budgets, retry counts, transport timeouts | existing editor, Qwen and Gemini settings | unchanged | unchanged | existing suites (focused run) | configurable (unchanged) |
+
+No model, provider, path, device, dtype, memory, worker, batch, geometry, inference, retry, deadline, cache, temp or output value gained a user-controlled default. No unclassified literal, no `defect` class.
+
+### Not run
+
+Full suite (worktrees never run it); Linux and CI; GPU, live, provider, network and visual quality; 6b implementation; independent review; central docs, notes, `implementation-notes.md` and lessons (docs once, at acceptance). Mutants on unchanged 6a-fix lines were not replayed (targets unchanged).
+
+### Cleanup
+
+`S=W/.tmp/a7` was journaled (`S/JOURNAL.txt`) and removed whole after the checks: 380798411 bytes, 9701 files, 2802 directories measured before removal, 0 links. No link or junction existed under it; nothing under `runs/`, `models/`, `.venv/`, ledgers or another agent's tree was touched. No process started by this attempt is left (every pytest and mutant run exited; no service was started). Nothing is kept: this section carries the results.
+
+### Paths for one commit
+
+Modified: `src/image_correction/{auto_reference_access,auto_references,composite_transport,editor_client,editor_process,editor_service,editor_worker_protocol,flux2_private_http,gemini_editor,gemini_reference_smoke,images_edit_served_evidence,local_editor,openai_embeddings,openai_images_editor,openai_transport_safety,qwen21_qualification,qwen_client,reference_downscale,reviewed_authorizations,visual_composition,visual_verifier}.py`; `tests/unit/test_auto_reference_{atk_table,consumer_lifetime,execution,one_door,reader_inventory}.py`, `tests/unit/test_auto_references.py`; this file. New: `src/image_correction/admitted_threads.py`, `tests/unit/test_auto_reference_release_gate.py`.
+
+### Handoff
+
+- **Current status:** READY FOR ROUND-1 REVIEW (fresh Sol and Gemini, exhaustive single pass). Windows CPU evidence only. Branch `r3-a3-20261007`, base `6804428`, working tree uncommitted; no commit or push.
+- **What was already done:** the single release gate and admission allowlist as code; every carrier, attachment and byte-only path made accessor-free; R2-F1 and R2-F2 regressions failing on `9d362e0`; Hypothesis interleaving property and 20 pins; structural gate inventory; the 32-row attack table (30 pre-mortem attacks plus R2-F1/F2) with one stated exclusion; 10/10 mutants; focused suites, static checks once, scratch removed.
+- **What the next agent must do:** review the delta against the invariant, the inventory and the attack table; hunt with `--hypothesis-profile=explore` on `test_release_interleavings_property`; PM decides ATK-PRO-05 (minimum margin on Windows) and the lock-through-sync-invocation tradeoff; then 6b; docs once at acceptance.
+- **What must not be repeated:** full suite here; replaying unchanged mutants; per-call-site patches; byte accessors on carriers; secrets, GPU, provider or network work; commit or push by the implementer.

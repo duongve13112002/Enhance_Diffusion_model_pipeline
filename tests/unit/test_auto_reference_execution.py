@@ -565,7 +565,17 @@ def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
 
     class ScopedJudge(ScriptedJudge):
         def __call__(self, **kwargs: Any) -> tuple[str, str]:
-            observed_digests.append(hashlib.sha256(kwargs["images"][1].data).hexdigest())
+            # The labelled judge stands in for the Qwen transport: it reads the carrier
+            # through the release gate, exactly as the real client's invocation does.
+            from image_correction.auto_reference_access import (
+                ReferenceWireValue,
+                release_to_transport,
+            )
+
+            released = release_to_transport(
+                ReferenceWireValue(kwargs["images"][1].content, "bytes"), lambda value: value
+            )
+            observed_digests.append(hashlib.sha256(released).hexdigest())
             return super().__call__(**kwargs)
 
     judge = ScopedJudge(default="match")

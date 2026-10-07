@@ -1,4 +1,9 @@
-"""A6a fix regressions: genuine authority, real consumers, CPU transport doubles."""
+"""A6a fix and A7 regressions: genuine authority, real consumers, CPU transport doubles.
+
+Attempt 7 replaced the materialized-input accessor with one release gate; every read in
+this module goes through ``gate_read`` (the gate with a recording invocation) or a real
+consumer's transport invocation.
+"""
 
 from __future__ import annotations
 
@@ -14,11 +19,11 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 import image_correction.auto_reference_access as access
+from image_correction.admitted_threads import run_admitted_thread, submit_ephemeral_cpu_work
 from image_correction.correction_jobs import AutoReferenceRevokedError, CorrectionArtifactKind
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_editor import _input_blocks
 from image_correction.openai_images_editor import OpenAIImagesEditorAdapter
-from image_correction.openai_transport_safety import submit_ephemeral_cpu_work
 from image_correction.qwen_client import AsyncQwenClient, QwenClient, _build_inline_messages
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.visual_composition import QwenVisualVerifierTransport
@@ -28,7 +33,7 @@ from tests.unit import test_gemini_editor as gemini
 from tests.unit import test_openai_images_editor as images
 from tests.unit import test_qwen_client as qwen
 from tests.unit.test_auto_reference_authority import prepared_at
-from tests.unit.test_auto_reference_one_door import first_image
+from tests.unit.test_auto_reference_one_door import first_image, gate_read
 from tests.unit.test_auto_reference_use_guard import check_revoked_attempt
 
 # A hang guard, never the deadline under test.
@@ -128,22 +133,30 @@ def test_real_images_adapter_transports_automatic_input(tmp_path, sync):
     assert transport.calls[0]["images"] == []
 
 
-@pytest.mark.parametrize("seam", ["ephemeral", "to_thread"])
+@pytest.mark.parametrize("seam", ["ephemeral", "admitted", "unowned"])
 @pytest.mark.parametrize("cancel", [False, True])
 def test_worker_context_and_late_read_refusal(tmp_path, seam, cancel):
+    """Owned seams read while admitted; an unowned ``to_thread`` never reads at all."""
+
     stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
+    raw = stored.built.blobs[image.blob.sha256]
     entered, release, finished = Event(), Event(), Event()
-    first, late, errors = [], [], []
+    first, verified, late, errors = [], [], [], []
     loop = asyncio.new_event_loop()
 
     def worker():
         try:
-            first.append(image.data == stored.built.blobs[image.blob.sha256])
+            with suppress(AutoReferenceRevokedError):
+                first.append(gate_read(image) == raw)
+            with suppress(AutoReferenceRevokedError):
+                # The private reader itself is admission-gated, not only the release.
+                access.verify_material(image)
+                verified.append(True)
             entered.set()
             assert release.wait(WAIT)
             with suppress(AutoReferenceRevokedError):
-                late.append(image.data)
+                late.append(gate_read(image))
         except BaseException as error:
             errors.append(error)
             entered.set()
@@ -151,17 +164,18 @@ def test_worker_context_and_late_read_refusal(tmp_path, seam, cancel):
             finished.set()
 
     async def consume():
-        future = (
-            submit_ephemeral_cpu_work(worker)
-            if seam == "ephemeral"
-            else asyncio.create_task(asyncio.to_thread(worker))
-        )
+        if seam == "ephemeral":
+            future = submit_ephemeral_cpu_work(worker)
+        elif seam == "admitted":
+            future = asyncio.create_task(run_admitted_thread(worker))
+        else:
+            future = asyncio.create_task(asyncio.to_thread(worker))
         assert await asyncio.to_thread(entered.wait, WAIT)
         if cancel:
             future.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await future
-        # Let the task finish only after the admitting dispatch has exited.
+        # Let the thread finish only after the admitting dispatch has exited.
 
     try:
         prepared.use.dispatch(lambda: loop.run_until_complete(consume()))
@@ -172,7 +186,8 @@ def test_worker_context_and_late_read_refusal(tmp_path, seam, cancel):
         loop.run_until_complete(asyncio.sleep(0))
         loop.close()
     assert not errors, errors
-    assert first == [True]
+    assert first == ([] if seam == "unowned" else [True])
+    assert verified == ([] if seam == "unowned" else [True])
     assert late == []
 
 
@@ -192,12 +207,12 @@ def test_preparation_and_validation_inputs_do_not_retain_plain_bytes(tmp_path, c
         elif consumer == "visual":
             value = _attachment(2, "REFERENCE:test", image)
         elif consumer == "identity":
-            value = prepared.identity_items[0].materialize()
+            value = prepared.identity_items[0].judged_item()
         elif consumer == "gemini":
             request = with_reference(gemini.edit_request(), image)
             value = _input_blocks(request, compile_gemini_instruction(request))
         else:
-            attachment = prepared.identity_items[0].materialize().reference
+            attachment = prepared.identity_items[0].judged_item().reference
             value = _build_inline_messages(
                 qwen.QwenClientConfig(
                     base_url="http://127.0.0.1:8080/v1", expected_model="qwen-local"
@@ -209,19 +224,20 @@ def test_preparation_and_validation_inputs_do_not_retain_plain_bytes(tmp_path, c
 
         def read():
             if consumer == "images":
-                return value.images[1][1]._resolve()
+                return gate_read(value.images[1][1].image)
             if consumer == "visual":
                 return value.data
             if consumer == "identity":
                 return value.reference.data
             if consumer == "gemini":
-                return next(
-                    block["data"]
+                block = next(
+                    block
                     for block in value
                     if block.get("mime_type") == "image/png"
                     and not isinstance(block.get("data"), str)
-                )._resolve()
-            return value[1]["content"][1]["image_url"]["url"]._resolve()
+                )
+                return gate_read(block["data"].image)
+            return gate_read(value[1]["content"][1]["image_url"]["url"].image)
 
         assert assert_redacted(value, raw, caplog) is value
         retained.append((value, read))
@@ -239,6 +255,8 @@ def test_preparation_and_validation_inputs_do_not_retain_plain_bytes(tmp_path, c
 def test_fresh_resolution_cannot_return_bytes_after_admission_ends(
     tmp_path, monkeypatch, first, change
 ):
+    """A change landing inside the gate's own read is seen by its critical section."""
+
     stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
     clock = [stored.registry.auto_reference_now()]
@@ -246,7 +264,6 @@ def test_fresh_resolution_cannot_return_bytes_after_admission_ends(
     observed = []
 
     def consume():
-        value = access.materialize(image)
         scope = access._SCOPE.get()
         resolve = stored.registry.resolve
 
@@ -261,18 +278,12 @@ def test_fresh_resolution_cannot_return_bytes_after_admission_ends(
             return result
 
         if first:
-            original = access.materialize
-
-            def materialize_then_delay(locator):
-                result = original(locator)
-                monkeypatch.setattr(stored.registry, "resolve", delayed)
-                return result
-
-            monkeypatch.setattr(access, "materialize", materialize_then_delay)
-        else:
-            monkeypatch.setattr(stored.registry, "resolve", delayed)
+            assert gate_read(image) == stored.built.blobs[image.blob.sha256]
+        monkeypatch.setattr(stored.registry, "resolve", delayed)
         with suppress(AutoReferenceRevokedError):
-            observed.append(image.data if first else value.data)
+            access.release_to_transport(
+                access.ReferenceWireValue(image, "bytes"), lambda value: observed.append(value)
+            )
 
     with suppress(AutoReferenceRevokedError):
         prepared.use.dispatch(consume)
@@ -350,7 +361,7 @@ def test_qwen_transport_is_the_only_plain_encoding_lifetime(tmp_path, caplog, mo
             return respond(kwargs)
 
     def consume():
-        attachment = prepared.identity_items[0].materialize().reference
+        attachment = prepared.identity_items[0].judged_item().reference
         kwargs = {
             "system_text": "system",
             "user_text": "user",
@@ -399,7 +410,7 @@ def test_qwen_transport_is_the_only_plain_encoding_lifetime(tmp_path, caplog, mo
     if outcome == "success":
         prepared.use.dispatch(consume)
     else:
-        with pytest.raises((RuntimeError, asyncio.CancelledError)):
+        with pytest.raises((RuntimeError, asyncio.CancelledError, TimeoutError)):
             prepared.use.dispatch(consume)
     assert sent == [True]
     assert retained == [[]]
@@ -449,12 +460,22 @@ def test_gemini_encoding_exists_only_during_real_invocation(tmp_path, outcome):
     assert all(client.closed and client.aio.closed for client in factory.clients)
 
 
-def test_scope_exit_discards_cached_materializations(tmp_path):
-    _stored, _, prepared = prepared_at(tmp_path)
+def test_scope_exit_clears_owned_release_containers(tmp_path):
+    stored, _, prepared = prepared_at(tmp_path)
+    image = first_image(prepared)
+    raw = stored.built.blobs[image.blob.sha256]
     retained = []
-    prepared.use.dispatch(lambda: retained.append(access.materialize(first_image(prepared))))
-    # White-box cleanup evidence, distinct from the public post-exit refusal tests.
-    assert retained[0]._data == b""
+
+    def consume():
+        # White-box: a release left open by a consumer is cleared when its scope ends.
+        release = access._Release({"image": access.ReferenceWireValue(image, "bytes")})
+        assert release._resolved["image"] == raw
+        retained.append(release)
+
+    prepared.use.dispatch(consume)
+    assert retained[0]._resolved is None and retained[0]._owned == []
+    with pytest.raises(AutoReferenceRevokedError), retained[0].critical_section():
+        pytest.fail("a cleared release passed the gate")
 
 
 @pytest.mark.parametrize("phase", ["admission", "claim", "dispatch"])

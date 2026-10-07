@@ -7,7 +7,7 @@ import base64
 import binascii
 import hashlib
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
@@ -21,8 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     ReferenceWireValue,
-    materialize,
-    transport_payload,
+    is_release_refusal,
+    release_to_transport_async,
 )
 from image_correction.config import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
@@ -198,6 +198,28 @@ class GeminiEditorPreflight:
         admission = self._admission_rejection(request, instruction)
         return None if admission is None else admission[1]
 
+    def _interaction_call(self, client: Any) -> Callable[[Any], Awaitable[Any]]:
+        """The transport invocation the release gate hands the complete input list to."""
+
+        def create(wire_blocks: Any) -> Awaitable[Any]:
+            result: Awaitable[Any] = client.aio.interactions.create(
+                model=self._settings.model_id,
+                input=wire_blocks,
+                response_format={
+                    "type": "image",
+                    "image_size": f"{self._settings.output_resolution // 1024}K",
+                    "mime_type": "image/jpeg",
+                },
+                generation_config={"thinking_level": self._settings.thinking_level},
+                background=False,
+                store=False,
+                stream=False,
+                timeout=self._settings.timeout_seconds,
+            )
+            return result
+
+        return create
+
     def _admission_rejection(
         self,
         request: EditRequest,
@@ -220,7 +242,10 @@ class GeminiEditorPreflight:
         input_images.extend(reference.image for reference in request.references)
         if request.region_guide is not None:
             input_images.append(request.region_guide.image)
-        if any(len(image.data) > self._settings.max_input_image_bytes for image in input_images):
+        if any(
+            _input_byte_count(image) > self._settings.max_input_image_bytes
+            for image in input_images
+        ):
             return EditorResultStatus.FAILED, "gemini_input_image_too_large"
         return None
 
@@ -359,21 +384,9 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 EditorResultStatus.FAILED,
                                 "gemini_reference_logging_unsafe",
                             )
-                        with transport_payload(input_blocks) as wire_blocks:
-                            response = await client.aio.interactions.create(
-                                model=self._settings.model_id,
-                                input=wire_blocks,
-                                response_format={
-                                    "type": "image",
-                                    "image_size": f"{self._settings.output_resolution // 1024}K",
-                                    "mime_type": "image/jpeg",
-                                },
-                                generation_config={"thinking_level": self._settings.thinking_level},
-                                background=False,
-                                store=False,
-                                stream=False,
-                                timeout=self._settings.timeout_seconds,
-                            )
+                        response = await release_to_transport_async(
+                            input_blocks, self._interaction_call(client)
+                        )
                         try:
                             result = self._parse_response(request, response)
                         except Exception:
@@ -430,7 +443,10 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             except asyncio.CancelledError:
                 ledger_outcome = "cancelled"
                 raise
-            except Exception:
+            except Exception as error:
+                if is_release_refusal(error):
+                    # Lost reference authority is the dispatcher's outcome, not a request failure.
+                    raise
                 return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
             finally:
                 if reservation is not None and transport_claimed:
@@ -562,7 +578,7 @@ def _image_block(
     return {
         "type": "image",
         "data": (
-            ReferenceWireValue(materialize(image), "base64")
+            ReferenceWireValue(image, "base64")
             if isinstance(image, AutomaticReferenceImage)
             else base64.b64encode(image.data).decode("ascii")
         ),
@@ -570,9 +586,18 @@ def _image_block(
     }
 
 
+def _input_byte_count(image: ImagePayload | AutomaticReferenceImage) -> int:
+    # A carrier's size comes from its verified descriptor; explicit input is measured.
+    return (
+        image.descriptor.byte_count
+        if isinstance(image, AutomaticReferenceImage)
+        else len(image.data)
+    )
+
+
 def _total_input_bytes(request: EditRequest) -> int:
     total = len(request.source.data)
-    total += sum(len(reference.image.data) for reference in request.references)
+    total += sum(_input_byte_count(reference.image) for reference in request.references)
     if request.region_guide is not None:
         total += len(request.region_guide.image.data)
     return total

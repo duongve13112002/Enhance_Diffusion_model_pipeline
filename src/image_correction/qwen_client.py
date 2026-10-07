@@ -26,9 +26,12 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import ValidationError
 
 from image_correction.auto_reference_access import (
-    MaterializedReferenceImage,
+    AutomaticReferenceImage,
     ReferenceWireValue,
-    transport_payload,
+    is_release_refusal,
+    refuse_direct_read,
+    release_to_transport,
+    release_to_transport_async,
 )
 from image_correction.immutables import deep_thaw
 from image_correction.outbound_tls import (
@@ -351,7 +354,7 @@ class InlineImageAttachment:
     media_type: str
     width: int
     height: int
-    content: bytes | MaterializedReferenceImage
+    content: bytes | AutomaticReferenceImage
 
     def __init__(
         self,
@@ -361,7 +364,7 @@ class InlineImageAttachment:
         media_type: str,
         width: int,
         height: int,
-        data: bytes | MaterializedReferenceImage,
+        data: bytes | AutomaticReferenceImage,
     ) -> None:
         object.__setattr__(self, "label", label)
         object.__setattr__(self, "image_id", image_id)
@@ -374,11 +377,15 @@ class InlineImageAttachment:
 
     @property
     def data(self) -> bytes:
-        return (
-            self.content.data
-            if isinstance(self.content, MaterializedReferenceImage)
-            else self.content
-        )
+        if isinstance(self.content, AutomaticReferenceImage):
+            refuse_direct_read()
+        return self.content
+
+    @property
+    def byte_count(self) -> int:
+        if isinstance(self.content, AutomaticReferenceImage):
+            return self.content.descriptor.byte_count
+        return len(self.content)
 
     def __post_init__(self) -> None:
         if (
@@ -392,10 +399,24 @@ class InlineImageAttachment:
             or type(self.height) is not int
             or not 1 <= self.width <= 32_768
             or not 1 <= self.height <= 32_768
-            or not isinstance(self.data, bytes)
-            or not self.data
-            or hashlib.sha256(self.data).hexdigest() != self.sha256
-            or _detect_image_media_type(self.data) != self.media_type
+        ):
+            raise ValueError("inline Qwen image attachment is invalid")
+        if isinstance(self.content, AutomaticReferenceImage):
+            # A carrier is validated against its descriptor only; the release gate
+            # verifies the bytes against that same descriptor before any transport.
+            descriptor = self.content.descriptor
+            if (
+                descriptor.sha256 != self.sha256
+                or descriptor.media_type.value != self.media_type
+                or (descriptor.size.width, descriptor.size.height) != (self.width, self.height)
+            ):
+                raise ValueError("inline Qwen image attachment is invalid")
+            return
+        if (
+            not isinstance(self.content, bytes)
+            or not self.content
+            or hashlib.sha256(self.content).hexdigest() != self.sha256
+            or _detect_image_media_type(self.content) != self.media_type
         ):
             raise ValueError("inline Qwen image attachment is invalid")
 
@@ -733,14 +754,16 @@ class QwenClient:
             )
         messages = self._inline_messages(system_text, user_text, attachments)
         try:
-            with transport_payload(messages) as wire_messages:
-                response = self._transport.create_completion(
+            response = release_to_transport(
+                messages,
+                lambda wire_messages: self._transport.create_completion(
                     messages=wire_messages,
                     model=self._config.expected_model,
                     timeout_seconds=self._config.timeout_seconds,
                     max_output_tokens=self._config.max_output_tokens,
                     response_schema=deep_thaw(response_schema),
-                )
+                ),
+            )
         except (TimeoutError, CancelledError) as error:
             raise QwenClientError(
                 "deadline_exceeded", "Qwen endpoint request timed out."
@@ -748,6 +771,8 @@ class QwenClient:
         except QwenClientError:
             raise
         except Exception as error:
+            if is_release_refusal(error):
+                raise
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
         return self._normalize_response(response, owner_run_id=owner_run_id, stage=stage)
 
@@ -943,14 +968,16 @@ class AsyncQwenClient:
             attachments,
         )
         try:
-            with transport_payload(messages) as wire_messages:
-                response = await self._async_transport.create_completion(
+            response = await release_to_transport_async(
+                messages,
+                lambda wire_messages: self._async_transport.create_completion(
                     messages=wire_messages,
                     model=self._config.expected_model,
                     timeout_seconds=min(float(timeout_seconds), self._config.timeout_seconds),
                     max_output_tokens=self._config.max_output_tokens,
                     response_schema=deep_thaw(response_schema),
-                )
+                ),
+            )
         except asyncio.CancelledError:
             raise
         except TimeoutError as error:
@@ -960,6 +987,8 @@ class AsyncQwenClient:
         except QwenClientError:
             raise
         except Exception as error:
+            if is_release_refusal(error):
+                raise
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
         if self._evidence_sink is None:
             return _normalize_completion_response(
@@ -990,16 +1019,16 @@ def _build_inline_messages(
     content: list[dict[str, Any]] = []
     total_bytes = 0
     for attachment in images:
-        if len(attachment.data) > config.max_image_bytes:
+        if attachment.byte_count > config.max_image_bytes:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
-        total_bytes += len(attachment.data)
+        total_bytes += attachment.byte_count
         if total_bytes > config.max_total_image_bytes:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
         url: str | ReferenceWireValue
-        if isinstance(attachment.content, MaterializedReferenceImage):
+        if isinstance(attachment.content, AutomaticReferenceImage):
             url = ReferenceWireValue(attachment.content, "url")
         else:
-            encoded = base64.b64encode(attachment.data).decode("ascii")
+            encoded = base64.b64encode(attachment.content).decode("ascii")
             url = f"data:{attachment.media_type};base64,{encoded}"
         content.append({"type": "text", "text": f"IMAGE_LABEL: {attachment.label}"})
         content.append(

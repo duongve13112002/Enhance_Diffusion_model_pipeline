@@ -2,13 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
-from collections.abc import Callable
-from concurrent.futures import Future as ConcurrentFuture
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
-from typing import Any
 
 FORBIDDEN_AMBIENT_OPENAI_VARIABLES = (
     "OPENAI_API_KEY",
@@ -38,25 +32,3 @@ def validate_openai_model_identifier(value: str, *, max_length: int = 256) -> st
     ):
         raise ValueError("model must be an explicit bounded identifier")
     return value
-
-
-def submit_ephemeral_cpu_work[ResultT](
-    function: Callable[..., ResultT],
-    *args: Any,
-    **kwargs: Any,
-) -> asyncio.Future[ResultT]:
-    """Run bounded CPU validation without retaining an idle service worker."""
-
-    loop = asyncio.get_running_loop()
-    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="openai-validation")
-    try:
-        concurrent = executor.submit(copy_context().run, function, *args, **kwargs)
-    except BaseException:
-        executor.shutdown(wait=False, cancel_futures=True)
-        raise
-
-    def release_executor(_: ConcurrentFuture[ResultT]) -> None:
-        executor.shutdown(wait=False, cancel_futures=True)
-
-    concurrent.add_done_callback(release_executor)
-    return asyncio.wrap_future(concurrent, loop=loop)

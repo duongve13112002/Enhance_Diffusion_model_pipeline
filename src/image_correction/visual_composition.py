@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.admitted_threads import run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.auto_reference_audit import inline_judgement
 from image_correction.config import ResolvedRuntimeSettings
@@ -290,7 +291,9 @@ class QwenVisualVerifierTransport:
             raise VisualCompositionError(
                 "visual_model_mismatch", "Visual verification model identity changed."
             )
-        return await asyncio.to_thread(self._execute, call)
+        # An owned, admitted worker: a timeout or cancellation revokes its admission
+        # before the loop returns, so a late Qwen call cannot release automatic bytes.
+        return await run_admitted_thread(self._execute, call)
 
     def _execute(self, call: VisualVerifierCall) -> str:
         attachments = tuple(

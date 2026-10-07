@@ -581,6 +581,9 @@ class SdxlDiffusersBackend:
 
 
 def _decode_image(payload: ImagePayload | AutomaticReferenceImage, mode: str) -> Image.Image:
+    if isinstance(payload, AutomaticReferenceImage):
+        # In-process editors are not release-gate consumers; the carrier has no bytes.
+        raise ValueError("automatic reference material is not available to in-process editors")
     # An animated or multi-frame input is refused, never silently read as frame 0.
     require_single_frame_image(payload.data)
     with Image.open(io.BytesIO(payload.data)) as loaded:

@@ -25,8 +25,8 @@ from pydantic import (
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
-    MaterializedReferenceImage,
-    materialize,
+    refuse_direct_read,
+    verify_material,
 )
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
@@ -244,7 +244,7 @@ class VisualImageAttachment:
     media_type: str
     width: int
     height: int
-    content: bytes | MaterializedReferenceImage
+    content: bytes | AutomaticReferenceImage
     role_description: str | None = None
     requirement_ids: tuple[str, ...] = ()
     preservation_ids: tuple[str, ...] = ()
@@ -258,7 +258,7 @@ class VisualImageAttachment:
         media_type: str,
         width: int,
         height: int,
-        data: bytes | MaterializedReferenceImage,
+        data: bytes | AutomaticReferenceImage,
         role_description: str | None = None,
         requirement_ids: tuple[str, ...] = (),
         preservation_ids: tuple[str, ...] = (),
@@ -277,11 +277,15 @@ class VisualImageAttachment:
 
     @property
     def data(self) -> bytes:
-        return (
-            self.content.data
-            if isinstance(self.content, MaterializedReferenceImage)
-            else self.content
-        )
+        if isinstance(self.content, AutomaticReferenceImage):
+            refuse_direct_read()
+        return self.content
+
+    @property
+    def byte_count(self) -> int:
+        if isinstance(self.content, AutomaticReferenceImage):
+            return self.content.descriptor.byte_count
+        return len(self.content)
 
     def __repr__(self) -> str:
         return (
@@ -429,12 +433,12 @@ class VisualVerifier:
             )
         total_image_bytes = 0
         for image in images:
-            if len(image.data) > self._settings.max_image_bytes:
+            if image.byte_count > self._settings.max_image_bytes:
                 raise VisualVerifierError(
                     "visual_image_too_large",
                     "A visual verification image exceeds its byte budget.",
                 )
-            total_image_bytes += len(image.data)
+            total_image_bytes += image.byte_count
         if total_image_bytes > self._settings.max_total_image_bytes:
             raise VisualVerifierError(
                 "visual_image_budget_exceeded",
@@ -678,29 +682,34 @@ def _attachment(
     preservation_ids: tuple[str, ...] = (),
 ) -> VisualImageAttachment:
     descriptor = image.descriptor
-    if hashlib.sha256(image.data).hexdigest() != descriptor.sha256:
-        raise VisualVerifierError(
-            "visual_image_hash_mismatch",
-            "A visual verification image does not match its manifest hash.",
-        )
-    try:
-        header = read_encoded_image_header(
-            image.data,
-            max_image_pixels=descriptor.size.width * descriptor.size.height,
-        )
-    except ValueError as error:
-        raise VisualVerifierError(
-            "visual_image_header_invalid",
-            "A visual verification image has invalid encoded metadata.",
-        ) from error
-    if header.media_type != descriptor.media_type.value or (header.width, header.height) != (
-        descriptor.size.width,
-        descriptor.size.height,
-    ):
-        raise VisualVerifierError(
-            "visual_image_manifest_mismatch",
-            "A visual verification image does not match its manifest metadata.",
-        )
+    if isinstance(image, AutomaticReferenceImage):
+        # The access layer checks digest, header and geometry against the descriptor
+        # now and again at release; the attachment keeps only the carrier.
+        verify_material(image)
+    else:
+        if hashlib.sha256(image.data).hexdigest() != descriptor.sha256:
+            raise VisualVerifierError(
+                "visual_image_hash_mismatch",
+                "A visual verification image does not match its manifest hash.",
+            )
+        try:
+            header = read_encoded_image_header(
+                image.data,
+                max_image_pixels=descriptor.size.width * descriptor.size.height,
+            )
+        except ValueError as error:
+            raise VisualVerifierError(
+                "visual_image_header_invalid",
+                "A visual verification image has invalid encoded metadata.",
+            ) from error
+        if header.media_type != descriptor.media_type.value or (
+            header.width,
+            header.height,
+        ) != (descriptor.size.width, descriptor.size.height):
+            raise VisualVerifierError(
+                "visual_image_manifest_mismatch",
+                "A visual verification image does not match its manifest metadata.",
+            )
     return VisualImageAttachment(
         order=order,
         label=label,
@@ -709,7 +718,7 @@ def _attachment(
         media_type=descriptor.media_type.value,
         width=descriptor.size.width,
         height=descriptor.size.height,
-        data=materialize(image) if isinstance(image, AutomaticReferenceImage) else image.data,
+        data=image if isinstance(image, AutomaticReferenceImage) else image.data,
         role_description=role_description,
         requirement_ids=requirement_ids,
         preservation_ids=preservation_ids,

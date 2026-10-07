@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
+from .auto_reference_access import AutomaticReferenceImage
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .editor_contracts import EditorResult, EditRequest
 from .editor_worker_protocol import (
@@ -895,7 +896,13 @@ class EditorProcessAdapter:
             raise LocalEditorError("incompatible_batch", "Editor worker batch is incompatible.")
         for item in items:
             request = item.request
-            images = [request.source.data, *(ref.image.data for ref in request.references)]
+            references: list[bytes] = []
+            for ref in request.references:
+                if isinstance(ref.image, AutomaticReferenceImage):
+                    # The worker boundary carries bytes only; a carrier has none to send.
+                    raise LocalEditorError("unsupported", "Editor worker cannot read a reference.")
+                references.append(ref.image.data)
+            images = [request.source.data, *references]
             if request.native_mask is not None:
                 images.append(request.native_mask.image.data)
             elif self.backend_id != QWEN21_BACKEND_ID:

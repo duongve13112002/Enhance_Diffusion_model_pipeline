@@ -1,25 +1,40 @@
-"""Reference-only carriers and the dispatch-local automatic-image materializer.
+"""Reference-only carriers and the single release gate for automatic reference bytes.
 
-Carriers are claims, not capabilities. Neither copying nor serializing one reads a
-blob. Only a live dispatch scope can materialize it, through the store's bound read.
+Carriers are claims, not capabilities: no accessor on a carrier, attachment or plan
+returns automatic bytes, and copying or serializing one reads nothing. Automatic bytes
+exist only inside ``release_to_transport`` or ``release_to_transport_async``. Each reads
+and encodes every automatic field of the complete transport plan first, then in one
+critical section checks admission, dispatch scope, lease, purge token and clock, and
+hands the plan to the transport invocation immediately. Admission is an allowlist: the
+dispatch thread itself, or a worker started through ``admitted_threads`` whose token is
+still live. ``verify_material`` and ``transformed_reference`` read through the same
+private reader and discard the bytes before returning.
+
+Declared boundary: copies the SDK or the remote made after the gate handed them the plan
+cannot be recalled; the gate ends ownership at the invocation, not after it.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Callable, Iterator
+import threading
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from threading import RLock
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex
 from weakref import WeakSet
 
+from image_correction.admitted_threads import current_admission
+
 if TYPE_CHECKING:
     from image_correction.correction_jobs import AutoReferenceLease, AutoReferenceUse
-    from image_correction.editor_contracts import ImageDescriptor
+    from image_correction.editor_contracts import ImageDescriptor, ImagePayload
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+
+WireEncoding = Literal["bytes", "base64", "url"]
+_ENCODINGS: frozenset[str] = frozenset({"bytes", "base64", "url"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,14 +74,11 @@ class ReferenceTransform:
 
 @dataclass(frozen=True, slots=True)
 class AutomaticReferenceImage:
+    """A carrier: descriptor and provenance only; it has no byte accessor by design."""
+
     descriptor: ImageDescriptor
     blob: AutoReferenceBlob
     transforms: tuple[ReferenceTransform, ...] = ()
-
-    @property
-    def data(self) -> bytes:
-        # Deliberately not a dataclass/Pydantic field or a cached property.
-        return materialize(self).data
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,63 +88,56 @@ class AutomaticReferenceEvidence:
     image: AutomaticReferenceImage
 
 
-class MaterializedReferenceImage:
-    """Immutable opaque CPU input, including when formatted by ValidationError.json.
+def refuse_direct_read() -> NoReturn:
+    """The fixed refusal for any accessor asked for automatic bytes outside the gate."""
+    from image_correction.correction_jobs import AutoReferenceRevokedError
 
-    A dataclass is unsafe here: Pydantic expands its fields despite a redacted repr.
-    A cached instance also loses its data accessor when its admitting dispatch ends.
-    """
+    raise AutoReferenceRevokedError("automatic reference bytes leave only through the release gate")
 
-    __slots__ = ("__weakref__", "_data", "_descriptor", "_owner")
-    _data: bytes
-    _descriptor: ImageDescriptor
-    _owner: _Scope
 
-    def __init__(self, descriptor: ImageDescriptor, data: bytes) -> None:
-        object.__setattr__(self, "_descriptor", descriptor)
-        object.__setattr__(self, "_owner", _scope())
-        with self._owner.lock:
-            self._check_scope(_scope())
-            object.__setattr__(self, "_data", data)
-            self._owner.inputs.add(self)
+def is_release_refusal(error: BaseException) -> bool:
+    """A refused release is lost authority; consumers re-raise it instead of mapping it."""
+    from image_correction.correction_jobs import AutoReferenceRevokedError
+
+    return isinstance(error, AutoReferenceRevokedError)
+
+
+def explicit_bytes(image: ImagePayload | AutomaticReferenceImage) -> bytes:
+    """Bytes of explicit input only; a carrier is refused, never read, on byte-only paths."""
+    if isinstance(image, AutomaticReferenceImage):
+        refuse_direct_read()
+    return image.data
+
+
+class ReferenceWireValue:
+    """An opaque encoding recipe over a carrier; it holds no bytes and resolves nowhere."""
+
+    __slots__ = ("_encoding", "_image")
+    _image: AutomaticReferenceImage
+    _encoding: WireEncoding
+
+    def __init__(self, image: AutomaticReferenceImage, encoding: WireEncoding) -> None:
+        if type(image) is not AutomaticReferenceImage or encoding not in _ENCODINGS:
+            raise ValueError("automatic reference wire input is invalid")
+        object.__setattr__(self, "_image", image)
+        object.__setattr__(self, "_encoding", encoding)
+
+    @property
+    def image(self) -> AutomaticReferenceImage:
+        return self._image
+
+    @property
+    def encoding(self) -> WireEncoding:
+        return self._encoding
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
-        raise AttributeError("materialized automatic reference input is immutable")
-
-    def __reduce_ex__(self, protocol: SupportsIndex, /) -> NoReturn:
-        raise TypeError("materialized automatic reference input cannot be serialized")
-
-    @property
-    def descriptor(self) -> ImageDescriptor:
-        result: ImageDescriptor = self._descriptor
-        return result
-
-    @property
-    def data(self) -> bytes:
-        scope = _scope()
-        self._check_scope(scope)
-        scope.use.require_current()
-        # Durable resolution can cross the shorter lease deadline or scope exit.
-        # Nothing that can block belongs between this check and the byte return.
-        with self._owner.lock:
-            self._check_scope(_scope())
-            result: bytes = self._data
-            return result
-
-    def _check_scope(self, scope: _Scope) -> None:
-        from image_correction.correction_jobs import AutoReferenceRevokedError
-
-        now = scope.registry.auto_reference_now()
-        if (
-            scope is not self._owner
-            or not scope.active
-            or scope.lease not in scope.registry.store._auto_reference_leases
-            or now >= scope.lease.deadline
-        ):
-            raise AutoReferenceRevokedError("automatic reference materialization has expired")
+        raise AttributeError("automatic reference wire input is immutable")
 
     def __repr__(self) -> str:
-        return "MaterializedReferenceImage(<redacted>)"
+        return "ReferenceWireValue(<redacted>)"
+
+    def __reduce_ex__(self, protocol: SupportsIndex, /) -> NoReturn:
+        raise TypeError("automatic reference wire input cannot be serialized")
 
 
 @dataclass(slots=True)
@@ -141,9 +146,10 @@ class _Scope:
     use: AutoReferenceUse
     lease: AutoReferenceLease
     consumer: Callable[..., object]
+    thread_ident: int
     active: bool = True
-    inputs: WeakSet[MaterializedReferenceImage] = field(default_factory=WeakSet)
-    lock: RLock = field(default_factory=RLock)
+    releases: WeakSet[_Release] = field(default_factory=WeakSet)
+    lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 _SCOPE: ContextVar[_Scope | None] = ContextVar("automatic_reference_dispatch", default=None)
@@ -158,115 +164,62 @@ def _scope() -> _Scope:
     return scope
 
 
+def _admitted(scope: _Scope) -> bool:
+    """The allowlist: the dispatch thread, or an owned worker whose token is live."""
+    admission = current_admission()
+    if admission is not None:
+        return admission.live()
+    return threading.get_ident() == scope.thread_ident
+
+
+def _check_release(scope: _Scope) -> None:
+    """The gate's checks, evaluated under ``scope.lock`` right before the handoff.
+
+    The lease deadline already carries the configured safety margin
+    (``expiry_safety_margin_seconds``); the clock test is ``now < deadline``.
+    """
+    from image_correction.correction_jobs import AutoReferenceRevokedError
+
+    if (
+        not _admitted(scope)
+        or not scope.active
+        or scope.lease not in scope.registry.store._auto_reference_leases
+    ):
+        raise AutoReferenceRevokedError("automatic reference release refused")
+    scope.use.require_current()
+    if scope.registry.auto_reference_now() >= scope.lease.deadline:
+        raise AutoReferenceRevokedError("automatic reference release refused")
+
+
 @contextmanager
-def materialization_scope(
+def dispatch_scope(
     registry: ReviewedExecutionRegistry,
     use: AutoReferenceUse,
     lease: AutoReferenceLease,
     consumer: Callable[..., object],
 ) -> Iterator[None]:
-    scope = _Scope(registry, use, lease, consumer)
+    scope = _Scope(registry, use, lease, consumer, threading.get_ident())
     token = _SCOPE.set(scope)
     try:
         yield
     finally:
         with scope.lock:
             scope.active = False
-            for value in list(scope.inputs):
-                object.__setattr__(value, "_data", b"")
+            for release in list(scope.releases):
+                release.clear()
         _SCOPE.reset(token)
 
 
-class ReferenceWireValue:
-    """An opaque encoding recipe, never an encoded automatic-reference carrier."""
-
-    __slots__ = ("_encoding", "_image")
-    _image: MaterializedReferenceImage
-    _encoding: Literal["bytes", "base64", "url"]
-
-    def __init__(
-        self, image: MaterializedReferenceImage, encoding: Literal["bytes", "base64", "url"]
-    ) -> None:
-        if not isinstance(image, MaterializedReferenceImage) or encoding not in {
-            "bytes",
-            "base64",
-            "url",
-        }:
-            raise ValueError("automatic reference wire input is invalid")
-        object.__setattr__(self, "_image", image)
-        object.__setattr__(self, "_encoding", encoding)
-
-    def __setattr__(self, name: str, value: object) -> NoReturn:
-        raise AttributeError("automatic reference wire input is immutable")
-
-    def __repr__(self) -> str:
-        return "ReferenceWireValue(<redacted>)"
-
-    def __reduce_ex__(self, protocol: SupportsIndex, /) -> NoReturn:
-        raise TypeError("automatic reference wire input cannot be serialized")
-
-    def _resolve(self) -> bytes | str:
-        data = self._image.data
-        if self._encoding == "bytes":
-            return data
-        encoded = base64.b64encode(data).decode("ascii")
-        if self._encoding == "url":
-            return f"data:{self._image.descriptor.media_type.value};base64,{encoded}"
-        return encoded
-
-
-@contextmanager
-def transport_payload(plan: Any) -> Iterator[Any]:
-    """Unwrap scoped values only for a transport call; clear owned containers on exit.
-
-    Ordinary explicit-input plans keep their existing identity and lifetime. SDK or
-    remote copies made during the invocation are outside this container's ownership.
-    """
-
-    def contains(value: Any) -> bool:
-        if isinstance(value, ReferenceWireValue):
-            return True
-        if isinstance(value, dict):
-            return any(contains(item) for item in value.values())
-        if isinstance(value, (list, tuple)):
-            return any(contains(item) for item in value)
-        return False
-
-    if not contains(plan):
-        yield plan
-        return
-    owned: list[Any] = []
-
-    def resolve(value: Any) -> Any:
-        if isinstance(value, ReferenceWireValue):
-            return value._resolve()
-        if isinstance(value, dict):
-            result: Any = {}
-            owned.append(result)
-            for key, item in value.items():
-                result[key] = resolve(item)
-            return result
-        if isinstance(value, (list, tuple)):
-            result = []
-            owned.append(result)
-            for item in value:
-                result.append(resolve(item))
-            # Multipart tuples are a wire constant required by the OpenAI SDK.
-            return tuple(result) if isinstance(value, tuple) else result
-        return value
-
-    try:
-        yield resolve(plan)
-    finally:
-        for container in reversed(owned):
-            container.clear()
-
-
-def materialize(image: AutomaticReferenceImage) -> MaterializedReferenceImage:
-    """The sole store automatic-image read site; never caches bytes on a carrier."""
+def _read(image: AutomaticReferenceImage) -> bytes:
+    """The private reader: admission, allocation, store door, re-derivation, identity."""
     from image_correction.correction_jobs import AutoReferenceRevokedError
+    from image_correction.image_headers import read_encoded_image_header
 
     scope = _scope()
+    if not _admitted(scope):
+        raise AutoReferenceRevokedError("automatic reference read is not admitted")
+    if type(image) is not AutomaticReferenceImage:
+        raise AutoReferenceRevokedError("automatic reference carrier type is invalid")
     scope.registry.validate_auto_reference_image(scope.use, image)
     blob = image.blob
     data = scope.registry.store.read_auto_reference_image(
@@ -281,58 +234,213 @@ def materialize(image: AutomaticReferenceImage) -> MaterializedReferenceImage:
     )
     for transform in image.transforms:
         try:
-            data = _transform(data, transform)
+            data = _transform(
+                data,
+                algorithm=transform.algorithm,
+                width=transform.width,
+                height=transform.height,
+                max_decode_pixels=transform.max_decode_pixels,
+                png_compress_level=transform.png_compress_level,
+            )
         except Exception:
             raise AutoReferenceRevokedError("automatic reference transform failed") from None
         if hashlib.sha256(data).hexdigest() != transform.sha256:
             raise AutoReferenceRevokedError("automatic reference transform digest changed")
-    if (
-        hashlib.sha256(data).hexdigest() != image.descriptor.sha256
-        or len(data) != image.descriptor.byte_count
-    ):
+    descriptor = image.descriptor
+    if hashlib.sha256(data).hexdigest() != descriptor.sha256 or len(data) != descriptor.byte_count:
         raise AutoReferenceRevokedError("automatic reference material digest changed")
-    return MaterializedReferenceImage(image.descriptor, data)
+    size = descriptor.size
+    try:
+        header = read_encoded_image_header(data, max_image_pixels=size.width * size.height)
+    except ValueError:
+        raise AutoReferenceRevokedError("automatic reference material header is invalid") from None
+    if header.media_type != descriptor.media_type.value or (header.width, header.height) != (
+        size.width,
+        size.height,
+    ):
+        raise AutoReferenceRevokedError("automatic reference material header differs")
+    return data
 
 
-def _transform(data: bytes, transform: ReferenceTransform) -> bytes:
+def verify_material(image: AutomaticReferenceImage) -> None:
+    """Read and verify a carrier now, for a consumer's preflight; nothing is returned."""
+    _read(image)
+
+
+def _contains_wire_values(value: Any) -> bool:
+    if isinstance(value, ReferenceWireValue):
+        return True
+    if isinstance(value, dict):
+        return any(_contains_wire_values(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_wire_values(item) for item in value)
+    return False
+
+
+def _encode(value: ReferenceWireValue) -> bytes | str:
+    data = _read(value.image)
+    if value.encoding == "bytes":
+        return data
+    encoded = base64.b64encode(data).decode("ascii")
+    if value.encoding == "url":
+        return f"data:{value.image.descriptor.media_type.value};base64,{encoded}"
+    return encoded
+
+
+class _Release:
+    """One released plan: encodings computed before the gate, containers owned here."""
+
+    __slots__ = ("__weakref__", "_owned", "_plan", "_resolved", "_scope")
+
+    def __init__(self, plan: Any) -> None:
+        self._plan = plan
+        self._owned: list[Any] = []
+        self._scope: _Scope | None = None
+        self._resolved: Any = None
+        if not _contains_wire_values(plan):
+            # Explicit-input plans keep their identity and lifetime; no scope is needed.
+            return
+        scope = _scope()
+        self._scope = scope
+        with scope.lock:
+            scope.releases.add(self)
+        try:
+            self._resolved = self._resolve(plan)
+        except BaseException:
+            self.clear()
+            raise
+
+    def _resolve(self, value: Any) -> Any:
+        if isinstance(value, ReferenceWireValue):
+            return _encode(value)
+        if isinstance(value, dict):
+            mapping: dict[Any, Any] = {}
+            self._owned.append(mapping)
+            for key, item in value.items():
+                mapping[key] = self._resolve(item)
+            return mapping
+        if isinstance(value, (list, tuple)):
+            items: list[Any] = []
+            self._owned.append(items)
+            for item in value:
+                items.append(self._resolve(item))
+            # Multipart tuples are a wire constant required by the OpenAI SDK.
+            return tuple(items) if isinstance(value, tuple) else items
+        return value
+
+    @contextmanager
+    def critical_section(self) -> Iterator[Any]:
+        """Checks and handoff under the scope lock; nothing may block inside the body."""
+        scope = self._scope
+        if scope is None:
+            yield self._plan
+            return
+        with scope.lock:
+            _check_release(scope)
+            yield self._resolved
+
+    def clear(self) -> None:
+        self._resolved = None
+        for container in reversed(self._owned):
+            container.clear()
+        self._owned.clear()
+
+
+def release_to_transport[ResultT](plan: Any, invoke: Callable[[Any], ResultT]) -> ResultT:
+    """Release ``plan`` to a synchronous transport invocation through the single gate."""
+    release = _Release(plan)
+    try:
+        with release.critical_section() as wire:
+            return invoke(wire)
+    finally:
+        release.clear()
+
+
+async def release_to_transport_async[ResultT](
+    plan: Any, invoke: Callable[[Any], Awaitable[ResultT]]
+) -> ResultT:
+    """Release ``plan`` to an asynchronous transport invocation through the single gate.
+
+    ``invoke`` is called inside the critical section and must only create the awaitable;
+    the awaitable is then awaited outside the lock and the containers are cleared after.
+    """
+    release = _Release(plan)
+    try:
+        with release.critical_section() as wire:
+            pending = invoke(wire)
+        return await pending
+    finally:
+        release.clear()
+
+
+def _transform(
+    data: bytes,
+    *,
+    algorithm: Literal["lanczos", "bicubic"],
+    width: int,
+    height: int,
+    max_decode_pixels: int,
+    png_compress_level: int,
+) -> bytes:
     from image_correction.deterministic_composite import canonical_rgba8, downscaled_png
     from image_correction.reference_downscale import downscale_reference_png
 
-    target = (transform.width, transform.height)
-    if transform.algorithm == "lanczos":
-        return downscale_reference_png(data, target, max_decode_pixels=transform.max_decode_pixels)
-    decoded = canonical_rgba8(data, max_image_pixels=transform.max_decode_pixels, role="source")
-    return downscaled_png(decoded, target, transform.png_compress_level)
+    target = (width, height)
+    if algorithm == "lanczos":
+        return downscale_reference_png(data, target, max_decode_pixels=max_decode_pixels)
+    decoded = canonical_rgba8(data, max_image_pixels=max_decode_pixels, role="source")
+    return downscaled_png(decoded, target, png_compress_level)
 
 
 def transformed_reference(
     original: AutomaticReferenceImage,
-    descriptor: ImageDescriptor,
     *,
+    image_id: str,
     algorithm: Literal["lanczos", "bicubic"],
+    width: int,
+    height: int,
     max_decode_pixels: int,
     png_compress_level: int,
 ) -> AutomaticReferenceImage:
-    """Register only provenance in the issuer; transformed bytes never escape the call."""
+    """Derive a downscaled PNG carrier inside the access layer; its bytes never escape.
+
+    A derivation failure propagates unwrapped from the first derivation so the caller
+    keeps its own refusal mapping; the registered provenance is then re-derived and
+    verified through the private reader before the carrier is returned.
+    """
+    from image_correction.contracts import ImageSize
+    from image_correction.correction_jobs import AutoReferenceRevokedError
+    from image_correction.editor_contracts import ImageDescriptor, ImageMediaType, ImageRole
+
     scope = _scope()
     scope.registry.validate_auto_reference_image(scope.use, original)
-    if (
-        descriptor.size.width > original.descriptor.size.width
-        or descriptor.size.height > original.descriptor.size.height
-    ):
-        from image_correction.correction_jobs import AutoReferenceRevokedError
-
+    size = original.descriptor.size
+    if width > size.width or height > size.height:
         raise AutoReferenceRevokedError("automatic reference transforms cannot upscale")
+    derived = _transform(
+        _read(original),
+        algorithm=algorithm,
+        width=width,
+        height=height,
+        max_decode_pixels=max_decode_pixels,
+        png_compress_level=png_compress_level,
+    )
+    digest = hashlib.sha256(derived).hexdigest()
+    byte_count = len(derived)
+    del derived
+    descriptor = ImageDescriptor(
+        image_id=image_id,
+        role=ImageRole.REFERENCE,
+        sha256=digest,
+        media_type=ImageMediaType.PNG,
+        size=ImageSize(width=width, height=height),
+        byte_count=byte_count,
+    )
     step = ReferenceTransform(
-        algorithm,
-        descriptor.size.width,
-        descriptor.size.height,
-        max_decode_pixels,
-        png_compress_level,
-        descriptor.sha256,
+        algorithm, width, height, max_decode_pixels, png_compress_level, digest
     )
     result = replace(original, descriptor=descriptor, transforms=(*original.transforms, step))
     scope.registry.register_auto_reference_transform(scope.use, original, result)
-    # Independently derive and verify the declared digest before retaining provenance.
-    materialize(result)
+    # Independently re-derive and verify the registered digest before handing out provenance.
+    _read(result)
     return result

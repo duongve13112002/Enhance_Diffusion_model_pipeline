@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from .auto_reference_access import explicit_bytes
 from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
     MAX_CANDIDATE_IMAGE_BYTES,
@@ -336,7 +337,7 @@ class EditorExternalClient:
             len(metadata)
             + len(source)
             + len(mask)
-            + sum(len(ref.image.data) for ref in request.references)
+            + sum(len(explicit_bytes(ref.image)) for ref in request.references)
             > self.config.max_request_body_bytes
         ):
             raise EditorClientError(
@@ -376,7 +377,7 @@ class EditorExternalClient:
                         f"reference-{index}",
                         (
                             f"reference-{index}.bin",
-                            reference.image.data,
+                            explicit_bytes(reference.image),
                             reference.image.descriptor.media_type.value,
                         ),
                     )

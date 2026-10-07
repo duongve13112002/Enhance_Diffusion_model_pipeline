@@ -42,7 +42,7 @@ from image_correction.audit_plan import (
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     AutoReferenceBlob,
-    materialization_scope,
+    dispatch_scope,
 )
 from image_correction.config import CorrectionReferenceSettings, ResolvedRuntimeSettings
 from image_correction.contracts import (
@@ -793,7 +793,7 @@ class ReviewedExecutionRegistry:
                 bundle_artifact_sha256=grant.bundle_sha256,
                 deadline=deadline,
             ) as lease,
-            materialization_scope(self, use, lease, consumer),
+            dispatch_scope(self, use, lease, consumer),
         ):
             yield
 

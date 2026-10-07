@@ -30,11 +30,14 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.admitted_threads import OwnedOperation, submit_ephemeral_cpu_work
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     ReferenceWireValue,
-    materialize,
-    transport_payload,
+    is_release_refusal,
+    release_to_transport,
+    release_to_transport_async,
+    verify_material,
 )
 from image_correction.config import (
     EDITOR_SOURCE_MAX_PIXELS_LIMIT,
@@ -88,10 +91,7 @@ from image_correction.image_headers import (
 )
 from image_correction.local_editor import compile_sdxl_clip_instruction
 from image_correction.masking import MaskValidationError, validate_mask_png
-from image_correction.openai_transport_safety import (
-    reject_ambient_openai_configuration,
-    submit_ephemeral_cpu_work,
-)
+from image_correction.openai_transport_safety import reject_ambient_openai_configuration
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
 from image_correction.qwen_prompt_contract import (
@@ -904,7 +904,7 @@ class AsyncOpenAIImagesEditorAdapter:
         self._idle.set()
         self._close_lock = asyncio.Lock()
         self._close_task: asyncio.Task[None] | None = None
-        self._detached_operations: set[asyncio.Future[Any]] = set()
+        self._detached_operations: set[OwnedOperation] = set()
 
     def __repr__(self) -> str:
         return (
@@ -968,12 +968,16 @@ class AsyncOpenAIImagesEditorAdapter:
                 instruction,
             )
             try:
-                prepared = await asyncio.shield(preflight_future)
+                # Awaiting admitted work is shielded; a cancellation revokes the worker's
+                # admission before this owner drains or closes anything (R2-F1).
+                prepared = await preflight_future
             except asyncio.CancelledError:
                 release_here = False
                 self._detach_operation(preflight_future, cancel=False)
                 raise
-            except Exception:
+            except Exception as error:
+                if is_release_refusal(error):
+                    raise
                 return _failed(
                     request,
                     EditorResultStatus.FAILED,
@@ -1021,6 +1025,8 @@ class AsyncOpenAIImagesEditorAdapter:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                if is_release_refusal(error):
+                    raise
                 return _transport_failure(request, error)
             try:
                 response_future = submit_ephemeral_cpu_work(
@@ -1030,7 +1036,7 @@ class AsyncOpenAIImagesEditorAdapter:
                     output_size=output_size,
                 )
                 try:
-                    return await asyncio.shield(response_future)
+                    return await response_future
                 except asyncio.CancelledError:
                     release_here = False
                     self._detach_operation(response_future, cancel=False)
@@ -1051,13 +1057,13 @@ class AsyncOpenAIImagesEditorAdapter:
             if release_here:
                 self._release_active_request()
 
-    def _detach_operation(self, operation: asyncio.Future[Any], *, cancel: bool) -> None:
+    def _detach_operation(self, operation: OwnedOperation, *, cancel: bool) -> None:
         self._detached_operations.add(operation)
         operation.add_done_callback(self._finish_detached_operation)
         if cancel:
             operation.cancel()
 
-    def _finish_detached_operation(self, operation: asyncio.Future[Any]) -> None:
+    def _finish_detached_operation(self, operation: OwnedOperation) -> None:
         self._detached_operations.discard(operation)
         with suppress(asyncio.CancelledError, Exception):
             operation.result()
@@ -1069,11 +1075,13 @@ class AsyncOpenAIImagesEditorAdapter:
             self._idle.set()
 
     async def _invoke_transport(self, **kwargs: Any) -> Any:
-        # Own the outer sequence so retained invocation arguments are cleared too.
+        # The complete keyword plan passes the release gate as one unit; the gate owns
+        # the resolved containers and clears them after the invocation settles.
         if any(isinstance(part[1], ReferenceWireValue) for part in kwargs["images"]):
             kwargs["images"] = list(kwargs["images"])
-        with transport_payload(kwargs) as wire:
-            return await self._transport.edit_image(**wire)
+        return await release_to_transport_async(
+            kwargs, lambda wire: self._transport.edit_image(**wire)
+        )
 
     def _prepare_request(
         self,
@@ -1187,11 +1195,23 @@ class AsyncOpenAIImagesEditorAdapter:
         input_images.extend(reference.image for reference in request.references)
         if request.native_mask is not None:
             input_images.append(request.native_mask.image)
-        if any(len(image.data) > self._config.max_input_image_bytes for image in input_images):
+        if any(
+            _input_byte_count(image) > self._config.max_input_image_bytes for image in input_images
+        ):
             return "openai_images_input_too_large"
         try:
             for image in input_images:
                 descriptor = image.descriptor
+                if isinstance(image, AutomaticReferenceImage):
+                    # The access layer verifies digest, size and header against the
+                    # descriptor; only the configured pixel bound is this adapter's.
+                    if (
+                        descriptor.size.width * descriptor.size.height
+                        > self._config.max_input_pixels
+                    ):
+                        raise ValueError("image pixel count exceeds its configured bound")
+                    verify_material(image)
+                    continue
                 validate_encoded_image_header(
                     image.data,
                     expected_sha256=descriptor.sha256,
@@ -1226,7 +1246,9 @@ class AsyncOpenAIImagesEditorAdapter:
             _multipart_file(image, order=index)
             for index, image in enumerate(input_images[: 1 + len(request.references)])
         )
-        total_bytes = sum(len(image.data) for image in input_images[: 1 + len(request.references)])
+        total_bytes = sum(
+            _input_byte_count(image) for image in input_images[: 1 + len(request.references)]
+        )
         if multipart_mask is not None:
             total_bytes += len(multipart_mask[1])
         if total_bytes > self._config.max_total_input_bytes:
@@ -1463,7 +1485,9 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
         try:
             try:
                 prepared = self._prepare_request(request, instruction)
-            except Exception:
+            except Exception as error:
+                if is_release_refusal(error):
+                    raise
                 return _failed(
                     request,
                     EditorResultStatus.FAILED,
@@ -1474,23 +1498,26 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
 
             output_size = prepared.output_size
             try:
-                parts = (
-                    list(prepared.images)
-                    if any(isinstance(part[1], ReferenceWireValue) for part in prepared.images)
-                    else prepared.images
+                plan: dict[str, Any] = {
+                    "images": (
+                        list(prepared.images)
+                        if any(isinstance(part[1], ReferenceWireValue) for part in prepared.images)
+                        else prepared.images
+                    ),
+                    "prompt": prepared.prompt,
+                    "mask": prepared.mask,
+                    "model": self._config.model,
+                    "output_format": self._config.output_format,
+                    "size": f"{output_size.width}x{output_size.height}",
+                    "timeout_seconds": self._config.request_timeout_seconds,
+                    "extension_fields": prepared.extension_fields,
+                }
+                response = release_to_transport(
+                    plan, lambda wire: self._sync_transport.edit_image(**wire)
                 )
-                with transport_payload(parts) as wire_images:
-                    response = self._sync_transport.edit_image(
-                        images=wire_images,
-                        prompt=prepared.prompt,
-                        mask=prepared.mask,
-                        model=self._config.model,
-                        output_format=self._config.output_format,
-                        size=f"{output_size.width}x{output_size.height}",
-                        timeout_seconds=self._config.request_timeout_seconds,
-                        extension_fields=prepared.extension_fields,
-                    )
             except Exception as error:
+                if is_release_refusal(error):
+                    raise
                 return _transport_failure(request, error)
             try:
                 return self._parse_response(request, response, output_size=output_size)
@@ -1798,10 +1825,19 @@ def _multipart_file(
     role = image.descriptor.role.value.replace("_", "-")
     return (
         f"{order:03d}-{role}.{suffix}",
-        ReferenceWireValue(materialize(image), "bytes")
+        ReferenceWireValue(image, "bytes")
         if isinstance(image, AutomaticReferenceImage)
         else image.data,
         image.descriptor.media_type.value,
+    )
+
+
+def _input_byte_count(image: ImagePayload | AutomaticReferenceImage) -> int:
+    # A carrier's size comes from its verified descriptor; explicit input is measured.
+    return (
+        image.descriptor.byte_count
+        if isinstance(image, AutomaticReferenceImage)
+        else len(image.data)
     )
 
 
