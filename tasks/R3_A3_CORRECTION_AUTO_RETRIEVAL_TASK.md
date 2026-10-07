@@ -421,3 +421,28 @@ No literal was classed `defect`. No new setting has a hidden source default: off
   - These 12 mutants, unless their target lines change.
   - The full suite in the worktree.
   - Treating the 16 asset-gated skips or the pre-existing sglang profile failure as A3 regressions.
+
+## PM triage of attempt 1 reviews (2026-10-07)
+
+Review 1 returned the attempt (RETURN) and review 2 failed it (FAIL). The files are `tasks/R3_A3_REVIEW_1.md` and `tasks/R3_A3_REVIEW_2.md` on `r3-a3-20261007`. The merged and deduplicated list is below.
+
+| Id | Sev | Source | Class | Decision |
+|---|---|---|---|---|
+| T1 | P2 | R1-F1 | AC7: limit L1 (no plan synthesis) means a present-wrong `mismatch` never becomes an edit. | Fix. Decision 156 says the default `on_vlm_mismatch` edits when the VLM judges a mismatch, so L1 is not an accepted scope cut. |
+| T2 | P2 | R1-F2 | AC2: limit L2 (`facets=()`) means a wrong record above the threshold is audited only against itself. | Fix. Decision 157 rejects a stated contradiction, so stated facets must flow into the request, the audit and the identity judgement. |
+| T3 | P3 | R2-F1, R1-F4 | Image naming in editor-bound text is detected by a denylist. | Fix as a class. The PM rates it P3 because of the A1 precedent (F1/F1b) and because the identity judgement caps a wrong edit at NEEDS_REVIEW. |
+| T4 | P3 | R1-F3 | Negation cues in languages outside the lexicon still yield keywords. | Fix as a class. |
+| T5 | P3 | R2-F2 | Cancellation waits for the whole read timeout. | Fix. |
+| T6 | P3 | R2-F3, R1-F5 | The D17 wiring is untested, and a schema 0.6 curator `reference_bundle` does not count as explicit. | Fix. |
+| T7 | P3 | R1-F6 | No test forges a keyword bound to a REMOVE edit. | Fix. |
+| T8 | P3 | R1-F7 | The off-mode tests compare head with head, not with base bytes. | Fix. |
+| T9 | P3 | R2-F4 | Audit and identity replies are stored as digests only. | Fix: keep the raw replies as job artifacts. |
+| T10 | P3 | R2-F5 | Port 0 is accepted, and one literal class differs between the table and the code. | Fix. |
+| T11 | - | R2-N5 | Reference image retention. | Implement decision 161e. |
+| W1 | wording | R1, R2 | The D7, D8 and L4 claims are false. | Correct them in the task file. |
+
+**PM decision pending user review (A3-T1/T2 scope).** Attempt 2 synthesizes a REPLACE or ATTRIBUTE edit for a present-wrong `mismatch`, through the same gate and permission checks as planner edits. An `absent` keyword without a planned ADD reuses the existing reviewed placement path if one applies; otherwise it stays capped at NEEDS_REVIEW and is recorded as a residual. Facets come only from trusted ATTRIBUTE dependents in the ledger.
+
+**Next.** Attempt 2 runs on Opus tier 3 (attempt 2 of 4, `opus-implementer-xhigh`). Two fresh opus-qa-high reviewers then re-review only the delta.
+
+User decision 161e (2026-10-07), N5: purge the bytes of automatic reference images from the job store when the job ends or the rights expire or are revoked, whichever comes first. Keep the hash, record id and metadata. A reload after a purge fails closed and never reuses the purged image.
