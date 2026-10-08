@@ -276,4 +276,5 @@ The user returned briefly and answered:
   5. WeeLLM phase 2 and GPU requalification (including QCS A/B only if the user approves).
   6. Push and CI.
 - **Decision 176 (2026-10-08, user briefly back):** A3 a8 boundary D1 approved; pysqlite3 wheels may be downloaded for inspection only; high-risk second reviewer is Claude (Opus or Sonnet) instead of Gemini ([PM_POLICY](PM_POLICY.md)); takeown by the user later.
+- **Decision 177:** libraries may be installed (wheels and caches in the project, install only into `.venv`). `pysqlite3==0.6.1` (SQLite 3.53.4, WAL-reset fixed) is installed from `wheelhouse/pysqlite3/`; wiring it into the correction store is a queued task after A3 a8. The user runs `.tmp/pm-scripts/takeown-locked.ps1` later.
 - **Locked Codex scratch (needs the user's takeown):** `r3-a2-digest-v2/.tmp/{merge-check, review-merge-sol, e3, e3fix, e3fix2}`, `r3-qpref/.tmp/r3-qpref`, `r3-qwen-cond/.tmp/qcs-a3`.
