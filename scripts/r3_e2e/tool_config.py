@@ -1,0 +1,275 @@
+"""Validated evaluation configuration; material defaults live in the example YAML."""
+
+from __future__ import annotations
+
+import re
+import stat
+from pathlib import Path, PureWindowsPath
+from typing import Any, Literal, Self
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+
+# Safety-bound official API identities; arbitrary endpoints would permit SSRF.
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+OPENVERSE_API = "https://api.openverse.org/v1/images/"
+PRIVATE_AREA = Path("data/private/r3-e2e")
+# Protocol-bound signed 64-bit backend seed envelope and parser budget.
+SEED_MAX = (1 << 63) - 1
+CONFIG_BYTES = 1 << 20
+LICENSES = frozenset(
+    {"CC0-1.0", "PDM-1.0"}
+    | {
+        f"CC-{kind}-{version}"
+        for kind in ("BY", "BY-SA")
+        for version in ("1.0", "2.0", "2.5", "3.0", "4.0")
+    }
+)
+
+
+class ToolError(ValueError):
+    """Fixed category refusal, without upstream response or credential payloads."""
+
+
+def project_path(root: Path, value: str | Path, *, area: Path | None = None) -> Path:
+    """Reject traversal, links/reparse points, device paths and secret paths."""
+    root = root.absolute()
+    text = str(value)
+    parts = text.replace("\\", "/").split("/")
+    if not text.strip() or any(p in {"..", ".secrets"} for p in parts):
+        raise ToolError("unsafe_path")
+    if text.startswith(("\\\\", "//")) or "\x00" in text:
+        raise ToolError("unsafe_path")
+    supplied = Path(value)
+    if PureWindowsPath(text).drive and not supplied.is_absolute():
+        raise ToolError("unsafe_path")
+    candidate = supplied if supplied.is_absolute() else root / supplied
+    for component in (*reversed(candidate.parents), candidate):
+        # Windows trailing dots/spaces and NTFS streams must not bypass identity checks.
+        if component.name.endswith((".", " ")) or ":" in component.name:
+            raise ToolError("unsafe_path")
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(
+            stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0
+        ):
+            raise ToolError("linked_path")
+    if not root.is_dir():
+        raise ToolError("missing_root")
+    path = candidate.resolve()
+    if not path.is_relative_to(root.resolve()) or path == root.resolve():
+        raise ToolError("outside_project")
+    if area is not None and not path.is_relative_to(root.resolve() / area):
+        raise ToolError("outside_private_area")
+    return path
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
+
+
+class CollectorConfig(StrictModel):
+    commons_endpoint: StrictStr
+    openverse_endpoint: StrictStr
+    user_agent: StrictStr
+    per_concept_limit: StrictInt = Field(ge=1, le=300)
+    total_limit: StrictInt = Field(ge=1, le=300)
+    minimum_total: StrictInt = Field(ge=1, le=300)
+    max_pages_per_query: StrictInt = Field(ge=1, le=100)
+    page_size: StrictInt = Field(ge=1, le=50)
+    max_bytes: StrictInt = Field(ge=1)
+    max_pixels: StrictInt = Field(ge=1)
+    max_api_bytes: StrictInt = Field(ge=1)
+    accepted_licenses: list[StrictStr] = Field(min_length=1)
+    request_timeout: StrictFloat = Field(gt=0)
+    retries: StrictInt = Field(ge=0, le=10)
+    backoff_seconds: StrictFloat = Field(gt=0)
+    max_backoff_seconds: StrictFloat = Field(gt=0)
+    requests_per_second: StrictFloat = Field(gt=0)
+    output_directory: StrictStr
+    network_enabled: StrictBool = False  # Safety-bound opt-in, also explicit in example.
+
+    @model_validator(mode="after")
+    def consistency(self) -> Self:
+        if self.commons_endpoint != COMMONS_API or self.openverse_endpoint != OPENVERSE_API:
+            raise ToolError("unofficial_endpoint")
+        if not re.fullmatch(
+            r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ \((?:https://[^\s()]+|[^\s()@]+@[^\s()@]+)\)",
+            self.user_agent,
+        ):
+            raise ToolError("invalid_user_agent")
+        if self.minimum_total > self.total_limit or self.per_concept_limit > self.total_limit:
+            raise ToolError("invalid_limits")
+        if self.backoff_seconds > self.max_backoff_seconds:
+            raise ToolError("invalid_backoff")
+        if (
+            len(set(self.accepted_licenses)) != len(self.accepted_licenses)
+            or not set(self.accepted_licenses) <= LICENSES
+        ):
+            raise ToolError("invalid_license_allowlist")
+        return self
+
+
+class GeneratorConfig(StrictModel):
+    model_profile: StrictStr
+    seeds: list[StrictInt] = Field(min_length=1)
+    steps: StrictInt = Field(ge=1)
+    guidance: StrictFloat = Field(ge=0)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    device: Literal["cpu", "cuda"]
+    output_directory: StrictStr
+
+    @model_validator(mode="after")
+    def seed_bounds(self) -> Self:
+        if any(not 0 <= seed <= SEED_MAX for seed in self.seeds) or len(set(self.seeds)) != len(
+            self.seeds
+        ):
+            raise ToolError("invalid_seeds")
+        return self
+
+
+class ReviewConfig(StrictModel):
+    model_profile: StrictStr
+    batch_size: StrictInt = Field(ge=1)
+    max_claude_calls: StrictInt = Field(ge=0)
+    model_id: StrictStr = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+    quarantine_directory: StrictStr
+    approved_directory: StrictStr
+    records_file: StrictStr
+
+
+class EvaluationConfig(StrictModel):
+    collector: CollectorConfig
+    generator: GeneratorConfig
+    review: ReviewConfig
+
+    def validate_paths(self, root: Path) -> None:
+        refs = project_path(root, self.collector.output_directory, area=PRIVATE_AREA / "references")
+        generated = project_path(
+            root, self.generator.output_directory, area=PRIVATE_AREA / "generated"
+        )
+        if refs == generated or refs.is_relative_to(generated) or generated.is_relative_to(refs):
+            raise ToolError("overlapping_outputs")
+        profile = project_path(root, self.generator.model_profile, area=Path("configs"))
+        if profile.suffix not in {".yaml", ".yml"}:
+            raise ToolError("invalid_profile")
+        quarantine = project_path(
+            root, self.review.quarantine_directory, area=PRIVATE_AREA / "references"
+        )
+        approved = project_path(
+            root, self.review.approved_directory, area=PRIVATE_AREA / "references"
+        )
+        records = project_path(root, self.review.records_file, area=PRIVATE_AREA)
+        if any(
+            records.is_relative_to(directory) for directory in (quarantine, approved, generated)
+        ):
+            raise ToolError("review_records_overlap_outputs")
+        project_path(root, self.review.model_profile, area=Path("configs"))
+        if (
+            refs != quarantine
+            or approved == quarantine
+            or approved.is_relative_to(quarantine)
+            or quarantine.is_relative_to(approved)
+        ):
+            raise ToolError("invalid_quarantine_layout")
+
+
+def read_bounded(path: Path, limit: int) -> bytes:
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ToolError("input_too_large")
+    return data
+
+
+def strict_json(payload: bytes | str) -> Any:
+    """Refuse duplicate rights/binding keys, non-finite values and excess nesting."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ToolError("duplicate_json_key")
+            result[key] = value
+        return result
+
+    def invalid_constant(value: str) -> Any:
+        raise ToolError("nonfinite_json")
+
+    text = payload.decode("utf-8-sig") if isinstance(payload, bytes) else payload
+    return loads_bounded(
+        text,
+        max_depth=MAX_STORED_JSON_DEPTH,
+        object_pairs_hook=unique,
+        parse_constant=invalid_constant,
+    )
+
+
+def load_config(root: Path, filename: str) -> EvaluationConfig:
+    path = project_path(root, filename, area=Path("configs"))
+
+    # Refuse duplicate YAML keys rather than accepting a hidden last-value override.
+    class UniqueLoader(yaml.SafeLoader):
+        pass
+
+    def mapping(loader: Any, node: Any) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node)
+            if not isinstance(key, str) or key in result:
+                raise ToolError("duplicate_or_invalid_config_key")
+            result[key] = loader.construct_object(value_node, deep=True)
+        return result
+
+    UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+    config = EvaluationConfig.model_validate(
+        yaml.load(read_bounded(path, CONFIG_BYTES), Loader=UniqueLoader)
+    )
+    config.validate_paths(root)
+    return config
+
+
+def load_prompts(root: Path, filename: str) -> list[dict[str, Any]]:
+    rows = strict_json(read_bounded(project_path(root, filename), CONFIG_BYTES))
+    if not isinstance(rows, list) or not rows:
+        raise ToolError("invalid_prompts")
+    seen: set[str] = set()
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("id"), str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", row["id"])
+            or row["id"] in seen
+        ):
+            raise ToolError("invalid_prompt_id")
+        if (
+            not isinstance(row.get("prompt"), str)
+            or not row["prompt"].strip()
+            or type(row.get("needs_reference")) is not bool
+        ):
+            raise ToolError("invalid_prompt")
+        queries = row.get("reference_queries")
+        if (
+            not isinstance(queries, list)
+            or any(not isinstance(q, str) or not q.strip() for q in queries)
+            or (row["needs_reference"] and not queries)
+        ):
+            raise ToolError("invalid_reference_queries")
+        seen.add(row["id"])
+    return rows

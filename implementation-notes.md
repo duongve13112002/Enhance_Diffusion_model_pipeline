@@ -2975,3 +2975,11 @@ Implemented user decision 193 and amended decision 194a: selectable Claude plann
 ### GEN-QI21 attempt 1 (2026-10-08)
 
 Decisions 185/186/188a: one Qwen image service gains text-only Generations beside Edit; explicit enhanced text wins, without a VLM call. Shared scheduler/process ownership, separate generation request/evidence, and disabled unqualified profiles are implemented. Precision is a shared service choice; unsupported request/runtime fields refuse. See [N072](docs/note/N072-qwen21-images-generations.md) and [task checks/audit](tasks/R3_GEN_QI21_TASK.md). Installed WeeLLM remains the earlier build until PM's phase-2 install; no live acceptance is claimed.
+
+
+## 2026-10-09: R3-E2E tools, decisions 182/200
+
+- Official API collection and canonical reconciled licences; quarantine requires hash-bound approval before promotion. Metadata never approves pixels.
+- Production Images Generations client (initially Qwen-Image-2.1), exact identity/policy receipts and service-owned precision/leases. FLUX text-only generation remains separate; no blank canvas.
+- Claude review reuses verification role/shared ledger, whole-plan budget preflight and needs_user on flags/uncertainty. API shapes remain unverified offline.
+- Evidence: [research boundary](docs/note/r3-e2e-acquisition-and-generation.md), [task/audit](tasks/R3_E2E_COLLECTOR_TASK.md), [commands](scripts/r3_e2e/README.md).

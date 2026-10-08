@@ -1,0 +1,41 @@
+# Evaluation tools only: not a RuntimeSettings service profile.
+collector:
+  commons_endpoint: https://commons.wikimedia.org/w/api.php
+  openverse_endpoint: https://api.openverse.org/v1/images/
+  user_agent: R3E2ECollector/1.0 (https://example.invalid/REPLACE_WITH_CONTACT)
+  per_concept_limit: 20
+  total_limit: 200
+  minimum_total: 100
+  max_pages_per_query: 2
+  page_size: 50
+  max_bytes: 52428800
+  max_pixels: 100000000
+  max_api_bytes: 4194304
+  accepted_licenses: [CC0-1.0, PDM-1.0, CC-BY-4.0, CC-BY-SA-4.0]
+  request_timeout: 30.0
+  retries: 3
+  backoff_seconds: 1.0
+  max_backoff_seconds: 30.0
+  requests_per_second: 1.0
+  output_directory: data/private/r3-e2e/references/quarantine
+  network_enabled: false
+
+generator:
+  model_profile: configs/qwen-image-2-1.example.yaml
+  seeds: [182]
+  steps: 40
+  guidance: 1.0
+  width: 1024
+  height: 1024
+  device: cuda
+  output_directory: data/private/r3-e2e/generated
+
+
+review:
+  model_profile: configs/claude-vlm.example.yaml
+  batch_size: 10
+  max_claude_calls: 0  # PM supplies a reviewed nonzero budget in an ignored local config.
+  model_id: claude-haiku-5-5
+  quarantine_directory: data/private/r3-e2e/references/quarantine
+  approved_directory: data/private/r3-e2e/references/approved
+  records_file: data/private/r3-e2e/review-records.json

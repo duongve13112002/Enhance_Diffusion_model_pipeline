@@ -1166,3 +1166,18 @@ Add new full entries here (newest first).
 - **Symptom:** `e2e-label-impl-g` returned status SUCCESS with an empty response and `denied_actions: read_file`; nothing was written. The same failure mode (subagent or explorer read auto-denied in headless mode) was already in PM memory, and a pre-mortem reported readable workspace notes as absent.
 - **Root cause:** the brief did not forbid subagents and file explorers or list the exact files; the Gemini footer form lacked those clauses, so the PM depended on remembering them.
 - **Prevention rule:** the Gemini one-line footer in [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md) now forbids subagents, explorers and web tools and requires the exact named files in one session; Gemini reports start with the files they opened; on any Gemini result check `response` length and `denied_actions` before trusting it.
+
+### 2026-10-09: close SQLite fixtures before Windows deletion
+
+- **Symptom:** the R3-E2E budget preflight test passed its byte checks but failed unlink with WinError 32.
+- **Root cause:** `with sqlite3.connect(...)` commits the transaction; it does not close the connection.
+- **Prevention:** use `contextlib.closing` around the connection and an inner transaction context before deleting a test-owned ledger.
+- **Evidence:** `tests/unit/test_r3_e2e_collector.py::test_budget_remaining_is_read_only`; initial run 163 passed, 1 failed. Runtime preflight already used `closing`.
+
+
+### 2026-10-09: isolate the intended gate in a boundary double
+
+- **Symptom:** the R3-E2E runtime-identity mutant survived despite an expected-refusal test.
+- **Root cause:** the double returned 8x8 pixels for a valid 32x32 request; an unrelated geometry refusal satisfied the generic exception assertion.
+- **Prevention:** make every untargeted boundary field valid before corrupting one field; inspect surviving-mutant paths and rerun only the corrected target.
+- **Evidence:** R3_E2E_COLLECTOR_TASK.md M4; corrected 32x32 double kills identity removal with DID NOT RAISE.
