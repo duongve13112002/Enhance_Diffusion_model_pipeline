@@ -129,3 +129,9 @@ Add new full entries here (newest first).
   - Run `python -m mypy` with no file arguments.
   - Verify every factual claim in a Gemini report against code or a pinned source before it reaches a brief, and list the corrections in the brief.
 - **Evidence:** jobs `task-muzahde9-yl6t72` (merge blocker), `task-muz87ai2-j8gofq` (format), `task-muz6sold-afu4r0` (cancel); `.tmp/pm-state/dtype-inventory-gemini-20261008.md`.
+
+## 2026-10-08 Gemini job ended empty: read_file auto-denied (recurring)
+
+- **Symptom:** `e2e-label-impl-g` returned status SUCCESS with an empty response and `denied_actions: read_file`; nothing was written. The same failure mode (subagent or explorer read auto-denied in headless mode) was already in PM memory, and a pre-mortem reported readable workspace notes as absent.
+- **Root cause:** the brief did not forbid subagents and file explorers or list the exact files; the Gemini footer form lacked those clauses, so the PM depended on remembering them.
+- **Prevention rule:** the Gemini one-line footer in [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md) now forbids subagents, explorers and web tools and requires the exact named files in one session; Gemini reports start with the files they opened; on any Gemini result check `response` length and `denied_actions` before trusting it.
