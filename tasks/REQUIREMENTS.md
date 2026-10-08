@@ -1,6 +1,6 @@
 # Requirements Register (active)
 
-Built 2026-10-09 by an independent requirements audit; decisions through 201. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md) (row = decision number). Gaps and user questions: [REQUIREMENTS_GAP_AUDIT_2026-10-09.md](REQUIREMENTS_GAP_AUDIT_2026-10-09.md). The PM checks this register before every brief and updates a row when its status changes.
+Built 2026-10-09 by an independent requirements audit; decisions through 202. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md) (row = decision number). Gaps and user questions: [REQUIREMENTS_GAP_AUDIT_2026-10-09.md](REQUIREMENTS_GAP_AUDIT_2026-10-09.md). The PM checks this register before every brief and updates a row when its status changes.
 
 - Status values: `met` (evidence path), `in-progress` (task), `planned` (task), `missing` (no task), `superseded (N)`.
 - `INT` = `.tmp/worktrees/r3-integration` at `1173d30` (R3 integration line, not pushed). `main` = `0858dae`. "s10" = CLAUDE.md section 10. Rxx = invariant in [docs/architecture.md](../docs/architecture.md#invariants).
@@ -31,7 +31,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 201. Pr
 | R-006 | Optional prompt enhancement by the configured VLM; generation uses the enhanced prompt when present, else the plain prompt. | 186 | planned | R3-VLM-SELECT |
 | R-007 | The correction ledger comes from the original prompt; enhanced additions are never mandatory requirements. | 187 | met in planner (INT `src/image_correction/requirement_planner.py:909-912`, `contracts.py:248`) | - |
 | R-008 | A generate-then-correct product flow exists (generated image corrected against the original prompt). | 185, s10 scope (derived) | missing: generation client used only by services/scripts in INT | none (G-05, Q-06) |
-| R-009 | Generators of evaluation images stay backend-neutral; R3-E2E images come from the Qwen-Image-2.1 Generations path. | 200a | in-progress | R3-E2E collector |
+| R-009 | Generators of evaluation images stay backend-neutral; R3-E2E images come from the FLUX.2 Klein Generations path (one model type on 8 GB). | 200a, 202e | in-progress: collector a1 `e45313c` targets the Qwen profile; delta to FLUX pending R3-FLUX2-GEN | R3-E2E collector, R3-FLUX2-GEN |
 
 ## Editing
 
@@ -40,7 +40,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 201. Pr
 | R-020 | Gemini editing adapter and a real local editing adapter with truthful, separate capabilities. | original README, R14, s10 | met (R1/R2) | - |
 | R-021 | Local editing sits behind a versioned provider-neutral service; correction reaches local editors only through `/v1/images/edits`. | 7, 9, s10 | met ([architecture](../docs/architecture.md#scope-and-authority) line 82) | - |
 | R-022 | Editing targets FLUX.2. | 185 | met for Klein mask edit (INT `configs/dev.yaml:232`); see R-003 | R3-FLUX2-GEN |
-| R-023 | Dev local-edit order puts Qwen-Image-2.1 first; H200 needs a Qwen route and live evidence. | 169a | met dev (INT `configs/dev.yaml:1634`); missing H200 | none for H200 (G-01) |
+| R-023 | Dev (8 GB) uses FLUX.2 Klein first for generation and local edit and runs one model type in large tests; Qwen-Image-2.1 stays implemented and selectable; H200 needs Qwen and FLUX routes with live evidence. | 169a superseded on dev by 202e | missing: dev order is Qwen first (INT `configs/dev.yaml:1634`); missing H200 | R3-FLUX2-GEN, R3-H200-PROFILE (G-01) |
 | R-024 | Qwen and FLUX.2 Klein routes use `native_only`; SDXL keeps `deterministic_composite`. | 153a, 154 | planned/deferred: all three composite (INT `configs/dev.yaml:1669-1714`); interim PM deferral | R3-PRES-REPORT / Q-05 |
 | R-025 | Mixed preservation strategies are allowed in one ordered chain. | 156 | missing: refused at INT `src/image_correction/config.py:5153` | none (G-10) |
 | R-026 | `deterministic_composite` is a narrow visible exception (raw kept, inside approved mask only, hashes bound, zero mismatch outside). | 16, 19, s10 | met | - |
@@ -80,7 +80,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 201. Pr
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
 | R-070 | Fully automatic mode (no plan or candidate review), on/off by validated configuration. | 190a | planned | R3-AUTO-MODE |
-| R-071 | Automatic mode is ON by default in committed profiles. | 199d (conflicts with 192/196, C1) | planned; INT `configs/dev.yaml:1631` `policy_selectable` | R3-AUTO-MODE |
+| R-071 | Automatic mode is ON by default in committed profiles now, before R3-E2E. | 199d, 202a (C1 resolved) | planned; INT `configs/dev.yaml:1631` `policy_selectable` | R3-AUTO-MODE |
 | R-072 | An unverifiable result returns the best candidate as `completed_unverified` with reasons, never passed; the job never waits for a reviewer. | 192, 199d | planned | R3-AUTO-MODE |
 | R-073 | ADD without a qualified automatic count verifier returns `completed_unverified`. | 194c | planned | R3-AUTO-MODE |
 | R-074 | Every human gate that can block a job (placement, plural approval, route authorization, SAM review, protected-evidence attestation, relation envelope, global evidence) has a defined automatic-mode outcome. | 186 (N068 focus), 191d, 192 | missing: spec maps only placement and global (G-04) | R3-AUTO-MODE (must add) |
@@ -98,7 +98,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 201. Pr
 | R-091 | VLM via the `openai` library at the configured endpoint; managed loopback or explicit HTTPS external; no public fallback. | s10 | met | - |
 | R-092 | Claude provider implemented like Gemini; model is a validated value (Haiku 5.5 default), per-model capabilities verified or refused. | 193 | met (Claude provider accepted, STATUS) | - |
 | R-093 | Haiku roles: planner, audit, verification, prompt enhancement, R3-E2E VLM comparison, draft rater (never replaces the human label). | 189 | partial: audit role refused (INT `src/image_correction/claude_audit.py:88-89`) | none for audit (G-09) |
-| R-094 | Haiku budget at most 60 successful calls (errors not counted). | 189 | met in design (ledger); allocation open (C4) | PM |
+| R-094 | Haiku budget at most 60 successful calls (errors not counted). | 189, 202c | met in design (ledger); evaluation only, production verifier stays Qwen (C4 resolved) | PM |
 | R-095 | Claude call ledger through the configured SQLite driver chokepoint. | 198d | not re-verified by this audit | Claude provider follow-up |
 | R-096 | Qwen versus Gemini planner comparison on R3-E2E with at most 40 successful Gemini calls. | 184 | planned | R3-E2E |
 | R-097 | Stronger-model simulation only as labelled replay after the Qwen attempt. | s10 | met | - |
@@ -140,3 +140,20 @@ Built 2026-10-09 by an independent requirements audit; decisions through 201. Pr
 | R-154 | Lean live files and size budgets. | 165 | met | - |
 | R-155 | At most 8 agents; at most 4 test commands (2 during GPU jobs). | 197 | met by limiter; Codex exception enforced by scheduling (PM pending) | PM |
 | R-156 | High-risk reviews use a Claude second reviewer (Opus, Sonnet) instead of Gemini. | 176c | not verified by this audit (note N-04 in the gap audit) | PM |
+
+## Decision 202 (2026-10-09, user answers to the gap audit)
+
+| Id | Requirement | Decision | Status | Owner |
+|---|---|---|---|---|
+| R-160 | Automatic mode ON by default in committed profiles now; unverifiable results return `completed_unverified`, never passed. | 202a (199d over 192/196) | planned | R3-AUTO-MODE |
+| R-161 | R3-E2E has 60 prompts so the 198a criterion (k=0 needs N >= 59 auto-passed) is attainable. | 202b | planned | R3-E2E collector |
+| R-162 | Haiku's 60 calls are for evaluation only; the production verifier stays Qwen; the 198a bound is reported honestly. | 202c | planned | R3-VERIFIER-SELECT |
+| R-163 | Missing-object (ADD) cases in automatic mode end `completed_unverified`; the user verifies them on a simple HTML review page. | 202d | missing | R3-ADD-REVIEW-PAGE |
+| R-164 | On the 8 GB machine large runs use one image model type, FLUX.2 Klein (lighter, less heat): E2E generation and dev editing order FLUX.2 first; Qwen-Image-2.1 stays implemented and selectable. | 202e (supersedes 200a, 169a on dev) | planned | R3-FLUX2-GEN, collector delta |
+| R-165 | Generate-then-correct is one product request (generation then automatic correction); separate Generations and correction APIs remain. | 202f | missing | R3-GEN-CORRECT-FLOW (G-05) |
+| R-166 | Decision 188a parity applies to Qwen-Image-2.1 and FLUX.2 only (not SDXL or Gemini). | 202g | met (scope) | - |
+| R-167 | H200 supports FLUX.2 Klein 4B and 9B selected by configuration; a 9B download or production route still needs the 13a licence acknowledgement. | 202h | missing | R3-H200-PROFILE (G-01) |
+| R-168 | Quality protocol (186) confirmed: user-judged against Nano Banana, GPT Image, Seedream; 8 GB first, H200 separately; hash and track it before labelling. | 202i | planned | PM (G-14) |
+| R-169 | H200 VLM is Qwen3.5-27B BF16, selectable by configuration. | 202i | missing | R3-H200-PROFILE |
+| R-170 | PM pending items approved: prompt enhancement off by default, plain fallback, 512 tokens / 30 s; Claude audit role unsupported; stop after 20 API errors (Gemini, Haiku); R2 authorization re-pin; Codex test-limiter exception with PM scheduling; collector parameters. | 202j | met (decisions) | PM |
+| R-171 | Open: timing of `native_only` for Qwen/FLUX (153a/154 vs 184 calibration); user asked for an explanation first. | pending | open | PM |
