@@ -86,3 +86,25 @@ Add new full entries here (newest first).
   - Gemini review prompts say "read only inside your workspace, run no commands"; a result counts only if `response` is non-empty.
   - Count Codex, Claude and Gemini slots from the registry before every launch.
 - **Evidence:** PM log `.tmp/pm-scripts/pm-log-1007.md` (23:2x-23:5x entries); jobs `task-muyafuc7-ifr386` (interrupted 22:54, no report) and Gemini `review-qcs-p2-g` (`denied_actions: read_file`).
+
+### 2026-10-08 Tooling limits found during R3 batch work
+
+- **Symptom:**
+  - A Codex merge job failed at once (`ORIG_HEAD.lock: Permission denied`).
+  - An implementer reported `ruff format --check` clean, but the PM check found one file to reformat.
+  - A PM cancel of a running Codex job left it in `finalizing` for 30 minutes (recurrence of the 2026-10-07 cancel entry).
+  - A PM mypy run that passed `tests/` reported 1,315 errors.
+  - A Gemini inventory claimed N4 loads no DINOv2 model and misstated PyTorch TF32 defaults.
+- **Root cause:**
+  - A worktree's Git metadata lives under the canonical `.git/worktrees/`, outside the Codex sandbox.
+  - Self-reported checks were not quoted verbatim.
+  - The cancel interrupt is not terminal.
+  - The project mypy config checks `src` only.
+  - Gemini read a partial snapshot and stated library defaults without a source.
+- **Prevention:**
+  - For a merge, the PM runs `git merge --no-commit` and stages; the agent only edits conflict markers and never runs Git write commands.
+  - Briefs ask for the exact `ruff format --check` output, and the PM reruns it before every commit.
+  - Cancel only a job whose output is no longer wanted; otherwise wait.
+  - Run `python -m mypy` with no file arguments.
+  - Verify every factual claim in a Gemini report against code or a pinned source before it reaches a brief, and list the corrections in the brief.
+- **Evidence:** jobs `task-muzahde9-yl6t72` (merge blocker), `task-muz87ai2-j8gofq` (format), `task-muz6sold-afu4r0` (cancel); `.tmp/pm-state/dtype-inventory-gemini-20261008.md`.
