@@ -22,7 +22,7 @@ Authoritative compact snapshot, rewritten 2026-10-08 (documentation release 0.23
 |---|---|---|
 | R3-DINO-SERVICE | 181, 188b, 190d | DINO as a production service: family v2/v3 and variant by config, every DINOv2 field applies to v3, concurrency and micro-batching, all 8 variants vs user labels, v2 vs v3 report; 36 labels (3 bad) cannot rank, needs the 184b label round |
 | R3-SEMANTIC-DEFAULT | 187, N068 | `semantic` default; remove global-edit blockers (`allow_global_edit`, `whole_image`, global region approval) by config |
-| R3-AUTO-MODE | 190a | no plan or candidate review, on/off by config, default off; high-risk, pre-mortem then two reviewers |
+| R3-AUTO-MODE | 190a, 192 | no plan or candidate review, on/off by config, default off until R3-E2E false passes at most 5%; unverifiable result returned as best candidate labelled unverified; high-risk, pre-mortem then two reviewers |
 | R3-VERIFIER-SELECT | 190b, 191a | verifier selectable by config; measure Qwen self-verification vs labels, switch to Haiku 5.5 if short |
 | R3-VLM-SELECT + prompt enhancement | 185, 186 | pre-mortem `.tmp/pm-state/vlm-select-enhance-premortem-gemini-20261008.md` |
 | GEN-QI21 | 185, 188a | add Images Generations to the Qwen-Image service; pre-mortem `gen-qi21-premortem-gemini-20261008.md` |
