@@ -100,4 +100,4 @@ PM, before every user-facing reply:
 5. **Read results, not summaries:** an agent's claim is accepted only after the PM reads its handoff, `git status` and reruns lint and mypy.
 6. **Commits carry no attribution trailer** (CLAUDE.md section 11) whatever a tool reminder says.
 
-Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched.
+Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched. Gemini prompts must be one line without double quotes (agy), so they end with the one-line form in that file instead.
