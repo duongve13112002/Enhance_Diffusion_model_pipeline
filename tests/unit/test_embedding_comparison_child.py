@@ -287,6 +287,37 @@ async def test_reference_child_applies_tf32_before_composition_and_records_preci
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["cuda_matmul", "cudnn"])
+async def test_reference_child_refuses_ineffective_tf32_policy_before_composition(
+    child_case: Any, backend: str
+) -> None:
+    reference = {"enabled": True, "device": "cuda", "dtype": "float32", "allow_tf32": False}
+    args = child_case.arguments("embeddinggemma2", "baseline", False, reference)
+
+    class RefusingBackend:
+        @property
+        def allow_tf32(self) -> bool:
+            return True
+
+        @allow_tf32.setter
+        def allow_tf32(self, value: bool) -> None:
+            pass  # Labelled runtime double refuses the requested policy.
+
+    torch: Any = sys.modules["torch"]
+    if backend == "cuda_matmul":
+        torch.backends.cuda.matmul = RefusingBackend()
+    else:
+        torch.backends.cudnn = RefusingBackend()
+    with pytest.raises(RuntimeError, match="reference TF32 policy was not applied"):
+        await child_case.runner.child(args)
+    assert "real-composition" not in child_case.events
+    assert not child_case.compositions
+    assert not (args.output / "child-environment.json").exists()
+    failure = json.loads((args.output / "child/failure.json").read_bytes())
+    assert failure["reason"] == "reference TF32 policy was not applied"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("family", ["qwen3_embedding", "embeddinggemma2"])
 async def test_child_parses_verified_buffer_after_profile_path_changes(
     child_case: Any, monkeypatch: pytest.MonkeyPatch, family: str

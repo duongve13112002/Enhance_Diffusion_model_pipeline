@@ -1830,3 +1830,144 @@ A native PowerShell cleanup request checked absolute containment and every eligi
 - **What was already done:** completed CPU VRAM/HTTP diagnosis fixes; required selectable reference; explicit child TF32 setters/readback/evidence; common GPU admission/lease/cooldown/closure gates; truthful precision names/results; 786 passing tests, five killed mutants, final Ruff/Mypy acceptance and configuration audit.
 - **What the next agent must do:** review these seven paths and retained reports; PM accepts/integrates all paths in one commit, updates central records, then runs the separately owned live command and checks real TF32/precision/resource/lifecycle evidence. Cleanup remains subject to policy and ownership.
 - **What must not be repeated:** inherited CPU VRAM, hardcoded/relabelled reference precision, TF32-through-hidden-defaults, GPU reference outside the lease/cooldown/closure gates, raw HTTP payload persistence, historical evidence rebinding, unrelated profile/default edits, PM live-file changes, real-secret/model/GPU/provider/network work in CPU review, broad old mutants or implementer commit/push.
+
+## Fix 10 (P3 and run 6 report)
+
+### Task brief (AGENT_TASK_TEMPLATE.md copied and adapted before runtime edits)
+
+- **Task name:** R3-E3 P3 follow-up and immutable run 6 results write-up.
+- **Responsible role:** implementer / results author; GPT-6.1 Sol, high effort as requested.
+- **Reasoning effort and reason:** high; precision evidence, paired-arm binding and historical result identity require careful sibling sweeps.
+- **Preloaded skills:** none; project-owned Python and Markdown work.
+- **Objective:** close fix-9 review F1-F4 and diagnostic/hash notes without changing measurement semantics; report run 6 from its original files.
+- **Current status:** PLANNING.
+- **What was already done:** fix 9 (`7bf7d52`) accepted; both independent PASS reviews fully read; current HEAD `8fcce17` verified clean.
+- **Scope and affected files:** comparison schema/runner/tests; this handoff; comparison report; N060 and note index; scoped implementation decision record.
+- **Expected output:** tracked regressions, truthful TF32 identities, bounded safe error vocabulary, historical hash correction, source-grounded results and validation evidence.
+- **Acceptance criteria:** F1-F4 class closures and sibling sweeps, requested CPU tests/static checks, 3-6 targeted mutants, row-by-row configuration audit and four handoff labels.
+- **Constraints and security cautions:** canonical venv read-only; no installs, GPU/model/provider/network calls or credential inspection; immutable main-checkout run 6 read-only; no PM-owned status/context/plan edits; no commit/push. Scratch exclusively `.tmp/e3p3/`; no background processes at completion.
+- **What must not be repeated:** GPU inference, old mutant replay, historical artifact rebinding or historical report rewrites.
+
+### Research required before code
+
+Inspect the project-owned reference name derivation, TF32 launch/readback gates, both Gemma arm pairings, emitted managed-service error classes and existing fix-9 hash inventory. Reuse fix-9 primary installed-source research for torch; no new external API or measurement algorithm is introduced. Read immutable run 6 metrics, memory, latency, closure and provenance before reporting them.
+
+### Configuration impact
+
+Existing `ReferenceConfig` in `src/image_correction/embedding_comparison.py` and `configs/evaluation/r3-e3.example.yaml` remains required and unchanged (`enabled`, `device`, `dtype`, `allow_tf32`). Only derived CUDA reference directory/result/drift identities acquire a `-tf32` suffix when the explicitly selected TF32 policy is true. CPU+true remains accepted and recorded, as before; no new rejection or inference policy. Two previously omitted managed-service diagnostic codes become recognized protocol vocabulary. Environment override exclusion and parent precision evidence are unchanged safety gates with stronger tests. No model/provider/path/resource/concurrency/inference/deadline/lifecycle default changes; all such values retain existing schema/profile authority. Test fixtures and scores are test-only, naming/error tokens protocol-bound, precision/override gates safety-bound, immutable run/hash identities artifact-bound. Documentation introduces no configuration.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Can Python readback detect the forced TF32 override? | `tasks/R3_E3_FIX9_REVIEW_CLAUDE.md`, fix 9, F1; existing installed torch 2.14.0+cu130 probe | Summary of primary-source probe; current parent launch source read raw | Override may bypass a false Python getter; parent exclusion must be tested with the override actually present | source-verified / prior experiment |
+| Where is reference evidence bound? | `scripts/r3_e3_compare_embeddings.py`, HEAD `8fcce17`, `run_variant`, `tf32_policy`, `reference_precision_evidence` | Raw | Child readbacks precede composition; parent reference call site must retain verified policy in precision.json and returned results | source-verified |
+| Which Gemma arm is the paired reference? | Same runner, `measure_variants`; fix-9 Claude F3 | Raw | Baseline Document prompt pairs with baseline reference; titled scores must differ in the test | source-verified |
+| Which service codes are public? | `src/image_correction/managed_embeddings.py` and `embedding_server.py`, HEAD `8fcce17` | Raw | Close timeout and modality unsupported are project-authored public codes; diagnostic projection still refuses arbitrary strings | source-verified |
+| What does the saved test hash bind? | `.tmp/e3fix9/reports/accepted-source-hashes.json`; fix-9 Sol review | Raw manifest and review | Historical saved test hash must be qualified and a separate corrected committed-candidate manifest appended | source-verified |
+
+### Completion report
+
+**Work completed / result:** F1-F4 and both review notes are closed in the requested scope. No measurement formula, arm ordering, threshold, model setting, resource budget, deadline or lifecycle policy changed. Run 6 is documented from original immutable files, with all failed threshold confirmations, precision limits and synthetic bias retained. A default embedding switch remains the user's decision.
+
+### Per-finding disposition and sibling sweeps
+
+| Finding / class | Disposition and sibling sweep | Tracked regression / evidence |
+|---|---|---|
+| F1: environment-borne precision override | Lifecycle test actually sets `TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=1`; both false/true references must exclude it and regular variants must retain the inherited setting. Production exclusion is unchanged. | `test_live_variant_request_failure_reaps_and_preserves_evidence`; M1 killed by both reference launch assertions, regular control passes |
+| F2: reference precision evidence binding | GPU reference success checks exact `precision.json` and returned `precision`, including all three requested/observed booleans, for TF32 false and true. Swept both matmul/cuDNN ineffective setters independently and their child refusal before composition, plus existing parent device/IDs/dtype/strict-boolean mismatch cases and child policy matrix. | Same lifecycle test; `test_tf32_policy_refuses_ineffective_setter`; `test_reference_child_refuses_ineffective_tf32_policy_before_composition`; existing child/readback/mismatch tests; M2 killed at saved-policy assertion |
+| F3: paired Gemma arm binding | Titled scores differ from baseline; both forms assert exact baseline row identity supplied to paired bootstrap and same-arm reference drift. Swept enabled/disabled, device, dtype and TF32 combinations; titled arm remains separately measured. | `test_reference_variant_schedule_and_result_keys`; M3 killed in all 16 combinations |
+| F4: TF32 precision relabel | One `reference_precision_name` helper drives schema identity, reference directory, verified-result key and drift name. CUDA+true adds `-tf32` for both supported dtypes; CUDA+false and CPU identities retain previous names. Returned verified readback drives result identity before the existing configuration-equality refusal. No CPU+true rejection added. | `test_reference_names_never_relabel_precision` (16 cases); schedule matrix (16 cases); reference lifecycle false/true; `test_reference_result_key_requires_returned_tf32_policy_to_match_configuration`; M4/M5 killed |
+| Missing public error codes | Added `managed_embedding_close_timeout` and `managed_embedding_modality_unsupported`. Swept literal public server codes and managed-service codes through tracked AST inventory; `managed_embedding_invalid_response` stays internal because batch validation collapses it to `managed_embedding_failed`. Arbitrary/hostile bodies and codes remain refused. | `test_http_failure_evidence_persists_status_code_without_payload`; `test_http_failure_allowlist_covers_public_service_source_codes`; existing exact-allowlist Hypothesis/hostile tests; M6 killed |
+| Historical test-hash drift | Still present in the old manifest; preserved it. Added `tasks/evidence/r3-e3-fix9-corrected-source-hashes.json`, binding exact Git blobs at accepted commit `7bf7d52`. All six entries checked: exactly the test-file hash differs; other five match. Correct test SHA-256: `d74cca458c287e8e34afa6a740beef6bcec54075ca35c2abf4ff93db77da5558`. The old test hash is not final acceptance evidence. | `R/reports/hash-correction-check.json`; separate final Fix 10 working-tree hash inventory at `R/reports/accepted-source-hashes.json`; no historical run/report rewritten |
+| Run 6 / stale N060 | Results report transcribes ranking, separation, recorded paired mean/p05/p95/SD, same-arm bf16/fp32 drift, all latency groups, allocator/board peaks and closure. N060's stale reference paragraph, status and index now distinguish original research from measured text retrieval. | `R/reports/report-transcription.json`: 71 table rows matched exact named run fields; five closure records and false reference policy checked. `text_to_image` remains not_run: A4 rendered references absent |
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Reference enable | `reference.enabled`, unchanged | Required StrictBool, extra fields forbidden | `configs/evaluation/r3-e3.example.yaml`: true | Names/schedule enabled=false matrix; required-field and invalid-value tests | configurable |
+| Reference device | `reference.device`, unchanged | Required cuda/cpu enum | Same E3 profile: cuda | CPU/CUDA names, real overlay and schedule; alias refusals | configurable |
+| Reference dtype | `reference.dtype`, unchanged | Required float32/bfloat16 enum | Same E3 profile: float32 | Both dtype name/overlay/schedule matrices; float16 refusal | configurable |
+| Reference TF32 policy | `reference.allow_tf32`, unchanged | Required StrictBool | Same E3 profile: false | true launch/precision/name/child matrix; strict-value refusals | configurable |
+| Derived precision suffix and reference schema key | Four validated reference fields | CUDA+true alone adds `-tf32`; does not alter inference | Same E3 profile; default identity retained | `test_reference_names_never_relabel_precision`, non-default override, M4 | protocol-bound |
+| Reference directory identity | Validated `ReferenceConfig.precision_name` | Common helper; existing path/preflight guards unchanged | Run-private reference directory | Lifecycle success/failure matrix with TF32 false/true; saved precision checked in expected directory | protocol-bound |
+| Returned result identity | Verified `precision.device/dtype/tf32.cuda_matmul_allow_tf32` | Derive from readback; existing equality gate vs selected key | `result.json.variants` | Returned-policy mismatch test for both requested states; schedule, M4/M5 | protocol-bound |
+| Drift identity and baseline arm | Existing ordered `gemma_arms` and `reference` | Baseline to baseline; suffix from validated reference identity; numerical computation unchanged | Same E3 profile `[baseline, titled]` | Distinct titled fixture, exact bootstrap row binding and drift assertions, M3/M4 | protocol-bound |
+| Forced TF32 environment exclusion | Existing explicit reference/legacy CPU launch boundary | Exclusion unchanged; now exercised with override=1 | Child env under existing policy | False/true reference exclusion and non-reference retention, M1 | safety-bound |
+| Saved/returned precision evidence | Existing child `precision` plus selected overlay | Exact device/IDs/dtype and three booleans before requests | `precision.json`, child evidence and result | GPU success records; parent mismatch suite; each ineffective setter and child refusal, M2 | safety-bound |
+| Close timeout diagnostic token | `SAFE_SERVICE_ERROR_CODES` | Exact project public code only, no payload retention | Managed-service protocol, not a deployment field | Preservation case and public source inventory; hostile controls, M6 | protocol-bound |
+| Modality unsupported diagnostic token | Same allowlist | Same bounded exact-code projection | Managed-service protocol | Preservation case and inventory; exact allowlist property test | protocol-bound |
+| Synthetic scores, environment value and doubles | Test-owned only | No real service/model/GPU call | Labelled test fixtures | Distinct baseline/titled/reference scores and override=1 exercise assertions | test-only |
+| Corrected historical commit/file hashes | Accepted fix-9 Git blobs | Exact SHA-256; all six entries swept | Separate tracked corrected manifest | Hash correction script checks only the one mismatch; old manifest retained | artifact-bound |
+| Live run identities and numeric observations | Immutable run 6 | Direct field transcription; no calculation/rebinding | Named main-checkout run files | Table/closure transcription check | artifact-bound |
+
+No other service/backend setting changes. Family/variant/task/format/provider/artifact/endpoint, topology/device/RAM/VRAM, workers/concurrency/batch/capacity, geometry/steps/guidance/strength/seed, retries/deadlines, caches/temp/output and lifecycle retain their existing validated configuration/profile authority. Geometry/editor/training settings are not used by this comparison. Existing named vocabulary is protocol-bound, precision/closure/path limits safety-bound, selected deployment values configurable, pinned artifacts artifact-bound and fixtures test-only; no changed-path literal is unclassified or a defect. The original fixed parser bounds and HTTP body limits are unchanged.
+
+### Checks, commands and retained evidence
+
+WT=`D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2`; PY=`D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; R=`WT/.tmp/e3p3`. Canonical interpreter/prefix and package origin asserted; Python 3.12.10, pip 25.0.1, pytest 9.1.1, pydantic 2.13.5, httpx 0.28.1, Ruff 0.16.7, Flake8 7.3.0 and mypy 2.3.1 recorded in `R/reports/environment.json`.
+
+Archived `R/reports/run_checks.py` contains the exact environment and commands: `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, forward-slash `PYTHONPATH`/`-o pythonpath=WT/src`, `MYPYPATH=WT/src`, TEMP/TMP/TMPDIR, basetemp, pytest/Hypothesis/tool/HF/Torch caches under R, CUDA visibility -1 and HF/Transformers offline. Runs use `-B -s`, `-n 0` (within the two-worker limit). A pytest fixture hook confines `project_tmp` to R, avoiding shared `.tmp/tests`; package origin asserted before and during each run. The package mutant uses its copied src in both PYTHONPATH and pytest pythonpath and asserts that origin instead.
+
+| Check | Actual command / outcome | Evidence under R/reports |
+|---|---|---|
+| Touched, E3 script/comparison and hash tests | `PY -B -s R/run_checks.py tests`, which invokes pytest on `test_embedding_comparison.py`, `test_embedding_comparison_child.py`, `test_e3_fix5.py`, `test_e3_fix6.py`, `test_e3_fix7.py`, `test_e3_tracked_inputs.py`, `test_embedding_gemma2_config.py`, `test_evidence_hash_scopes.py`; **840 passed**, one Starlette/AnyIO deprecation warning, 116.32 s | acceptance.txt, acceptance-command.json |
+| Ruff lint | `PY -B -s -m ruff check` on the four changed Python paths; **exit 0**, `All checks passed!` | ruff.txt, ruff-command.json |
+| Ruff format check | `PY -B -s -m ruff format --check` on the same four paths; **exit 0**; exact output: `4 files already formatted` | format.txt, format-command.json |
+| Format application | Same four paths, before acceptance; **exit 0**, exact output: `1 file reformatted, 3 files left unchanged` | format-apply.txt, format-apply-command.json |
+| Flake8 | `PY -B -s -m flake8` on the four paths, repository `.flake8`; **exit 0, no output** | flake8.txt, flake8-command.json |
+| Mypy | `PY -B -s -m mypy --config-file pyproject.toml --cache-dir R/mypy-cache` on the four paths; **exit 0**, `Success: no issues found in 4 source files` | mypy.txt, mypy-command.json |
+| E3 CLI entry | `PY -B -s scripts/r3_e3_compare_embeddings.py --help`; **exit 0**; parser/import smoke only, no live run | e3-script-help.txt, e3-script-help-command.json |
+| Report transcription | `PY -B -s R/check_report.py`; **pass**, 71 table rows matched exact raw JSON fields; five closures and reference policy checked | report-transcription.json, check_report.py |
+| Historical / final hashes | `PY -B -s R/prepare_hashes.py`, final tested Python/profile inventory saved separately; **pass** | hash-correction-check.json, accepted-source-hashes.json, prepare_hashes.py |
+| Scoped self-review | Reviewed runtime/schema/test/doc diff, both TF32 flags and env override siblings, all naming routes and disabled/reference settings, arm binding, safe errors, failed threshold gates, literal classes, and immutable run scope; `git diff --check` passes | This disposition/audit and retained raw checks |
+
+Exact subprocess argument arrays and exit codes are retained in each `*-command.json`. No failed validation was promoted to acceptance. All four Python files passed on the first lint/format-check/Flake8/mypy invocation after the scoped formatter application.
+
+### Targeted mutants
+
+Six mutants cover the changed lines and findings fixed; no old/broad replay. Only focused tracked regressions ran, with `-n 0`, contained TEMP/basetemp and origin assertions. Runner mutants are selected through `E3_RUNNER_PATH`; M4 alone uses an owned copied src. Full commands, source substitutions and assertion traces are in `R/reports/mutants.json`, `run_mutants.py`, `M*-command.json` and `M*.txt`. No collection/setup error counts as a kill.
+
+| Mutant | Focused invariant / outcome |
+|---|---|
+| M1-override: remove parent override exclusion | **Killed**: 2 reference launch assertions fail, 1 regular control passes |
+| M2-gpu-gate: verify only CPU references | **Killed**: 2 GPU reference precision.json assertions fail, 1 regular control passes |
+| M3-arm-pairing: pair titled Gemma arm | **Killed**: 16 exact baseline bootstrap-input assertions fail |
+| M4-tf32-name: remove TF32 identity suffix | **Killed**: 6 naming/schedule assertions fail, 26 controls pass |
+| M5-returned-policy: name results from config instead of returned readback | **Killed**: both returned-policy mismatch cases fail to refuse |
+| M6-error-vocabulary: drop public close-timeout code | **Killed**: preservation and public source inventory fail, 5 controls pass |
+
+### not_run, limits and Git
+
+No new GPU/CPU model inference, hardware discovery, numerical/attention/tensor precision experiment, resource/VRAM observation, live service/network/provider call, model download, install, credential access, full repository suite, Linux execution or CI; those are prohibited or outside this follow-up. Existing immutable run 6 supplies `gpu_live`, `performance`, `quality_review`; today's tests remain unit/mock_contract. `text_to_image` is not_run because A4 rendered labelled references are absent. Warm-pool performance, real-corpus transfer, independent label review and loaded tensor/kernel precision remain unqualified. No measurement-semantic change or live evidence rebinding; old mutants unnecessary. New independent cross-family review and PM integration are separately owned, not claimed here.
+
+Actual branch: `r3-a2-digest-v2-20261007`; HEAD remains `8fcce1783831ffe467a6b498ae1534fa49b045b7` (the branch name differs from the prompt shorthand). No commit/push/index write or PM-owned live-file edit. No `.secrets` inspection, new model/service launch or background process left by this task.
+
+### Exact paths for one PM commit
+
+- `scripts/r3_e3_compare_embeddings.py`
+- `src/image_correction/embedding_comparison.py`
+- `tests/unit/test_embedding_comparison.py`
+- `tests/unit/test_embedding_comparison_child.py`
+- `tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md`
+- `tasks/R3_E3_EMBEDDING_COMPARISON_REPORT.md`
+- `tasks/evidence/r3-e3-fix9-corrected-source-hashes.json`
+- `docs/note/N060-embeddinggemma2-integration.md`
+- `docs/note/README.md`
+- `implementation-notes.md`
+
+All ten paths belong to this follow-up. Do not stage ignored validation scratch or run artifacts. AGENTS.md and CLAUDE.md are unchanged; PM-owned `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md`, `tasks/IMPLEMENTATION_PLAN.md` and main-checkout runs remain untouched.
+
+### Scratch disposition
+
+Owned-only native PowerShell cleanup completed after all test/static/mutant subprocesses exited. Absolute task-root containment and reparse checks preceded every no-follow inventory/removal; no recursive delete, shell handoff or permission workaround was used. **189,561,741 bytes reclaimed**. Only the small cited reports and **462 protected test-fixture roots** (and their containing directories) remain under R; protected model/environment/credential/run/ledger names were neither traversed nor removed, so their contents and sizes are not reported. No prior-agent/shared scratch was selected. `R/reports/cleanup-inventory.json`, `cleanup-command.ps1` and `cleanup-result.json` record the exact ownership/containment checks, counts and outcome. No cleanup rejection occurred in this follow-up.
+
+Every task-owned validation subprocess was synchronously waited to its recorded exit; no live model/service was launched. A final read-only CIM process-inventory attempt returned `Access denied`, so no global process enumeration or count is claimed; no permission retry occurred and the user's unrelated active GPU run was not touched.
+
+### Four-label handoff
+
+- **Current status:** scoped CPU/static checks pass; all six targeted mutants killed; run 6 reporting complete. PM integration and independent review remain separately owned.
+- **What was already done:** F1-F4 class fixes and sibling regressions, public error-code sweep, preserved historical hash correction, direct results transcription, N060/index correction, 840 tests and all requested static checks, audit and exact commit path list.
+- **What the next agent must do:** review/integrate these ten paths together; retain the distinction between measured run 6 and later Fix 10 bytes; let the user decide any default embedding switch. Do not rerun GPU inference merely to accept this naming/test/report follow-up.
+- **What must not be repeated:** historical run/report rewrites, stale test-hash reuse, plain CUDA-float32 labels for TF32-enabled references, identical arm doubles hiding pairing faults, vacuous environment tests, arbitrary diagnostic payload retention, GPU/model/provider/network activity, PM-owned live-file edits, installs or implementer commit/push.

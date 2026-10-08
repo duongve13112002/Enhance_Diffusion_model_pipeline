@@ -52,6 +52,7 @@ from image_correction.embedding_comparison import (
     lexical_diagnostics,
     load_dataset,
     ranking_metrics,
+    reference_precision_name,
     score_rows,
     separation,
     verify_dataset_manifest,
@@ -118,11 +119,13 @@ SAFE_SERVICE_ERROR_CODES = frozenset(
         "managed_embedding_backend_unavailable",
         "managed_embedding_cleanup_failed",
         "managed_embedding_closed",
+        "managed_embedding_close_timeout",
         "managed_embedding_failed",
         "managed_embedding_overloaded",
         "managed_embedding_timeout",
         "managed_embedding_cancelled",
         "managed_embedding_invalid_input",
+        "managed_embedding_modality_unsupported",
         "gpu_lease_conflict",
         "invalid_request",
         "model_not_supported",
@@ -1136,7 +1139,7 @@ def run_variant(
         + arm
         + ("-candidate" if candidate else "-current")
         + (
-            f"-reference-{cfg.reference.device}-{cfg.reference.dtype}"
+            f"-reference-{cfg.reference.precision_name}"
             if reference
             else f"-cpu-{cfg.reference.dtype}"
             if cpu
@@ -1553,7 +1556,14 @@ def measure_variants(
             reference=reference,
         )
         precision = value["precision"]
-        key = f"{label}-{precision['device']}-{precision['dtype']}"
+        precision_name = (
+            reference_precision_name(
+                precision["device"], precision["dtype"], precision["tf32"]["cuda_matmul_allow_tf32"]
+            )
+            if reference
+            else f"{precision['device']}-{precision['dtype']}"
+        )
+        key = f"{label}-{precision_name}"
         results[key] = value
         return key
 
@@ -1581,7 +1591,7 @@ def measure_variants(
         if cfg.reference.enabled:
             paired[form][
                 f"gemma-{baseline['precision']['dtype']}-vs-"
-                f"{cfg.reference.device}-{cfg.reference.dtype}-max-cosine-drift"
+                f"{cfg.reference.precision_name}-max-cosine-drift"
             ] = max(
                 abs(r["scores"][key] - other["scores"][key])
                 for r, other in zip(b, results[reference_key][form], strict=True)

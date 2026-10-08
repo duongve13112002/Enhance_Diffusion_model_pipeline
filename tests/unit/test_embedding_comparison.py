@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -609,7 +610,7 @@ def test_latency_consumes_config_with_labelled_request_double(
     assert "not_run" in raw["warm_latency"]
 
 
-@pytest.mark.parametrize("reference", [False, True])
+@pytest.mark.parametrize("reference,allow_tf32", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize(
     "failure_mode",
     [
@@ -640,16 +641,28 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     monkeypatch: pytest.MonkeyPatch,
     failure_mode: str,
     reference: bool,
+    allow_tf32: bool,
 ) -> None:
     import image_correction.b3_cluster_smoke as b3
     import image_correction.cli as cli
     import image_correction.config as runtime_config
 
+    config = ComparisonConfig.model_validate(
+        config.model_dump()
+        | {"reference": config.reference.model_dump() | {"allow_tf32": allow_tf32}}
+    )
+    monkeypatch.setenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "1")
     backend = config.backends[1 if reference else 0]
     variant_name = (
         backend.family
         + "-baseline-current-"
-        + ("reference-cuda-float32" if reference else "gpu" if runner.retaining else "cuda-float16")
+        + (
+            "reference-cuda-float32" + ("-tf32" if allow_tf32 else "")
+            if reference
+            else "gpu"
+            if runner.retaining
+            else "cuda-float16"
+        )
     )
     events = []
     reaper_faults: dict[str, BaseException] = {
@@ -768,7 +781,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
             raise PermissionError("labelled start failure")
         output = Path(command[command.index("--output") + 1])
         if reference:
-            assert command[command.index("--allow-tf32") + 1] == "false"
+            assert command[command.index("--allow-tf32") + 1] == str(allow_tf32).lower()
             assert "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE" not in kwargs["env"]
             runner.write_json(
                 output / "child-environment.json",
@@ -778,15 +791,16 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
                         "device_ids": ["CUDA0"],
                         "dtype": "float32",
                         "tf32": {
-                            "requested_allow_tf32": False,
-                            "cuda_matmul_allow_tf32": False,
-                            "cudnn_allow_tf32": False,
+                            "requested_allow_tf32": allow_tf32,
+                            "cuda_matmul_allow_tf32": allow_tf32,
+                            "cudnn_allow_tf32": allow_tf32,
                         },
                     }
                 },
             )
         else:
             assert "--allow-tf32" not in command
+            assert kwargs["env"]["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] == "1"
         return PopenDouble()
 
     monkeypatch.setattr(runner.subprocess, "Popen", popen_double)
@@ -969,7 +983,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         if failure_mode == "success"
         else pytest.raises(expected_error, match=reasons[failure_mode]) as caught,
     ):
-        runner.run_variant(
+        result = runner.run_variant(
             tmp_path,
             ROOT,
             run_dir,
@@ -983,6 +997,19 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         )
     directory = run_dir / variant_name
     assert (directory / "failure.json").is_file() == (failure_mode != "success")
+    if failure_mode == "success" and reference:
+        expected_precision = {
+            "device": "cuda",
+            "device_ids": ["CUDA0"],
+            "dtype": "float32",
+            "tf32": {
+                "requested_allow_tf32": allow_tf32,
+                "cuda_matmul_allow_tf32": allow_tf32,
+                "cudnn_allow_tf32": allow_tf32,
+            },
+        }
+        assert json.loads((directory / "precision.json").read_bytes()) == expected_precision
+        assert result["precision"] == expected_precision
     if failure_mode == "configuration":
         failure = json.loads((directory / "failure.json").read_text())
         assert failure["reason"] == "configuration must declare service_profile explicitly"
@@ -1474,6 +1501,8 @@ def test_cpu_profile_first_request_admission_and_error_mapping(
         (503, "service_busy"),
         (504, "managed_embedding_timeout"),
         (504, "request_timeout"),
+        (400, "managed_embedding_close_timeout"),
+        (400, "managed_embedding_modality_unsupported"),
     ],
 )
 def test_http_failure_evidence_persists_status_code_without_payload(
@@ -1543,6 +1572,32 @@ def test_http_failure_unread_stream_does_not_mask_original_exception(runner: Any
     assert "private-body-marker" not in json.dumps(detail)
 
 
+def test_http_failure_allowlist_covers_public_service_source_codes(runner: Any) -> None:
+    managed = ast.parse((EXPECTED_SOURCE / "image_correction/managed_embeddings.py").read_text())
+    managed_codes = {
+        node.value
+        for node in ast.walk(managed)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith("managed_embedding_")
+    }
+    # Vector validation errors collapse to managed_embedding_failed in _run_batch.
+    internal_codes = {"managed_embedding_invalid_response"}
+    assert internal_codes <= managed_codes
+    public_codes = managed_codes - internal_codes
+    server = ast.parse((EXPECTED_SOURCE / "image_correction/embedding_server.py").read_text())
+    for node in ast.walk(server):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        index = {"_error_response": 1, "_send_error": 2}.get(node.func.id)
+        if index is not None and len(node.args) > index:
+            code = node.args[index]
+            if isinstance(code, ast.Constant) and isinstance(code.value, str):
+                public_codes.add(code.value)
+    assert public_codes <= runner.SAFE_SERVICE_ERROR_CODES
+    assert not internal_codes & runner.SAFE_SERVICE_ERROR_CODES
+
+
 @given(code=st.text())
 def test_http_failure_code_projection_is_an_exact_allowlist(code: str) -> None:
     specification = importlib.util.spec_from_file_location(
@@ -1574,7 +1629,8 @@ def test_reference_nondefault_override(config: ComparisonConfig, name: str, valu
     raw["reference"][name] = value
     selected = ComparisonConfig.model_validate(raw).reference
     assert getattr(selected, name) == value
-    assert selected.result_key == f"gemma-reference-{selected.device}-{selected.dtype}"
+    suffix = "-tf32" if selected.device == "cuda" and selected.allow_tf32 else ""
+    assert selected.result_key == f"gemma-reference-{selected.device}-{selected.dtype}{suffix}"
 
 
 @pytest.mark.parametrize("name", list(ReferenceConfig.model_fields))
@@ -1604,12 +1660,19 @@ def test_reference_rejects_invalid_values(config: ComparisonConfig, change: dict
         ComparisonConfig.model_validate(raw)
 
 
-@given(device=st.sampled_from(["cpu", "cuda"]), dtype=st.sampled_from(["float32", "bfloat16"]))
-def test_reference_names_never_relabel_precision(device: str, dtype: str) -> None:
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_reference_names_never_relabel_precision(
+    device: str, dtype: str, allow_tf32: bool, enabled: bool
+) -> None:
     selected = ReferenceConfig.model_validate(
-        {"enabled": True, "device": device, "dtype": dtype, "allow_tf32": False}
+        {"enabled": enabled, "device": device, "dtype": dtype, "allow_tf32": allow_tf32}
     )
-    assert selected.result_key == f"gemma-reference-{device}-{dtype}"
+    suffix = "-tf32" if device == "cuda" and allow_tf32 else ""
+    assert selected.precision_name == f"{device}-{dtype}{suffix}"
+    assert selected.result_key == f"gemma-reference-{device}-{dtype}{suffix}"
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -1656,10 +1719,10 @@ def test_reference_overlay_reaches_real_service_configuration(
         assert sharing.lease_timeout_seconds == cfg.lease_seconds
 
 
-@pytest.mark.parametrize(
-    "enabled,device,dtype",
-    [(True, "cuda", "float32"), (True, "cpu", "bfloat16"), (False, "cuda", "float32")],
-)
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
 def test_reference_variant_schedule_and_result_keys(
     runner: Any,
     config: ComparisonConfig,
@@ -1668,6 +1731,7 @@ def test_reference_variant_schedule_and_result_keys(
     enabled: bool,
     device: str,
     dtype: str,
+    allow_tf32: bool,
 ) -> None:
     cfg = ComparisonConfig.model_validate(
         config.model_dump()
@@ -1676,7 +1740,7 @@ def test_reference_variant_schedule_and_result_keys(
                 "enabled": enabled,
                 "device": device,
                 "dtype": dtype,
-                "allow_tf32": False,
+                "allow_tf32": allow_tf32,
             }
         }
     )
@@ -1687,25 +1751,42 @@ def test_reference_variant_schedule_and_result_keys(
         calls.append(("variant", args[5].family, args[8], is_reference))
         assert kwargs["frozen_inputs"] == {"frozen": b"input"}
         assert args[8] is (is_reference and device == "cpu")
-        value: dict[str, Any] = {
-            form: [{"scores": {"record": 0.50 if is_reference else 0.75}}]
-            for form in cfg.text_forms
-        }
+        score = 0.50 if is_reference else 0.10 if args[6] == "titled" else 0.75
+        value: dict[str, Any] = {form: [{"scores": {"record": score}}] for form in cfg.text_forms}
         value["precision"] = {
             "device": device if is_reference else "cuda",
             "dtype": dtype if is_reference else "bfloat16",
         }
+        if is_reference:
+            value["precision"]["tf32"] = {
+                "requested_allow_tf32": allow_tf32,
+                "cuda_matmul_allow_tf32": allow_tf32,
+                "cudnn_allow_tf32": allow_tf32,
+            }
         return value
 
     monkeypatch.setattr(runner, "run_variant", measured)
     monkeypatch.setattr(runner, "cooldown", lambda *args: calls.append(("cooldown", args[2])))
-    monkeypatch.setattr(runner, "bootstrap_ranking", lambda *args: {"labelled_double": True})
+    bootstrap_pairs = []
+
+    def bootstrap_double(*args: Any) -> dict[str, Any]:
+        bootstrap_pairs.append((args[0], args[3]))
+        assert args[0][0]["scores"]["record"] == 0.75
+        assert args[3][0]["scores"]["record"] == 0.75
+        return {"labelled_double": True}
+
+    monkeypatch.setattr(runner, "bootstrap_ranking", bootstrap_double)
     results, paired = runner.measure_variants(
         tmp_path, ROOT, tmp_path, cfg, {}, {"frozen": b"input"}
     )
     assert len(results) == (5 if enabled else 4)
     assert "qwen-current-cuda-bfloat16" in results
     assert "gemma-baseline-cuda-bfloat16" in results
+    assert "gemma-titled-cuda-bfloat16" in results
+    assert len(bootstrap_pairs) == len(cfg.text_forms)
+    for form, (qwen_rows, gemma_rows) in zip(cfg.text_forms, bootstrap_pairs, strict=True):
+        assert qwen_rows is results["qwen-current-cuda-bfloat16"][form]
+        assert gemma_rows is results["gemma-baseline-cuda-bfloat16"][form]
     assert [call[1] for call in calls if call[0] == "cooldown"] == (
         [1, 2, 3, 4] if enabled and device == "cuda" else [1, 2, 3]
     )
@@ -1713,10 +1794,43 @@ def test_reference_variant_schedule_and_result_keys(
         assert cfg.reference.result_key in results
         assert calls[-1] == ("variant", "embeddinggemma2", device == "cpu", True)
         for row in paired.values():
-            assert row[f"gemma-bfloat16-vs-{device}-{dtype}-max-cosine-drift"] == 0.25
+            suffix = "-tf32" if device == "cuda" and allow_tf32 else ""
+            assert row[f"gemma-bfloat16-vs-{device}-{dtype}{suffix}-max-cosine-drift"] == 0.25
     else:
         assert all("reference" not in key for key in results)
         assert all(row["reference_drift"].startswith("not_run:") for row in paired.values())
+
+
+@pytest.mark.parametrize("allow_tf32", [False, True])
+def test_reference_result_key_requires_returned_tf32_policy_to_match_configuration(
+    runner: Any,
+    config: ComparisonConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_tf32: bool,
+) -> None:
+    cfg = ComparisonConfig.model_validate(
+        config.model_dump()
+        | {"reference": config.reference.model_dump() | {"allow_tf32": allow_tf32}}
+    )
+
+    def measured(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        precision: dict[str, Any] = {"device": "cuda", "dtype": "float32"}
+        if kwargs["reference"]:
+            precision["tf32"] = {
+                "requested_allow_tf32": not allow_tf32,
+                "cuda_matmul_allow_tf32": not allow_tf32,
+                "cudnn_allow_tf32": not allow_tf32,
+            }
+        return {"precision": precision} | {
+            form: [{"scores": {"record": 0.75}}] for form in cfg.text_forms
+        }
+
+    monkeypatch.setattr(runner, "run_variant", measured)
+    monkeypatch.setattr(runner, "cooldown", lambda *args: None)
+    monkeypatch.setattr(runner, "bootstrap_ranking", lambda *args: {})
+    with pytest.raises(RuntimeError, match="served precision mismatch"):
+        runner.measure_variants(tmp_path, ROOT, tmp_path, cfg, {}, {})
 
 
 @pytest.mark.parametrize("allow_tf32", [False, True, None])
@@ -1740,7 +1854,8 @@ def test_tf32_policy_sets_both_backends_and_records_readback(
     }
 
 
-def test_tf32_policy_refuses_ineffective_setter(runner: Any) -> None:
+@pytest.mark.parametrize("backend", ["cuda_matmul", "cudnn"])
+def test_tf32_policy_refuses_ineffective_setter(runner: Any, backend: str) -> None:
     from types import SimpleNamespace
 
     class RefusingBackend:
@@ -1754,8 +1869,12 @@ def test_tf32_policy_refuses_ineffective_setter(runner: Any) -> None:
 
     torch = SimpleNamespace(
         backends=SimpleNamespace(
-            cuda=SimpleNamespace(matmul=RefusingBackend()),
-            cudnn=RefusingBackend(),
+            cuda=SimpleNamespace(
+                matmul=RefusingBackend()
+                if backend == "cuda_matmul"
+                else SimpleNamespace(allow_tf32=True)
+            ),
+            cudnn=RefusingBackend() if backend == "cudnn" else SimpleNamespace(allow_tf32=True),
         )
     )
     with pytest.raises(RuntimeError, match="reference TF32 policy was not applied"):

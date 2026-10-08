@@ -1,0 +1,39 @@
+{
+  "schema": "r3-e3-corrected-historical-hash-inventory-v1",
+  "commit": "7bf7d52f1d24098820039e9c4f0fe1f4ff5f28a5",
+  "hash_scope": "Exact Git blob bytes at accepted fix 9; not Fix 10 tested bytes or live run rebinding.",
+  "historical_manifest": ".tmp/e3fix9/reports/accepted-source-hashes.json",
+  "disposition": "Original manifest preserved; its test-file hash does not bind the accepted candidate. Other five saved entries match.",
+  "files": {
+    "configs/evaluation/r3-e3.example.yaml": {
+      "committed_sha256": "a5b5189739e1faa8691b2dcd414b4980185c2f316420874c618d1d4f9f91bcfd",
+      "historical_saved_sha256": "a5b5189739e1faa8691b2dcd414b4980185c2f316420874c618d1d4f9f91bcfd",
+      "historical_saved_matches_commit": true
+    },
+    "scripts/r3_e3_compare_embeddings.py": {
+      "committed_sha256": "73cf610a4b493bd74b85176329eac3dd4abc51f4a894b14faf7835c238d3e2c0",
+      "historical_saved_sha256": "73cf610a4b493bd74b85176329eac3dd4abc51f4a894b14faf7835c238d3e2c0",
+      "historical_saved_matches_commit": true
+    },
+    "src/image_correction/embedding_comparison.py": {
+      "committed_sha256": "bcb1f33a40a49af3933f3b34129279a4e432e7c01cd5b11111b7b8c8d234d12e",
+      "historical_saved_sha256": "bcb1f33a40a49af3933f3b34129279a4e432e7c01cd5b11111b7b8c8d234d12e",
+      "historical_saved_matches_commit": true
+    },
+    "tests/unit/test_embedding_comparison.py": {
+      "committed_sha256": "d74cca458c287e8e34afa6a740beef6bcec54075ca35c2abf4ff93db77da5558",
+      "historical_saved_sha256": "e365c14711ca1b1c8b66869d26453190ee0873b0bf8b834e86a6a06db32e451b",
+      "historical_saved_matches_commit": false
+    },
+    "tests/unit/test_embedding_comparison_child.py": {
+      "committed_sha256": "5d484ce268b5556cd01efc4f44c943b2e04d9d732af65c54578d66cfbdde7dd1",
+      "historical_saved_sha256": "5d484ce268b5556cd01efc4f44c943b2e04d9d732af65c54578d66cfbdde7dd1",
+      "historical_saved_matches_commit": true
+    },
+    "tests/unit/test_e3_fix5.py": {
+      "committed_sha256": "f58feaf614e3829a71478c3ae4a2105a5a562667f2c827120e002bba89bc05b9",
+      "historical_saved_sha256": "f58feaf614e3829a71478c3ae4a2105a5a562667f2c827120e002bba89bc05b9",
+      "historical_saved_matches_commit": true
+    }
+  }
+}

@@ -71,6 +71,11 @@ class CalibrationConfig(EvaluationModel):
         return self
 
 
+def reference_precision_name(device: str, dtype: str, allow_tf32: bool) -> str:
+    """Protocol-bound reference identity for validated or verified precision."""
+    return f"{device}-{dtype}" + ("-tf32" if device == "cuda" and allow_tf32 else "")
+
+
 class ReferenceConfig(EvaluationModel):
     """Gemma comparison reference; all deployment choices are explicit in the profile."""
 
@@ -80,8 +85,12 @@ class ReferenceConfig(EvaluationModel):
     allow_tf32: StrictBool
 
     @property
+    def precision_name(self) -> str:
+        return reference_precision_name(self.device, self.dtype, self.allow_tf32)
+
+    @property
     def result_key(self) -> str:
-        return f"gemma-reference-{self.device}-{self.dtype}"
+        return f"gemma-reference-{self.precision_name}"
 
 
 class ComparisonConfig(EvaluationModel):
