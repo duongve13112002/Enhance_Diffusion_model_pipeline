@@ -46,7 +46,7 @@ def owned_double(policy):
 def fresh(script, *arguments):
     env = os.environ.copy()
     env["PYTHONPATH"] = (ROOT / "src").as_posix()
-    for name in ("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "NVIDIA_TF32_OVERRIDE"):
+    for name in ("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "NVIDIA_TF32_OVERRIDE", "ANTHROPIC_BASE_URL"):
         env.pop(name, None)
     result = subprocess.run(
         [

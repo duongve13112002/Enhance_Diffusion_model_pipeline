@@ -396,6 +396,7 @@ _TF32_POISONED = False
 PRECISION_ENTRYPOINTS = frozenset(
     {
         "sam3_worker",
+        "sam3_parity",
         "editor_worker",
         "embedding_server",
         "knowledge_server",
@@ -403,6 +404,7 @@ PRECISION_ENTRYPOINTS = frozenset(
         "embedding_live_smoke",
         "editor_smoke",
         "flux2_smoke",
+        "flux2_reference_smoke",
         "editor_server",
         "editor_qualification",
         "flux2_qualification",
@@ -417,6 +419,19 @@ LEGACY_MATMUL_MIXED_ERROR_PREFIX = (
 
 class TorchPrecisionError(RuntimeError):
     code = "unsupported_precision_baseline"
+
+
+class UnsupportedPrecisionTopologyError(ValueError):
+    code = "unsupported_precision_topology"
+
+
+def validate_inprocess_embedding_precision(policy: bool, worker_count: int) -> None:
+    """Refuse a topology whose overlapping selector state cannot be observed."""
+    if policy and worker_count != 1:
+        raise UnsupportedPrecisionTopologyError(
+            "unsupported_precision_topology: allow_tf32 true requires worker_count 1 "
+            "for in-process managed embedding"
+        )
 
 
 @dataclass(frozen=True, slots=True)

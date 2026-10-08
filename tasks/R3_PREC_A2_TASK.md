@@ -322,6 +322,103 @@ Development failures are not acceptance evidence: initial global logging probe r
 - **What must not be repeated:** full suite/worktree broad replay, unchanged mutants/checks, default normalization, broad matmul setter, artificial startup prerequisites in fresh tests, source/venv workarounds, fabricated ownership/evidence pins, PM-owned/Git writes or unauthorized live work.
 - **Cleanup:** only cited small reports remain below `.tmp/prec-a2-fix1/reports`; exact removal counts in `cleanup-fix1.json`. All started test/probe processes and workers completed; no server/model was started.
 
+## Bounded follow-up R1–R5 (2026-10-09)
+
+Scope: only R1–R5 in the complete Opus fix-round review; the PM accepted the preceding chain's fail-closed residuals. Verified ownership, CUDA-only scope restoration and fail-closed admission were already committed.
+
+### Configuration impact
+
+Existing `segmentation.allow_tf32` and reference-child backend `allow_tf32` select the baseline at two additional owned roots. Existing `knowledge.embedding.allow_tf32`, `worker_count` and `device_ids` gain a cross-field refusal: true requires one in-process embedding worker. No new deployment setting or profile default is needed; false retains multiple workers, true retains micro-batching and concurrent admission in one worker. Schemas: `KnowledgeEmbeddingSettings`, `ManagedEmbeddingSettings`; committed profiles remain false/one worker. Entrypoint names are closed protocol vocabulary. Fixture geometry, budgets and dummy paths are test-only.
+
+### Research required before code / Research evidence
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| Ownership inventory and order | `sam3_parity.run_sam3_parity`, `flux2_reference_smoke._child`, HEAD b57092f | raw source | Both construct in-process adapters without startup; initialize from validated policy before construction. | source-verified |
+| Embedding overlap capacity | `resources.torch_tf32_scope`, `managed_embeddings.ManagedEmbeddingSettings` and Opus R3 | raw source and review | True overlap refuses when the independent legacy selector is unobservable; reject this known multi-worker topology before composition. | source-verified; prior labelled experiment |
+| Native fixture prerequisites | `editor_worker.main`, smoke `_run_child`, `test_local_editor.backend_config`, `test_flux2_smoke._backend` | raw source | Native roots bind source/venv location; complete configs, existing model-path fixtures and >=1 GiB worker RAM are required. | source-verified |
+| External precision APIs | N065 and installed Torch 2.14.0+cu130; canonical Python 3.12.10 | existing source research; interpreter output | No new external precision API; use the already verified initializer/scopes. CPU tests do not qualify CUDA compute. | source-verified |
+
+### Completion / Configuration audit
+
+**Current status:** READY for PM delta review in CPU/source scope. No commit.
+**What was already done:** R1–R5 implemented; 22 focused tests pass, all eight native harness nodes pass across the first SAM run and corrected six-case run, five mutants killed; lint/format/mypy pass.
+**What the next agent must do:** review the delta, integrate, run the eight native nodes unguarded, and retain the N065 GPU gate for true. Requalify stale evidence before advertising the changed implementation.
+**What must not be repeated:** full suite, accepted-chain probes/mutants, network/model/GPU work, or reinterpretation of guard/model doubles as live evidence.
+
+| Operational value/behavior | Configuration path / validation | Profile | Override/refusal test | Literal class |
+|---|---|---|---|---|
+| SAM parity baseline | `segmentation.allow_tf32`, strict existing schema; real `main` delegates to startup before path/adapter callbacks | All existing managed SAM profiles retain false | `test_missing_entrypoint_startup_from_pristine_torch[sam3_parity-{False,True}]` | configurable policy; protocol-bound root name |
+| FLUX reference child baseline | Backend `allow_tf32`, strict existing config; startup after validated config, before constructor | Existing FLUX profile retains false; launch uses selected policy | Same test `[flux2_reference_smoke-{False,True}]`, real Windows child with only scratch-project venv-location guard doubled | configurable policy; protocol-bound root name |
+| Embedding worker topology | `knowledge.embedding.allow_tf32`, `worker_count`, `device_ids`; both public/internal schemas reject true with multiple in-process workers; constructor and both owned servers check bypassed settings | `dev.yaml`, `services/embedding-gemma2.example.yaml` remain false/one; README table documents true/one | Profile/internal tests cover false/two, true/one, true/two; Hypothesis covers boolean x workers 1–64; both owned startup bypass tests assert precise code before ownership/model composition | configurable values; safety-bound unsupported overlap capacity (refusal, no forced worker override) |
+| Refusal identity | `UnsupportedPrecisionTopologyError.code`, `unsupported_precision_topology`; no deployment setting | README and N065 | Startup bypass tests check code; config/internal tests check reason | protocol-bound diagnostic |
+| Entry ownership evidence | Closed `PRECISION_ENTRYPOINTS` gains the two verified roots; marker remains process/policy/Torch-bound | No marker supplied by configuration | Fresh scopes read and validate verified marker/PID/policy, exact before/after state | protocol-bound vocabulary/schema |
+| Poisoned lifecycle | Existing process poison blocks next scope and startup after exact restoration failure | No setting | `test_restoration_failure_refuses_next_scope_and_startup`, kills MB | safety-bound fail-closed state |
+| Fixture paths, budgets, policies, geometry and callbacks | Existing strict configs; complete SDXL helper, >=1 GiB launch RAM, valid tiny FLUX path fixtures/CUDA identity; no CUDA/model callback runs | Test-owned files only | Eight actual worker/child nodes; both policies; correct registry receives `EditorWorkItem` and unloads backend | test-only; RAM floor is existing safety bound |
+
+No model/provider/artifact identity, inference geometry/steps, deadlines, resource budget, directory, batching or deployment default changes in runtime configuration. True retains concurrent admission and one-worker micro-batching; false retains multi-worker execution. The one-worker capacity bound follows the inspected unobservable-selector refusal, not a new deployment preference.
+
+### Bug-class / sibling sweep and self-review coverage
+
+| Dimension / class | Sweep and result |
+|---|---|
+| Missing owned roots / correctness | Enumerated every `torch_tf32_scope` caller. SAM parity's cached/uncached modes are sequential; reference children run one call. The added startup precedes callbacks; both policies pass from pristine Torch. |
+| Concurrent topology / configuration | Both embedding families and embedding/curator hosts use `ManagedEmbeddingSettings`; profile, internal, constructor and owned-startup checks cover the class. CLI/live-smoke assemble the same validated settings. `editor_service._registry_factory_from_settings` registers `EditorProcessAdapter` per slot; `sam3_service_from_settings` creates `Sam3ProcessAdapter` per slot. Their configured multi-worker routes isolate Torch processes, so no new restriction there. Generic injected library factories do not confer ownership. |
+| Failure paths, lifecycle, nesting | Poison regression verifies empty leases/users and refusal of both subsequent admission paths. No changes to scopes, restores, nesting or cleanup algorithm. Fixed registry double unloads and receives the real work-item shape. Existing accepted-chain failure-path residuals remain accepted, not re-proved. |
+| Evidence / closed allowlists / stale hashes | Added roots are validated by the existing closed owner schema; evidence comes from verified initialization. Shared `resources.py` remains in leaf and enclosing scopes. No historical hash or evidence rebinding. |
+| Harness / tests | Fixed all five Opus defects; additionally create the runs parent and adapt registry work items/unload. Fresh subprocesses assert origin and enable faulthandler; no autouse baseline fixture applies. Named guard doubles supply no cuDNN selector state. No crash, access violation or hang occurred. |
+| Platform, security and docs | Reference child retains its existing Windows-only contract; its tracked test skips on other platforms. No network, GPU, model load, dependency install or credential inspection. README overlap wording, N065 inventory/index and prevention note updated. |
+
+### Checks and truthful development outcomes
+
+All commands use canonical Python, `-B -s -X faulthandler`, disabled user site/bytecode, removed `ANTHROPIC_BASE_URL` by name, worktree/copy forward-slash `PYTHONPATH` and `pytest -o pythonpath`, task-owned TEMP/TMP/basetemp/cache/Hypothesis paths, one test command at a time, `-n 0` (Codex exception). Canonical Python 3.12.10, Torch 2.14.0+cu130, pip 25.0.1; initial import origin assertion passed after correcting a PowerShell `-c` quoting failure (no import/test ran in that failed command).
+
+| Check | Actual result / report |
+|---|---|
+| Follow-up + affected SAM parity unit module | `pytest tests/unit/test_r3_precision_a2_followup.py tests/unit/test_sam3_parity.py -n 0 ...`: **22 passed**; [log](../.tmp/prec-a2-followup/final-tests.txt). Subsequent platform-only skip branch is static on this Windows run and included in copied mutant checks. |
+| Initial follow-up development | Six cached failures: SAM fixture helper rejected a nonexistent keyword; profile device overrides invalidated the GPU-sharing topology. Fixed via validated SAM model and valid CUDA identifier overrides (no device access). Only those six reran: **6 passed / 11 deselected**; [log](../.tmp/prec-a2-followup/followup-corrected.txt). Initial streaming diagnostic output was not retained; do not claim its missing summary as acceptance. Final 22-test run supplies complete acceptance output. |
+| Eight deferred native nodes | Copied tree; only missing-worktree-venv location guard doubled: child `sys.prefix=<copy>/.venv`; `sam3_process.project_python` and `editor_process.project_editor_python` return canonical executable; test-side skip disabled. Source/path/protocol/config/ownership guards remain real. Initial **2 passed / 6 failed** (missing runs parent; guard patched at an unused binding): [failure log](../.tmp/prec-a2-followup/native-harness.txt). After fixes, only those six reran: **6 passed / 103 deselected**: [log](../.tmp/prec-a2-followup/native-corrected.txt). Thus every one of the eight has a passing result; unchanged SAM passes were not replayed. Model callbacks are stopping doubles, not live inference. |
+| Ruff | `ruff check` on all 11 changed Python files: **All checks passed!** Initial import fix and one Error-suffix finding corrected; [final log](../.tmp/prec-a2-followup/ruff-final.txt). |
+| Ruff format | Exact `ruff format --check` output: **`11 files already formatted`**. After adding the platform-only test branch, that file's final check output: **`1 file already formatted`**. [logs](../.tmp/prec-a2-followup/format-final.txt), [last-file checks](../.tmp/prec-a2-followup/last-file-checks.txt). |
+| Mypy | All seven changed runtime source files: **Success: no issues found in 7 source files**; configured strict target is `src/image_correction`; [log](../.tmp/prec-a2-followup/mypy.txt). |
+| Diff/cleanup | Scoped `git diff --check`, LF check and owned-only cleanup recorded below; no Git writes or detached work. |
+
+Full pytest environment/options and absolute mutant command arrays: [commands/results](../.tmp/prec-a2-followup/mutants.json). Native selector: `-k 'real_entrypoint and (sam3_worker or editor_worker or editor_smoke or flux2_smoke)'`, then `--lf` for changed failures only. Shared options: `-o pythonpath=<absolute forward-slash source> -o cache_dir=<task>/cache --basetemp=<task>/pytest`; each copy has its own source and temp paths.
+
+### Targeted mutants
+
+Each mutant ran serially in its own copied source tree, with origin asserted first and faulthandler enabled. No in-place mutation. Five targeted mutations cover changed lines and the explicitly requested R4 guard; **all killed**, no survivors/errors.
+
+| ID | Target | Focused regression / result |
+|---|---|---|
+| M1 | Remove SAM parity startup | Both fresh policy cases fail unowned; killed. |
+| M2 | Remove FLUX reference child startup | Both fresh policy cases fail unowned; killed. |
+| M3 | Disable cross-field overlap refusal | Hypothesis finds true/multiple workers; killed. |
+| M4 | Remove embedding owned-startup topology defence | Bypassed topology reaches forbidden initializer; killed. |
+| MB | Remove `or _TF32_POISONED` in ownership getter | Next poisoned scope admits and fails regression; killed. |
+
+Per-mutant failure logs: `.tmp/prec-a2-followup/{M1,M2,M3,M4,MB}.txt`; full command arrays and exit/verdict in `mutants.json` above. The healthy final tests prove both next-scope and next-startup refusal.
+
+### Stale scopes / not_run
+
+- **Stale:** changed `resources.py` invalidates precision-bound editor/SAM/embedding and enclosing qualification scopes; SDXL/FLUX leaf hashes explicitly include it, Qwen qualification lists it, and embedding smoke lists it plus `managed_embeddings.py`. Public config and embedding/curator startup bytes also changed. SAM parity and reference-probe evidence must be rerun against the new startup implementation. No evidence rehashed, rebound or promoted.
+- **not_run:** eight native nodes unguarded—canonical source/.venv roots differ in this worktree; PM must run after integration. The old “only environment blocked” deferral is superseded by repaired harness proof above.
+- **not_run:** Linux native/reference child qualification—unavailable here; reference child remains an existing Windows-only probe. Source-level skip is explicit.
+- **not_run:** GPU/cuBLAS/cuBLASLt/SDPA under true, numerical/quality/throughput tests, model/provider/network/live-service work—unauthorized/unavailable. N065 GPU gate remains a requirement, not a claim.
+- **not_run:** full suite/CI and unchanged accepted-chain tests/probes/mutants—outside this bounded delta; previous review results are not new evidence. No additional mutants needed beyond the five changed-path/R4 targets.
+- **not_run:** strict mypy on test doubles/fixtures—the project's configured target is runtime source; their syntax/execution and lint/format are checked.
+- Opus non-blocking N1–N4 remain PM-accepted fail-closed residuals; no expansion or re-proof in this follow-up.
+
+### Cleanup and PM file list
+
+Owned scratch cleanup reclaimed **264,111,704 bytes**; retained only approximately 87 KB of cited logs/JSON reports. No links or junctions were traversed; all owned tool sessions completed and subprocesses were waited/reaped. No detached process, server or worker remains. All 11 changed Python files have LF endings. [Final source hashes](../.tmp/prec-a2-followup/manifest.json), [cleanup record](../.tmp/prec-a2-followup/cleanup.json). Scoped diff whitespace check passed. Source copies, mutants, fixture projects, pytest basetemps, redirected temps, Hypothesis/tool caches and driver scripts were deleted.
+
+- Runtime: `src/image_correction/{resources,config,managed_embeddings,embedding_server,knowledge_server,sam3_parity,flux2_reference_smoke}.py`.
+- Tests: `tests/fixtures/precision_entrypoint_probe.py`, `tests/fixtures/precision_followup_probe.py`, `tests/unit/test_r3_precision_a2_fix1.py`, `tests/unit/test_r3_precision_a2_followup.py`.
+- Documentation/handoff: `configs/README.md`, `docs/note/N065-explicit-model-precision.md`, `docs/note/README.md`, `implementation-notes.md`, `tasks/LESSONS_LEARNED.md`, `tasks/R3_PREC_A2_TASK.md`.
+
+Total: 17 intended files (15 modified, two new tests/fixtures). PM-owned planning/status files unchanged. No commit or Git metadata write.
+
 # Agent brief footer (append verbatim to every brief; decision 183)
 
 Rules that agents most often break. Breaking one fails the handoff.

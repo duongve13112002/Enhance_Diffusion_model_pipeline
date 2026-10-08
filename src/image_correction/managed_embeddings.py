@@ -27,6 +27,7 @@ from image_correction.gpu_lease import (
     LeasedBackendFactory,
 )
 from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
+from image_correction.resources import validate_inprocess_embedding_precision
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = (
@@ -105,6 +106,7 @@ class ManagedEmbeddingSettings(BaseModel):
     unload_when_idle: StrictBool
 
     def model_post_init(self, __context: object) -> None:
+        validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
         root = self.project_root.resolve()
         if not root.is_dir():
             raise ValueError("project_root must identify an existing directory")
@@ -235,6 +237,7 @@ class ManagedEmbeddingService:
     ) -> None:
         if not isinstance(settings, ManagedEmbeddingSettings):
             raise TypeError("settings must be ManagedEmbeddingSettings")
+        validate_inprocess_embedding_precision(settings.allow_tf32, settings.worker_count)
         if not callable(backend_factory):
             raise TypeError("backend_factory must be callable")
         self._settings = settings

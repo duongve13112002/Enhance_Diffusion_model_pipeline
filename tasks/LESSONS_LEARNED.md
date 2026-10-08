@@ -62,6 +62,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
+### 2026-10-09 Deferred precision entrypoint harnesses
+
+- **Symptom:** eight deferred tests had five independent harness defects; the repair also exposed a missing `runs` parent and a location double patched at an unused import binding.
+- **Root cause:** the deferral described only the environment guard without proving the underlying fixture, complete configuration or exact import site.
+- **Prevention:** prove a deferred harness once with only its named guard doubled, from pristine library state; validate complete configs and patch the actual consumer. Stop before models, retain the failure record, rerun only changed failing cases, and require unguarded integration separately.
+- **Evidence:** [R1–R5 follow-up](R3_PREC_A2_TASK.md#bounded-follow-up-r1r5-2026-10-09). Guard doubles are harness evidence, never live qualification.
+
 ### 2026-10-08 R3 precision identity and CPU-double omissions
 
 - **Symptom:** accepted TF32/variant settings mismatched expected identities; old test dictionaries omitted newly required fields. A loader double reached a real CUDA device check.

@@ -1,5 +1,16 @@
 # Implementation Notes and Decision Log
 
+## 2026-10-09 R3-PREC A2 bounded follow-up
+
+The PM accepted the prior chain's fail-closed residuals. R1–R5 add the two missed
+qualification roots to verified ownership, repair the native-entrypoint harness,
+reject true-policy multi-worker in-process embedding before composition, and test
+poisoned-state refusal. No new setting or profile default is introduced. Native
+harness evidence uses a labelled venv-location guard double and model stops;
+unguarded integration and CUDA kernel qualification remain pending.
+[Audit/checks](tasks/R3_PREC_A2_TASK.md#bounded-follow-up-r1r5-2026-10-09),
+[behavior](docs/note/N065-explicit-model-precision.md).
+
 Live decision log (documentation release 0.22, 2026-10-07). The detailed R1 and R2 era entries (2026-09-11 to 2026-10-05) are archived verbatim in [tasks/archive/implementation-notes_THROUGH_R2.md](tasks/archive/implementation-notes_THROUGH_R2.md); old links to its dated sections resolve there. Decision provenance by number: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md). Research notes: [docs/note/](docs/note/README.md). Per CLAUDE.md section 9, record here unspecified decisions, deviations, assumptions, tradeoffs, rejected alternatives, risks and evidence, linking notes, changed files and tests; never describe a proposal as approved or an unrun test as evidence.
 
 ## 2026-10-07 documentation condense (release 0.22)

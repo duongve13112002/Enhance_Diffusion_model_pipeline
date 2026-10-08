@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import faulthandler
 import io
 import json
@@ -24,6 +25,27 @@ assert (
     == (Path(os.environ["PYTHONPATH"]) / "image_correction").resolve()
 )
 sys.path.insert(0, str(ROOT / "tests/unit"))
+sys.path.insert(0, str(ROOT))
+
+
+def remove_owned_tree(path):
+    assert not path.is_symlink() and not path.is_junction()
+    if path.is_dir():
+        for child in path.iterdir():
+            remove_owned_tree(child)
+        path.rmdir()
+    else:
+        path.unlink()
+
+
+def owned_model_fixture():
+    # Empty directories/tiny dummy bytes only; no loader can consume these fixtures.
+    path = ROOT / "models" / ("precision-probe-" + uuid4().hex)
+    path.mkdir(parents=True)
+    atexit.register(remove_owned_tree, path)
+    return path
+
+
 entrypoint, value = sys.argv[1:3]
 policy = value == "true"
 observed = {}
@@ -181,19 +203,20 @@ elif entrypoint == "sam3_worker":
 elif entrypoint == "editor_worker":
     from image_correction import editor_worker as worker
     from image_correction.editor_worker_protocol import batch_payload, encode_frame
-    from image_correction.local_editor import SdxlBackendConfig
-    from tests.unit.test_local_editor import failed_result, make_request
+    from tests.unit.test_local_editor import backend_config, failed_result, make_request
 
     backend = asdict(
-        SdxlBackendConfig(
+        backend_config(
+            owned_model_fixture(),
             project_root=ROOT,
-            snapshot_path=ROOT / "models/editors/test-owned-unread",
             allow_tf32=policy,
             weights_variant="fp16",
             artifact_manifest_path="configs/test-owned.json",
             artifact_manifest_sha256="0" * 64,
             device="cpu",
             dtype="float32",
+            gpu_id=None,
+            enable_model_cpu_offload=False,
         )
     )
     backend["project_root"] = str(ROOT)
@@ -212,7 +235,7 @@ elif entrypoint == "editor_worker":
         "shutdown_seconds": 30.0,
         "kill_seconds": 30.0,
         "cpu_threads": 1,
-        "max_process_rss_bytes": 1000000000,
+        "max_process_rss_bytes": 1 << 30,
     }
 
     class BackendDouble:
@@ -230,14 +253,16 @@ elif entrypoint == "editor_worker":
             self.backend = backend
 
         def edit_batch(self, requests):
-            return tuple(failed_result(request, "test_model_not_loaded") for request in requests)
+            return tuple(failed_result(item.request, "test_model_not_loaded") for item in requests)
+
+        def unload(self):
+            self.backend.unload()
 
     # These classes are imported inside the real generation function.
-    import image_correction.editor_service as service
     import image_correction.local_editor as local
 
     local.SdxlDiffusersBackend = BackendDouble
-    service.EditorBackendRegistry = RegistryDouble
+    local.EditorBackendRegistry = RegistryDouble
     sys.argv = [
         "editor-worker",
         "--parent-pid",
@@ -252,6 +277,7 @@ elif entrypoint == "editor_worker":
     )
     os.dup2 = lambda *args: None
     assert worker.main() == 0
+    assert observed["unloaded"]
 elif entrypoint == "embedding_live_smoke":
     import asyncio
 
@@ -370,23 +396,23 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
 
     from image_correction import editor_smoke, flux2_smoke
     from image_correction.flux2_editor import Flux2BackendConfig
-    from image_correction.local_editor import SdxlBackendConfig
+    from tests.unit.test_local_editor import backend_config
 
     output = ROOT / "runs" / ("precision-startup-" + uuid4().hex)
-    output.mkdir()
+    output.mkdir(parents=True)
     try:
         source = output / "source.png"
         Image.new("RGB", (64, 64)).save(source)
         launch = output / "launch.json"
         if entrypoint == "editor_smoke":
-            backend = SdxlBackendConfig(
+            backend = backend_config(
+                owned_model_fixture(),
                 project_root=ROOT,
-                snapshot_path=ROOT / "models/editors/test-owned-unread",
                 allow_tf32=policy,
                 weights_variant="fp16",
                 artifact_manifest_path="configs/test-owned.json",
                 artifact_manifest_sha256="0" * 64,
-                device="cpu",
+                device="cuda",
                 dtype="float32",
             )
             masks = editor_smoke._write_masks(output, 64, 64)
@@ -409,15 +435,22 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
             editor_smoke._initialize_qualification_backend = stop
             assert editor_smoke._run_child(launch, os.getppid()) == 1
         else:
+            model_root = owned_model_fixture()
+            components = model_root / "components"
+            components.mkdir()
+            transformer = model_root / "transformer.gguf"
+            text_encoder = model_root / "text.gguf"
+            transformer.write_bytes(b"labelled fixture, never loaded")
+            text_encoder.write_bytes(b"labelled fixture, never loaded")
             backend = Flux2BackendConfig(
                 project_root=ROOT,
-                component_snapshot_path=ROOT / "models/test-owned-components-unread",
-                transformer_gguf_path=ROOT / "models/test-owned-transformer-unread.gguf",
-                text_encoder_gguf_path=ROOT / "models/test-owned-text-unread.gguf",
-                device="cpu",
+                component_snapshot_path=components,
+                transformer_gguf_path=transformer,
+                text_encoder_gguf_path=text_encoder,
+                device="cuda",
                 dtype="float32",
                 allow_tf32=policy,
-                gpu_id=None,
+                gpu_id=0,
                 source_min_side=64,
                 source_max_side=1024,
                 source_max_pixels=1_048_576,

@@ -363,8 +363,19 @@ The loopback mocks under `tests/support/` are test doubles only. No profile may 
 Changing precision or artifact selection invalidates bound qualification configuration hashes.
 F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
 floating parameter, GGUF F32 conservatively counts the expanded full component closure
-plus the configured reserve. Concurrent services in one process may overlap under the
-same TF32 policy; one owned process accepts only one policy for its entire lifetime.
+plus the configured reserve. Same-policy scopes may overlap under `allow_tf32: false`.
+Under `true`, each process runs one scope at a time because the independent legacy
+matmul selector becomes unobservable during a scope. Managed embedding therefore
+requires `knowledge.embedding.worker_count: 1` when `allow_tf32: true`; larger values
+are refused at validation/startup with `unsupported_precision_topology`. One worker
+still accepts concurrent requests and micro-batches them. Multiple embedding workers
+remain supported under `false`. One owned process accepts only one policy for its
+entire lifetime.
+
+| Managed embedding configuration | Supported in-process topology |
+|---|---|
+| `knowledge.embedding.allow_tf32: false` | Validated `worker_count`/`device_ids`, including multiple workers. |
+| `knowledge.embedding.allow_tf32: true` | `worker_count: 1`; multiple workers refuse with `unsupported_precision_topology`. Concurrent admission and one-worker micro-batching remain supported. |
 Mixed hosted policies refuse before Torch/model loading; use independent owned workers
 for different policies. Library processes without verified startup refuse with
 `unsupported_precision_baseline`. SDXL retains Diffusers'

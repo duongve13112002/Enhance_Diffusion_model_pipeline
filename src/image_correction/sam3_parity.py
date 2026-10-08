@@ -26,6 +26,7 @@ from PIL import Image, ImageOps
 from .config import ResolvedRuntimeSettings, load_runtime_settings
 from .masking import validate_mask_png
 from .paths import ProjectPathError, resolve_project_path, resolve_project_root
+from .resources import initialize_owned_torch_precision
 from .sam3_adapter import Sam3Adapter, Sam3AdapterConfig, sam3_adapter_config_from_settings
 from .sam3_contracts import SamQuery, SamRequest, SamResponse, SamWorkItem
 
@@ -99,6 +100,7 @@ def run_sam3_parity(
         raise Sam3ParityError("SAM 3 parity requires offline-only local artifacts")
     if not 0 <= score_tolerance <= 1e-3:
         raise ValueError("SAM 3 parity score tolerance must be in [0, 0.001]")
+    initialize_owned_torch_precision((segmentation.allow_tf32,), "sam3_parity")
     try:
         fixture_path = resolve_project_path(
             resolved.project_paths.root,

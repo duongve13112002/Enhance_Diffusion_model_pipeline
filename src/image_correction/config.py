@@ -3834,6 +3834,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 raise ValueError("managed embedding must be offline and unload when idle")
             assert self.device_ids is not None
             assert self.worker_count is not None
+            from .resources import validate_inprocess_embedding_precision
+
+            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
             if len(self.device_ids) != len(set(self.device_ids)):
                 raise ValueError("managed embedding device IDs must be unique")
             if self.worker_count != len(self.device_ids):

@@ -614,10 +614,13 @@ def serve_managed_embedding_service(
         validate_host_service_set(resolved, "embedding")
     except HostServiceSetError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from error
-    from .resources import initialize_owned_torch_precision
+    from .resources import initialize_owned_torch_precision, validate_inprocess_embedding_precision
 
     runtime = assemble_knowledge_runtime_settings(resolved)
     if runtime.managed_embedding is not None:
+        validate_inprocess_embedding_precision(
+            runtime.managed_embedding.allow_tf32, runtime.managed_embedding.worker_count
+        )
         initialize_owned_torch_precision(
             (runtime.managed_embedding.allow_tf32,), "embedding_server"
         )
