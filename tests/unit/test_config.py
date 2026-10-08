@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -936,7 +937,7 @@ def test_sam_admission_batching_keys_are_required_and_overridable(
     base_segmentation = managed_segmentation_settings().model_dump(mode="python")
     baseline = managed_segmentation_settings()
     assert {key: getattr(baseline, key) for key in required} == required
-    for key, original in required.items():
+    for key in required:
         omitted = copy.deepcopy(base_segmentation)
         del omitted[key]
         path.write_text(
@@ -945,16 +946,27 @@ def test_sam_admission_batching_keys_are_required_and_overridable(
         )
         with pytest.raises(ConfigurationError, match=rf"declare {key} explicitly"):
             load_runtime_settings("configs/candidate.yaml", project_tmp)
-        changed = copy.deepcopy(base_segmentation)
-        replacement = original + 1 if isinstance(original, int) else original + 1.0
-        changed[key] = replacement
-        if key == "max_batch_size":
-            changed["worker_max_frame_bytes"] = 200_000_000
-            changed["max_concurrent_requests"] = 3
-        loaded = RuntimeSettings.model_validate(
-            {"profile": "sam3-admission-override", "segmentation": changed}
-        )
-        assert getattr(loaded.segmentation, key) == replacement
+
+    override_payload = yaml.safe_load(
+        (project_root / "configs/external-sam3.example.yaml").read_text(encoding="utf-8")
+    )
+    override_path = project_root / "configs" / f"sam-declare-p3-{uuid4().hex}.yaml"
+    try:
+        for key in required:
+            changed = copy.deepcopy(override_payload)
+            original = changed["segmentation"][key]
+            replacement = original + 1 if isinstance(original, int) else original + 1.0
+            changed["segmentation"][key] = replacement
+            if key == "max_batch_size":
+                changed["segmentation"]["max_concurrent_requests"] = 3
+            override_path.write_text(yaml.safe_dump(changed), encoding="utf-8")
+            loaded = load_runtime_settings(
+                override_path.relative_to(project_root).as_posix(), project_root
+            ).settings
+            assert loaded.segmentation is not None
+            assert getattr(loaded.segmentation, key) == replacement
+    finally:
+        override_path.unlink(missing_ok=True)
 
 
 def test_full_profile_must_declare_active_retrieval_section(
@@ -966,6 +978,40 @@ def test_full_profile_must_declare_active_retrieval_section(
     config_dir.mkdir()
     (config_dir / "candidate.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="must declare retrieval explicitly"):
+        load_runtime_settings("configs/candidate.yaml", project_tmp)
+
+
+def test_null_required_profile_declarations_name_the_explicit_key(
+    project_root: Path, project_tmp: Path
+) -> None:
+    payload = yaml.safe_load((project_root / "configs/dev.yaml").read_text(encoding="utf-8"))
+    config_dir = project_tmp / "configs"
+    config_dir.mkdir()
+    candidate = config_dir / "candidate.yaml"
+    cases = [("segmentation", "a full single-host profile must declare segmentation explicitly")]
+    cases.extend(
+        (f"segmentation.{key}", f"segmentation must declare {key} explicitly")
+        for key in config_module.SAM3_ADMISSION_BATCHING_FIELDS
+    )
+    cases.append(("retrieval", "configuration must declare retrieval explicitly"))
+    for field, expected_message in cases:
+        raw = copy.deepcopy(payload)
+        if "." in field:
+            section, key = field.split(".")
+            raw[section][key] = None
+        else:
+            raw[field] = None
+        candidate.write_text(yaml.safe_dump(raw), encoding="utf-8")
+        with pytest.raises(ConfigurationError, match=expected_message):
+            load_runtime_settings("configs/candidate.yaml", project_tmp)
+    standalone = copy.deepcopy(payload)
+    standalone["service_profile"] = "sam3"
+    standalone["segmentation"] = None
+    candidate.write_text(yaml.safe_dump(standalone), encoding="utf-8")
+    with pytest.raises(
+        ConfigurationError,
+        match="service profile must declare segmentation explicitly",
+    ):
         load_runtime_settings("configs/candidate.yaml", project_tmp)
 
 

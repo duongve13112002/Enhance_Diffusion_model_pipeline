@@ -3226,7 +3226,7 @@ def test_b3_omitted_optional_correction_sam_budget_uses_schema_default(
         return
     profiles = driver.load_launcher_profiles(settings, root)
     sam = profiles["correction"].settings.require_segmentation()
-    assert getattr(sam, field) == (120.0 if field == "request_deadline_seconds" else None)
+    assert getattr(sam, field) is None
     assert driver.server_lease_budgets(settings, profiles)["sam3"].hold_seconds == (
         sam.end_to_end_deadline_seconds + 4.0
     )

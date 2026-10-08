@@ -50,27 +50,27 @@ See the pre-code table above. No external library behavior or API is changed.
 | Concurrent request cap | `segmentation.max_concurrent_requests` | Existing integer bounds plus required raw YAML key | Every profile with segmentation | Omission refusal and `+1` override passed in focused suite | configurable |
 | Batch coalescing window | `segmentation.batch_window_milliseconds` | Existing integer bounds plus required raw YAML key | Every profile with segmentation | Omission refusal and `+1` override passed in focused suite | configurable |
 | Request deadline | `segmentation.request_deadline_seconds` | Existing float bounds plus required raw YAML key | Every profile with segmentation; existing external 300-second values preserved | Omission refusal and `+1` override passed in focused suite | configurable |
-| Retrieval backend | `retrieval.backend` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `local_semantic_index` | Former-default comparison passed | configurable |
-| Retrieval device | `retrieval.device` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `cpu` | Former-default comparison passed | configurable |
-| Knowledge path | `retrieval.knowledge_path` | Project-path validation; full-profile section required | 19 full profiles: `./data/knowledge.jsonl` | Former-default comparison passed | configurable |
-| Embedding model path | `retrieval.embedding_model_path` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| External protocol | `retrieval.external_protocol` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Protocol revision | `retrieval.protocol_revision` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Endpoint route | `retrieval.endpoint_route` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Embedding endpoint | `retrieval.base_url` | URL validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Remote endpoint permission | `retrieval.allow_remote_endpoint` | Strict boolean validation; full-profile section required | 19 full profiles: `false` | Former-default comparison passed | configurable |
-| Embedding service key path | `retrieval.service_api_key_file` | Project-local path validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| TLS CA path | `retrieval.tls_ca_bundle_file` | CA bundle validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Embedding model identity | `retrieval.embedding_model` | Bounded model identifier validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Embedding dimensions | `retrieval.embedding_dimensions` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Encoding format | `retrieval.encoding_format` | `RetrievalSettings` literal validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Batch size | `retrieval.max_batch_size` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Concurrent request cap | `retrieval.max_concurrent_requests` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Request timeout | `retrieval.request_timeout_seconds` | Bounded float validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Input character cap | `retrieval.max_input_characters` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Response byte cap | `retrieval.max_response_bytes` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Transport retries | `retrieval.transport_retries` | Zero-only validator; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
-| Backend extension policy | `retrieval.backend_extension_policy` | `RetrievalSettings` literal validation; full-profile section required | 19 full profiles: `null` | Former-default comparison passed | configurable |
+| Retrieval backend | `retrieval.backend` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `local_semantic_index` | Default equality only; no non-default override test claimed | configurable |
+| Retrieval device | `retrieval.device` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `cpu` | Default equality only; no non-default override test claimed | configurable |
+| Knowledge path | `retrieval.knowledge_path` | Project-path validation; full-profile section required | 19 full profiles: `./data/knowledge.jsonl` | Default equality only; no non-default override test claimed | configurable |
+| Embedding model path | `retrieval.embedding_model_path` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| External protocol | `retrieval.external_protocol` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Protocol revision | `retrieval.protocol_revision` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Endpoint route | `retrieval.endpoint_route` | `RetrievalSettings` schema; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Embedding endpoint | `retrieval.base_url` | URL validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Remote endpoint permission | `retrieval.allow_remote_endpoint` | Strict boolean validation; full-profile section required | 19 full profiles: `false` | Default equality only; no non-default override test claimed | configurable |
+| Embedding service key path | `retrieval.service_api_key_file` | Project-local path validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| TLS CA path | `retrieval.tls_ca_bundle_file` | CA bundle validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Embedding model identity | `retrieval.embedding_model` | Bounded model identifier validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Embedding dimensions | `retrieval.embedding_dimensions` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Encoding format | `retrieval.encoding_format` | `RetrievalSettings` literal validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Batch size | `retrieval.max_batch_size` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Concurrent request cap | `retrieval.max_concurrent_requests` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Request timeout | `retrieval.request_timeout_seconds` | Bounded float validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Input character cap | `retrieval.max_input_characters` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Response byte cap | `retrieval.max_response_bytes` | Bounded integer validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Transport retries | `retrieval.transport_retries` | Zero-only validator; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
+| Backend extension policy | `retrieval.backend_extension_policy` | `RetrievalSettings` literal validation; full-profile section required | 19 full profiles: `null` | Default equality only; no non-default override test claimed | configurable |
 
 ### Sibling sweep
 
@@ -105,3 +105,66 @@ The 20 profile paths above, `src/image_correction/config.py`, `tests/unit/test_c
 - **What was already done:** Added raw SAM key and full-profile retrieval presence checks; updated 20 profiles; ran focused and importer tests; corrected the B3 expected refusal; killed three copied-tree mutants; Ruff and mypy passed; recorded the sibling sweep.
 - **What the next agent must do:** Review residual broader-suite failures if they are in scope for a later task; collect the exact changed-file list below for PM integration.
 - **What must not be repeated:** Do not remove active retrieval; do not rerun the completed 270-test focused suite, 9,468-test importer suite, or the three killed mutants without a concrete delta.
+
+## P3 Fix Attempt 1 (2026-10-09)
+
+### Task brief
+
+- **Current status:** DONE; directly affected checks pass, with test-file mypy debt and retained schema defaults recorded as residuals.
+- **Objective:** Improve null-declaration errors, prove non-default SAM YAML overrides through `load_runtime_settings`, remove the dead B3 assertion branch, and correct the retrieval audit claims.
+- **Scope:** `src/image_correction/config.py`, `tests/unit/test_config.py`, `tests/unit/test_b3_cluster_smoke.py`, and this task report only.
+- **What was already done:** Attempt 1 review and PM triage accepted the implementation with P3 residuals; prior profile, focused-test, Ruff, and mypy evidence is recorded above.
+- **What must not be repeated:** Do not change `SegmentationSettings` source defaults, rerun the broad importer/full suite, or modify profile values.
+
+### Research required before code
+
+| Question | Source | Finding | Class |
+|---|---|---|---|
+| How does profile loading currently classify null declarations? | `tasks/R3_SAM_DECLARE_REVIEW_GEMINI.md`, PM triage 2026-10-09, and `load_runtime_settings` in `src/image_correction/config.py` | Existing nulls fail closed later but are reported as generic Pydantic validation; the P3 fix changes only reason precision. | source-verified |
+| Which profile sections must be explicit for this task? | Current raw-profile gates in `load_runtime_settings`; full-profile and standalone service validators | `segmentation` is required for full, SAM3, and correction profiles; its eight admission fields are key-gated; full profiles require the top-level `retrieval` mapping. | source-verified |
+| Is any external API or library behavior changing? | Scope and changed source paths | No; only project-owned YAML pre-validation and tests change. | source-verified |
+
+### Configuration impact
+
+No operational value or schema default changes. Null `segmentation`, SAM admission/batching budget, and full-profile `retrieval` declarations will receive explicit-declaration errors before Pydantic validation. A real external SAM YAML candidate will exercise every non-default override through `load_runtime_settings`. Retained `SegmentationSettings` defaults remain a documented residual for programmatic construction; every YAML profile path continues to enforce explicit budget keys.
+
+### Completion report
+
+- **Work completed:** Null/missing segmentation mappings, null SAM admission keys, and null full-profile retrieval blocks now receive explicit-declaration errors; every SAM budget override is loaded from a temporary YAML profile through `load_runtime_settings`; the B3 test dead branch was removed; retrieval audit cells now state that former-default equality is not a non-default override test.
+- **Result and evidence:** `test_config.py` passed 185 tests; the B3 focused cases passed 2; the directly affected WP12 service-profile declaration test passed 1. Three copied-tree mutants were killed. Ruff check passed and exact format-check output was `3 files already formatted`. Mypy passed for `src/image_correction/config.py`; the combined invocation over all three changed files reported 247 errors across test modules, with no diagnostics on the newly added test lines or the edited B3 assertion. `git diff --check` passed.
+- **Important changes and reasons:** Runtime checks now test mapping shape and null values before Pydantic conversion so callers receive the explicit key and rule. The override regression uses a uniquely named YAML file in the worktree `configs/` directory and removes it in `finally`. No model/schema default or profile value changed.
+- **Problems, risks and remaining work:** `SegmentationSettings` retains the eight source defaults for programmatic construction; PM triage accepted this as a P3 residual while YAML profile loading enforces explicit declarations. Retrieval rows explicitly disclose default equality checks and make no override-test claim. The combined test-file mypy invocation remains non-clean due to existing test-module typing errors. Broad/full suites, unrelated regressions, GPU, live SAM, models, providers and network were not run in this scoped P3 fix.
+
+### Configuration audit corrections
+
+For the 21 `retrieval.*` rows, the evidence cell now reads **Default equality only; no non-default override test claimed**. This accurately describes the profile comparison and avoids presenting it as an override test. The SAM admission/batching rows cite the YAML loader override test, which exercises each non-default value through `load_runtime_settings`.
+
+### Checks and `not_run`
+
+| Check | Result |
+|---|---|
+| `tests/unit/test_config.py` | Pass: 185 passed |
+| `tests/unit/test_b3_cluster_smoke.py::test_b3_omitted_optional_correction_sam_budget_uses_schema_default` | Pass: 2 passed |
+| `tests/unit/test_wp12_service_profiles.py::test_yaml_profiles_must_declare_service_profile_and_full_profiles_segmentation` | Pass: 1 passed |
+| Null form sweep | Pass: full and standalone segmentation, all 8 SAM keys, and full-profile retrieval |
+| YAML override sweep | Pass: all 8 non-default SAM admission/batching values consumed through `load_runtime_settings` |
+| Mutant 1: restore segmentation key-presence-only check | Killed by null segmentation regression |
+| Mutant 2: ignore null SAM values | Killed by null budget regression |
+| Mutant 3: restore retrieval key-presence-only check | Killed by null retrieval regression |
+| Ruff check | Pass: `All checks passed!` |
+| Ruff format check | Pass: exact output `3 files already formatted` |
+| Mypy on `src/image_correction/config.py` | Pass: `Success: no issues found in 1 source file` |
+| Mypy on all changed files | Failed: 247 errors in test modules; filtered diagnostics found none on the new tests or changed B3 assertion |
+| Broad/importer/full suite and unrelated regressions | `not_run`: expressly excluded by the P3 brief |
+| GPU, live SAM, model, download, provider, network | `not_run`: out of scope |
+
+### Changed files
+
+`src/image_correction/config.py`; `tests/unit/test_config.py`; `tests/unit/test_b3_cluster_smoke.py`; `tasks/R3_SAM_DECLARE_TASK.md`.
+
+### Handoff
+
+- **Current status:** DONE; no commit made.
+- **What was already done:** Fixed explicit null diagnostics, loader-level override coverage, the B3 dead assertion branch, and retrieval audit wording; ran scoped tests, three copied-tree mutants, Ruff, format, and mypy.
+- **What the next agent must do:** PM review and integrate the four listed files; keep the accepted schema-default residual visible.
+- **What must not be repeated:** Do not alter profile values or schema defaults; do not run broad importer/full tests for this P3 fix; do not claim the combined test-file mypy run passed.
