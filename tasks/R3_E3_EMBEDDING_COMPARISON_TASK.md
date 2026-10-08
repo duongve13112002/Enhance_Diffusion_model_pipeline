@@ -1053,3 +1053,196 @@ A native PowerShell metadata inventory checked the agent-owned .tmp/e3fix5 targe
 - **What was already done:** F1 same-buffer binding for parent/variants/both children and dataset/profile consumers; F2 shared transactional staging, first-error cleanup and collision/replacement controls; all reviewer probes tracked, 78 step faults, row-by-row audit/sweep, broad tests with failures fixed by focused deltas, static checks, 20 expected historical failures and four killed mutants.
 - **What the next agent must do:** Review only this delta and small reports; obtain independent acceptance; make one PM commit of the exact paths; update central acceptance docs/status/snapshot once under decision 113; run the unchanged live command with existing authorization and canonical write authority; verify actual lifecycle/quality/performance. Remove retained task scratch only through an allowed policy path.
 - **What must not be repeated:** No live/GPU/provider/network/real-secret work in this sandbox, relaxed artifact hashes, canonical input fallback, main manifest copying, prior-evidence rebinding, unchanged broad static/mutant replay, policy bypass, shared-temp deletion by date, or implementer commit/push.
+
+## E3 fix 6
+
+### Task brief
+
+- **Task name:** R3-E3 fix 6, G1 P1 data-loss class and G2 P3 ordered diagnostics; PM triage accepts both. G1 final-name race is a round-1 review miss, not an implementer-only failure.
+- **Responsible role:** PM/implementer; no delegated implementation or independent acceptance in this attempt.
+- **Task difficulty and assigned model:** high-risk filesystem ownership repair; GPT-6.1 Sol as assigned by the user.
+- **Reasoning effort and reason:** high, as assigned; preserve ownership across identity/deletion races and BaseException unwinding.
+- **Preloaded skills:** none; repository task template, review evidence and primary API docs used.
+- **Objective:** delete staged files only through an operation bound to the created object; otherwise retain/report. Preserve first failure and attempt every owner.
+- **Current status:** IMPLEMENTING; branch r3-a2-digest-v2-20261007, base HEAD 20d8288, fix 5 8d2fd7f, clean initial worktree.
+- **What was already done:** read fix 5 handoff and failed Sol review; reproduce via tracked boundary regressions, reuse prior buffer-binding work.
+- **Scope and affected files:** E3 harness, new explicit cleanup platform adapter, tracked cleanup regressions and this task.
+- **Expected output / acceptance criteria:** both consumers/names/exits/boundaries, nested diagnostics, cleanup fault table, identity mismatch retention, sibling sweep, 3-5 adapter mutants, scoped E3/static checks.
+- **Constraints and security cautions:** read-only canonical Python 3.12 .venv; worktree import origin; .tmp/e3fix6 owns caches/temp/basetemps; <=2 workers. No live inference/GPU/model/provider/credential access, installs, commit or push. Documentation lookup required by assignment is read-only research.
+- **What must not be repeated:** pathname unlink after identity check, hidden fallback, secondary overwrite, unowned scratch deletion, unchanged broad mutant/check replay.
+
+### Research required before code
+
+Verify Win32 CreateFileW sharing/access/flags, FILE_ID_INFO/GetFileInformationByHandleEx, SetFileInformationByHandle FileDispositionInfo, CloseHandle and Python 3.12 ctypes/msvcrt signatures. Verify POSIX shared-directory residual and all E3-called staging/scratch helpers. Keep the created object alive to exclude file-ID reuse while aliases can be replaced.
+
+### Research evidence
+
+| Question | Primary source/version | Form | Finding | Class |
+|---|---|---|---|---|
+| Open/sharing | [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew), Microsoft Win32 current docs, read 2026-10-08 | raw | HANDLE result, INVALID_HANDLE_VALUE failure; DELETE access 0x10000; OPEN_EXISTING 3; OPEN_REPARSE_POINT 0x200000; excluding FILE_SHARE_DELETE prevents delete/rename while handle lives. | documented |
+| Stable full identity | [GetFileInformationByHandleEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex), [FILE_ID_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info), Win32 | raw | FileIdInfo 18 returns ULONGLONG volume serial and 16-byte ID; compare both. 64-bit BY_HANDLE identity is not guaranteed unique on ReFS. Retain a metadata handle until all cleanup completes to exclude ID reuse. | documented / design reasoning |
+| Handle deletion | [SetFileInformationByHandle](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle), [FILE_DISPOSITION_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_disposition_info), [enum](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class), Win32 | raw | BOOL(HANDLE, enum, LPVOID, DWORD); FileDispositionInfo 4 uses one-byte BOOLEAN DeleteFile. No DELETE_ON_CLOSE at acquisition, no POSIX replacement-disposition flags. Delete only after identity check on same delete handle. | documented |
+| ABI/lifecycle | [ctypes Python 3.12](https://docs.python.org/3.12/library/ctypes.html), [msvcrt](https://docs.python.org/3.12/library/msvcrt.html), [CloseHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle) | raw | WinDLL/use_last_error, explicit argtypes/restype, pointer-width HANDLE, get_osfhandle(fd); CloseHandle BOOL with last-error on failure. No device/dtype/inference. | documented |
+| POSIX / unsafe shared namespace | [os Python 3.12](https://docs.python.org/3.12/library/os.html#os.unlink); staged_input and b3_cluster_smoke at 20d8288 | raw | dir_fd does not bind a shared final name to an inode. No enforced private namespace exists here; retain/report without deletion on adapters lacking binding. | documented / source-verified |
+| Review probes / nesting | tasks/R3_E3_REVIEW_FIX5_SOL.md at 20d8288 | raw | Eight after-observation substitutions delete replacements; outer metadata assignment loses inner PermissionError. | source-verified review evidence |
+
+### Configuration impact
+
+No new model/provider/device/resource/concurrency/inference/deadline/dependency choices. Existing generated profile/manifest paths under configs/evaluation (ComparisonConfig/backend profiles and manifest_binding schema) retain their admission/publication behavior. Cleanup lifecycle gains an explicit platform adapter and retained_files fixed-reason report; native flags/ABI constants are protocol-bound, object identity/liveness/delete-sharing rules safety-bound. Platforms without an ownership-bound removal API retain and report shared staged names, never pathname-delete. Existing cache/temp/output configuration and live model profiles remain unchanged. B3 recursive scratch cleanup is inspected as a sibling: E3 must not call it unless it meets the same binding invariant.
+
+### Implementation plan
+
+1. Keep template/impact/research here before runtime edits; use this task-specific plan under parent decision 113 (central acceptance docs/status/snapshot remain PM-owned).
+2. Implement explicit native Windows adapter with live identity keeper and same-handle deletion; unsupported/shared POSIX namespace adapter retains. Integrate ordered, payload-free retention diagnostics and all-owner teardown.
+3. Track review boundary/control probes and nested faults; sweep publication/removal helpers including B3 remove; refuse unsafe sibling cleanup from E3.
+4. Run scoped CPU E3/tests touched, historical fix-5 replay, 3-5 adapter mutants and one changed-file static round. Self-review, finish audit/sweep/commands/handoff, clean only owned scratch if allowed.
+
+### Completion report
+
+Implementation and scoped checks completed; see the result, audit and handoff below. No independent acceptance or live qualification claimed.
+
+### Work completed and result
+
+G1/G2 fixed within the E3 delta; **REVIEWING / ready for fresh independent delta review**, not live acceptance. Windows records the volume serial plus full 128-bit file ID from the original descriptor, verifies a metadata keeper against it, and holds the keeper through teardown (prevents file-ID reuse). Each alias is opened with DELETE access and no FILE_SHARE_DELETE, verified on that handle and disposed through that same handle. No pathname deletion fallback remains in E3. Acquisition failures retain when binding is unavailable. Cleanup attempts descriptor, buffered/raw owner, published name, partial name and keeper despite BaseException, preserving the first exception and appending ordered nested classes/retained records.
+
+Fail-closed residuals are explicit: the POSIX/other adapter does not establish an exclusive directory-fd namespace for these shared names, so it retains/reports both and raises a cleanup refusal rather than claiming successful cleanup. No POSIX unlink implementation or Linux acceptance is claimed. B3's shared recursive remover is unchanged for other callers; E3 no longer calls it, reporting scratch_removed_bytes=0 and each scratch_retained tree/reason. This retains disposable TLS material and configured cache/temp trees on a live E3 run; operators must inspect the report and use separately authorized safe cleanup. No deployment default or automatic alternative was introduced.
+
+Self-review: same-handle identity/deletion, full volume+ID comparison and keeper liveness, reparse-point open, missing-name handling, failed capture, first-error identity, all-owner/nested error order, safe diagnostic values, publication/collision controls, shared B3 boundary, configuration/literal inventory, source-origin binding, tests/mutants and diff scope. Central acceptance docs/status/snapshot/research-note index/lessons remain PM-owned under parent decision 113; this task owns the attempt plan and continuation state. The recurring lesson for acceptance: an identity observation is not authority for a later pathname deletion; bind the operation or retain.
+
+### Research evidence supplement
+
+| Question | Source/version | Form | Finding | Class |
+|---|---|---|---|---|
+| Native ABI and two aliases | Python 3.12.10 / Windows x64 canonical .venv; NativeWindowsApi smoke and test_native_abi_signatures | experiment | 24-byte FILE_ID_INFO, one-byte disposition, pointer-width HANDLE and DWORD/BOOL signatures; both real hard-link names disappear after keeper close. | experiment (Windows CPU filesystem only) |
+| Replacement boundary / ID reuse | test_cleanup_replacement_survives, both consumers/names/exits/boundaries; held keeper | raw tests | Before-cleanup real replacements retain bytes/identity and report identity_mismatch; after-handle-observation replacement is denied. Keeper keeps original object alive even after both names are replaced. | experiment / documented design reasoning |
+| Historical G1/G2 | copied harness from 8d2fd7f; git diff 8d2fd7f HEAD -- src scripts is empty | raw tests | All 8 after-observation G1 cases and G2 interrupt fail historically; 8 before controls, G2 no-primary and source origin pass. New adapter is test-only observation support in that tree; historic runtime never imports it. | experiment |
+| Unbound platforms / scratch | RetainingFileOwner; run_variant; B3 OwnedScratch.remove at 20d8288 | raw source and labelled contracts | No private POSIX fd namespace established: retain/report. E3 never invokes B3 rmtree; scratch reports name its retained trees. | source-verified / CPU contract |
+
+### Sibling sweep
+
+| Operation / owner | Inspected paths | Resolution / evidence |
+|---|---|---|
+| Published and partial file deletion, manifest | staged_input / tracked_inputs in scripts/r3_e3_compare_embeddings.py | Both aliases use WindowsFileOwner.remove; native after-observation and before-replacement tests, normal/interrupt exits. |
+| Published and partial profile deletion | variant_profile -> staged_input, base and effective profile consumers | Same adapter; both names/consumers covered by G1 and cleanup-step faults. Existing profile-identity double replaced by a real substitution. |
+| Publication | staged_input os.link(partial, path) | No-clobber publication retained; descriptor/keeper bind created identity. Never unlink a collision or substituted alias. Existing link-before/link-after faults/collision/buffer-binding gates pass. Unsupported hard links refuse. |
+| replace / rename / rmdir / unlink in changed E3 runtime closure | E3 harness and new adapter | No filesystem replace/rename/rmdir/unlink call remains. dataclasses.replace and string.replace are value operations. Delete disposition is only destructive file API. |
+| B3 recursive removal reached by E3 | src/image_correction/b3_cluster_smoke.py:806-825, OwnedScratch.remove -> shutil.rmtree | Preflight/rmtree has no object binding; E3 call removed, trees retained/reported. Other B3 callers unchanged and outside this attempt. Seven variant outcomes verify report and retained directory. |
+| B3 creation helpers reached by E3 | OwnedScratch.create/add_tree/write, generate_material, no_links/directory_identity | Exclusive create-only writes/tree creation; no rename/replace/unlink/rmdir. E3 does not infer removal authority from these path observations. |
+| Dataset authoring sibling | scripts/r3_e3_build_dataset.py | No unlink/rmdir/rename/filesystem replace; string transliteration only. Unchanged, not executed. |
+| Test cleanup / scratch | tests/unit/test_e3_fix6.py and embedding comparison fixtures; own .tmp/e3fix6 inventory | Replacement operations act on labelled test-owned files. Windows junction control tears down its test-owned junction in the existing tracked test. Shell scratch cleanup refused by policy; no bypass. |
+
+### Cleanup fault-injection table
+
+| Step | Tracked test / outcomes | Expected invariant |
+|---|---|---|
+| Open/fstat/path identity/fdopen/write/short write/flush/buffer close/publication/body | test_e3_fix5.test_staging_step_faults_leave_no_owned_files, 13 steps x 3 errors x 2 consumers = 78 cases | Original BaseException retained; all recoverable owned files cleared on Windows. |
+| Keeper capture open/identity | test_capture_failure_closes_keeper_when_acquired, 2 cases | No disposition without bound identity; acquired keeper closes. |
+| Native removal open/identity/disposition/close | test_adapter_cleanup_step_faults, 4 x 3 = 12 cases | First exception identity; delete handle closes on identity/disposition failure; keeper still attempted. |
+| Transaction removal open/identity/disposition/close/keeper close | test_transaction_attempts_each_cleanup_owner, 5 x 3 x 2 names x 2 consumers = 60 cases | Both alias removals attempted in order; first body interrupt survives; classes and retained paths reported. Fault doubles close real handles before raising close faults. |
+| Identity recovery / raw descriptor close / fallback raw stream close | test_failed_entry_cleanup_descriptor_and_raw_faults, 3 x 3 = 9 cases | First failed-entry interrupt survives; each secondary class appended; no owned file remains. |
+| Disposition plus close failure | test_disposition_and_close_faults_keep_first_error | Original interrupt wins, close PermissionError appended. |
+| Nested owners, with / without primary | test_nested_cleanup_appends_ordered_secondary_classes; selected-error metadata test | Inner then outer classes appended; pre-existing nested metadata preserved. |
+| Identity mismatch / volume mismatch / full identity property | test_identity_mismatch_retains_and_never_disposes, test_volume_serial_is_part_of_identity, Hypothesis full-identity invariant | Delete only full matching identity; mismatches retain. |
+| Unavailable binding / retained reporting | test_unbound_platform_retains_without_path_deletion and four unbound transaction cases | Retain both paths/reasons, normal refusal or unchanged original interrupt. |
+
+### Configuration audit
+
+No new service/backend/profile/resource default. Unchanged operational rows reuse the fix 5 audit; each affected cleanup value is inventoried below. Every retained literal in the changed runtime path is assigned one category.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override/failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Generated manifest/profile path | ComparisonConfig/backends[].profile; knowledge.embedding.manifest_binding.path; generated config_path | Existing root/configs containment, no links, byte/hash binding | E3 and both embedding service examples, unchanged | Both consumers with custom test paths; existing collision/profile admission/buffer tests | configurable |
+| Partial suffix, generated evidence keys, error/report keys | staged_input, failure_reason and Removal schema | Exclusive creation; fixed schema/fixed reason codes; no arbitrary error payload | Generated .partial/profile.yaml/profile-sha256.json/failure.json/cleanup.json | G1/G2/unbound/report controls | protocol-bound |
+| O_CREAT/O_EXCL/O_WRONLY, mode 0o600, UUID private name and created=False gate | Existing internal staging ownership | Never claim ownership after unsuccessful open; no-clobber link | Same profiles; no setting | 78 existing step faults and collision tests | safety-bound |
+| DELETE=0x10000, SHARE_READ_WRITE=3, SHARE_ALL=7, OPEN_EXISTING=3, OPEN_REPARSE_POINT=0x200000 | NativeWindowsApi / WindowsFileOwner ABI constants | Microsoft API signatures; no delete disposition at acquisition | Explicit Windows adapter | Native boundary/ABI tests and M3; before-replacement controls | protocol-bound |
+| FileIdInfo=18, FileDispositionInfo=4, missing Win32 errors 2/3 | NativeWindowsApi API enum and error allowlist | Exact documented information class; only missing names treated absent | Windows adapter | Native two-alias smoke, ABI and fault tests | protocol-bound |
+| UInt64 volume, 16-byte ID, pointer HANDLE, UInt32 DWORD, Int32 BOOL, UInt8 BOOLEAN, disposition 1 | ctypes structures/signatures | Same ABI size/identity comparison, documented flags | Windows adapter | ABI/full identity/volume tests, M1/M2 | protocol-bound |
+| Keeper access 0, keeper lifetime and full-identity equality, absence of delete sharing | FileOwner acquisition/removal lifecycle | Original fd still live at capture; keeper verified and held until both aliases attempted; same-handle disposition only | Automatic platform adapter, never a deployment option | Capture/native boundary/full identity/fault tests; four mutants | safety-bound |
+| None ownership/handle/first-error sentinels | FileOwner and transaction internal state | Missing binding refuses; first error preserved | Shared transaction | Capture failure and all-owner fault tests | safety-bound |
+| Unbound POSIX/other shared namespace retention | file_owner platform adapter | No fstatat/pathname-unlink fallback; both names retained and reported | Explicit unsupported cleanup path | Unbound file/transaction tests | safety-bound |
+| Ordered e3_cleanup_errors / e3_retained_files aggregation | append_cleanup_errors + failure_reason | Append existing and new nested metadata in owner order | failure.json | G2 with/without primary and selected-error metadata | protocol-bound |
+| Scratch removal 0 and retained tree reason | run_variant cleanup.json; configured cache_parent/temp_parent trees | Never call unsafe B3 remover from E3; retain/report exact registered paths | Existing E3 profile unchanged | Seven variant outcomes plus forbidden-remover check | safety-bound (zero); protocol-bound (report reason) |
+| Model family/variant/task/format/provider/paths/endpoints | Existing embedding/comparison schemas | Unchanged, no load or external call | Both service profiles and E3 example | Existing E3 profile/overlay/child tests in 406-pass selection | configurable; immutable approved hashes artifact-bound |
+| Device topology/dtype/RAM/VRAM/workers/concurrency/batch | Existing embedding/comparison schemas | Unchanged validators, no ignored option added | Same profiles | Existing override/child/E3 contracts | configurable |
+| Geometry/steps/guidance/strength/seed/token budgets | Existing schemas; editor geometry not applicable to this repair | No new literal/default | Same profiles | Existing profile/comparison tests | configurable |
+| Retries/deadlines/cache/temp/output/interpreters | Existing ComparisonConfig and path validation | Unchanged; only cleanup safety differs | E3 example and test-local overrides | Existing comparison/child/config tests; scratch-retention report | configurable |
+| Existing fixed diagnostic allowlist/MAX_FAILURE_CHAIN | failure_reason | Payload-free projection and bounded chain unchanged | failure.json | Existing exception diagnostic tests; G2 report tests | safety-bound |
+| All fixture vectors, paths, fault messages, synthetic identities and ABI double handles | Labelled tests only | Test-owned files, explicit CPU doubles and origin assertions | No deployment profile | 415 distinct scoped cases; historical/mutant runs | test-only |
+
+### Commands, checks and mutants
+
+Canonical interpreter: D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe, Python 3.12.10 x64; pip 25.0.1. Smoke verified interpreter/import origin. No dependency install or environment mutation. Each pytest/copy child asserted its selected image_correction origin; maximum -n 2, mutant/historical -n 0. TEMP/TMP, Hypothesis, pytest/Ruff/mypy caches and basetemps all under this worktree/.tmp/e3fix6. Full copied commands/origins/exit codes are in reports/mutants.json.
+
+```powershell
+$python = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = ($PWD.Path + '/src') -replace '\\','/'
+$env:MYPYPATH = $env:PYTHONPATH
+$env:TEMP = $PWD.Path + '/.tmp/e3fix6/temp'
+$env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = $PWD.Path + '/.tmp/e3fix6/hypothesis'
+$env:RUFF_CACHE_DIR = $PWD.Path + '/.tmp/e3fix6/ruff-cache'
+$env:CUDA_VISIBLE_DEVICES = '-1'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$e3 = @('tests/unit/test_e3_fix6.py','tests/unit/test_e3_fix5.py','tests/unit/test_e3_tracked_inputs.py','tests/unit/test_embedding_comparison.py','tests/unit/test_embedding_comparison_child.py')
+& $python -m pytest @e3 -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix6/pytest-cache -n 2 --basetemp=.tmp/e3fix6/final -q
+& $python -m pytest tests/unit/test_embedding_comparison.py -k live_variant_request_failure -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix6/pytest-cache -n 2 --basetemp=.tmp/e3fix6/retention-report -q
+& $python -m pytest tests/unit/test_e3_fix6.py -k failed_entry_cleanup_descriptor_and_raw_faults -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix6/pytest-cache -n 2 --basetemp=.tmp/e3fix6/raw-faults -q
+$changed = @('scripts/r3_e3_compare_embeddings.py','src/image_correction/e3_file_cleanup.py','tests/unit/test_e3_fix6.py','tests/unit/test_embedding_comparison.py')
+& $python -m ruff check --fix @changed
+& $python -m ruff format @changed
+& $python -m flake8 @changed
+& $python -m mypy --cache-dir .tmp/e3fix6/mypy-cache @changed
+# Focused corrections only, after the reported lint/type failures:
+& $python -m ruff check scripts/r3_e3_compare_embeddings.py src/image_correction/e3_file_cleanup.py tests/unit/test_e3_fix6.py
+& $python -m mypy --cache-dir .tmp/e3fix6/mypy-cache scripts/r3_e3_compare_embeddings.py src/image_correction/e3_file_cleanup.py tests/unit/test_e3_fix6.py
+& $python .tmp/e3fix6/run_mutants.py
+# The final nine-test raw-cleanup delta received its own test-file-only static check.
+git diff --check
+```
+
+| Check | Actual result / small evidence under .tmp/e3fix6/reports |
+|---|---|
+| First new/fix-5 selection | 8 failed, 193 passed; first.txt. Test scheduling hook incorrectly treated missing active handle + selected=None as a cleanup boundary; fixed before further checks. |
+| First five-module E3 selection | 8 failed, 390 passed; selection.txt. Seven ScratchDouble cases lacked trees and old path-identity double missed the native boundary; fixtures fixed to real replacement/retained report semantics. |
+| Final five-module E3 selection | **406 passed**, no skips, 9.61 s; final.txt. |
+| Additional retained scratch report assertions | **7 passed**, 3.54 s; retention-report.txt (same seven tests, assertion delta only). |
+| Final raw descriptor/stream cleanup fault delta | **9 passed**, 3.01 s; raw-faults.txt. Total **415 distinct scoped tests passed** across the final selection and this additive delta. |
+| Static round | Format reformatted three of four files; Flake8 clean. Ruff initially found 15 issues (6 auto-fixed, 9 line lengths resolved by format); mypy initially found nine dynamic-attribute/optional-path/exception-binding errors. Failed three-file subset corrected: Ruff and mypy pass. Original and corrected reports retained. |
+| Additive raw-fault test-only static delta | Ruff/Flake8/mypy pass; format --check identified one with-block layout, manually corrected exactly as reported. No unchanged static replay. Reports *-raw-delta.txt. |
+| Historical 8d2fd7f | **9 expected behavioral failures, 10 controls passed**, 4.74 s; historical-8d2fd7f.txt, mutants.json. All eight G1 cases and G2 interrupt fail; no setup/collection failures. |
+| M1 identity guard removed | Killed: 1 failed, 1 source-origin passed; M1-identity-guard.txt. |
+| M2 volume ignored | Killed: 1 failed, 1 origin passed; M2-volume-ignored.txt. |
+| M3 delete sharing enabled | Killed: 17 failed, 12 passed; M3-delete-sharing.txt. Sharing-contract and native scheduling-boundary assertions detect the mutation. |
+| M4 pathname unlink fallback | Killed: 6 failed, 11 passed; M4-pathname-fallback.txt. Native handle lock/fault and replacement assertions detect unsafe fallback. |
+| Diff hygiene | git diff --check passed; only the five intended paths below changed; HEAD/index unchanged. |
+
+Mutant targets/killing assertions did not change after their runs. Later edits only corrected retained-error formatting and added independent raw-close/scratch-report assertions. No unchanged mutant replay. Raw logs preserve legitimate unexpected failures separately from final acceptance evidence; no successful historical controls are represented as failures.
+
+**not_run:** live command, GPU/model/provider/service network calls, actual CPU model inference, artifact loads/downloads/installs, real credentials or .secrets inspection, actual listeners, Linux live/CI/full repository suite, quality/performance/default switch, independent review, commit/push, unchanged old mutants. Microsoft/Python documentation reads were required research, not a service/provider run. No CPU double is represented as live inference. No POSIX private-directory unlink implementation is claimed.
+
+### Unchanged next live command (PM only; not executed)
+
+The exact Windows command in the E3 fix 5 subsection above is unchanged (canonical root/interpreter, this worktree src and script, --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml). Run only after review/integration with clean branch inputs. New expectation: staged-file cleanup is bound to Win32 handles; cleanup.json explicitly lists retained B3 scratch trees. Inspect retained paths separately; the E3 command grants no unsafe recursive deletion. POSIX staged cleanup is refused/retained until a private-directory binding is implemented. Prior runs remain immutable.
+
+### Exact paths for one PM commit
+
+```text
+scripts/r3_e3_compare_embeddings.py
+src/image_correction/e3_file_cleanup.py
+tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md
+tests/unit/test_e3_fix6.py
+tests/unit/test_embedding_comparison.py
+```
+
+### Cleanup and handoff
+
+Owned scratch inventory: 15 top-level targets excluding reports, 218,649,229 visible bytes, zero links. Three pytest trees contain 74 protected-name directories and were excluded without traversal (test fixtures only, not inspected); eligible targets total 212,844,411 bytes. Inventory is reports/cleanup-inventory.json. A single native PowerShell Remove-Item -LiteralPath attempt verified absolute root/target containment and link-free metadata; automatic approval review rejected it as **blocked by policy before process creation**. **0 bytes reclaimed**, no cleanup alternative/escalation/retry. All task scratch remains under .tmp/e3fix6, including later raw-fault basetemp/cache additions; the quoted inventory is the pre-addition snapshot, not a claim of the final total. Earlier scratch, shared .tmp/tests, real models/environments/credentials/runs and canonical checkout were untouched. All started test/mutant subprocesses completed; no server was started.
+
+- **Current status:** REVIEWING, G1/G2 fixed in the scoped Windows CPU/filesystem and labelled-contract evidence; independent acceptance and live qualification pending. Branch r3-a2-digest-v2-20261007, HEAD 20d8288 unchanged; five uncommitted intended paths, no commit/push.
+- **What was already done:** ownership-bound Windows cleanup plus fail-closed unbound retention; ordered nested diagnostics/retained paths; B3 unsafe remover detached from E3; all G1/G2 probes tracked and historically proven; 415 distinct passing scoped tests; four killed adapter mutants; configuration audit, sibling/fault sweep, static checks and owned-scratch inventory.
+- **What the next agent must do:** fresh delta review of these five paths and reports; evaluate explicit POSIX and B3 retention residuals; PM acceptance docs/status/context/note/lessons update once, then one authorized PM commit. Live command and operator cleanup require their existing live authority; inspect actual lifecycle/resource/quality evidence. Remove scratch only when policy allows.
+- **What must not be repeated:** pathname check/unlink, weak/truncated ID or deletion-sharing fallback, secondary diagnostic overwrite, deletion of retained/shared/protected trees, global caches or installs, real-secret/provider/GPU/live work in this sandbox, historic evidence rebinding, unchanged broad checks/mutants, cleanup-policy bypass, implementer commit/push.

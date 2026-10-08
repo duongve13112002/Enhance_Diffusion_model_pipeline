@@ -1,0 +1,189 @@
+"""Ownership-bound E3 removal; unsupported shared namespaces are retained.
+
+Win32 ABI and sharing evidence is recorded in the E3 fix 6 task. No pathname
+deletion fallback is permitted. A keeper prevents file-ID reuse until teardown.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Protocol, cast
+
+# Protocol-bound Win32 constants, not deployment choices.
+DELETE = 0x00010000
+SHARE_READ_WRITE = 0x00000003
+SHARE_ALL = 0x00000007
+OPEN_EXISTING = 3
+OPEN_REPARSE_POINT = 0x00200000
+FILE_ID_INFO = 18
+FILE_DISPOSITION_INFO = 4
+MISSING_ERRORS = frozenset({2, 3})  # ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND.
+
+
+class FileIdInfo(ctypes.Structure):
+    _fields_ = [("volume", ctypes.c_uint64), ("file_id", ctypes.c_ubyte * 16)]
+
+
+class FileDispositionInfo(ctypes.Structure):
+    _fields_ = [("delete_file", ctypes.c_ubyte)]  # BOOLEAN, not Win32 BOOL.
+
+
+Identity = tuple[int, bytes]
+
+
+class WindowsApi(Protocol):
+    def open(self, path: Path, access: int, share: int) -> int: ...
+    def descriptor_handle(self, descriptor: int) -> int: ...
+    def identity(self, handle: int) -> Identity: ...
+    def delete(self, handle: int) -> None: ...
+    def close(self, handle: int) -> None: ...
+
+
+class NativeWindowsApi:
+    def __init__(self) -> None:
+        # Explicit pointer-width HANDLE and 32-bit DWORD/BOOL even on 64-bit hosts.
+        self.kernel: Any = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateFileW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        self.kernel.CreateFileW.restype = ctypes.c_void_p
+        for name in ("GetFileInformationByHandleEx", "SetFileInformationByHandle"):
+            function = getattr(self.kernel, name)
+            function.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            function.restype = ctypes.c_int32
+        self.kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        self.kernel.CloseHandle.restype = ctypes.c_int32
+
+    def open(self, path: Path, access: int, share: int) -> int:
+        handle = self.kernel.CreateFileW(
+            str(path), access, share, None, OPEN_EXISTING, OPEN_REPARSE_POINT, None
+        )
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return int(handle)
+
+    def descriptor_handle(self, descriptor: int) -> int:
+        import msvcrt
+
+        return msvcrt.get_osfhandle(descriptor)
+
+    def identity(self, handle: int) -> Identity:
+        info = FileIdInfo()
+        if not self.kernel.GetFileInformationByHandleEx(
+            handle, FILE_ID_INFO, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return info.volume, bytes(info.file_id)
+
+    def delete(self, handle: int) -> None:
+        disposition = FileDispositionInfo(1)
+        if not self.kernel.SetFileInformationByHandle(
+            handle, FILE_DISPOSITION_INFO, ctypes.byref(disposition), ctypes.sizeof(disposition)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self, handle: int) -> None:
+        if not self.kernel.CloseHandle(handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+@dataclass(frozen=True)
+class Removal:
+    status: Literal["deleted", "missing", "retained"]
+    reason: str = ""
+
+
+def append_cleanup_errors(primary: BaseException, errors: list[BaseException]) -> None:
+    """Preserve nested owner order, including metadata already on the first error."""
+    classes = list(getattr(primary, "e3_cleanup_errors", ()))
+    retained = list(getattr(primary, "e3_retained_files", ()))
+    for error in errors:
+        classes.append(type(error).__name__)
+        classes.extend(getattr(error, "e3_cleanup_errors", ()))
+        retained.extend(getattr(error, "e3_retained_files", ()))
+    cast(Any, primary).e3_cleanup_errors = tuple(classes)
+    cast(Any, primary).e3_retained_files = tuple(retained)
+
+
+class FileOwner(Protocol):
+    def capture(self, descriptor: int, path: Path) -> None: ...
+    def remove(self, path: Path) -> Removal: ...
+    def close(self) -> None: ...
+
+
+class WindowsFileOwner:
+    def __init__(self, api: WindowsApi | None = None) -> None:
+        self.api = api if api is not None else NativeWindowsApi()
+        self.keeper: int | None = None
+        self.created_identity: Identity | None = None
+
+    def capture(self, descriptor: int, path: Path) -> None:
+        # The original descriptor is still open: IDs cannot be recycled here.
+        self.keeper = self.api.open(path, 0, SHARE_ALL)
+        created = self.api.identity(self.api.descriptor_handle(descriptor))
+        if self.api.identity(self.keeper) != created:
+            raise RuntimeError("owned evaluation profile identity changed; retained")
+        self.created_identity = created
+
+    def remove(self, path: Path) -> Removal:
+        if self.keeper is None or self.created_identity is None:
+            return Removal("retained", "ownership_binding_unavailable")
+        try:
+            # Excludes replacement from this open through disposition and close.
+            handle = self.api.open(path, DELETE, SHARE_READ_WRITE)
+        except OSError as error:
+            if getattr(error, "winerror", None) in MISSING_ERRORS:
+                return Removal("missing")
+            raise
+        primary: BaseException | None = None
+        try:
+            if self.api.identity(handle) != self.created_identity:
+                return Removal("retained", "identity_mismatch")
+            self.api.delete(handle)
+            return Removal("deleted")
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            try:
+                self.api.close(handle)
+            except BaseException as error:
+                if primary is None:
+                    raise
+                append_cleanup_errors(primary, [error])
+
+    def close(self) -> None:
+        if self.keeper is not None:
+            self.api.close(self.keeper)
+            self.keeper = None
+
+
+class RetainingFileOwner:
+    """POSIX/other shared final namespace has no exclusive directory-fd binding.
+
+    An fstatat/unlinkat pair alone cannot exclude name replacement. Until staging
+    uses an enforced run-private directory, refuse removal of both shared names.
+    """
+
+    def capture(self, descriptor: int, path: Path) -> None:
+        os.fstat(descriptor)  # Validate that the acquisition still owns a live fd.
+
+    def remove(self, path: Path) -> Removal:
+        return Removal("retained", "shared_namespace_binding_unavailable")
+
+    def close(self) -> None:
+        return None  # This adapter acquires no additional handle.
+
+
+def file_owner() -> FileOwner:
+    """Platform selection lives here, never in the shared E3 transaction."""
+    return WindowsFileOwner() if os.name == "nt" else RetainingFileOwner()

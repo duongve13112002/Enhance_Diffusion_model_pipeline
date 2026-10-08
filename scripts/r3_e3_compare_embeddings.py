@@ -35,6 +35,7 @@ import psutil  # type: ignore[import-untyped]  # Read-only environment has no ps
 import yaml
 
 import image_correction
+from image_correction.e3_file_cleanup import append_cleanup_errors, file_owner
 from image_correction.embedding_comparison import (
     ComparisonConfig,
     Record,
@@ -157,6 +158,9 @@ def failure_reason(error: BaseException) -> dict[str, Any]:
     cleanup_errors = getattr(error, "e3_cleanup_errors", None)
     if cleanup_errors:
         details[0]["cleanup_error_classes"] = list(cleanup_errors)
+    retained_files = getattr(error, "e3_retained_files", None)
+    if retained_files:
+        details[0]["retained_files"] = list(retained_files)
     return details[0]
 
 
@@ -234,8 +238,12 @@ def staged_input(root: Path, relative: str, data: bytes) -> Iterator[Path]:
     identity: tuple[int, int] | None = None
     primary: BaseException | None = None
     cleanup_errors: list[BaseException] = []
+    owner = file_owner()
+    created = False
     try:
         descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        created = True
+        owner.capture(descriptor, partial)
         stat = os.fstat(descriptor)
         identity = (stat.st_dev, stat.st_ino)
         # Ownership exists before stream construction or any buffered write.
@@ -254,7 +262,7 @@ def staged_input(root: Path, relative: str, data: bytes) -> Iterator[Path]:
         primary = error
         raise
     finally:
-        # Always attempt every owner; a close failure must not skip either unlink.
+        # Always attempt every owner; a close failure must not skip either name.
         if descriptor is not None:
             try:
                 if identity is None:
@@ -278,28 +286,36 @@ def staged_input(root: Path, relative: str, data: bytes) -> Iterator[Path]:
                     except BaseException as close_error:
                         cleanup_errors.append(close_error)
         for owned in (path, partial):
+            if not created:
+                continue  # No successful creation means no cleanup authority.
             try:
-                no_links(owned, root)
-                if identity is not None and owned.exists():
-                    try:
-                        current_identity = directory_identity(owned)
-                    except BaseException:
-                        stat = owned.stat(follow_symlinks=False)
-                        current_identity = (stat.st_dev, stat.st_ino)
-                    if current_identity != identity:
-                        if owned == path and isinstance(primary, FileExistsError):
-                            continue  # A collision never grants ownership of the old file.
-                        raise RuntimeError("owned evaluation profile identity changed; retained")
-                    owned.unlink()
+                result = owner.remove(owned)
+                if result.status == "retained":
+                    retention_error = RuntimeError(
+                        "owned evaluation profile identity changed; retained"
+                    )
+                    cast(Any, retention_error).e3_retained_files = (
+                        {"path": owned.relative_to(root).as_posix(), "reason": result.reason},
+                    )
+                    raise retention_error
             except BaseException as error:
+                if not getattr(error, "e3_retained_files", None):
+                    cast(Any, error).e3_retained_files = (
+                        {
+                            "path": owned.relative_to(root).as_posix(),
+                            "reason": "ownership_bound_cleanup_failed",
+                        },
+                    )
                 cleanup_errors.append(error)
+        try:
+            owner.close()
+        except BaseException as error:
+            cleanup_errors.append(error)
         if cleanup_errors:
             if primary is None:
-                cast(Any, cleanup_errors[0]).e3_cleanup_errors = tuple(
-                    type(e).__name__ for e in cleanup_errors[1:]
-                )
+                append_cleanup_errors(cleanup_errors[0], cleanup_errors[1:])
                 raise cleanup_errors[0]
-            cast(Any, primary).e3_cleanup_errors = tuple(type(e).__name__ for e in cleanup_errors)
+            append_cleanup_errors(primary, cleanup_errors)
 
 
 @contextmanager
@@ -1267,7 +1283,16 @@ def run_variant(
                         for i, b in enumerate(baseline["boards"])
                     },
                     sampler_errors=sampling_errors,
-                    scratch_removed_bytes=owned.remove(),
+                    # B3 remove preflights then rmtree's a shared namespace. E3
+                    # retains these trees until their own binding is implemented.
+                    scratch_removed_bytes=0,
+                    scratch_retained=[
+                        {
+                            "path": tree.relative_to(root).as_posix(),
+                            "reason": "tree_cleanup_binding_unavailable",
+                        }
+                        for tree in owned.trees
+                    ],
                 )
                 write_json(output / "cleanup.json", cleanup)
                 if (

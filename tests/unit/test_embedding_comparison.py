@@ -651,12 +651,13 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         def add_tree(self, path: Path) -> None:
             path.mkdir(parents=True)
 
-        def remove(self) -> int:
+        @property
+        def trees(self) -> dict[Path, tuple[int, int]]:
             # The profile must survive until all owned teardown has completed.
             if admitted:
                 assert all(profile.is_file() for profile in admitted)
-            events.append("scratch-remove")
-            return 123
+            events.append("scratch-retain")
+            return {self.run: (-1, -1)}
 
     owned = ScratchDouble()
     owned.run.mkdir(parents=True)
@@ -799,7 +800,16 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         failure = json.loads((directory / "failure.json").read_text())
         assert failure["reason"] == "configuration must declare service_profile explicitly"
         assert failure["cause_type"] is None
-    assert json.loads((directory / "cleanup.json").read_text())["vram_returned"] is True
+    cleanup_report = json.loads((directory / "cleanup.json").read_text())
+    assert cleanup_report["vram_returned"] is True
+    assert cleanup_report["scratch_removed_bytes"] == 0
+    assert cleanup_report["scratch_retained"] == [
+        {
+            "path": owned.run.relative_to(tmp_path).as_posix(),
+            "reason": "tree_cleanup_binding_unavailable",
+        }
+    ]
+    assert owned.run.is_dir()
     assert not list((tmp_path / "configs/evaluation").glob("*.local.yaml"))
     assert not list((tmp_path / "configs/evaluation").glob("*.local.json"))
     encoded = (directory / "profile.yaml").read_bytes()
@@ -810,11 +820,11 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     assert manifest["sha256"] == hashlib.sha256(encoded).hexdigest()
     assert manifest["config_path"].startswith("configs/evaluation/r3-e3-runs-")
     if failure_mode == "configuration":
-        assert events == ["scratch-remove"]
+        assert events == ["scratch-retain"]
     elif failure_mode == "doctor":
-        assert events == ["doctor", "scratch-remove"]
+        assert events == ["doctor", "scratch-retain"]
     else:
-        assert events == ["doctor", "http-close", "reap", "scratch-remove"]
+        assert events == ["doctor", "http-close", "reap", "scratch-retain"]
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -863,24 +873,17 @@ def test_variant_profile_evidence_failure_removes_config(runner: Any, tmp_path: 
     assert (output / "profile.yaml").read_bytes() == b"existing evidence"
 
 
-def test_variant_profile_changed_identity_is_retained(
-    runner: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import image_correction.b3_cluster_smoke as b3
-
+def test_variant_profile_changed_identity_is_retained(runner: Any, tmp_path: Path) -> None:
     output = tmp_path / "runs/custom-run/custom-arm"
     output.mkdir(parents=True)
-    replaced = False
-    real_identity = b3.directory_identity
-    monkeypatch.setattr(
-        b3, "directory_identity", lambda path: (-1, -1) if replaced else real_identity(path)
-    )
     with (
         pytest.raises(RuntimeError, match="identity changed; retained"),
         runner.variant_profile(tmp_path, output.parent, output, "custom-arm", {}) as profile,
     ):
-        replaced = True
+        profile.unlink()
+        profile.write_bytes(b"foreign profile must survive")
     assert profile.is_file()
+    assert profile.read_bytes() == b"foreign profile must survive"
 
 
 @pytest.mark.parametrize("mode", ["path", "yaml", "schema"])
