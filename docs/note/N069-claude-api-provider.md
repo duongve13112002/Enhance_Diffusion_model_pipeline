@@ -184,3 +184,13 @@ Dependency install (not done): inside the project `.venv` only, with `PIP_CACHE_
 7. Sibling ledger (proposed) versus refactoring `GeminiCallLedger` into a provider-neutral class.
 8. Where the `anthropic` pin lives and whether Windows and Linux locks are regenerated.
 9. Is the `claude.*` block evaluation-only (like `vlm_diagnostic`, refused beside a correction service) or a production option? The brief says "option"; the Gemini diagnostic precedent says evaluation-only until qualified.
+
+## Errata after review (Gemini code-claim review, 2026-10-08)
+
+- Ambiguous-settle citation: terminal states are at `gemini_call_ledger.py:91` and settle logic at `:827` (not `:23`).
+- Wire-schema keywords: `maxItems` at `planner_wire_schema.py:90, 139, 144`; `minimum` at `:93`, `maximum` at `:94`.
+- The retry citation is `gemini_requirement_provider.py:89-99`.
+- `cloud_live` is not a `VerificationEvidenceSource` value (closed: `live_service`, `reviewed_replay`, `luna_agent_simulation`; `verification_contracts.py:225-228`); the implementation must extend it explicitly or record the provider identity so cloud and local evidence stay distinguishable.
+- The Claude ledger must live in a durable project directory, not under `.tmp/` (temp trees are deleted at handoff, decision 109).
+- Dropped schema bounds can produce a paid response that fails local validation; count it as a successful call and report it as `RESPONSE_FAILURE`.
+- Independence: PM decision (pending user review) requires a different provider, so two Claude models are not independent.
