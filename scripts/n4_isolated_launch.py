@@ -72,6 +72,16 @@ def verify_result(root: Path, freeze_path: Path, report_path: Path) -> None:
     assert report["device_free_returned_to_baseline"] is True
     assert report["status"] in {"diagnostics_only", "completed_with_omissions"}
     assert report["gpu_execution"] == seal["gpu_execution"]
+    assert report["precision"] == seal["precision"]
+    assert report["variant_label"] == seal["variant_label"]
+    precision = seal["precision"]
+    for record in (report["warmup"], report["environment"], report["settings"]):
+        assert record["dtype"] == precision["dtype"]
+        assert record["allow_tf32"] is precision["allow_tf32"]
+    for record in (report["warmup"], report["environment"]):
+        assert record["matmul_allow_tf32"] is precision["allow_tf32"]
+        assert record["cudnn_allow_tf32"] is precision["allow_tf32"]
+    assert report["resource_admission"]["dtype"] == precision["dtype"]
     assert report["warmup"]["model_loaded"] is False
     assert report["environment"]["startup"]["python_isolated"] is True
     assert report["warmup"]["post"] == report["vram_before"]
@@ -85,6 +95,9 @@ def verify_result(root: Path, freeze_path: Path, report_path: Path) -> None:
     assert hashlib.sha256(metrics_data).hexdigest() == report["pilot_report_sha256"]
     metrics = json.loads(metrics_data)
     assert metrics["gpu_execution"] == seal["gpu_execution"]
+    assert metrics["precision"] == precision
+    assert metrics["settings"]["dtype"] == precision["dtype"]
+    assert metrics["settings"]["allow_tf32"] is precision["allow_tf32"]
     assert metrics["base_commit"] == seal["base_commit"]
     print(json.dumps({k: report[k] for k in ("status", "warmup", "vram_before", "vram_after")}))
 

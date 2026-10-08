@@ -1,4 +1,5 @@
 {
+  "allow_tf32": false,
   "attention_implementation": "eager",
   "batch_size": 1,
   "cpu_threads": 4,

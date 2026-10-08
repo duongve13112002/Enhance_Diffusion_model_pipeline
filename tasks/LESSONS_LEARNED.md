@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-10-08 N4 precision: bounded fixture edits and copied baseline setup
+
+- **Symptom:** broad text replacement introduced duplicate `backends` keyword arguments in two double constructors; the first cleanup removed only adjacent duplication. The first copied-source baseline also failed before tests because its pytest basetemp parent was missing.
+- **Root cause:** string replacement matched both already-updated and remaining constructors, and copied workspaces omitted their owned `.tmp` parent.
+- **Prevention:** use context-specific fixture edits, inspect every occurrence before collection, and prepare each copied workspace's local temp parent before its bounded baseline. Assert package/module origins and require a clean passing baseline before counting mutation kills. Preserve setup/collection failures separately; never count them as regression evidence.
+
 ## 2026-10-05 WP8: missing owned SAM dependency
 
 - **Symptom:** every SAM-backed execute row stopped as `sam_execution_failed` after its generation debit; the plan phase could still pass.

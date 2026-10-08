@@ -71,6 +71,429 @@ def test_import_origin() -> None:
     assert Path(spec.origin).parent == ROOT / "src/image_correction"
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
+def test_n4prec_explicit_overrides_and_resource_arithmetic(dtype: str, allow_tf32: bool) -> None:
+    from image_correction import n4_gpu as gpu
+
+    default = metric.N4PilotSettings.model_validate_json(
+        (ROOT / "configs/evaluation/r3-n4-gpu-giant.json").read_bytes()
+    )
+    assert default.dtype == "bfloat16" and default.allow_tf32 is False
+    selected = metric.select_precision(default, dtype, allow_tf32)
+    assert selected.dtype == dtype and selected.allow_tf32 is allow_tf32
+    policy = gpu.resource_policy(ROOT, selected, dtype)
+    factor = 2 if dtype == "float32" else 1
+    required = 6693489080 * factor
+    admitted = gpu.admit_resources(ROOT, selected, policy, required)
+    assert admitted["weight_reserve_bytes"] == 4546005432 * factor
+    assert admitted["workspace_reserve_bytes"] == 2147483648 * factor
+    assert admitted["required_free_bytes"] == required
+    assert admitted["dtype"] == dtype and admitted["dtype_bytes"] == 2 * factor
+    with pytest.raises(CalibrationError, match="insufficient warmed free VRAM"):
+        gpu.admit_resources(ROOT, selected, policy, required - 1)
+    if dtype == "float32":
+        with pytest.raises(CalibrationError, match="insufficient warmed free VRAM"):
+            gpu.admit_resources(ROOT, selected, policy, 8 * 1024**3)
+    if dtype != "bfloat16":
+        with pytest.raises(CalibrationError, match="resource profile"):
+            gpu.resource_policy(ROOT, selected)
+
+
+@pytest.mark.parametrize(
+    "dtype", ["bf16", "fp16", "fp32", "half", "single", "BFloat16", "FLOAT16", "Float32", "", None]
+)
+def test_n4prec_alias_case_and_null_refused(dtype: Any) -> None:
+    from image_correction import n4_gpu as gpu
+
+    data = json.loads((ROOT / "configs/evaluation/r3-n4-gpu-base.json").read_bytes())
+    data["dtype"] = dtype
+    with pytest.raises(ValidationError):
+        metric.N4PilotSettings.model_validate_json(json.dumps(data))
+    resource = json.loads((ROOT / gpu.RESOURCE_PROFILE).read_bytes())["base"]
+    resource["dtype"] = dtype
+    with pytest.raises(ValidationError):
+        gpu.GpuResourcePolicy.model_validate(resource)
+
+
+@pytest.mark.parametrize("value", ["true", "false", 1, 0, None])
+def test_n4prec_tf32_strict_boolean(value: Any) -> None:
+    with pytest.raises(ValidationError):
+        profile(allow_tf32=value)
+    if value is not None:
+        with pytest.raises(ValidationError):
+            metric.select_precision(profile(), None, value)
+
+
+def test_n4prec_resource_dtype_required() -> None:
+    from image_correction import n4_gpu as gpu
+
+    data = json.loads((ROOT / gpu.RESOURCE_PROFILE).read_bytes())["small"]
+    del data["dtype"]
+    with pytest.raises(ValidationError, match="dtype"):
+        gpu.GpuResourcePolicy.model_validate(data)
+
+
+def test_n4prec_cpu_tf32_refused() -> None:
+    with pytest.raises(ValidationError, match="CPU cannot enable CUDA TF32"):
+        profile(allow_tf32=True)
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "none",
+        "report_precision",
+        "label",
+        "warmup_dtype",
+        "environment_tf32",
+        "metrics_precision",
+        "metrics_dtype",
+    ],
+)
+def test_n4prec_postrun_verifier_precision(tmp_path: Path, tamper: str) -> None:
+    """Synthetic sealed reports; actual stdlib verifier, no runtime or GPU."""
+    spec = importlib.util.spec_from_file_location(
+        "n4prec_verify", ROOT / "scripts/n4_isolated_launch.py"
+    )
+    assert spec is not None and spec.loader is not None
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    selected = profile(device="cuda", dtype="bfloat16")
+    precision = metric.precision_binding(selected)
+    seal = {
+        "precision": precision,
+        "variant_label": "small-bfloat16",
+        "gpu_execution": {"labelled_double": True},
+        "base_commit": "test-only",
+    }
+    metrics = {
+        "precision": precision.copy(),
+        "gpu_execution": seal["gpu_execution"],
+        "base_commit": seal["base_commit"],
+        "settings": selected.model_dump(mode="json"),
+    }
+    numerical = {
+        "dtype": "bfloat16",
+        "allow_tf32": False,
+        "matmul_allow_tf32": False,
+        "cudnn_allow_tf32": False,
+    }
+    baseline = {"allocated_bytes": 0, "reserved_bytes": 0}
+    report = {
+        "allocator_returned_to_baseline": True,
+        "device_free_returned_to_baseline": True,
+        "status": "diagnostics_only",
+        "gpu_execution": seal["gpu_execution"],
+        "precision": precision.copy(),
+        "variant_label": seal["variant_label"],
+        "warmup": numerical | {"model_loaded": False, "post": baseline},
+        "environment": numerical | {"startup": {"python_isolated": True}},
+        "settings": selected.model_dump(mode="json"),
+        "vram_before": baseline,
+        "vram_after": baseline,
+        "resource_admission": {"dtype": "bfloat16"},
+        "pilot_report": ".tmp/calibration/test-small-bfloat16-metrics.json",
+    }
+    if tamper == "report_precision":
+        report["precision"]["dtype"] = "float16"
+    elif tamper == "label":
+        report["variant_label"] = "small-float16"
+    elif tamper == "warmup_dtype":
+        report["warmup"]["dtype"] = "float16"
+    elif tamper == "environment_tf32":
+        report["environment"]["cudnn_allow_tf32"] = True
+    elif tamper == "metrics_precision":
+        metrics["precision"]["allow_tf32"] = True
+    elif tamper == "metrics_dtype":
+        metrics["settings"]["dtype"] = "float16"
+    folder = tmp_path / ".tmp/calibration"
+    folder.mkdir(parents=True)
+    metrics_path = tmp_path / report["pilot_report"]
+    metrics_path.write_text(json.dumps(metrics))
+    report["pilot_report_sha256"] = sha(metrics_path.read_bytes())
+    freeze_path, report_path = folder / "freeze.json", folder / "report.json"
+    freeze_path.write_text(json.dumps(seal))
+    report_path.write_text(json.dumps(report))
+    if tamper == "none":
+        verifier.verify_result(tmp_path, freeze_path, report_path)
+    else:
+        with pytest.raises(AssertionError):
+            verifier.verify_result(tmp_path, freeze_path, report_path)
+
+
+def test_n4prec_identity_and_output_collision_refusal() -> None:
+    from image_correction import n4_gpu as gpu
+
+    identities = []
+    for dtype in ("float32", "float16", "bfloat16"):
+        for tf32 in (False, True):
+            selected = profile(device="cuda", dtype=dtype, allow_tf32=tf32)
+            identities.append(metric.precision_binding(selected)["sha256"])
+            assert gpu.precision_output(Path(f"test-small-{dtype}-report.json"), selected) == (
+                f"small-{dtype}"
+            )
+    assert len(set(identities)) == 6
+    with pytest.raises(CalibrationError, match="output name"):
+        gpu.precision_output(
+            Path("old-small-float16-report.json"), profile(device="cuda", dtype="bfloat16")
+        )
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
+def test_n4prec_loader_exact_dtype_and_tf32(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    library_double: Any,
+    dtype: str,
+    allow_tf32: bool,
+) -> None:
+    torch, _, _ = library_double
+    before = metric.tf32_flags(torch)
+    torch.get_num_threads = lambda: 8
+    seen = []
+    selected = profile(device="cuda", dtype=dtype, allow_tf32=allow_tf32)
+
+    class ModelDouble:
+        def to(self, *, device: str, dtype: Any = None) -> ModelDouble:
+            if device == "cuda":
+                assert dtype is getattr(torch, selected.dtype)
+                assert metric.tf32_flags(torch) == (allow_tf32, allow_tf32)
+                seen.append("to")
+            return self
+
+        def eval(self) -> None:
+            pass
+
+    def load(
+        path: str,
+        *,
+        local_files_only: bool,
+        use_safetensors: bool,
+        attn_implementation: str,
+        cache_dir: str,
+        dtype: Any,
+    ) -> ModelDouble:
+        assert dtype is getattr(torch, selected.dtype)
+        assert local_files_only and use_safetensors and attn_implementation == "eager"
+        assert metric.tf32_flags(torch) == (allow_tf32, allow_tf32)
+        seen.append("load")
+        return ModelDouble()
+
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(Dinov2Model=SimpleNamespace(from_pretrained=load)),
+    )
+    monkeypatch.setitem(sys.modules, "pytorch_msssim", SimpleNamespace(ms_ssim=lambda *a: 1))
+    monkeypatch.setattr(metric, "prerequisites", lambda *a: [])
+    monkeypatch.setattr(
+        metric, "approved_manifest", lambda *a: SimpleNamespace(destination="models/test")
+    )
+    backend = metric.LocalMetrics(tmp_path, selected)
+    try:
+        assert seen == ["load", "to"]
+        assert backend.warmup is not None
+        assert backend.warmup["protocol"] == "dinov2-library-warmup-v1"
+        assert backend.warmup["dtype"] == dtype
+        assert backend.warmup["matmul_allow_tf32"] is allow_tf32
+        assert backend.warmup["cudnn_allow_tf32"] is allow_tf32
+    finally:
+        backend.close()
+    assert metric.tf32_flags(torch) == before
+
+
+@pytest.mark.parametrize("backend", ["matmul", "cudnn"])
+def test_n4prec_ignored_tf32_setting_refused(library_double: Any, backend: str) -> None:
+    torch, _, events = library_double
+
+    class IgnoredFlag:
+        @property
+        def allow_tf32(self) -> bool:
+            return True
+
+        @allow_tf32.setter
+        def allow_tf32(self, value: bool) -> None:
+            pass
+
+    if backend == "matmul":
+        torch.backends.cuda.matmul = IgnoredFlag()
+    else:
+        torch.backends.cudnn = IgnoredFlag()
+    with pytest.raises(CalibrationError, match="readback mismatch"):
+        metric.apply_cuda_precision(torch, profile(device="cuda", allow_tf32=False))
+    assert "matmul" not in events and "conv2d" not in events
+
+
+def test_n4prec_bfloat16_unsupported_no_fallback(library_double: Any) -> None:
+    torch, _, events = library_double
+    torch.cuda.is_bf16_supported = lambda *, including_emulation: False
+    with pytest.raises(CalibrationError, match="native CUDA support; no fallback"):
+        metric.warmup_cuda(torch, profile(device="cuda", dtype="bfloat16"))
+    assert not any(event.startswith("zeros:") for event in events)
+
+
+@pytest.mark.parametrize("allow_tf32", [False, True])
+def test_n4prec_real_torch_flags_in_isolated_cpu_child(allow_tf32: bool) -> None:
+    """Real backend setters/getters only; no CUDA discovery or compute."""
+    source = f"""
+import json, sys
+from pathlib import Path
+import torch
+import image_correction.n4_preservation as metric
+assert sys.flags.isolated
+assert Path(metric.__file__).parent == Path({str(ROOT / "src/image_correction")!r})
+before = metric.tf32_flags(torch)
+metric.set_tf32(torch, {allow_tf32!r}, {allow_tf32!r})
+print(json.dumps({{"matmul_allow_tf32": torch.backends.cuda.matmul.allow_tf32,
+                  "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32}}))
+metric.set_tf32(torch, *before)
+assert metric.tf32_flags(torch) == before
+"""
+    bootstrap = f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r});" + source
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", bootstrap],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert json.loads(result.stdout) == {
+        "matmul_allow_tf32": allow_tf32,
+        "cudnn_allow_tf32": allow_tf32,
+    }
+
+
+@pytest.mark.parametrize("variant", ["small", "base", "large", "giant"])
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+def test_n4prec_all_variant_admission(variant: str, dtype: str) -> None:
+    from image_correction import n4_gpu as gpu
+
+    configured = metric.N4PilotSettings.model_validate_json(
+        (ROOT / f"configs/evaluation/r3-n4-gpu-{variant}.json").read_bytes()
+    )
+    selected = metric.select_precision(configured, dtype, None)
+    policy = gpu.resource_policy(ROOT, selected, dtype)
+    manifest = metric.approved_manifest(
+        ROOT, selected.model_manifest, selected.model_manifest_sha256, variant
+    )
+    pinned = next(
+        item.size_bytes for item in manifest.files if item.filename == "model.safetensors"
+    )
+    assert pinned is not None
+    factor = 2 if dtype == "float32" else 1
+    required = (pinned + policy["workspace_bytes_per_batch"] * selected.batch_size) * factor
+    assert gpu.admit_resources(ROOT, selected, policy, required)["required_free_bytes"] == required
+    with pytest.raises(CalibrationError, match="insufficient warmed free VRAM"):
+        gpu.admit_resources(ROOT, selected, policy, required - 1)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
+def test_n4prec_gpu_override_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    library_double: Any,
+    dtype: str,
+    allow_tf32: bool,
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    selected = metric.select_precision(
+        metric.N4PilotSettings.model_validate_json(options["profile_path"].read_bytes()),
+        dtype,
+        allow_tf32,
+    )
+    seal = json.loads(options["freeze_path"].read_bytes())
+    seal.update(
+        precision=metric.precision_binding(selected),
+        variant_label=f"small-{dtype}",
+        gpu_resources=gpu.resource_policy(options["code_root"], selected, dtype),
+    )
+    options["freeze_path"].write_text(json.dumps(seal))
+    options.update(
+        freeze_sha256=sha(options["freeze_path"].read_bytes()),
+        dtype=dtype,
+        allow_tf32=allow_tf32,
+        output=options["code_root"] / f".tmp/calibration/run-small-{dtype}-report.json",
+    )
+    torch, _, _ = library_double
+    before = metric.tf32_flags(torch)
+    monkeypatch.setattr(gpu, "_torch", lambda: torch)
+    monkeypatch.setattr(gpu, "warmup_cuda", metric.warmup_cuda)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="test-driver"))
+
+    def run(**kwargs: Any) -> dict[str, Any]:
+        assert kwargs["dtype"] == dtype and kwargs["allow_tf32"] is allow_tf32
+        assert metric.tf32_flags(torch) == (allow_tf32, allow_tf32)
+        report = {"experiment_status": "diagnostics_only", "items": [], "strata": []}
+        kwargs["output"].write_text(json.dumps(report))
+        return report
+
+    monkeypatch.setattr(gpu, "run_pilot", run)
+    report = gpu.run_gpu(**options)
+    assert report["status"] == "diagnostics_only"
+    assert report["precision"] == seal["precision"]
+    assert report["variant_label"] == f"small-{dtype}"
+    for record in (report["environment"], report["warmup"]):
+        assert record["dtype"] == dtype and record["allow_tf32"] is allow_tf32
+        assert record["matmul_allow_tf32"] is allow_tf32
+        assert record["cudnn_allow_tf32"] is allow_tf32
+    assert metric.tf32_flags(torch) == before
+    assert json.loads(options["output"].read_bytes())["precision"] == seal["precision"]
+
+
+@pytest.mark.parametrize("field,value", [("dtype", "float16"), ("allow_tf32", True)])
+def test_n4prec_rehashed_precision_mismatch_before_load(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: Any,
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    seal = json.loads(options["freeze_path"].read_bytes())
+    seal["precision"][field] = value
+    options["freeze_path"].write_text(json.dumps(seal))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+    monkeypatch.setattr(gpu, "_torch", lambda: pytest.fail("precision mismatch must precede torch"))
+    with pytest.raises(CalibrationError, match="seal/profile mismatch"):
+        gpu.run_gpu(**options)
+    del options["driver_timeout_seconds"]
+    monkeypatch.setattr(
+        pilot, "prerequisites", lambda *a: pytest.fail("precision mismatch before prerequisites")
+    )
+    with pytest.raises(CalibrationError, match="GPU exploration identity mismatch"):
+        pilot.run_pilot(**options, exploratory=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PM parameter adapter")
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16", "BFLOAT16", "bf16", "half"])
+def test_n4prec_pm_dtype_parameter(tmp_path: Path, dtype: str) -> None:
+    header = (ROOT / "scripts/n4_gpu_release_fix2.ps1").read_text().split("# Invoke only", 1)[0]
+    script = tmp_path / "parameters.ps1"
+    script.write_text(header + "\nWrite-Output $Dtype\n")
+    arguments = pm_arguments(tmp_path)
+    arguments[arguments.index("-Dtype") + 1] = dtype
+    result = subprocess.run(
+        [
+            str(Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"),
+            "-NoProfile",
+            "-File",
+            str(script),
+            *arguments,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (result.returncode == 0) is (dtype in {"float32", "float16", "bfloat16"})
+
+
 def isolated_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     """Trusted blob/Git and verifier doubles; actual isolated child interpreter."""
     root = tmp_path / "checkout"
@@ -257,10 +680,12 @@ def pm_arguments(root: Path, variant: str = "giant") -> list[str]:
         "a" * 40,
         "-Variant",
         variant,
+        "-Dtype",
+        "bfloat16",
         "-RunWorktree",
-        str(root / f".tmp/worktrees/run-{variant}"),
+        str(root / f".tmp/worktrees/run-{variant}-bfloat16"),
         "-OutputLog",
-        str(root / f".tmp/calibration/{variant}.log"),
+        str(root / f".tmp/calibration/run-{variant}-bfloat16-pm.log"),
         "-DriverTimeoutSeconds",
         "0.7",
         "-VisibleGpuId",
@@ -285,13 +710,13 @@ def run_pm(script: Path, root: Path, variant: str = "giant") -> subprocess.Compl
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PM adapter")
 def test_n4var_pm_existing_log_refused_without_overwrite(tmp_path: Path) -> None:
-    log = tmp_path / ".tmp/calibration/giant.log"
+    log = tmp_path / ".tmp/calibration/run-giant-bfloat16-pm.log"
     log.parent.mkdir(parents=True)
     log.write_bytes(b"ORIGINAL PROCESS-EXIT EVIDENCE\n")
     result = run_pm(ROOT / "scripts/n4_gpu_release_fix2.ps1", tmp_path)
     assert result.returncode != 0
     assert log.read_bytes() == b"ORIGINAL PROCESS-EXIT EVIDENCE\n"
-    assert not (tmp_path / ".tmp/worktrees/run-giant").exists()
+    assert not (tmp_path / ".tmp/worktrees/run-giant-bfloat16").exists()
     assert not log.with_name(log.name + ".failure.json").exists()
 
 
@@ -338,7 +763,7 @@ def test_n4var_pm_invalid_paths_and_timeouts_refuse_before_child(
     assert not (tmp_path / "outside.log").exists()
     assert not (project / ".tmp/worktrees").exists()
     if parameter != "-OutputLog":
-        report_path = project / ".tmp/calibration/giant.log.failure.json"
+        report_path = project / ".tmp/calibration/run-giant-bfloat16-pm.log.failure.json"
         assert json.loads(report_path.read_bytes())["status"] == "setup_failed"
 
 
@@ -358,9 +783,9 @@ function git {
     script.write_text(source)
     result = run_pm(script, tmp_path)
     assert result.returncode == 1, result.stderr
-    worktree = tmp_path / ".tmp/worktrees/run-giant"
+    worktree = tmp_path / ".tmp/worktrees/run-giant-bfloat16"
     assert worktree.is_dir()
-    log = tmp_path / ".tmp/calibration/giant.log"
+    log = tmp_path / ".tmp/calibration/run-giant-bfloat16-pm.log"
     assert "setup failed after directory creation" in log.read_text()
     report = json.loads(log.with_name(log.name + ".failure.json").read_bytes())
     assert report["status"] == "setup_failed" and report["stage"] == "setup"
@@ -393,6 +818,9 @@ def test_n4var_pm_streams_output_preserves_run_exit_and_offline_scope(
         "online = entry == 'bootstrap'\n"
         "assert os.environ['HF_HUB_OFFLINE'] == ('0' if online else '1')\n"
         "assert os.environ['TRANSFORMERS_OFFLINE'] == ('0' if online else '1')\n"
+        "if entry == 'comparison':\n"
+        "    assert sys.argv[sys.argv.index('--dtype') + 1] == 'bfloat16'\n"
+        "    assert sys.argv[sys.argv.index('--allow-tf32') + 1] == 'true'\n"
         "if 'seal' in sys.argv:\n"
         "    Path(sys.argv[sys.argv.index('--output') + 1]).write_text('{}')\n"
         f"raise SystemExit({run_exit} if 'run' in sys.argv else 0)\n"
@@ -430,6 +858,8 @@ function nvidia-smi {{
             "-File",
             str(script),
             *pm_arguments(tmp_path),
+            "-AllowTf32",
+            "true",
             "-AllowDownload",
         ],
         cwd=tmp_path,
@@ -437,7 +867,7 @@ function nvidia-smi {{
         text=True,
         timeout=30,
     )
-    log = tmp_path / ".tmp/calibration/giant.log"
+    log = tmp_path / ".tmp/calibration/run-giant-bfloat16-pm.log"
     text = log.read_text()
     assert "CHILD stdout bootstrap" in text and "CHILD stderr bootstrap" in text
     assert "CHILD stdout comparison" in text and "CHILD stderr comparison" in text
@@ -448,10 +878,12 @@ function nvidia-smi {{
         assert "CHILD stdout verify" in text and "PM post-exit no process memory: PASS" in text
 
 
+@pytest.mark.parametrize("dtype", ["bfloat16", "float32"])
 def test_n4var_giant_insufficient_memory_refuses_before_pilot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     library_double: Any,
+    dtype: str,
 ) -> None:
     from image_correction import n4_gpu as gpu
 
@@ -461,22 +893,29 @@ def test_n4var_giant_insufficient_memory_refuses_before_pilot(
     selected = metric.N4PilotSettings.model_validate_json(
         (ROOT / "configs/evaluation/r3-n4-gpu-giant.json").read_bytes()
     )
+    selected = metric.select_precision(selected, dtype, None)
+    options["dtype"] = dtype
     manifest = code / selected.model_manifest
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_bytes((ROOT / selected.model_manifest).read_bytes())
+    options["output"] = code / f".tmp/calibration/test-giant-{dtype}-report.json"
     options["profile_path"].write_text(selected.model_dump_json())
     options["profile_sha256"] = sha(options["profile_path"].read_bytes())
     seal = json.loads(options["freeze_path"].read_bytes())
     seal.update(
         model_variant="giant",
+        precision=metric.precision_binding(selected),
+        variant_label=f"giant-{dtype}",
         profile_sha256=options["profile_sha256"],
         artifact_manifest_sha256=selected.model_manifest_sha256,
-        gpu_resources=gpu.resource_policy(code, selected),
+        gpu_resources=gpu.resource_policy(code, selected, dtype),
     )
     options["freeze_path"].write_text(json.dumps(seal))
     options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
     monkeypatch.setattr(gpu, "admit_resources", real_admission)
     monkeypatch.setattr(gpu, "_torch", lambda: library_double[0])
+    if dtype == "float32":
+        library_double[0].cuda.mem_get_info = lambda: (8 * 1024**3, 8 * 1024**3)
 
     def forbidden(**kwargs: Any) -> Any:
         pytest.fail("resource refusal must precede pilot/model loading")
@@ -651,7 +1090,7 @@ def library_double(workspace_double: tuple[Any, dict[str, int], list[str]]) -> A
         return call
 
     def zeros(shape: Any, *, device: str, dtype: Any) -> TensorDouble:
-        assert device == "cuda" and dtype in {"float16 double", "float32 double"}
+        assert device == "cuda" and dtype in {"float16 double", "float32 double", "bfloat16 double"}
         events.append(f"zeros:{shape}:{dtype}")
         return TensorDouble()
 
@@ -662,6 +1101,7 @@ def library_double(workspace_double: tuple[Any, dict[str, int], list[str]]) -> A
     torch.zeros, torch.matmul = zeros, operation("matmul")
     torch.inference_mode = contextlib.nullcontext
     torch.float16, torch.float32 = "float16 double", "float32 double"
+    torch.bfloat16 = "bfloat16 double"
     torch.nn = SimpleNamespace(
         functional=SimpleNamespace(
             **{name: operation(name) for name in ("linear", "conv2d", "layer_norm", "softmax")}
@@ -675,7 +1115,7 @@ def library_double(workspace_double: tuple[Any, dict[str, int], list[str]]) -> A
     return torch, state, events
 
 
-@pytest.mark.parametrize("dtype", ["float16", "float32"])
+@pytest.mark.parametrize("dtype", ["float16", "float32", "bfloat16"])
 @pytest.mark.parametrize("variant", ["small", "base", "large", "giant"])
 def test_fix2_warmup_separates_library_handles_from_allocator(
     library_double: Any, dtype: str, variant: str
@@ -1049,6 +1489,8 @@ def test_fix2_pm_parameters_override_in_child_shell(tmp_path: Path) -> None:
             str(tmp_path / "alternate"),
             "-Variant",
             "large",
+            "-Dtype",
+            "bfloat16",
             "-OutputLog",
             str(tmp_path / ".tmp/override.log"),
             "-ArtifactLockTimeoutSeconds",
@@ -2016,7 +2458,7 @@ def test_cpu_batching_override_and_cleanup_double(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize("failure", [None, "load", "transfer", "forward", "interrupt", "oom"])
-@pytest.mark.parametrize("dtype", ["float16", "float32"])
+@pytest.mark.parametrize("dtype", ["float16", "float32", "bfloat16"])
 def test_cuda_lifecycle_and_dtype_double(
     monkeypatch: pytest.MonkeyPatch, failure: str | None, dtype: str
 ) -> None:
@@ -2048,6 +2490,7 @@ def test_cuda_lifecycle_and_dtype_double(
     monkeypatch.setattr(torch, "tensor", cpu_tensor)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda **kw: True)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: events.append("sync"))
 
     def empty_cache() -> None:
@@ -2152,13 +2595,17 @@ def gpu_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
             "model_loaded": False,
         },
     )
-    settings = profile(device="cuda", dtype="float16", batch_size=2)
+    settings = profile(device="cuda", dtype="bfloat16", batch_size=2)
+    options["output"] = options["code_root"] / ".tmp/calibration/test-small-bfloat16-report.json"
     options["profile_path"].write_text(settings.model_dump_json())
     options["profile_sha256"] = sha(options["profile_path"].read_bytes())
     seal = json.loads(options["freeze_path"].read_bytes())
     seal.update(
         stage="ready_for_gpu_comparison",
         gpu_execution=binding,
+        continuation_protocol="n4-gpu-continuation-v3",
+        precision=metric.precision_binding(settings),
+        variant_label="small-bfloat16",
         profile_sha256=options["profile_sha256"],
         model_variant="small",
         exploratory=True,
@@ -2187,6 +2634,7 @@ def test_gpu_reporting_lifecycle_double(
     events: list[str] = []
     state = {"after": False}
     cuda = SimpleNamespace(
+        is_bf16_supported=lambda **kw: True,
         is_available=lambda: outcome != "no_cuda",
         device_count=lambda: 2 if outcome == "two_devices" else 1,
         synchronize=lambda: events.append("sync"),
@@ -2207,6 +2655,10 @@ def test_gpu_reporting_lifecycle_double(
         "_torch",
         lambda: SimpleNamespace(
             cuda=cuda,
+            backends=SimpleNamespace(
+                cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+                cudnn=SimpleNamespace(allow_tf32=True),
+            ),
             _C=SimpleNamespace(_cuda_clearCublasWorkspaces=lambda: events.append("workspaces")),
             __version__="test",
             version=SimpleNamespace(cuda="test"),
@@ -2259,13 +2711,15 @@ def test_gpu_reporting_lifecycle_double(
         )
         assert report["allocator_returned_to_baseline"] is (outcome != "release")
         assert report["device_free_returned_to_baseline"] is (outcome != "device_release")
-    options["output"] = options["output"].with_name("different.json")
+    options["output"] = options["output"].with_name("different-small-bfloat16-report.json")
     with pytest.raises(FileExistsError):
         gpu.run_gpu(**options)
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
 def test_gpu_seal_definitions_and_digest_binding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtype: str, allow_tf32: bool
 ) -> None:
     from image_correction import n4_gpu as gpu
 
@@ -2281,7 +2735,7 @@ def test_gpu_seal_definitions_and_digest_binding(
     freeze = {"stage": "ready_for_cpu_pilot", "profile_sha256": sha(primary_path.read_bytes())}
     freeze_path = root / "primary.json"
     freeze_path.write_text(json.dumps(freeze))
-    selected = profile(device="cuda", dtype="float16", batch_size=2)
+    selected = profile(device="cuda", dtype="bfloat16", batch_size=2)
     selected_path = root / "profile.json"
     selected_path.write_text(selected.model_dump_json())
     monkeypatch.setattr(
@@ -2300,11 +2754,18 @@ def test_gpu_seal_definitions_and_digest_binding(
         "primary_profile": primary_path,
         "profile_path": selected_path,
         "profile_sha256": sha(selected_path.read_bytes()),
-        "output": root / ".tmp/calibration/seal.json",
+        "output": root / f".tmp/calibration/test-small-{dtype}-seal.json",
+        "dtype": dtype,
+        "allow_tf32": allow_tf32,
     }
     seal = gpu.seal_gpu(**options)
     assert seal["promoted"] is False and seal["model_revision"] == metric.MODEL_REVISION
-    options["output"] = options["output"].with_name("changed.json")
+    assert seal["precision"] == metric.precision_binding(
+        metric.select_precision(selected, dtype, allow_tf32)
+    )
+    assert seal["gpu_resources"]["dtype"] == dtype
+    assert metric.N4PilotSettings.model_validate_json(selected_path.read_bytes()) == selected
+    options["output"] = options["output"].with_name(f"changed-small-{dtype}-seal.json")
     selected_path.write_text(
         profile(device="cuda", dtype="float16", global_tile_quantile=0.5).model_dump_json()
     )
@@ -2456,6 +2917,7 @@ def workspace_double(
         mem_get_info=lambda: (128 * 1024**2 - state["reserved"], 128 * 1024**2),
         is_available=lambda: True,
         device_count=lambda: 1,
+        is_bf16_supported=lambda **kw: True,
         reset_peak_memory_stats=lambda: None,
         max_memory_allocated=lambda: 64 * 1024**2,
         max_memory_reserved=lambda: 64 * 1024**2,
@@ -2463,6 +2925,10 @@ def workspace_double(
     )
     torch = SimpleNamespace(
         cuda=cuda,
+        backends=SimpleNamespace(
+            cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+            cudnn=SimpleNamespace(allow_tf32=True),
+        ),
         _C=SimpleNamespace(_cuda_clearCublasWorkspaces=clear),
         set_num_threads=lambda count: events.append(f"threads:{count}"),
         __version__="CPU double",

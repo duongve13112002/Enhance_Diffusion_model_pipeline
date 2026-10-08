@@ -1,5 +1,11 @@
 # Implementation Status
 
+## 2026-10-08 N4 selectable precision
+
+REVIEWING on `r3-bounded-drift-20261006`, unchanged HEAD b395f68. Decision 179 implementation: required canonical dtype/TF32, bfloat16 GPU defaults, explicit sealed invocation overrides, selected-width admission, verified/restored both TF32 flags, native-BF16 refusal and variant/dtype-labelled outputs. 341 bounded CPU tests and five targeted mutant kills; Ruff, exact format output `6 files already formatted`, flake8 once and configured mypy (181 source files) pass. See [configuration audit, evidence and PM command](R3_BOUNDED_DRIFT_TASK.md#n4-precision-selection) and [N065](../docs/note/N065-n4-selectable-precision.md). No commit/push or PM live-file edit. Independent review and CUDA/model/quality/performance/CI acceptance are not_run; historical four-variant float16 exploratory evidence is unchanged.
+
+Cleanup blocked: automatic approval review rejected native PowerShell deletion of the no-follow inventoried worktree `.tmp/n4prec/` as blocked by policy. Zero bytes reclaimed; 230,619,241 logical bytes remain for PM cleanup. Small cited logs/hash manifest are retained under `.tmp/calibration/n4prec-evidence/`; no workaround or elevation attempted.
+
 ## 2026-10-04 F4 acceptance documentation
 
 F4 was merged into main as `eb2c0e4` (2026-10-04) after Sol 6.1 READY, Gemini READY and the single final Opus review READY (decision 138; its P3 notes are recorded as residuals in the task acceptance). PM fix refuses F4 decisions in the WP8 parser and preserves a disabled profile roundtrip. Decision 113 acceptance docs updated once; no runtime/test/config edits or commit/push. See [acceptance and audit](R2_F4_REVIEWED_PLACEMENT_TASK.md#acceptance).

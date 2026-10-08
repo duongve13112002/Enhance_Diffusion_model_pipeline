@@ -222,7 +222,9 @@ def preimport(argv: list[str], root: Path) -> None:
                     break
             output.parent.mkdir(parents=True, exist_ok=True)
             report = {
-                "schema_version": "n4-gpu-comparison-v2",
+                "schema_version": "n4-gpu-comparison-v3",
+                "precision": freeze.get("precision"),
+                "variant_label": freeze.get("variant_label"),
                 "status": "failed_binding",
                 "gpu_execution": freeze.get("gpu_execution"),
                 "observed_gpu_execution": actual,

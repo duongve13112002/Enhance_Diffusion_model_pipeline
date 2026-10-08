@@ -39,9 +39,11 @@ from image_correction.n4_preservation import (
     decode_rgb,
     finish_errors,
     global_scores,
+    precision_binding,
     prerequisites,
     primary_scores,
     protected_ms,
+    select_precision,
 )
 
 # Protocol-bound schema/asset identities, not a dataset-specific cardinality.
@@ -269,6 +271,8 @@ def run_pilot(
     profile_sha256: str,
     output: Path,
     exploratory: bool = False,
+    dtype: str | None = None,
+    allow_tf32: bool | None = None,
 ) -> dict[str, Any]:
     root = Path(project_root.absolute())
     owned = Path(code_root.absolute())
@@ -284,6 +288,10 @@ def run_pilot(
         if exploratory
         else _read(owned, profile_path, _digest(profile_sha256, "profile sha256"))
     )
+    if exploratory:
+        settings = select_precision(settings, dtype, allow_tf32)
+    elif dtype is not None or allow_tf32 is not None:
+        raise CalibrationError("precision overrides are GPU exploratory only")
     if freeze.get("profile_sha256") != profile_sha256:
         raise CalibrationError("frozen profile mismatch")
     expected_stage = "ready_for_gpu_comparison" if exploratory else "ready_for_cpu_pilot"
@@ -301,6 +309,8 @@ def run_pilot(
         or freeze.get("artifact_manifest_sha256") != settings.model_manifest_sha256
         or freeze.get("selected") is not False
         or freeze.get("promoted") is not False
+        or freeze.get("precision") != precision_binding(settings)
+        or freeze.get("continuation_protocol") != "n4-gpu-continuation-v3"
     ):
         raise CalibrationError("GPU exploration identity mismatch")
     if freeze.get("stage") != expected_stage:
@@ -458,6 +468,7 @@ def run_pilot(
         "profile_sha256": profile_sha256,
         "base_commit": freeze["base_commit"],
         "gpu_execution": binding,
+        "precision": precision_binding(settings),
         "code_files_sha256": closure,
         "code_state_sha256": code_sha,
         "code_state": "committed GPU blobs" if binding else "uncommitted worktree bytes",

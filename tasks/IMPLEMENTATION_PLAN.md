@@ -1,5 +1,13 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-08 N4 precision selection
+
+1. Required task-template brief and configuration impact precede runtime edits; inspect N064, pre-mortem and exact installed APIs offline.
+2. Require canonical dtype and explicit TF32 in N4 profiles; CLI overrides are validated, applied identically to seal/run, and do not alter committed profile bytes. Resource defaults must match unless explicitly overridden.
+3. Scale conservative weight and per-batch workspace reserves by dtype width; giant float32 must refuse insufficient free memory before load. Set/read back both TF32 flags before warm-up/load; refuse unsupported native bfloat16 without substitution.
+4. Bind precision into seal/report/pilot identity and verify it at every consumer; retain warm-up v1 if only its existing dtype parameter and provenance change. Label PM worktree/log/output with variant/dtype, one invocation per choice.
+5. Track canonical/absent/alias, override, admission, TF32, identity, loader and PM tests; run bounded CPU checks plus 3-5 changed-line mutants, requested static checks, self-review, audit and cleanup. PM owns independent review, Git delivery and GPU reruns.
+
 ## 2026-10-07 R3-P preservation label-page v3 fix
 
 1. Read each row's report/job-bound reviewed authorization for edit instructions; retain missing-request items explicitly and fail on corrupt or mismatched recorded evidence.

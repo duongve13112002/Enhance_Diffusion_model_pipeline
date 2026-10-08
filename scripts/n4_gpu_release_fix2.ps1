@@ -2,6 +2,8 @@ param(
     [Parameter(Mandatory=$true)][string]$ProjectRoot,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{40}$')][string]$ImplementationCommit,
     [Parameter(Mandatory=$true)][ValidateSet('small','base','large','giant')][ValidateScript({ $_ -cin @('small','base','large','giant') })][string]$Variant,
+    [Parameter(Mandatory=$true)][ValidateSet('float32','float16','bfloat16')][ValidateScript({ $_ -cin @('float32','float16','bfloat16') })][string]$Dtype,
+    [ValidateSet('true','false')][ValidateScript({ $_ -cin @('true','false') })][string]$AllowTf32,
     [Parameter(Mandatory=$true)][string]$RunWorktree,
     [Parameter(Mandatory=$true)][string]$OutputLog,
     [Parameter(Mandatory=$true)][double]$DriverTimeoutSeconds,
@@ -68,11 +70,14 @@ function Invoke-Python([string]$Entry, [string[]]$Arguments) {
 }
 
 try {
-    Write-PmLog ('PM variant: ' + $Variant + '; commit: ' + $ImplementationCommit)
+    Write-PmLog ('PM variant: ' + $Variant + '; dtype: ' + $Dtype + '; commit: ' + $ImplementationCommit)
     $gpuWt = Assert-ProjectPath $gpuWt
     $expectedParent = [IO.Path]::GetFullPath((Join-Path $project '.tmp/worktrees'))
-    if ([IO.Path]::GetDirectoryName($gpuWt) -ne $expectedParent -or -not $gpuWt.EndsWith('-' + $Variant)) {
-        throw 'GPU worktree must be direct project-local and end with the selected variant'
+    if ([IO.Path]::GetDirectoryName($gpuWt) -ne $expectedParent -or -not $gpuWt.EndsWith('-' + $Variant + '-' + $Dtype)) {
+        throw 'GPU worktree must be direct project-local and end with the selected variant and dtype'
+    }
+    if (-not [IO.Path]::GetFileNameWithoutExtension($logPath).Contains('-' + $Variant + '-' + $Dtype + '-')) {
+        throw 'PM log name must include the selected variant and dtype'
     }
     foreach ($seconds in @($DriverTimeoutSeconds, $ArtifactLockTimeoutSeconds, $ArtifactStaleLockSeconds)) {
         if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -le 0) {
@@ -119,7 +124,9 @@ try {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $profileSha = ([BitConverter]::ToString($sha.ComputeHash($profileBytes))).Replace('-', '').ToLowerInvariant() }
     finally { $sha.Dispose() }
-    $prefix = '.tmp/calibration/r3p-n4-gpu-' + $Variant + '-variants'
+    $prefix = '.tmp/calibration/r3p-n4-gpu-' + $Variant + '-' + $Dtype + '-variants'
+    $precisionArguments = @('--dtype', $Dtype)
+    if ($AllowTf32) { $precisionArguments += @('--allow-tf32', $AllowTf32) }
     $freeze = $prefix + '-freeze.json'
     $reportPath = $prefix + '-report.json'
     $stage = 'artifact_bootstrap'
@@ -141,19 +148,19 @@ try {
         $env:TRANSFORMERS_OFFLINE = '1'
     }
     $stage = 'seal'
-    Invoke-Python 'comparison' @('seal', '--project-root', $project, '--code-root', $gpuWt,
+    Invoke-Python 'comparison' (@('seal', '--project-root', $project, '--code-root', $gpuWt,
         '--implementation-commit', $ImplementationCommit,
         '--primary-freeze', '.tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json',
         '--primary-freeze-sha256', 'bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7',
         '--primary-profile', '.tmp/calibration/r3p-n4-cpu-profile-20261008.json',
-        '--profile', $gpuProfile, '--profile-sha256', $profileSha, '--output', $freeze)
+        '--profile', $gpuProfile, '--profile-sha256', $profileSha, '--output', $freeze) + $precisionArguments)
     if ($ChildExit -ne 0) { throw 'GPU seal refused; stop' }
     $freezeSha = (Get-FileHash -LiteralPath $freeze -Algorithm SHA256).Hash.ToLowerInvariant()
     $stage = 'run'
-    Invoke-Python 'comparison' @('run', '--project-root', $project, '--code-root', $gpuWt,
+    Invoke-Python 'comparison' (@('run', '--project-root', $project, '--code-root', $gpuWt,
         '--implementation-commit', $ImplementationCommit, '--freeze', $freeze,
         '--freeze-sha256', $freezeSha, '--profile', $gpuProfile, '--profile-sha256', $profileSha,
-        '--driver-timeout-seconds', [string]$DriverTimeoutSeconds, '--output', $reportPath)
+        '--driver-timeout-seconds', [string]$DriverTimeoutSeconds, '--output', $reportPath) + $precisionArguments)
     $runExit = $ChildExit
     # Deliberately after Python exits, including a failed or interrupted run.
     $stage = 'post_exit'
@@ -186,6 +193,7 @@ catch {
     $failure = @{
         schema_version = 'n4-pm-failure-v1'; status = 'setup_failed'; stage = $stage
         variant = $Variant; implementation_commit = $ImplementationCommit; worktree = $gpuWt
+        dtype = $Dtype; allow_tf32_override = $AllowTf32
         worktree_retained = (Test-Path -LiteralPath $gpuWt); model_loaded = $false
         python_run_exit = $runExit; output_log = $logPath; reason = $_.Exception.Message
     }

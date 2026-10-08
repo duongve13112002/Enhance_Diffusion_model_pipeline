@@ -9,7 +9,7 @@ import math
 import platform
 import subprocess
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -25,11 +25,17 @@ from image_correction.n4_binding import (
 from image_correction.n4_pilot import ingest_archive, run_pilot
 from image_correction.n4_preservation import (
     N4PilotSettings,
+    Precision,
+    apply_cuda_precision,
     approved_manifest,
     cleanup_step,
     cuda_memory,
     error_evidence,
+    precision_binding,
     release_cuda,
+    select_precision,
+    set_tf32,
+    tf32_flags,
     warmup_cuda,
 )
 
@@ -41,13 +47,15 @@ class GpuResourcePolicy(BaseModel):
     """Conservative pre-load admission, not a measurement of peak model memory."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    dtype: Literal["float16", "float32"]
+    dtype: Precision
     max_batch_size: int = Field(gt=0)
     max_input_long_side: int = Field(gt=0)
     workspace_bytes_per_batch: int = Field(gt=0)
 
 
-def resource_policy(root: Path, settings: N4PilotSettings) -> dict[str, Any]:
+def resource_policy(
+    root: Path, settings: N4PilotSettings, dtype_override: str | None = None
+) -> dict[str, Any]:
     policies = TypeAdapter(dict[str, GpuResourcePolicy]).validate_json(
         _read(root, root / RESOURCE_PROFILE)
     )
@@ -55,12 +63,14 @@ def resource_policy(root: Path, settings: N4PilotSettings) -> dict[str, Any]:
         raise CalibrationError("resource profile requires all four explicit variants")
     policy = policies[settings.model_variant]
     if (
-        settings.dtype != policy.dtype
+        (dtype_override is None and settings.dtype != policy.dtype)
         or settings.batch_size > policy.max_batch_size
         or max(settings.tile_px, settings.global_long_side) > policy.max_input_long_side
     ):
         raise CalibrationError("GPU dtype/batch/geometry exceeds configured resource profile")
-    return policy.model_dump(mode="json")
+    if dtype_override is not None and dtype_override != settings.dtype:
+        raise CalibrationError("GPU dtype override differs from selected precision")
+    return policy.model_dump(mode="json") | {"dtype": settings.dtype}
 
 
 def admit_resources(
@@ -74,9 +84,14 @@ def admit_resources(
     )
     if weights is None:
         raise CalibrationError("pinned weight size required for resource admission")
-    # Use the entire on-disk byte size even for fp16, rather than assume a cheaper
-    # conversion. Workspace reserve is explicit and scales with requested batch.
-    required = weights + policy["workspace_bytes_per_batch"] * settings.batch_size
+    if policy["dtype"] != settings.dtype:
+        raise CalibrationError("admission dtype differs from selected precision")
+    # Safety-bound conservative 16-bit reserve retains the full pinned F32 file
+    # size (including header). F32 doubles it; do not infer cheaper conversion.
+    dtype_bytes = 4 if settings.dtype == "float32" else 2
+    weight_bytes = weights * dtype_bytes // 2
+    workspace_bytes = policy["workspace_bytes_per_batch"] * settings.batch_size * dtype_bytes // 2
+    required = weight_bytes + workspace_bytes
     if free_bytes < required:
         raise CalibrationError(
             "insufficient warmed free VRAM for pinned weights and workspace budget"
@@ -84,6 +99,10 @@ def admit_resources(
     return {
         "policy": policy,
         "pinned_weight_bytes": weights,
+        "dtype": settings.dtype,
+        "dtype_bytes": dtype_bytes,
+        "weight_reserve_bytes": weight_bytes,
+        "workspace_reserve_bytes": workspace_bytes,
         "required_free_bytes": required,
         "observed_free_bytes": free_bytes,
         "peak_fit_verified": False,
@@ -95,6 +114,7 @@ COMPUTE_FIELDS = frozenset(
     {
         "device",
         "dtype",
+        "allow_tf32",
         "batch_size",
         "model_variant",
         "cpu_threads",
@@ -114,6 +134,13 @@ def _write(root: Path, path: Path, value: dict[str, Any]) -> None:
         stream.write(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
 
+def precision_output(output: Path, settings: N4PilotSettings) -> str:
+    label = f"{settings.model_variant}-{settings.dtype}"
+    if f"-{label}-" not in output.name:
+        raise CalibrationError("GPU output name must include selected variant and dtype")
+    return label
+
+
 def seal_gpu(
     *,
     code_root: Path,
@@ -125,6 +152,8 @@ def seal_gpu(
     profile_path: Path,
     profile_sha256: str,
     output: Path,
+    dtype: str | None = None,
+    allow_tf32: bool | None = None,
 ) -> dict[str, Any]:
     """Artifact/compute-only continuation of the single registered CPU primary."""
     root = Path(code_root.absolute())
@@ -134,8 +163,10 @@ def seal_gpu(
     primary = _object(
         _read(root, primary_profile, _digest(freeze["profile_sha256"], "primary profile"))
     )
-    settings = N4PilotSettings.model_validate_json(
-        gpu_profile_bytes(root, profile_path, profile_sha256)
+    settings = select_precision(
+        N4PilotSettings.model_validate_json(gpu_profile_bytes(root, profile_path, profile_sha256)),
+        dtype,
+        allow_tf32,
     )
     if freeze.get("stage") != "ready_for_cpu_pilot" or settings.device != "cuda":
         raise CalibrationError("GPU seal requires a CPU primary seal and CUDA profile")
@@ -149,12 +180,15 @@ def seal_gpu(
     manifest = approved_manifest(
         root, settings.model_manifest, settings.model_manifest_sha256, settings.model_variant
     )
-    resources = resource_policy(root, settings)
+    resources = resource_policy(root, settings, dtype)
+    label = precision_output(output, settings)
     freeze.update(
         stage="ready_for_gpu_comparison",
         gpu_execution=binding,
         predecessors=predecessors,
-        continuation_protocol="n4-gpu-continuation-v2",
+        continuation_protocol="n4-gpu-continuation-v3",
+        precision=precision_binding(settings),
+        variant_label=label,
         reviewed_implementation_commit=implementation_commit,
         profile_sha256=profile_sha256,
         primary_freeze_sha256=primary_freeze_sha256,
@@ -187,6 +221,8 @@ def run_gpu(
     profile_sha256: str,
     output: Path,
     driver_timeout_seconds: float,
+    dtype: str | None = None,
+    allow_tf32: bool | None = None,
 ) -> dict[str, Any]:
     """One model invocation; write success, setup failure, interrupt or no-CUDA evidence."""
     if not math.isfinite(driver_timeout_seconds) or driver_timeout_seconds <= 0:
@@ -196,8 +232,10 @@ def run_gpu(
     if not output.is_relative_to(root / ".tmp/calibration") or output.exists():
         raise CalibrationError("GPU output must be create-only under worktree .tmp/calibration")
     freeze = _object(_read(root, freeze_path, _digest(freeze_sha256, "GPU freeze")))
-    settings = N4PilotSettings.model_validate_json(
-        gpu_profile_bytes(root, profile_path, profile_sha256)
+    settings = select_precision(
+        N4PilotSettings.model_validate_json(gpu_profile_bytes(root, profile_path, profile_sha256)),
+        dtype,
+        allow_tf32,
     )
     if (
         settings.device != "cuda"
@@ -208,8 +246,13 @@ def run_gpu(
         or freeze.get("exploratory") is not True
         or freeze.get("selected") is not False
         or freeze.get("promoted") is not False
+        or freeze.get("precision") != precision_binding(settings)
+        or freeze.get("continuation_protocol") != "n4-gpu-continuation-v3"
     ):
         raise CalibrationError("GPU comparison seal/profile mismatch")
+    label = precision_output(output, settings)
+    if freeze.get("variant_label") != label:
+        raise CalibrationError("GPU seal variant/precision label mismatch")
     # Verify archive identity even when hardware is unavailable. No decode or model load.
     rows, _ = ingest_archive(Path(project_root.absolute()), freeze, settings)
     metrics_path = output.with_name(output.stem + ".metrics.json")
@@ -225,9 +268,11 @@ def run_gpu(
         },
     )
     report: dict[str, Any] = {
-        "schema_version": "n4-gpu-comparison-v2",
+        "schema_version": "n4-gpu-comparison-v3",
         "status": "not_run",
         "variant": settings.model_variant,
+        "variant_label": label,
+        "precision": precision_binding(settings),
         "exploratory": True,
         "selected": False,
         "promoted": False,
@@ -245,6 +290,10 @@ def run_gpu(
             "driver": None,
             "torch": None,
             "cuda_runtime": None,
+            "dtype": settings.dtype,
+            "allow_tf32": settings.allow_tf32,
+            "matmul_allow_tf32": None,
+            "cudnn_allow_tf32": None,
         },
         "warmup": None,
         "resource_admission": None,
@@ -261,7 +310,7 @@ def run_gpu(
         "limitations": [
             f"{len(rows)} exposed development/calibration rows; no variant selected or promoted",
             "scarce historical bads; source/role dependence; no held-out or threshold claim",
-            "GPU float16 and size changes are exploratory; no comparison to CPU FP32 equivalence",
+            "GPU precision and size changes are exploratory; no CPU FP32 equivalence claim",
             "device-wide free VRAM can also change with other processes or CUDA context residency",
         ],
     }
@@ -270,10 +319,11 @@ def run_gpu(
     torch = None
     primary: BaseException | None = None
     failures: list[tuple[str, BaseException]] = []
+    previous_tf32: tuple[bool, bool] | None = None
     try:
         report["environment"]["startup"] = startup_provenance()
         verify_execution(root, freeze)
-        resources = resource_policy(root, settings)
+        resources = resource_policy(root, settings, dtype)
         if freeze.get("gpu_resources") != resources:
             raise CalibrationError("sealed GPU resource profile mismatch")
         torch = _torch()
@@ -284,6 +334,8 @@ def run_gpu(
             raise CalibrationError("exactly one visible CUDA device required")
         else:
             available = True
+            previous_tf32 = tf32_flags(torch)
+            report["environment"].update(apply_cuda_precision(torch, settings))
             report["warmup"] = warmup_cuda(torch, settings)
             before = report["warmup"]["post"]
             report["vram_before"] = before
@@ -312,6 +364,8 @@ def run_gpu(
                 profile_sha256=profile_sha256,
                 output=metrics_path,
                 exploratory=True,
+                dtype=dtype,
+                allow_tf32=allow_tf32,
             )
             report["status"] = metrics["experiment_status"]
             if report["status"] == "diagnostics_only" and any(
@@ -353,6 +407,8 @@ def run_gpu(
                     raise CalibrationError("strict CUDA release baseline not restored")
 
             cleanup_step(failures, "measurement", measure)
+        if previous_tf32 is not None and torch is not None:
+            cleanup_step(failures, "tf32_restore", lambda: set_tf32(torch, *previous_tf32))
         cleanup_step(failures, "execution_postflight", lambda: verify_execution(root, freeze))
         if failures:
             report["status"] = "failed_release"
@@ -406,6 +462,9 @@ def main() -> int:
         run.add_argument("--" + name, required=True)
     run.add_argument("--implementation-commit", required=True)
     run.add_argument("--driver-timeout-seconds", type=float, required=True)
+    for command in (seal, run):
+        command.add_argument("--dtype", choices=("float32", "float16", "bfloat16"))
+        command.add_argument("--allow-tf32", choices=("true", "false"))
     args = parser.parse_args()
     try:
         if args.command == "seal":
@@ -419,6 +478,8 @@ def main() -> int:
                 profile_path=Path(args.profile),
                 profile_sha256=args.profile_sha256,
                 output=Path(args.output),
+                dtype=args.dtype,
+                allow_tf32=None if args.allow_tf32 is None else args.allow_tf32 == "true",
             )
             print(json.dumps({"status": "sealed", "selected": False, "promoted": False}))
             return 0
@@ -433,6 +494,8 @@ def main() -> int:
             profile_sha256=args.profile_sha256,
             output=Path(args.output),
             driver_timeout_seconds=args.driver_timeout_seconds,
+            dtype=args.dtype,
+            allow_tf32=None if args.allow_tf32 is None else args.allow_tf32 == "true",
         )
     except (ValueError, OSError, CalibrationError) as error:
         parser.exit(2, f"N4 GPU comparison refused: {error}\n")

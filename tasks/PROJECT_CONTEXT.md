@@ -1,5 +1,14 @@
 # Project Context Snapshot
 
+## 2026-10-08 N4 precision selection
+
+- **Objective/state:** REVIEWING decision 179 N4 precision implementation; branch `r3-bounded-drift-20261006`, unchanged base/HEAD b395f68. No commit or push.
+- **Completed:** validated required canonical dtype/TF32, bfloat16 GPU defaults, explicit CLI/PM overrides, conservative dtype-aware admission, native-BF16 refusal, both TF32 flags applied/verified/restored, precision-bound v3 continuation and labelled outputs. Warm-up v1 operations retained. 341 CPU tests, five focused mutant kills and requested static checks pass.
+- **Affected files/evidence:** 21 exact commit paths, row-by-row audit, pre-mortem dispositions, checks and updated single-variant/dtype command in [task handoff](R3_BOUNDED_DRIFT_TASK.md#n4-precision-selection); selected-version research [N065](../docs/note/N065-n4-selectable-precision.md). Small evidence bundle `.tmp/calibration/n4prec-evidence/`.
+- **Cleanup:** automatic approval review rejected native PowerShell removal of the verified owned `.tmp/n4prec/` tree as blocked by policy. Zero bytes reclaimed; 230,619,241 logical bytes remain for PM cleanup. No workaround attempted.
+- **Risks/next agent:** fresh PM independent review, one user-identity commit, then isolated GPU reruns and strict release/process-exit verification. Admission is conservative, not measured peak fit. GPU/quality/performance/Linux/CI and precision equivalence not_run.
+- **Must not repeat:** historical PM float16 results remain float16 exploratory evidence; no evidence relabelling, fallback, profile rewrite, v2-to-v3 rebinding, baseline relaxation, unchanged mutant replay, live command before reviewed commit, or secrets access.
+
 ## 2026-10-07 R3-P preservation label-page v3
 
 - **Objective/state:** REVIEWING the high-risk page fix; branch `r3-bounded-drift-20261006`, base `2811e7a`. Original 36-item labels are quality-review evidence only and permanently excluded from preservation calibration.

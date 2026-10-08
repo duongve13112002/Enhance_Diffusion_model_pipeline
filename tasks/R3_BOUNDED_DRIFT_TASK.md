@@ -2567,3 +2567,143 @@ No PM-owned live file, original artifact/compute profile, model, secret or gener
 Final Git inspection: exactly the eight listed paths changed/new, no staged changes, branch `r3-bounded-drift-20261006`, HEAD `0fb36af28573d5e5622b13c1edcc03e392592b28`. `git diff --check` passes; AGENTS.md and CLAUDE.md byte comparison is true. No PM-owned live file, original compute/artifact profile or archival evidence was changed. All test/static/mutant child commands finished before cleanup.
 
 Owned scratch target verified as exactly `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/n4var`, contained in the current workspace. A no-follow inventory checked every directory/file for reparse points before the deletion attempt: **170,811,793 bytes (162.90 MiB), 3,009 files, 1,199 directories, zero reparse points** (`cleanup-inventory.json`). Automatic command review rejected the native PowerShell `Remove-Item -LiteralPath <exact verified target> -Recurse -Force` before execution with **blocked by policy**. No workaround, alternate deleter or escalation was attempted. **Zero bytes reclaimed**; only this owned scratch remains for PM cleanup. Older `.tmp/n4fix2`, other agents' scratch, calibration evidence, live/run worktrees, models, venv, ledgers and credentials were not deletion targets. The small cited evidence bundle remains intentionally under `.tmp/calibration/n4var-evidence/`.
+## N4 precision selection
+
+## Task brief
+
+- **Task name / responsible role:** N4 selectable precision; implementation under PM delegation.
+- **Task difficulty and assigned model:** GPT-6.1 Sol, high effort, as requested; evidence binding and resource admission require a full path review.
+- **Preloaded skills:** repository `config-audit` and `handoff-report`, read before runtime edits.
+- **Objective:** decision 179; canonical selectable float32/float16/bfloat16, preferred configured bfloat16, explicit TF32, precision-bound exploratory evidence.
+- **Current status:** REVIEWING; branch `r3-bounded-drift-20261006`, unchanged starting HEAD `b395f68b82111c23a1759a3da8379f9ec8073146`, initially clean. No commit/push.
+- **What was already done:** PM reports four successful float16 GPU variants on 2026-10-08. Those remain float16 exploratory evidence; no re-labelling or promotion.
+- **Scope and affected files:** N4 GPU/settings/pilot path, resource and pilot JSON profiles, PM PS1 launcher, tracked N4 tests, research and continuity docs.
+- **Expected output / acceptance criteria:** validated required settings and explicit override rule; dtype-scaled admission; verified both TF32 flags before warm-up/load; sealed identity and dtype-labelled outputs; CPU regressions, 3-5 focused mutants and requested static checks.
+- **Constraints and security cautions:** canonical venv read-only; source/import/temp roots belong to this worktree; no GPU/model/download/provider/network, secrets, PM live-file changes, commit or push; at most two test workers.
+- **What must not be repeated:** do not run/relabel PM float16 exploratory results, rerun unchanged mutants, widen memory/release rules, or silently substitute precision.
+
+### Configuration impact
+
+`N4PilotSettings` in `n4_preservation.py` requires canonical `dtype` and strict `allow_tf32`; all five committed `configs/evaluation/r3-n4-*.json` pilot profiles declare them (CPU remains float32/false, GPU bfloat16/false). `GpuResourcePolicy` in `n4_gpu.py` validates the per-variant resource profile; weight/workspace admission scales from its conservative 16-bit reserve by selected dtype width. CLI/PM parameters may explicitly override dtype/TF32 for one invocation, identically at seal and run, without rewriting committed profiles. Absent overrides require agreement with the resource default. Both selected values enter the seal, report, warm-up and evidence identity. Output/run labels include variant and dtype. Unchanged: DINO family/artifacts/provider, CUDA single-visible-device topology, batch/geometry caps, CPU threads, deadlines, caches, inference permission, MS-SSIM CPU-float32 auxiliary, strict cleanup lifecycle; none is newly configurable or weakened.
+
+### Research required before code
+
+Read `git show main:docs/note/N064-precision-formats-and-vision-embedding-serving.md` and the PM pre-mortem read-only. Re-check installed torch 2.14.0+cu130 and Transformers 5.17.0 raw source: canonical dtype mapping, `from_pretrained(dtype=...)`, `model.to(device=..., dtype=...)`, both TF32 setters/getters, native bfloat16 capability probe, and warm-up operations/lifecycle. N064 is documentation with summarizer/version caveats, not model qualification. RTX 5070 Laptop CC 12.0 is user-supplied; hardware/live precision remains PM-only. Decide whether the parameterized warm-up operations require a protocol bump and record why.
+
+## Completion report
+
+- **Work completed:** canonical required `Precision` and `allow_tf32` settings; bfloat16/false GPU profiles and resource defaults; validated one-invocation CLI/PM overrides without profile rewrites; byte-width-scaled conservative admission; native-BF16 refusal; both TF32 flags set/read back before warm-up/load and restored; precision SHA256 sealed/checked at run, pilot and post-run verifier; variant/dtype-labelled outputs, logs and worktrees. CPU registered primary and MS-SSIM remain float32; CPU TF32 refuses. Historical PM float16 evidence was untouched.
+- **Research evidence:** [N065](../docs/note/N065-n4-selectable-precision.md) records N064 on main, raw selected-version torch/Transformers source and CPU contracts. Native CUDA bfloat16 requires `is_bf16_supported(including_emulation=False)`; user-supplied RTX 5070 Laptop CC 12.0 was not detected here. Warm-up v1 stays: dtype was already its parameter and operations/shapes/release invariants are unchanged. GPU continuation/comparison advance to v3 with mandatory numerical identity; v2 evidence is refused for v3 execution.
+- **Important changes and reasons:** omitted CLI overrides retain required profile values and require resource-default agreement; explicit `--dtype` overrides pilot and resource dtype together, identically at seal/run. `--allow-tf32 true|false` overrides the required profile value. Full pinned F32 weight file size remains the conservative 16-bit reserve; float32 doubles both weight and workspace reserves. Giant float32 requires 13,386,978,160 bytes and refuses an 8 GiB budget before load. This is admission, not a measured peak or an exact parameter-payload count.
+- **Result and evidence:** **341 passed** in 21.78 s (bounded CPU unit/mock_contract; includes Windows child-shell and isolated real torch flag setter/getter tests). Copied-source baseline: **16 passed, 325 deselected**, with package/module origin assertions. **5/5 mutants killed**, each on focused tests, single process. Ruff `All checks passed!`; format exact output **`6 files already formatted`**; flake8 ran once, empty output/exit 0; project-configured mypy **`Success: no issues found in 181 source files`**. `git diff --check` passed. Raw commands/results and hashes are retained under `.tmp/calibration/n4prec-evidence/`.
+- **Problems, risks and remaining work:** no observed runtime defect in self-review. Independent PM reviews and GPU reruns are pending. Initial test-fixture edits introduced duplicate double keywords (collection failures, corrected before passing suites); first copied baseline lacked its `.tmp` parent (setup failure, corrected before baseline/mutants). Those are not counted as passing checks or killed mutants. No failed mutation is silently relabelled.
+
+### Pre-mortem disposition (hypotheses, not accepted findings)
+
+| Attack | Disposition and tracked control |
+|---|---|
+| 1.3 | Updated all four resource and GPU defaults; `test_n4prec_all_variant_admission`, `test_n4prec_explicit_overrides_and_resource_arithmetic`; no implicit dtype mismatch fallback. |
+| 1.4 / 1.5 | Canonical names only, aliases/case/null refused in both schemas and PM header; `test_n4prec_alias_case_and_null_refused`, `test_n4prec_pm_dtype_parameter`, `test_every_setting_required`, `test_n4prec_resource_dtype_required`. |
+| 2.3 | Selected precision plus both verified TF32 booleans recorded in environment/warm-up/seal; `test_n4prec_gpu_override_evidence`, `test_n4prec_rehashed_precision_mismatch_before_load`, `test_n4prec_postrun_verifier_precision`. |
+| 4.4 | Process flags are scoped/restored; `test_n4prec_loader_exact_dtype_and_tf32`, `test_n4prec_gpu_override_evidence`, `test_n4prec_real_torch_flags_in_isolated_cpu_child`. Integer raster/hash operations are not evidence that TF32 changes them; that part of the hypothesis is not adopted. |
+| 4.5 | Both backends set, read back and verified separately; `test_n4prec_ignored_tf32_setting_refused` samples each; loader/report/child tests cover false and true. |
+| 5.2 | Conservative admission scales selected dtype; `test_n4prec_all_variant_admission`, giant boundary arithmetic and `test_n4var_giant_insufficient_memory_refuses_before_pilot[float32]`. Exact tensor-payload sizing/native BF16 artifact substitution was not adopted: approved artifacts remain pinned F32 and the requested float32 double-reserve rule is retained. |
+| 7.1 / 7.2 | Strict keyword-only loader double asserts exact selected torch dtype at `from_pretrained(dtype=...)` and `model.to`; `test_n4prec_loader_exact_dtype_and_tf32`. Installed Transformers 5.17.0 raw source confirms `dtype`. |
+| 7.3 | Isolated CPU child exercises actual torch setters/getters, and runner/loader doubles verify flags at computation boundary and durable report; `test_n4prec_real_torch_flags_in_isolated_cpu_child`, `test_n4prec_gpu_override_evidence`. Actual GPU kernel precision is `not_run`. |
+
+### Checks and targeted mutants
+
+All commands use absolute canonical `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe` (`$py` below), `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src`; TEMP/TMP and tool caches are under this worktree `.tmp/n4prec/`. Metadata/import-origin preflight confirmed canonical Python/pip and selected package versions. Child and copied-source import origins are independently asserted.
+
+```powershell
+& $py -B -m pytest tests/unit/test_n4_preservation.py -q -n 2 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src --basetemp=.tmp/n4prec/pytest-final
+& $py -B -m ruff check src/image_correction/n4_gpu.py src/image_correction/n4_preservation.py src/image_correction/n4_pilot.py src/image_correction/n4_binding.py scripts/n4_isolated_launch.py tests/unit/test_n4_preservation.py
+& $py -B -m ruff format --check src/image_correction/n4_gpu.py src/image_correction/n4_preservation.py src/image_correction/n4_pilot.py src/image_correction/n4_binding.py scripts/n4_isolated_launch.py tests/unit/test_n4_preservation.py
+& $py -B -m flake8 src/image_correction/n4_gpu.py src/image_correction/n4_preservation.py src/image_correction/n4_pilot.py src/image_correction/n4_binding.py scripts/n4_isolated_launch.py tests/unit/test_n4_preservation.py
+& $py -B -m mypy --config-file pyproject.toml src
+& $py -B .tmp/n4prec/mutate.py
+git diff --check
+```
+
+The retained `mutate.py` and `mutants.json` contain exact substitutions, focus selectors and copied-source origin assertions. Mutants M1 float32 byte width, M2 ignored cuDNN setting, M3 omitted runner precision binding, M4 missing bfloat16 admission and M5 omitted TF32 identity all exited 1 on their tracked invariant tests; none had a collection error. Old mutants/full-suite replay, coverage measurement and fresh reviewer mutants are `not_run` because unchanged broad checks are unnecessary for this delta. GPU/model/download/provider/network, after-exit nvidia-smi, Linux/CI, quality/performance and precision-equivalence tests are `not_run` by assignment; CPU doubles/real flag setters do not qualify CUDA compute.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Small model dtype | `N4PilotSettings.dtype` | required canonical Precision; no aliases/case/null | `configs/evaluation/r3-n4-gpu-small.json`: bfloat16 | `test_n4prec_all_variant_admission[*-small]`, loader and runner override cases for all 3 dtypes | configurable |
+| Base model dtype | `N4PilotSettings.dtype` | same strict schema | `configs/evaluation/r3-n4-gpu-base.json`: bfloat16 | `test_n4prec_all_variant_admission[*-base]`, alias/case/null refusals | configurable |
+| Large model dtype | `N4PilotSettings.dtype` | same strict schema | `configs/evaluation/r3-n4-gpu-large.json`: bfloat16 | `test_n4prec_all_variant_admission[*-large]` | configurable |
+| Giant model dtype | `N4PilotSettings.dtype` | same strict schema | `configs/evaluation/r3-n4-gpu-giant.json`: bfloat16 | `test_n4prec_explicit_overrides_and_resource_arithmetic`, giant preload refusal | configurable |
+| Small resource default dtype | `GpuResourcePolicy.dtype` / `small.dtype` | required canonical Precision; match unless explicit override | `configs/evaluation/r3-n4-gpu-resources.json`: bfloat16 | all-variant arithmetic and `test_n4var_resource_config_nondefault_overrides[small]` | configurable |
+| Base resource default dtype | same / `base.dtype` | same | same: bfloat16 | same controls `[base]` | configurable |
+| Large resource default dtype | same / `large.dtype` | same | same: bfloat16 | same controls `[large]` | configurable |
+| Giant resource default dtype | same / `giant.dtype` | same | same: bfloat16 | same controls `[giant]`; mismatch/boundary refusal | configurable |
+| GPU TF32 permission | `N4PilotSettings.allow_tf32` | required strict bool | explicit false in all 4 `r3-n4-gpu-{small,base,large,giant}.json` | strict boolean/missing refusals; loader, seal and runner true/false overrides | configurable |
+| CPU TF32 permission | same | true refuses because CUDA setting cannot be honored on CPU | `r3-n4-archive-pilot.json`: false; CPU dtype unchanged float32 | `test_n4prec_cpu_tf32_refused`, `test_every_setting_required` | configurable; CPU execution scope is protocol-bound |
+| Invocation selection | `--dtype`, `--allow-tf32`; PS1 `-Dtype`, `-AllowTf32` | canonical CLI choices, strict revalidation; override forwarded to seal/run/pilot; absent override retains profile | PM command below; no committed profile edit | `test_gpu_seal_definitions_and_digest_binding`, `test_n4prec_gpu_override_evidence`, PM dtype/header/stream tests | configurable |
+| Materialized admission reserve | selected dtype and existing workspace/batch budget | width 2/4 scales conservative pinned-file reserve and per-batch workspace; mismatched policy/insufficient free bytes refuse | resource profile, original budgets retained | all-variant/dtype boundary tests; giant float32 at 8 GiB refuses before pilot | configurable budgets; width ratios protocol-bound; full pinned-file reserve safety-bound |
+| Runtime matmul / cuDNN precision | required TF32 selection | both setters/readback before operations/load; exact prior flags restored | all profiles false, explicit true override | ignored-setter tests for each backend, strict loader, runner and real isolated child | configurable selection; verified readback/restoration safety-bound |
+| Native bfloat16 support | selected dtype | native capability required; no emulation or fallback | bfloat16 GPU profiles | `test_n4prec_bfloat16_unsupported_no_fallback` | safety-bound |
+| Precision evidence identity | selected dtype + TF32 | canonical SHA256 seal; compare run/pilot/verifier; v3 required | v3 GPU continuation/report; warm-up v1 dtype parameter unchanged | six distinct identities; rehashed tamper and postrun-verifier tests | protocol-bound |
+| Output/worktree/log names | selected variant + dtype, user-selected root/paths | labels required; contained project-local/create-only paths and original release gates retained | PM command below | collision refusal, PM variants/dtype validation, existing-log refusal and streaming/exit-gate doubles | configurable paths; labels/publication safety-bound |
+
+Literal audit: retained field/CLI keys, schema strings, canonical dtype names, hash serialization and byte widths are protocol-bound; refusal/readback/native-support/CPU restrictions and create-only identity checks are safety-bound. Model architecture/normalization and pinned artifact identities are unchanged artifact-bound values; configured dtype/TF32/budgets/paths remain configurable. Test numeric outputs, synthetic tensors, PM doubles and mutation substitutions are test-only. No unclassified/defect literal or hidden material default remains in the changed runtime path.
+
+### Updated PM command: one variant and one dtype per invocation
+
+After review, PM commits the exact paths below with the user's configured identity and substitutes that full reviewed commit. Example selects giant/bfloat16; replace both variant/dtype labels consistently for any other single choice. Use a fresh run label for TF32 overrides as well. Omit `-AllowDownload` for offline pinned-local artifacts; add it only under the existing PM acquisition authorization. Explicit `-AllowTf32 false` matches the configured preferred profile; `true` is a separately bound experiment.
+
+```powershell
+$reviewedCommit = (git -C D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift rev-parse HEAD).Trim()
+powershell -NoProfile -File D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/scripts/n4_gpu_release_fix2.ps1 `
+  -ProjectRoot D:/Project_github/Enhance_Diffusion_model_pipeline `
+  -ImplementationCommit $reviewedCommit -Variant giant -Dtype bfloat16 -AllowTf32 false `
+  -RunWorktree D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-n4prec-run1-giant-bfloat16 `
+  -OutputLog D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/calibration/r3p-n4prec-run1-giant-bfloat16-pm.log `
+  -VisibleGpuId 0 -DriverTimeoutSeconds 10 `
+  -ArtifactLockTimeoutSeconds 30 -ArtifactStaleLockSeconds 7200
+```
+
+The script passes `--dtype bfloat16 --allow-tf32 false` identically into isolated seal/run. That run owns `.tmp/calibration/r3p-n4-gpu-giant-bfloat16-variants-freeze.json`, `...-report.json` and `...-report.metrics.json` under the new detached run worktree. These cannot replace the historical float16 outputs. This command is documented, **not executed** here.
+
+### Exact paths for one PM commit
+
+```text
+configs/evaluation/r3-n4-archive-pilot.json
+configs/evaluation/r3-n4-gpu-base.json
+configs/evaluation/r3-n4-gpu-giant.json
+configs/evaluation/r3-n4-gpu-large.json
+configs/evaluation/r3-n4-gpu-resources.json
+configs/evaluation/r3-n4-gpu-small.json
+docs/note/N065-n4-selectable-precision.md
+docs/note/README.md
+implementation-notes.md
+scripts/n4_gpu_release_fix2.ps1
+scripts/n4_isolated_launch.py
+src/image_correction/n4_binding.py
+src/image_correction/n4_gpu.py
+src/image_correction/n4_pilot.py
+src/image_correction/n4_preservation.py
+tasks/IMPLEMENTATION_PLAN.md
+tasks/LESSONS_LEARNED.md
+tasks/PROJECT_CONTEXT.md
+tasks/R3_BOUNDED_DRIFT_TASK.md
+tasks/STATUS.md
+tests/unit/test_n4_preservation.py
+```
+
+## Handoff
+
+- **Current status:** REVIEWING; CPU/static/mutation gates pass, independent review and live CUDA acceptance pending. No commit/push; HEAD remains b395f68.
+- **What was already done:** required brief/configuration impact and research preceded code; selectable precision/TF32, admission, identity and labelled launcher completed; 341 CPU tests and 5 focused mutant kills; row-by-row audit and command supplied. Self-review covered all acceptance items, callers, strict configuration, literal classes, evidence replay/tamper, resources, lifecycle/restoration, paths/secrets, docs and tests; no observed runtime defect remains.
+- **What the next agent must do:** PM obtains fresh independent review, commits these 21 paths together, then runs a fresh isolated variant/dtype choice and verifies selected dtype, both TF32 booleans, warm-up, precision identity, admission, strict release and after-exit process memory. Record actual bfloat16/float32/TF32 exploratory evidence separately; do not infer quality or peak fit from this CPU pass.
+- **What must not be repeated:** no historic float16 evidence relabelling, profile rewrite, precision/model fallback, v2-to-v3 rebinding, baseline relaxation, unchanged mutant/full-suite replays, source overlays, scratch/evidence reuse or secrets inspection. Do not run PM GPU commands before the reviewed commit exists.
+
+### Final self-review, Git and cleanup
+
+Source/config/loader/caller/pilot/verifier/PS1 sibling sweep found no remaining implicit dtype or TF32 default, cross-precision reuse or precision-path collision in this changed path. All requested gates were checked; CPU evidence is explicitly separate from CUDA/model and PM-reported historical experiments. AGENTS.md/CLAUDE.md remain byte-identical and unchanged. No model/secret/credential/evidence payload is in the intended tracked diff. No Git staging/commit/push was performed; branch and HEAD stay as assigned.
+
+The immutable runtime/test/config hashes and raw checks/mutation logs are in `.tmp/calibration/n4prec-evidence/evidence-manifest.json` (13 runtime/test/config files) plus `mutants.json`, `mutate.py`, `pytest-final.log`, `ruff.log`, `format.log`, `flake8.log`, `mypy.log`, `cleanup-inventory.json` and `final-state.json`. Final verification rechecked all 13 runtime/test/config and 20 retained-report hashes. Retained report bundle measured **87,985 bytes** before `cleanup-inventory.json` and `final-state.json`. Earlier collection/setup failures are also retained transparently. Original PM logs/live worktrees, other agents' scratch, models, venv, runs and secrets were untouched.
+
+All test/static/mutation command sessions completed before cleanup. Exact owned target resolved and no-follow inventoried: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/n4prec`, **230,619,241 logical bytes, 8,221 files, 4,118 directories, zero reparse points**, contained in this writable worktree. Automatic approval review rejected native PowerShell `Remove-Item -LiteralPath <exact verified target> -Recurse -Force` before execution as **blocked by policy**. No workaround or escalation; **zero bytes reclaimed**, exact scratch remains for PM cleanup. This cleanup blocker does not change the passing CPU/static/mutation results or permit live acceptance claims.

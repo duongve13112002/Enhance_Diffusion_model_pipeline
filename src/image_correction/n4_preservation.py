@@ -8,8 +8,10 @@ Test feature extractors are labelled doubles, never archive evidence.
 from __future__ import annotations
 
 import gc
+import hashlib
 import importlib.metadata
 import io
+import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -41,6 +43,8 @@ Extractor = Callable[[RGBArray], FloatArray]
 PositiveInt = Annotated[int, Field(gt=0)]
 PositiveFloat = Annotated[float, Field(gt=0)]
 Quantile = Annotated[float, Field(gt=0, le=1)]
+# Protocol-bound canonical torch names; no aliases or case normalization.
+Precision = Literal["float32", "float16", "bfloat16"]
 
 # Artifact-bound: selected DINOv2-S/14 without registers, final normalized tokens.
 PATCH_PX = 14
@@ -72,7 +76,8 @@ class N4PilotSettings(BaseModel):
     ms_k: tuple[PositiveFloat, PositiveFloat]
     ms_weights: tuple[PositiveFloat, PositiveFloat, PositiveFloat, PositiveFloat, PositiveFloat]
     device: Literal["cpu", "cuda"]
-    dtype: Literal["float32", "float16"]
+    dtype: Precision
+    allow_tf32: bool
     batch_size: PositiveInt
     model_variant: Literal["small", "base", "large", "giant"]
     cpu_threads: PositiveInt
@@ -89,6 +94,8 @@ class N4PilotSettings(BaseModel):
     def coherent(self) -> Self:
         if self.device == "cpu" and self.dtype != "float32":
             raise ValueError("CPU requires float32; no implicit dtype substitution")
+        if self.device == "cpu" and self.allow_tf32:
+            raise ValueError("CPU cannot enable CUDA TF32")
         if self.tile_px % PATCH_PX or self.stride_px > self.tile_px:
             raise ValueError("crop must be patch-compatible and stride cannot leave gaps")
         if self.ms_win_size % 2 != 1 or self.tile_px <= (self.ms_win_size - 1) * 2**4:
@@ -109,6 +116,52 @@ class N4PilotSettings(BaseModel):
         if self.model_manifest_sha256 is not None:
             _digest(self.model_manifest_sha256, "model manifest digest")
         return self
+
+
+def select_precision(
+    settings: N4PilotSettings, dtype: str | None, allow_tf32: bool | None
+) -> N4PilotSettings:
+    """Explicit invocation overrides; revalidate rather than unchecked model_copy."""
+    values = settings.model_dump()
+    if dtype is not None:
+        values["dtype"] = dtype
+    if allow_tf32 is not None:
+        values["allow_tf32"] = allow_tf32
+    return N4PilotSettings.model_validate(values)
+
+
+def precision_binding(settings: N4PilotSettings) -> dict[str, Any]:
+    """Protocol-bound numerical identity, independent of the artifact's stored dtype."""
+    values = {"dtype": settings.dtype, "allow_tf32": settings.allow_tf32}
+    return values | {
+        "sha256": hashlib.sha256(
+            json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    }
+
+
+def tf32_flags(torch: Any) -> tuple[bool, bool]:
+    return torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+
+
+def set_tf32(torch: Any, matmul: bool, cudnn: bool) -> None:
+    """Set both backends and refuse any ignored setting before computation."""
+    torch.backends.cuda.matmul.allow_tf32 = matmul
+    torch.backends.cudnn.allow_tf32 = cudnn
+    actual_matmul, actual_cudnn = tf32_flags(torch)
+    if actual_matmul is not matmul or actual_cudnn is not cudnn:
+        raise CalibrationError("CUDA TF32 setting readback mismatch")
+
+
+def apply_cuda_precision(torch: Any, settings: N4PilotSettings) -> dict[str, Any]:
+    if settings.dtype == "bfloat16" and not torch.cuda.is_bf16_supported(including_emulation=False):
+        raise CalibrationError("selected bfloat16 requires native CUDA support; no fallback")
+    set_tf32(torch, settings.allow_tf32, settings.allow_tf32)
+    matmul, cudnn = tf32_flags(torch)
+    return precision_binding(settings) | {
+        "matmul_allow_tf32": matmul,
+        "cudnn_allow_tf32": cudnn,
+    }
 
 
 # Artifact-bound published non-register DINOv2 architectures; verify actual config.
@@ -594,6 +647,7 @@ def warmup_cuda(torch: Any, settings: N4PilotSettings) -> dict[str, Any]:
     evidence: dict[str, Any] = {
         "protocol": "dinov2-library-warmup-v1",
         "dtype": settings.dtype,
+        "allow_tf32": settings.allow_tf32,
         "variant": settings.model_variant,
         "operations": ["matmul", "linear", "conv2d", "layer_norm", "eager_attention"],
         "pre": pre,
@@ -609,8 +663,10 @@ def warmup_cuda(torch: Any, settings: N4PilotSettings) -> dict[str, Any]:
     dtype = getattr(torch, settings.dtype)
     primary: BaseException | None = None
     failures: list[tuple[str, BaseException]] = []
+    previous_tf32 = tf32_flags(torch)
     x = weight = bias = image = kernel = q = attention = value = None
     try:
+        evidence.update(apply_cuda_precision(torch, settings))
         with torch.inference_mode():
             x = torch.zeros((2, width), device="cuda", dtype=dtype)
             weight = torch.zeros((width, width), device="cuda", dtype=dtype)
@@ -631,6 +687,7 @@ def warmup_cuda(torch: Any, settings: N4PilotSettings) -> dict[str, Any]:
     finally:
         del x, weight, bias, image, kernel, q, attention, value
         cleanup_step(failures, "warmup_release", lambda: release_cuda(torch))
+        cleanup_step(failures, "warmup_tf32_restore", lambda: set_tf32(torch, *previous_tf32))
 
     def measure() -> None:
         post = cuda_memory(torch)
@@ -670,10 +727,13 @@ class LocalMetrics:
         self.vram_before: dict[str, int] | None = None
         self.tensor_dtype = getattr(torch, settings.dtype)
         self.warmup: dict[str, Any] | None = None
+        self.previous_tf32: tuple[bool, bool] | None = None
         try:
             if settings.device == "cuda":
                 if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
                     raise CalibrationError("exactly one visible CUDA device required")
+                self.previous_tf32 = tf32_flags(torch)
+                apply_cuda_precision(torch, settings)
                 self.warmup = warmup_cuda(torch, settings)
                 self.vram_before = self.warmup["post"]
             torch.set_num_threads(settings.cpu_threads)
@@ -799,6 +859,9 @@ class LocalMetrics:
                 raise N4ResourceError("CUDA allocator did not return to baseline")
 
         cleanup_step(failures, "measurement", measure)
+        previous_tf32 = getattr(self, "previous_tf32", None)
+        if previous_tf32 is not None:
+            cleanup_step(failures, "tf32_restore", lambda: set_tf32(self.torch, *previous_tf32))
         self.release["cleanup_failures"] = [
             {"owner": name, "type": type(error).__name__} for name, error in failures
         ]
