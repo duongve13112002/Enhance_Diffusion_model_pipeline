@@ -15,12 +15,13 @@ import importlib
 import importlib.metadata
 import inspect
 import io
+import json
 import math
 import os
 import threading
 import time
 from collections.abc import Callable, Hashable, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -187,6 +188,7 @@ class Qwen21BackendConfig:
 
     safetensors_package_json: str | None = None
     condition_size_policy: ConditionSizePolicy = "runtime_default"
+    generation_settings_json: str | None = None
 
     def __post_init__(self) -> None:
         if self.condition_size_policy not in ("runtime_default", "match_output", "match_condition"):
@@ -221,7 +223,17 @@ class Qwen21BackendConfig:
             from .editor_safetensors import validate_backend_package_paths
 
             validate_backend_package_paths(self, "qwen_image_2_1")
-        if self.device != "cuda" or self.dtype != "bfloat16":
+        if (
+            self.device != "cuda"
+            or self.dtype not in {"bfloat16", "float32"}
+            or (
+                self.dtype == "float32"
+                and (
+                    self.generation_settings_json is None
+                    or json.loads(self.generation_settings_json)["mode"] == "disabled"
+                )
+            )
+        ):
             raise ValueError("Qwen device or dtype is invalid")
         if type(self.gpu_id) is not int or self.gpu_id < 0:
             raise ValueError("CUDA Qwen requires a non-negative GPU ID")
@@ -448,6 +460,139 @@ class Qwen21ReferenceEditBackend:
             self._result(item.request, image, observation)
             for item, image in zip(items, images, strict=True)
         )
+
+    def generation_settings(self) -> Any:
+        from .image_generation import GenerationError, GenerationSettings
+
+        if self.config.generation_settings_json is None:
+            raise GenerationError("generation_disabled", 503)
+        return GenerationSettings.model_validate_json(self.config.generation_settings_json)
+
+    def validate_generation(self, request: Any) -> None:
+        from .image_generation import GenerationError, validate_normalized
+
+        settings = self.generation_settings()
+        if settings.mode == "disabled":
+            raise GenerationError("generation_disabled", 503)
+        validate_normalized(request, settings)
+        if request.precision != self.config.dtype:
+            raise GenerationError("unsupported_precision")
+        tokenizer, drop = self._tokenizer_and_drop()
+        for text in (request.prompt, request.negative_prompt):
+            if text is None:
+                continue
+            if any(token in text for token in _reserved_tokens(tokenizer)):
+                raise GenerationError("prompt_reserved_token")
+            template = (
+                "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
+                + "<|im_start|>user\n"
+                + text
+                + "<|im_end|>\n<|im_start|>assistant\n"
+            )
+            count = len(tokenizer(text, add_special_tokens=False)["input_ids"])
+            frame = len(tokenizer(template, add_special_tokens=False)["input_ids"]) - drop
+            if count > settings.max_prompt_tokens or not 0 < frame < QWEN21_ROPE_POSITION_LIMIT:
+                raise GenerationError("prompt_too_long")
+
+    def generate_batch(self, work_items: Any) -> Any:
+        import base64
+
+        from .image_generation import GenerationError, GenerationResult
+
+        items = tuple(work_items)
+        if not items or len({item.request.compatibility_key() for item in items}) != 1:
+            raise GenerationError("incompatible_batch")
+        for item in items:
+            self.validate_generation(item.request)
+            if item.deadline_monotonic <= time.monotonic():
+                raise GenerationError("deadline_exceeded", 504)
+        requests = tuple(item.request for item in items)
+        first = requests[0]
+        prompts = [request.prompt for request in requests for _ in range(request.n)]
+        negatives = [request.negative_prompt for request in requests for _ in range(request.n)]
+        pipeline, torch = self._load()
+        if self._inference_consumed:
+            raise GenerationError("lifecycle_reuse_unsupported", 503)
+        # Pinned Qwen21 accepts these exact fields; no wrapper filters kwargs.
+        parameters = inspect.signature(pipeline.__call__).parameters
+        if "negative_prompt" not in parameters:
+            raise GenerationError("unsupported_runtime", 503)
+        generators = [
+            torch.Generator(device=self._generator_device()).manual_seed(request.seed + offset)
+            for request in requests
+            for offset in range(request.n)
+        ]
+        width, height = first.dimensions
+        self._inference_consumed = True
+        try:
+            output = pipeline(
+                prompt=prompts,
+                image=None,
+                negative_prompt=negatives if first.negative_prompt is not None else None,
+                true_cfg_scale=first.true_cfg_scale,
+                height=height,
+                width=width,
+                num_inference_steps=first.num_inference_steps,
+                generator=generators,
+                num_images_per_prompt=1,
+                output_type="pil",
+                return_dict=True,
+                callback_on_step_end=_finite_denoise_callback(torch),
+                callback_on_step_end_tensor_inputs=["latents"],
+                output_resolution=self.config.condition_resolution,
+                use_kv_cache=self.config.use_kv_cache,
+            )
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+            raise GenerationError(code, 500) from error
+        images = getattr(output, "images", None)
+        if not isinstance(images, list) or len(images) != len(prompts):
+            raise GenerationError("invalid_output", 500)
+        settings = self.generation_settings()
+        if settings.encoding is None:
+            raise GenerationError("generation_encoder_not_configured", 503)
+        results = []
+        offset = 0
+        identity = {
+            "provider_id": QWEN21_PROVIDER_ID,
+            "model": QWEN21_MODEL_ID,
+            "model_revision": QWEN21_REVISION,
+            "runtime_revision": QWEN21_RUNTIME_REVISION,
+        }
+        for request in requests:
+            encoded = []
+            for image in images[offset : offset + request.n]:
+                if not isinstance(image, Image.Image) or image.size != request.dimensions:
+                    raise GenerationError("invalid_output", 500)
+                if image.mode not in {"RGB", "RGBA"}:
+                    raise GenerationError("output_mode_unsupported", 502)
+                # The pinned four-channel VAE uses the existing explicit white composite.
+                image = flatten_rgba_over_white(image)
+                buffer = io.BytesIO()
+                image.save(
+                    buffer,
+                    format={"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}[request.output_format],
+                    **settings.encoding.parameters(request.output_format),
+                )
+                data = buffer.getvalue()
+                if not 0 < len(data) <= self.config.max_output_bytes:
+                    raise GenerationError("invalid_output", 500)
+                encoded.append(data)
+            results.append(
+                GenerationResult(
+                    request_id=request.request_id,
+                    request_sha256=request.digest,
+                    identity=identity,
+                    images=tuple(base64.b64encode(data).decode("ascii") for data in encoded),
+                    image_sha256s=tuple(hashlib.sha256(data).hexdigest() for data in encoded),
+                    output_format=request.output_format,
+                    size=request.size,
+                )
+            )
+            offset += request.n
+        return tuple(results)
 
     def infer_raw_batch(
         self, raw_items: Sequence[Qwen21RawInferenceItem]
@@ -1074,6 +1219,22 @@ def _load_pinned_tokenizer(config: Qwen21BackendConfig) -> tuple[Any, int]:
     return tokenizer, drop
 
 
+@contextmanager
+def _generation_precision_scope(config: Qwen21BackendConfig, torch: Any) -> Any:
+    enabled = (
+        config.generation_settings_json is not None
+        and json.loads(config.generation_settings_json)["mode"] != "disabled"
+    )
+    # The selected runtime resolves dtype using the current CUDA device.
+    with torch.cuda.device(config.gpu_id) if enabled else nullcontext():
+        if enabled and config.dtype == "bfloat16" and not torch.cuda.is_bf16_supported():
+            raise LocalEditorError(
+                "unsupported_runtime",
+                "Configured generation precision is unsupported on this device.",
+            )
+        yield
+
+
 def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, ModuleType]:
     """Build the source-verified Qwen-Image-2.1 class with WeeLLM-streamed components."""
 
@@ -1149,18 +1310,19 @@ def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, Modu
             return streamers
 
     device = f"cuda:{config.gpu_id}"
-    wrapper = QwenImage21Builder.from_pretrained(
-        config.official_snapshot_path,
-        device=device,
-        torch_dtype=getattr(torch, config.dtype),
-        prefetch=config.prefetch,
-        cache_to_ram=config.cache_to_ram,
-        transformer_path=config.transformer_gguf_path,
-        text_encoder_path=config.text_encoder_path,
-        vae_path=config.vae_path,
-        vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
-        ram_budget_gb=config.ram_budget_gb,
-    )
+    with _generation_precision_scope(config, torch):
+        wrapper = QwenImage21Builder.from_pretrained(
+            config.official_snapshot_path,
+            device=device,
+            torch_dtype=getattr(torch, config.dtype),
+            prefetch=config.prefetch,
+            cache_to_ram=config.cache_to_ram,
+            transformer_path=config.transformer_gguf_path,
+            text_encoder_path=config.text_encoder_path,
+            vae_path=config.vae_path,
+            vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
+            ram_budget_gb=config.ram_budget_gb,
+        )
     pipeline = getattr(wrapper, "_pipeline", None)
     if pipeline is None or pipeline.__class__.__name__ != _PIPELINE_CLASS:
         raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct Qwen-Image-2.1.")

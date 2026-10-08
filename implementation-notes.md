@@ -2971,3 +2971,7 @@ R3 implementation attempt 3 (Claude Opus 5.5, a redesign to invariants I1-I3 aft
 ## R3 Claude provider, attempt 1 (2026-10-08)
 
 Implemented user decision 193 and amended decision 194a: selectable Claude planner/audit/verifier, sibling durable reservation budget, pinned capability/SDK identities, explicit configurable verifier trust and identity-derived relation. Gemini transport and ledger behavior remain unchanged. User-approved EXIF spatial refusal supersedes planner-only normalization for audit/verification. The conservative automatic-reference authority refusal is retained; no Claude Qwen-placement receipt is fabricated. Source research, config audit, CPU evidence, mutants and unrun qualification are owned by [the task handoff](tasks/R3_CLAUDE_PROVIDER_TASK.md); design/setup findings are in [N070](docs/note/N070-claude-provider-implementation.md). Independent acceptance and live quality/performance qualification are PM-owned and pending.
+
+### GEN-QI21 attempt 1 (2026-10-08)
+
+Decisions 185/186/188a: one Qwen image service gains text-only Generations beside Edit; explicit enhanced text wins, without a VLM call. Shared scheduler/process ownership, separate generation request/evidence, and disabled unqualified profiles are implemented. Precision is a shared service choice; unsupported request/runtime fields refuse. See [N072](docs/note/N072-qwen21-images-generations.md) and [task checks/audit](tasks/R3_GEN_QI21_TASK.md). Installed WeeLLM remains the earlier build until PM's phase-2 install; no live acceptance is claimed.

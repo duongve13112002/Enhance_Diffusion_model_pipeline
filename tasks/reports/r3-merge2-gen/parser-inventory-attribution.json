@@ -1,0 +1,6 @@
+{
+  "incoming": "f698dec728d0b0438cf3dfa72d889b2e4e6a70c1",
+  "all_nine_added_rows_present_on_incoming": true,
+  "runtime_resolution_introduced_parser_sites": 0,
+  "reason_no_manifest_edit": "Existing assertion forbids UNKNOWN-PARSER-CAPABILITY; no allowed manifest row can admit the two dynamic JSON imports."
+}

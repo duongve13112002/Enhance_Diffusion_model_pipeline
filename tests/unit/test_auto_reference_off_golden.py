@@ -4,6 +4,11 @@ Decision 194a deliberately changes profile identity by requiring verifier trust.
 R3-CLAUDE-PROVIDER records old/new profile digests in its evidence inventory; no
 recorded runs are rewritten. The three gate-fixture digests retain their original
 6eb159b baseline, independently of configuration additions.
+
+GEN-QI21 explicitly adds disabled generation client/listener policies.
+Parent exports, frozen candidate identity and field attribution are recorded
+in tasks/R3_INTEGRATION_TASK.md, Merge round 2. All profile pins bind both
+accepted changes; gate fixture pins remain at their original baseline.
 """
 
 from __future__ import annotations
@@ -20,8 +25,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "510e4b6b1521678fc536a6b85beb258bb5f292b12af548b5dc074a030da44f10",
-    "configs/linux-h200.yaml": "3c9ab830e338a8f9811b9138dd2ea136d3a8901bbb5e60b9c61e2be0c20be574",
+    "configs/dev.yaml": "bb71c1532f8f37352c643e6a38a7612d83d5c4b2f4a5f3880c1d56053f6a3b41",
+    "configs/linux-h200.yaml": "f489e43b6c5c2d7614bec78c064dd9c630dfb1692cbd79eb11474d0130106a00",
     "configs/services/correction.example.yaml": (
         "6eebc9b26cdb67aef8c231703807c89dcc0a91b7d7898862de80f7c5e92618c9"
     ),
@@ -59,7 +64,7 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     resolved = load_runtime_settings(profile, ROOT)
     correction = resolved.settings.correction
     assert correction is not None and correction.references is not None
-    # Explicit verifier trust and disabled Claude settings are bound to the profile.
+    # Explicit verifier trust, Claude and generation settings are profile-bound.
     assert correction.references.mode == "off"
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False

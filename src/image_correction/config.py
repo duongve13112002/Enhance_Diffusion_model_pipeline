@@ -41,6 +41,8 @@ from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux_prompt_contract import FluxPromptContract
+from .image_generation import GenerationSettings
+from .image_generation_client import GenerationClientSettings
 from .knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
     MAX_CONFLICT_PAYLOAD_BYTES,
@@ -1688,6 +1690,7 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
     {
         "safetensors_package",
         "images_edit",
+        "images_generations",
         "concurrency_mode",
         "flux_prompt_contract",
         "flux_prompt_projections",
@@ -1743,6 +1746,10 @@ class SafetensorsEditorPackageSettings(FrozenConfigModel):
 
 
 class LocalEditorSettings(FrozenConfigModel):
+    def edit_evidence_projection(self) -> dict[str, Any]:
+        """Bind every shared/Edit setting, excluding the independent generation policy."""
+        return self.model_dump(mode="json", exclude={"images_generations"})
+
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
@@ -1888,6 +1895,9 @@ class LocalEditorSettings(FrozenConfigModel):
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
     service: ManagedServiceApiSettings | None = None
     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
+    images_generations: GenerationSettings | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     images_edit: ManagedImagesEditSettings | None = None
     # R2 WP12-B2b decision 56: ``capacity_one`` serves one request at a time with no
     # micro-batching and no concurrency evidence; a concurrent request is refused with
@@ -1970,6 +1980,31 @@ class LocalEditorSettings(FrozenConfigModel):
         """Return the caller budget: worker startup plus inference when managed."""
 
         return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
+
+    @model_validator(mode="after")
+    def validate_generation_listener(self) -> LocalEditorSettings:
+        gen = self.images_generations
+        if gen is not None and gen.mode != "disabled":
+            if self.safetensors_package is not None:
+                raise ValueError(
+                    "generation package format is unsupported for this managed runtime"
+                )
+            if (
+                self.deployment_mode != "managed_local"
+                or self.backend != "qwen_image_2_1"
+                or self.images_edit is None
+            ):
+                raise ValueError("generation requires one managed Qwen image listener with Edit")
+            if gen.encoding is None:
+                raise ValueError("managed generation requires explicit encoder settings")
+            if gen.precision != self.dtype or gen.max_n > (self.max_batch_size or 0):
+                raise ValueError("generation precision or batch envelope differs from shared model")
+            assert self.source_max_side is not None and self.source_max_pixels is not None
+            if gen.max_side > self.source_max_side or gen.max_pixels > self.source_max_pixels:
+                raise ValueError("generation geometry exceeds shared worker envelope")
+            if self.qwen_image is None or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens:
+                raise ValueError("generation tokens exceed shared tokenizer envelope")
+        return self
 
     def _validate_qwen_image_binding(
         self,
@@ -2427,7 +2462,14 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
             if self.backend == "qwen_image_2_1" and (
                 self.device != "cuda"
-                or self.dtype != "bfloat16"
+                or (
+                    self.dtype != "bfloat16"
+                    and not (
+                        self.images_generations is not None
+                        and self.images_generations.mode != "disabled"
+                        and self.dtype == "float32"
+                    )
+                )
                 or self.gpu_count == 0
                 or self.source_size_multiple != 32
             ):
@@ -5120,6 +5162,8 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     """Inventory every cross-service outbound binding in a test profile."""
 
     destinations: list[object] = []
+    if settings.generation is not None and settings.generation.request.mode != "disabled":
+        destinations.append(settings.generation)
     if settings.vision is not None and settings.vision.deployment_mode == "external":
         destinations.append(settings.vision)
     if settings.segmentation is not None and settings.segmentation.deployment_mode == "external":
@@ -5357,6 +5401,9 @@ class RuntimeSettings(FrozenConfigModel):
     verification: VerificationSettings
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
+    generation: GenerationClientSettings | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     requirement_planner: RequirementPlannerSettings | None = None
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # C2: absent means disabled, so an added object routes to review with
@@ -5413,6 +5460,54 @@ class RuntimeSettings(FrozenConfigModel):
             for path in gemini_paths
         ):
             raise ValueError("Claude requires its own durable call ledger")
+        return self
+
+    @model_validator(mode="after")
+    def validate_managed_generation_binding(self) -> RuntimeSettings:
+        client = self.generation
+        if (
+            client is None
+            or client.runtime != "managed_weellm"
+            or client.request.mode == "disabled"
+        ):
+            return self
+        from .qwen21_editor import (
+            QWEN21_MODEL_ID,
+            QWEN21_PROVIDER_ID,
+            QWEN21_RUNTIME_REVISION,
+        )
+
+        if client.identity != {
+            "model": QWEN21_MODEL_ID,
+            "provider_id": QWEN21_PROVIDER_ID,
+            "model_revision": QWEN21_REVISION,
+            "runtime_revision": QWEN21_RUNTIME_REVISION,
+        }:
+            raise ValueError("managed generation identity differs from the shared model")
+        listeners = [
+            local
+            for local in (self.editor.local, *self.editor.local_services.values())
+            if local is not None
+            and local.backend == "qwen_image_2_1"
+            and local.deployment_mode == "managed_local"
+            and local.images_generations is not None
+        ]
+        if self.editor.local is not None and not listeners:
+            raise ValueError("managed generation requires a managed Qwen editor listener")
+        if listeners:
+            matches = [local for local in listeners if local.base_url == client.base_url]
+            if not matches:
+                raise ValueError(
+                    "managed generation client must bind one listener and its exact policy"
+                )
+            # Profiles may name the primary listener again under local_services.
+            for listener in matches:
+                listener_policy = listener.images_generations
+                assert listener_policy is not None
+                if listener_policy.policy_digest() != client.request.policy_digest():
+                    raise ValueError(
+                        "managed generation client must bind one listener and its exact policy"
+                    )
         return self
 
     @model_validator(mode="after")

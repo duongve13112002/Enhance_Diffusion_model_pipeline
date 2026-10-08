@@ -15,7 +15,8 @@ from collections.abc import Callable, Hashable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from uuid import uuid4
 
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -76,6 +77,20 @@ from .gpu_lease import (
     GpuLeaseConflictError,
     SlotGpuLeases,
     earliest_deadline,
+)
+from .image_generation import (
+    GENERATIONS_PATH,
+    SERVER_ERROR_CODES,
+    GenerationError,
+    GenerationRequest,
+    GenerationResult,
+    GenerationSettings,
+    GenerationWorkItem,
+    normalize_generation,
+    read_generation_json,
+    recheck_generation_evidence,
+    require_generation_evidence,
+    validate_normalized,
 )
 from .image_headers import validate_encoded_image_header
 from .images_edit_endpoint import (
@@ -281,6 +296,7 @@ class EditorManagedService:
     ) -> None:
         self.config = config
         self.capabilities = capabilities
+        self.generation_settings: GenerationSettings | None = None
         if capabilities.max_reference_images > config.reference_hard_limit:
             raise ValueError("editor reference capability exceeds configured reference limit")
         base_prefix = _QUALIFICATION_BASE_PREFIXES.get(capabilities.backend_id)
@@ -339,7 +355,7 @@ class EditorManagedService:
         # R2 WP12-A1 host GPU leases: held from before a batch until a successful unload.
         self._gpu_leases: SlotGpuLeases | None = None
         self._slot_leases: dict[int, GpuLease] = {}
-        self._scheduler = ConcurrentBatchScheduler[EditorWorkItem, EditorResult, Hashable](
+        self._scheduler = ConcurrentBatchScheduler[Any, Any, Hashable](
             self._process_batch,
             max_queue_size=config.max_queue_size,
             max_batch_size=config.max_batch_size,
@@ -400,11 +416,14 @@ class EditorManagedService:
             if reference_admitted:
                 key = (key, object())
             admitted = time.monotonic()
-            return self._scheduler.submit(
-                EditorWorkItem(request, admitted + timeout, admitted_monotonic=admitted),
-                key=key,
-                timeout_seconds=timeout,
-                on_late_completion=release_admission,
+            return cast(
+                EditorResult,
+                self._scheduler.submit(
+                    EditorWorkItem(request, admitted + timeout, admitted_monotonic=admitted),
+                    key=key,
+                    timeout_seconds=timeout,
+                    on_late_completion=release_admission,
+                ),
             )
         except ServiceDeadlineError as error:
             deferred_release = error.work_continues
@@ -412,6 +431,66 @@ class EditorManagedService:
         finally:
             if not deferred_release:
                 release_admission()
+
+    def generation_identity(self) -> dict[str, str]:
+        cap = self.capabilities
+        return {
+            "model": cap.model_id,
+            "provider_id": cap.provider_id,
+            "model_revision": cap.model_revision,
+            "runtime_revision": cap.runtime_revision,
+        }
+
+    def generate(
+        self, request: GenerationRequest, *, timeout_seconds: float | None = None
+    ) -> GenerationResult:
+        settings = self.generation_settings
+        if settings is None or settings.mode == "disabled":
+            raise GenerationError("generation_disabled", 503)
+        validate_normalized(request, settings)
+        backend = self._registries[0].resolve(self.capabilities.backend_id)
+        validate = getattr(backend, "validate_generation", None)
+        if not callable(validate):
+            raise GenerationError("unsupported_runtime", 503)
+        validate(request)
+        with self._lock:
+            if self._closed or self._unhealthy:
+                raise ServiceBusyError("image service is unavailable")
+        if not self._admission.acquire(blocking=False):
+            raise ServiceBusyError("image concurrent request limit is exhausted")
+        deferred = False
+        try:
+            timeout = (
+                self.config.end_to_end_deadline_seconds
+                if timeout_seconds is None
+                else timeout_seconds
+            )
+            if (
+                type(timeout) not in (int, float)
+                or not math.isfinite(timeout)
+                or not 0 < timeout <= self.config.end_to_end_deadline_seconds
+            ):
+                raise ValueError("generation timeout invalid")
+            key: Hashable = request.compatibility_key()
+            # n>1 already is a native image batch; never coalesce beyond the shared envelope.
+            if request.n > 1:
+                key = (key, object())
+            now = time.monotonic()
+            result = self._scheduler.submit(
+                GenerationWorkItem(request, now + timeout, now),
+                key=key,
+                timeout_seconds=timeout,
+                on_late_completion=self._admission.release,
+            )
+            if not isinstance(result, GenerationResult):
+                raise GenerationError("invalid_output", 502)
+            return result
+        except ServiceDeadlineError as error:
+            deferred = error.work_continues
+            raise
+        finally:
+            if not deferred:
+                self._admission.release()
 
     def snapshot(self) -> ConcurrencySnapshot:
         return self._scheduler.snapshot()
@@ -620,7 +699,7 @@ class EditorManagedService:
             finally:
                 lease.release()
 
-    def _process_batch(self, work_items: tuple[EditorWorkItem, ...]) -> tuple[EditorResult, ...]:
+    def _process_batch(self, work_items: tuple[Any, ...]) -> tuple[Any, ...]:
         with self._lock:
             if self._closed or self._unhealthy or not self._available_slots:
                 raise ServiceBusyError("editor service has no available device worker")
@@ -630,6 +709,25 @@ class EditorManagedService:
         started = time.monotonic()
         outcome = "completed"
         try:
+            if isinstance(work_items[0], GenerationWorkItem):
+                if not all(isinstance(item, GenerationWorkItem) for item in work_items):
+                    raise GenerationError("incompatible_batch")
+                backend = registry.resolve(self.capabilities.backend_id)
+                generate = getattr(backend, "generate_batch", None)
+                if not callable(generate):
+                    raise GenerationError("unsupported_runtime", 503)
+                generated = tuple(generate(work_items))
+                if len(generated) != len(work_items):
+                    raise GenerationError("invalid_output", 502)
+                for item, result in zip(work_items, generated, strict=True):
+                    if not isinstance(result, GenerationResult):
+                        raise GenerationError("invalid_output", 502)
+                    result.validate_for(
+                        item.request,
+                        identity=self.generation_identity(),
+                        max_bytes=self.config.max_output_bytes,
+                    )
+                return generated
             results = registry.edit_batch(work_items)
             for item, result in zip(work_items, results, strict=True):
                 if (
@@ -1009,6 +1107,9 @@ def qwen21_backend_config_from_settings(
         inference_steps=settings.inference_steps,
         condition_resolution=qwen.condition_resolution,
         condition_size_policy=qwen.condition_size_policy,
+        generation_settings_json=None
+        if settings.images_generations is None
+        else settings.images_generations.model_dump_json(),
         use_kv_cache=qwen.use_kv_cache,
         max_prompt_tokens=qwen.max_prompt_tokens,
         max_output_bytes=settings.max_output_bytes,
@@ -1217,6 +1318,9 @@ def create_editor_app(
     *,
     authorization_value: str | None = None,
     images_edit: ManagedImagesEditSettings | None = None,
+    images_generations: GenerationSettings | None = None,
+    generation_root: Path | None = None,
+    generation_deployment: dict[str, Any] | None = None,
 ) -> Any:
     """Expose the versioned editor contract and, when configured, OpenAI Images Edit.
 
@@ -1240,6 +1344,42 @@ def create_editor_app(
         or service.capabilities.supports_pixel_exact
     ):
         raise ValueError("WeeLLM service requires its evidence-bound managed capability")
+
+    def bound_generation_deployment() -> dict[str, Any]:
+        assert images_generations is not None and generation_deployment is not None
+        if images_generations.mode != "qualified":
+            return generation_deployment
+        from .images_edit_served_evidence import ServedReportError, served_runtime_identity
+
+        try:
+            runtime = served_runtime_identity()
+        except (ServedReportError, OSError, ValueError):
+            raise GenerationError("unsupported_runtime", 503) from None
+        return {**generation_deployment, "runtime": runtime}
+
+    generation_evidence: dict[str, Any] | None = None
+    if images_generations is not None:
+        if service.capabilities.backend_id != "qwen_image_2_1" or endpoint_config is None:
+            raise ValueError("generation requires the same Qwen Images Edit listener")
+        from .config import QWEN21_REVISION
+        from .qwen21_editor import QWEN21_MODEL_ID, QWEN21_RUNTIME_REVISION
+
+        if images_generations.mode != "disabled" and service.generation_identity() != {
+            "model": QWEN21_MODEL_ID,
+            "provider_id": QWEN21_PROVIDER_ID,
+            "model_revision": QWEN21_REVISION,
+            "runtime_revision": QWEN21_RUNTIME_REVISION,
+        }:
+            raise ValueError("generation package identity is unsupported")
+        if generation_root is None or generation_deployment is None:
+            raise ValueError("generation needs a root and deployment binding")
+        generation_evidence = require_generation_evidence(
+            generation_root,
+            images_generations,
+            service.generation_identity(),
+            deployment=bound_generation_deployment(),
+        )
+        service.generation_settings = images_generations
 
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import JSONResponse
@@ -1424,6 +1564,92 @@ def create_editor_app(
             finally:
                 endpoint_admission.release()
 
+    if images_generations is not None:
+
+        @app.get(GENERATIONS_PATH + "/capabilities")
+        async def generation_capabilities(request: Request) -> Any:
+            try:
+                authorize(request, bearer=True)
+                assert generation_root is not None and generation_deployment is not None
+                evidence = await run_in_threadpool(
+                    recheck_generation_evidence,
+                    generation_root,
+                    images_generations,
+                    generation_evidence,
+                )
+                return {
+                    "path": GENERATIONS_PATH,
+                    "qualified": evidence is not None,
+                    "supported_fields": [] if evidence is None else evidence["supported_fields"],
+                    "identity": service.generation_identity(),
+                }
+            except HTTPException:
+                return JSONResponse(openai_error_body("unauthorized", status=401), status_code=401)
+            except GenerationError as error:
+                return JSONResponse(
+                    openai_error_body(error.code, status=error.status), status_code=error.status
+                )
+
+        @app.post(GENERATIONS_PATH)
+        async def images_generation_route(request: Request) -> Any:
+            deadline = (
+                asyncio.get_running_loop().time() + service.config.end_to_end_deadline_seconds
+            )
+
+            def failure(status: int, code: str, param: str | None = None) -> Any:
+                if code not in SERVER_ERROR_CODES:
+                    status, code, param = 500, "runtime_failed", None
+                body = openai_error_body(code, status=status)
+                if param is not None:
+                    body["error"]["param"] = param
+                return JSONResponse(body, status_code=status)
+
+            try:
+                authorize(request, bearer=True)
+            except HTTPException:
+                return failure(401, "unauthorized")
+            if not endpoint_admission.acquire():
+                return failure(429, "overloaded")
+            try:
+                async with asyncio.timeout_at(deadline):
+                    if images_generations.mode == "disabled":
+                        raise GenerationError("generation_disabled", 503)
+                    assert generation_root is not None and generation_deployment is not None
+                    evidence = await run_in_threadpool(
+                        recheck_generation_evidence,
+                        generation_root,
+                        images_generations,
+                        generation_evidence,
+                    )
+                    raw = await read_generation_json(
+                        request, max_bytes=service.config.max_request_body_bytes
+                    )
+                    if raw.get("model") != service.capabilities.model_id:
+                        raise GenerationError("model_mismatch")
+                    if evidence is not None and set(raw) - set(evidence["supported_fields"]):
+                        unsupported = sorted(set(raw) - set(evidence["supported_fields"]))
+                        raise GenerationError("runtime_field_unsupported", param=unsupported[0])
+                    generated_request = normalize_generation(
+                        raw, images_generations, request_id=uuid4().hex
+                    )
+                    result = await run_non_abandonable_thread(
+                        service.generate,
+                        generated_request,
+                        timeout_seconds=_remaining_budget(deadline, service.config),
+                    )
+                    body = result.response(
+                        generated_request,
+                        identity=service.generation_identity(),
+                        max_bytes=service.config.max_output_bytes,
+                    )
+                    return JSONResponse(body)
+            except GenerationError as error:
+                return failure(error.status, error.code, error.param)
+            except Exception as error:
+                return failure(*_service_failure(error, invalid_status=400))
+            finally:
+                endpoint_admission.release()
+
     return app
 
 
@@ -1456,6 +1682,7 @@ def _service_failure(error: Exception, *, invalid_status: int) -> tuple[int, str
         status = {
             "condition_output_size_mismatch": 400,
             "out_of_memory": 507,
+            "output_mode_unsupported": 502,
             "setup_required": 503,
             "resource_limited": 429,
             "runtime_failed": 500,

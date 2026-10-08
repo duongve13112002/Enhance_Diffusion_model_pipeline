@@ -219,6 +219,8 @@ HTTP_CALLER_IDS = frozenset({"qwen-http-a", "qwen-http-b"})
 HTTP_REFERENCE_ID = "qwen-http-reference"
 _HTTP_WRONG_ID = "qwen-http-wrong"
 BASE_IMPLEMENTATION_FILES = (
+    "image_generation.py",
+    "image_generation_client.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -241,6 +243,8 @@ BASE_IMPLEMENTATION_FILES = (
     "json_depth.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
+    "image_generation.py",
+    "image_generation_client.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -259,6 +263,10 @@ SERVICE_IMPLEMENTATION_FILES = (
     "json_depth.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
+    "owned_service_diagnostics.py",
+    "images_edit_qualification.py",
+    "image_generation.py",
+    "image_generation_client.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -2312,7 +2320,7 @@ def validate_qwen21_http_report(
 def http_configuration_sha256(
     resolved: ResolvedRuntimeSettings, binding: Qwen21RouteBinding
 ) -> str:
-    """Hash the route closure, excluding only the HTTP report's own path and hash."""
+    """Hash Edit/shared closure, excluding generation policy and this report's binding."""
 
     route = resolved.settings.editor.services[binding.route_id]
     local = resolved.settings.editor.local_for_route(binding.route_id)
@@ -2324,7 +2332,7 @@ def http_configuration_sha256(
     material = {
         "route_id": binding.route_id,
         "route": projection,
-        "local": local.model_dump(mode="json"),
+        "local": local.edit_evidence_projection(),
         "managed_paths": {
             name: str(resolved.managed_paths[name])
             for name in ("cache_root", "temp_root", "output_root")
@@ -2527,6 +2535,8 @@ def _recompute_envelope(
 
 def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConfig) -> str:
     payload = asdict(backend)
+    # Text generation policy is independently qualified; Edit binds only Edit settings.
+    payload.pop("generation_settings_json")
     payload["project_root"] = "."
     for name in (
         "official_snapshot_path",

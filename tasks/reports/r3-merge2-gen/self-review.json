@@ -1,0 +1,26 @@
+{
+  "frozen_source_and_profiles_match": 264,
+  "validators": {
+    "validate_claude_boundary": "AST identical to 0ccac190d124de9526ba6b079c5c674b2bd99d95",
+    "validate_managed_generation_binding": "AST identical to f698dec728d0b0438cf3dfa72d889b2e4e6a70c1"
+  },
+  "gate_pins_unchanged": {
+    "BASE_EDIT_BUNDLE": "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820",
+    "BASE_EDIT_OUTCOME": "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812",
+    "BASE_NO_OP_OUTCOME": "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+  },
+  "tests": {
+    "core": {
+      "passed": 1332,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0
+    },
+    "shared": {
+      "passed": 344,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 7
+    }
+  }
+}

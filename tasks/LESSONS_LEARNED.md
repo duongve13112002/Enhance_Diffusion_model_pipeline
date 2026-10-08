@@ -1104,3 +1104,7 @@ Add new full entries here (newest first).
 - **Symptom:** three R3 attempts closed the "absent object enters without F4 authority" class one label at a time: attempt 1 gated the placement region kind, attempt 2 the ADD operation, and each review then reached the same wrong authorization through another label (`replace`, `relation` and others on an unobserved entity).
 - **Root cause:** every gate trusted a field the plan author chooses instead of the observable fact that the edit introduces content absent from SOURCE, and each gate carried its own copy of the check.
 - **Prevention:** state the invariant over observed facts (operation and SOURCE visibility of every target and region entity), implement it once as a shared predicate and call it at every gate, and generate operation x visibility x region-family cases with Hypothesis against an independent oracle. A review finding about one label is fixed for all labels.
+
+- GEN-QI21: two baseline commands selected a test from the wrong module and collected nothing. Build node selections from the recorded failure inventory, verify their source definitions, and preserve collection errors separately from test results.
+
+- GEN-QI21 fix round: report cleanup stopped on UnicodeDecodeError before deletion because Windows PowerShell redirected stdout as UTF-16. Inspect the BOM before reading and normalize owned reports to UTF-8 while preserving their exact text; archived evidence bytes stay unchanged.

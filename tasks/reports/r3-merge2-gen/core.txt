@@ -1,0 +1,58 @@
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [  5%]
+........................................................................ [ 10%]
+........................................................................ [ 16%]
+........................................................................ [ 21%]
+........................................................................ [ 27%]
+........................................................................ [ 32%]
+........................................................................ [ 37%]
+........................................................................ [ 43%]
+........................................................................ [ 48%]
+........................................................................ [ 54%]
+........................................................................ [ 59%]
+........................................................................ [ 64%]
+........................................................................ [ 70%]
+........................................................................ [ 75%]
+F....................................................................... [ 81%]
+........................................................................ [ 86%]
+........................................................................ [ 91%]
+........................................................................ [ 97%]
+.....................................                                    [100%]
+================================== FAILURES ===================================
+______________________ test_closed_capability_inventory _______________________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+    def test_closed_capability_inventory() -> None:
+        source = Path(image_correction.__file__).parent
+        actual = inventory(source)
+        manifest = json.loads(
+            (Path(__file__).parents[1] / "fixtures/r3_depth_inventory.json").read_text(encoding="utf-8")
+        )
+        expected = [
+            {
+                key: value
+                for key, value in row.items()
+                if key not in {"class", "reason", "upstream", "byte_cap"}
+            }
+            for row in manifest
+        ]
+>       assert actual == expected
+E       AssertionError: assert [{'file': 'ap... 1, ...}, ...] == [{'file': 'ap... 1, ...}, ...]
+E         
+E         At index 43 diff: {'file': 'editor_process.py', 'function': '_decode_generation_result', 'parser': 'image_generation.GenerationResult.model_validate_json', 'ordinal': 1, 'call': 'GenerationResult.model_validate_json(json.dumps(value))', 'bounded': False} != {'file': 'editor_safetensors.py', 'function': 'validate_backend_package_paths', 'parser': 'validate_json_bounded', 'ordinal': 1, 'call': 'validate_json_bounded(SafetensorsEditorPackageSettings, config.safetensors_package_json, max_depth=MAX_STORED_JSON_DEPTH)', 'bounded': True}
+E         Left contains 9 more items, first extra ...
+E         
+E         ...Full output truncated (2 lines hidden), use '-vv' to show
+
+tests\unit\test_json_depth.py:391: AssertionError
+============================== warnings summary ===============================
+tests/unit/test_json_depth.py::test_jsonl_units_are_guarded_independently
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_json_depth.py::test_closed_capability_inventory - Asse...
+1 failed, 1332 passed, 1 warning in 179.51s (0:02:59)

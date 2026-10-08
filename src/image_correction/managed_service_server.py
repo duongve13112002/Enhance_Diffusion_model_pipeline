@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import uvicorn
 
@@ -21,6 +21,7 @@ from .editor_service import (
 )
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import slot_gpu_leases_from_settings
+from .image_generation import json_digest
 from .owned_service_events import run_listener
 from .private_flux_evaluation import (
     FluxRouteError,
@@ -279,6 +280,19 @@ def serve_editor_service(
             service = editor_service_from_settings(resolved, capabilities=capabilities)
         try:
             _attach_gpu_leases(resolved, local, service)
+            generation_options: dict[str, Any] = {}
+            generation_settings = getattr(local, "images_generations", None)
+            if generation_settings is not None:
+                generation_options = {
+                    "images_generations": generation_settings,
+                    "generation_root": cast(Any, resolved).project_paths.root,
+                    "generation_deployment": {
+                        "base_url": local.base_url,
+                        "gpu_ids": list(local.gpu_ids or ()),
+                        "dtype": local.dtype,
+                        "listener_sha256": generation_listener_digest(local),
+                    },
+                }
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
                     create_editor_app(
@@ -286,6 +300,7 @@ def serve_editor_service(
                         authorization_value=security.raw_authorization(),
                         # R2 WP12-A2: absent on pre-A2 profiles, which serve no endpoint.
                         images_edit=getattr(local, "images_edit", None),
+                        **generation_options,
                     ),
                     security,
                     bearer=False,
@@ -493,3 +508,91 @@ def _required_attr(value: object, name: str) -> Any:
     if result is None:
         raise ManagedServiceServerError("managed service configuration is incomplete")
     return result
+
+
+def generation_listener_digest(local: Any) -> str:
+    """Bind shared listener, model and residency fields; never Edit policy or evidence."""
+    # Protocol-bound field inventory, not a deployment default. Generation inference
+    # choices are bound by its own policy; the shared hardware/loader remains bound here.
+    fields = {
+        "backend",
+        "model_package_id",
+        "model_family",
+        "model_variant",
+        "model_task",
+        "model_package_layout",
+        "model_primary_format",
+        "model_quantization_profile",
+        "model_source_key_convention",
+        "model_package_support_status",
+        "deployment_mode",
+        "base_url",
+        "allow_remote_endpoint",
+        "service_api_key_file",
+        "tls_ca_bundle_file",
+        "artifact_repository",
+        "artifact_revision",
+        "artifact_manifest_path",
+        "model_snapshot_path",
+        "transformer_artifact_repository",
+        "transformer_artifact_revision",
+        "transformer_artifact_manifest_path",
+        "transformer_gguf_path",
+        "weellm_revision",
+        "local_files_only",
+        "offline_only_startup",
+        "device",
+        "dtype",
+        "source_min_side",
+        "source_max_side",
+        "source_max_pixels",
+        "source_size_multiple",
+        "enable_vae_tiling",
+        "enable_vae_slicing",
+        "weellm_prefetch",
+        "weellm_cache_to_ram",
+        "weellm_vram_budget_gb",
+        "weellm_vram_reserve_gb",
+        "weellm_ram_budget_gb",
+        "minimum_host_ram_gb",
+        "minimum_device_vram_gb",
+        "maximum_ram_fraction",
+        "maximum_vram_fraction",
+        "resource_probe_timeout_seconds",
+        "max_request_body_bytes",
+        "max_output_bytes",
+        "max_queue_depth",
+        "max_batch_size",
+        "max_concurrent_requests",
+        "batch_window_milliseconds",
+        "request_deadline_seconds",
+        "worker_startup_timeout_seconds",
+        "gpu_ids",
+        "gpu_count",
+        "max_gpu_workers",
+        "max_cpu_workers",
+        "worker_shutdown_seconds",
+        "worker_kill_seconds",
+        "worker_max_frame_bytes",
+        "worker_cpu_threads",
+        "resource_residency",
+        "idle_grace_seconds",
+        "allow_warm_pool",
+        "gpu_sharing",
+        "concurrency_mode",
+    }
+    values = local.model_dump(mode="json")
+    material = {name: values[name] for name in fields}
+    material["qwen_image"] = local.qwen_image.model_dump(
+        mode="json", exclude={"condition_resolution", "condition_size_policy"}
+    )
+    material["service"] = local.service.model_dump(
+        mode="json",
+        exclude={
+            "capability_evidence_path",
+            "capability_evidence_sha256",
+            "concurrency_evidence_path",
+            "concurrency_evidence_sha256",
+        },
+    )
+    return json_digest(material)

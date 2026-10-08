@@ -170,6 +170,10 @@ _HOST_CHECK_DISTANCE = 0.08
 
 # Exact project-import closure of this entry point, independently tested.
 IMPLEMENTATION_FILES = (
+    "owned_service_diagnostics.py",
+    "images_edit_qualification.py",
+    "image_generation.py",
+    "image_generation_client.py",
     "__init__.py",
     "audit_plan.py",
     "audit_service.py",

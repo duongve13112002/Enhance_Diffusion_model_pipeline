@@ -360,3 +360,5 @@ Install the pinned cloud dependency through the PM-managed environment profile (
 Caching requires an explicit `prompt_cache_ttl`: null when off, `5m` or `1h` for system caching.
 
 The bounded smoke command is `python scripts/claude_vlm_smoke.py --project-root <project_root> --config configs/claude-vlm.example.yaml`. Default mode performs no calls and does not read a key. Adding `--live` explicitly authorizes at most four HTTP calls (Models API included); it still requires an enabled role and `policy.allow_cloud`, stops at the first failure and reports ledger counts. The script has not been executed by this implementation attempt.
+
+Qwen generation settings are explicit under local `images_generations` and root `generation`. Checked-in modes are disabled; external extension maps remain empty until runtime-specific evidence exists. Explicit `generation.server_fixed_fields` binds fields fixed by an external server to their exact configured policy values; overrides refuse. Managed profiles declare `[]`; external templates declare `[precision]` pending effective-value qualification. See [N072](../docs/note/N072-qwen21-images-generations.md).

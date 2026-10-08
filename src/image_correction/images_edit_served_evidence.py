@@ -152,6 +152,8 @@ _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids"
 # other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
 # checks that the list equals that closure.
 MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+    "image_generation.py",
+    "image_generation_client.py",
     "images_edit_qualification.py",
     "images_edit_served_evidence.py",
     "images_edit_endpoint.py",
@@ -791,7 +793,11 @@ def validate_served_report(
     _require_current_runtime(report)
     _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
     recorded_listener = report.get("listener")
-    current_listener = listener.model_dump(mode="json")
+    current_listener = listener.edit_evidence_projection()
+    if isinstance(recorded_listener, Mapping):
+        # Accept legacy full snapshots without letting their generation state bind Edit.
+        recorded_listener = dict(recorded_listener)
+        recorded_listener.pop("images_generations", None)
     if test_mode:
         recorded_listener = _without_security_paths(recorded_listener)
         current_listener = _without_security_paths(current_listener)

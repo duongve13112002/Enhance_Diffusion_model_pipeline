@@ -58,6 +58,8 @@ from image_correction.qwen_prompt_tokens import (
     load_qwen_prompt_counter,
 )
 
+from .image_generation_client import AsyncImageGenerationClient
+
 MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
 
 
@@ -498,3 +500,10 @@ def _unique_object(pairs: Iterable[tuple[str, Any]]) -> dict[str, Any]:
 
 def _reject_json_constant(_: str) -> Any:
     raise ValueError("non-finite JSON constant")
+
+
+def create_async_openai_images_generation_client(
+    resolved: ResolvedRuntimeSettings,
+) -> AsyncImageGenerationClient:
+    """Pipeline factory for the independently qualified Images Generations client."""
+    return AsyncImageGenerationClient.from_resolved(resolved)

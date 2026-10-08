@@ -878,6 +878,22 @@ identity. Do not infer production authority from a locally constructed plan toke
 
 ## Merge round 2
 
+### GEN-QI21 resolution session (PM-started merge, 2026-10-09)
+
+The PM update supersedes the blocked-session disposition below: the PM owns all Git writes. Actual merge parent is `0ccac190d124de9526ba6b079c5c674b2bd99d95` (the blocker-note commit atop `f9b2441`); incoming tip is `f698dec728d0b0438cf3dfa72d889b2e4e6a70c1`. Resolve only its seven conflicts, preserve both after validators and disabled provider/generation blocks, recompute attributed pins, run focused checks, leave files unstaged for the PM.
+
+**Configuration impact before runtime edit:** combine existing Claude/verification and GEN-QI21 declarations in dev/H200 and existing schema validators; no new setting/default authorized. Generation listener policies already merged automatically in dev and Qwen examples. Audit every differing profile leaf against both parents after resolution. No SAM or SQLite configuration added in this session.
+
+**Plan / evidence:** use accepted GEN task (base `415b9b7`, final fixed-field pins), Claude task (required independence scope), and A3 procedure above. Export both parents via read-only `git archive src configs`. Since the PM has not committed the merge result and Git object writes are prohibited, freeze the resolved candidate by overlaying tracked working-tree `src/configs` bytes on a parent archive, recording each hash; isolated child imports compute full identities for all nine pins. This is an uncommitted candidate snapshot, not a committed-result archive; PM verifies the same bytes after commit. Run changed-Python Ruff and selected generation/config/golden/hash-scope/Claude and shared-consumer CPU tests; defer final src mypy to the last merge as the original brief requires.
+
+**Research evidence before edit:**
+
+| Question | Source / version | Read | Finding | Class |
+|---|---|---|---|---|
+| Runtime validator union | conflicted `config.py`; both parents | raw | Claude boundary and managed-generation binding are independent after validators; each retains its own return self | source-verified |
+| Pin identity | `reviewed_authorizations.py::runtime_config_sha256`; both accepted task files; A3 procedure | raw | SHA binds canonical settings identity; explicit Claude/trust and disabled generation declarations both survive; gate pins remain fixed | source-verified |
+| Test selection | GEN task checks/follow-ups; generation tests and Claude config tests | raw | Reuse CPU doubles and shared Edit evidence/config regressions; no new library contract or live qualification | source-verified |
+
 ### Task brief
 
 - **Task name / role:** R3-INTEGRATION merge round 2 / integration developer.
@@ -948,3 +964,74 @@ The session filesystem profile makes Git metadata read-only and disallows approv
 - **What was already done:** verified exact starting state/tips and identity, read pin/research prerequisites, attempted the first authorized merge once, recorded its exact failure and all not_run work.
 - **What the next agent must do:** PM or a Git-write-capable session performs the four merges in order with the specified messages; preserves separate Claude/generation after validators, computes and attributes each pin from archived parent/result imports, fixes touched SQLite F2 wording, runs scoped checks and completes the per-key audit.
 - **What must not be repeated:** Git-write retries within this read-only sandbox; uncomputed pin replacement, gate re-pinning, evidence modification, assertion weakening, excluded-branch merges, worktree full suite or push.
+
+### GEN-QI21 completion report (PM-started merge)
+
+**Result:** all seven conflict files resolved; focused checks are **not fully green** because the accepted incoming generation source adds parser capabilities absent from the closed inventory. No Git metadata write, staging, commit or push occurred in this resolution session. The older blocked-session report above is superseded for this merge only.
+
+| Resolved file | Resolution / evidence |
+|---|---|
+| `README.md` | Retain Claude and disabled Qwen generation paragraphs |
+| `configs/README.md` | Retain complete Claude/trust instructions and generation/fixed-field instructions |
+| `configs/dev.yaml` | Retain both root blocks; automatically merged listener generation policies and verifier trust survive |
+| `configs/linux-h200.yaml` | Retain disabled Claude and external-generation declarations without inferring external field support |
+| `implementation-notes.md` | Retain both dated entries |
+| `src/image_correction/config.py` | Separate after validators with individual `return self`; both method ASTs identical to their owning parent |
+| `tests/unit/test_auto_reference_off_golden.py` | Retain `EXPECTED_PROFILE_DIGESTS` consumer contract and Claude pin semantics; add generation attribution and replace only the two proven changed profile pins |
+
+Self-review receipt: [self-review.json](reports/r3-merge2-gen/self-review.json). Conflict-marker scan over the named files plus `src/configs/tests` found none; `git diff --check` passed. Git's unmerged index entries remain for the PM to stage; absence of file markers does not imply a completed Git merge.
+
+#### Pin computation and attribution
+
+Actual parent `0ccac19`, incoming `f698dec`, GEN base `415b9b7`: each exported with `git archive --format=zip --output=<owned scratch>/<label>.zip <commit> src configs`. Each isolated child asserts its exact `image_correction/__init__.py` origin before calling `load_runtime_settings`, `runtime_settings_identity_payload` and `runtime_config_sha256` for all nine profiles. All nine old pins reproduce in **each** of the parent, incoming and base snapshots.
+
+The result has no commit yet. Freeze it by overlaying the union of parent/incoming tracked `src/configs` paths from the resolved working tree on the parent archive. Record every SHA in [candidate-files.json](reports/r3-merge2-gen/candidate-files.json). This is explicitly an **uncommitted candidate snapshot**, not a `git archive` of a merge commit; the PM must check the same bytes and archive the committed result before treating this as committed-result evidence. The final source/profile hash check matches all 264 frozen files.
+
+Actual driver: canonical `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B -X faulthandler .tmp/r3-merge2-gen-20261009/evidence.py`; child invocations include `-s -B -X faulthandler` and snapshot-specific forward-slash `PYTHONPATH`. Exact archive/child argv: [commands.json](reports/r3-merge2-gen/commands.json); isolated origins: [origins.json](reports/r3-merge2-gen/origins.json). Saved reproducible driver: [evidence.py](reports/r3-merge2-gen/evidence.py); original scratch removed at cleanup.
+
+| Profile | Old parent pin | New combined pin | Owning field change |
+|---|---|---|---|
+| `configs/dev.yaml` | `510e4b6b1521678fc536a6b85beb258bb5f292b12af548b5dc074a030da44f10` | `bb71c1532f8f37352c643e6a38a7612d83d5c4b2f4a5f3880c1d56053f6a3b41` | GEN-QI21 root `generation.*` and `editor.local_services.{qwen-image,qwen-image-2048}.images_generations.*` |
+| `configs/linux-h200.yaml` | `3c9ab830e338a8f9811b9138dd2ea136d3a8901bbb5e60b9c61e2be0c20be574` | `f489e43b6c5c2d7614bec78c064dd9c630dfb1692cbd79eb11474d0130106a00` | GEN-QI21 root `generation.*` |
+
+The other seven profile pins remain byte-for-byte equal to the parent. [Per-pin receipt](reports/r3-merge2-gen/pin-attribution.json) lists old parent, incoming and new value plus every old/new identity field. Against the parent, **only** generation fields differ. Against incoming, **only** `claude.*` and `verification.independence_scope` differ, from the accepted Claude branch/decision 194a. The three gate-fixture constants remain at `6eb159b` baseline and their actual golden test passed. A9's nine imported off-mode assertions passed with the same table. No unexplained pin, gate change, evidence hash rebind or `runs/` edit.
+
+#### Configuration audit
+
+No setting, default or literal introduced beyond the accepted branches. [Row-by-row audit](reports/r3-merge2-gen/configuration-audit.md) and [values versus both parents](reports/r3-merge2-gen/configuration-audit.json) cover **440 differing YAML leaf rows** across the tracked profile union, including the byte-identical complete Claude example inherited from the parent. Each row records owning branch, profile/key, both parent values, validation/test selection and literal class. The exact bounds and specific override/refusal contracts remain owned by the accepted [GEN task audit](R3_GEN_QI21_TASK.md#configuration-audit) and [Claude task audit](R3_CLAUDE_PROVIDER_TASK.md).
+
+- Generation policy/client/listener leaves: existing `GenerationSettings`, `GenerationClientSettings` and `LocalEditorSettings` validation plus the preserved runtime listener-binding validator; three generation test modules passed.
+- Claude leaves/trust: existing required Claude schema and preserved boundary validator; all seven `test_claude_*.py` modules and `test_config.py` passed.
+- Retained deployment values are `configurable`; schema/root declaration and mandated no-retry/one-attempt values are `protocol-bound`; pinned capability digest is `artifact-bound`; unchanged authority/validation refusal invariants are `safety-bound`; golden constants are `test-only`. No `defect` literal retained by the conflict resolution. Parser inventory residual below is not relabelled as a safe exception.
+
+#### Exact checks and counts
+
+All pytest commands sequential, direct Codex limiter exception, canonical Python, `-B -X faulthandler`, disabled user site/bytecode, worktree source origin asserted, `-n 2`, absolute forward-slash `-o pythonpath`, task-local TEMP/TMP/Hypothesis/cache/basetemp. `ANTHROPIC_BASE_URL` removed by name without inspecting its value. Interpreter Python 3.12.10, pip 25.0.1: [environment](reports/r3-merge2-gen/environment.json).
+
+| Check | Exact result / command receipt |
+|---|---|
+| Ruff check, 23 changed Python files | `All checks passed!` / [argv and exit](reports/r3-merge2-gen/ruff-command.json) |
+| Ruff format --check, same files | **`23 files already formatted`** / [argv and exit](reports/r3-merge2-gen/format-command.json) |
+| Core: three GEN modules; config/golden/A9 pins/evidence scopes; all seven Claude modules; JSON depth/indirection | **1332 passed, 1 failed**, 179.51 s / [exact argv](reports/r3-merge2-gen/core-command.json), [selection](reports/r3-merge2-gen/core-selection.txt), [output](reports/r3-merge2-gen/core.txt) |
+| Shared: remaining accepted 14-module follow-up consumers, bounded non-network selections | **344 passed, 7 skipped**, 43.68 s / [exact argv and exclusions](reports/r3-merge2-gen/shared-command.json), [selection](reports/r3-merge2-gen/shared-selection.txt), [output](reports/r3-merge2-gen/shared.txt) |
+| Aggregate | **1676 passed, 7 skipped, 1 failed**; CPU unit/contract and labelled doubles; no worker crash, access violation or hang |
+| Source/configuration freeze, validator ASTs, gate constants, conflict markers, whitespace | Pass / self-review receipt and scoped read-only commands |
+
+The initial inline import-origin command hit PowerShell quote handling (`NameError: name 'src' is not defined`), before reporting any origin. File-based check runner corrected the harness and asserted the origin before both test commands; no test result was taken from the failed inline command. The first audit generator stopped on common fields in the new accepted Claude example; exact byte equality to the parent and existing example/common-section tests classify those inherited rows. No runtime/pin assertion was changed to correct either harness issue.
+
+#### Residuals and not_run
+
+1. **Closed JSON inventory — sole failed test:** `tests/unit/test_json_depth.py::test_closed_capability_inventory` at line 391. Nine added rows, no removed row: one in `editor_process.py`, two in new `image_generation.py`, three in new `image_generation_client.py`, three in `qwen21_editor.py`. Two dynamic `__import__('json')` sites are `UNKNOWN-PARSER-CAPABILITY`, which the unchanged test explicitly forbids. [Exact rows/calls](reports/r3-merge2-gen/parser-inventory-delta.json), [incoming attribution](reports/r3-merge2-gen/parser-inventory-attribution.json). All nine are present in incoming `f698dec` source; none is introduced by validator union. No manifest was changed: adding UNKNOWN rows or allowing them would weaken an assertion, and resolving the parser/serialization spellings requires a separately scoped source/inventory repair. No security or live-failure claim inferred from the static failure.
+2. SQLite F2 stale-scope list/note wording: **residual**, neither owning file is touched by this GEN merge. Reconcile during the later SQLite merge as assigned; include reviewed-placement and WP8 whole-package scopes.
+3. Seven skips: Linux procfs (1), absent ignored diagnostic runs (1), absent pinned Qwen processor files (4), unavailable Windows symlink privilege (1). These paths are `not_run` to completion; no download/install/privilege workaround.
+4. `not_run`: real socket/TLS loopback cases and Windows real-child launcher case (five named exclusions in shared argv; network restriction and absent worktree venv); other real-network/process qualification nodes outside selected consumers; inherited broad 147-importer replay/old mutants/full suite (no new changed target or explicit prohibition); final src mypy and correction/SAM/four-merge final selection (deferred to final merge under original brief); Linux/CI/GPU/model/provider/live quality/performance checks (outside authorization).
+5. Existing source-bound live qualification remains stale; no report or profile evidence reference rewritten. Precision and DINO-service branches remain excluded.
+
+#### Handoff
+
+- **Current status:** GEN-QI21 file conflicts resolved; **NOT READY for an all-green integration verdict** because of the incoming parser inventory residual. PM owns staging/commit and any repair assignment.
+- **What was already done:** seven semantic unions, exact validator preservation, both-parent/base pin reproductions, two attributed combined pins, 440-row configuration audit, 1676 passing focused tests/static checks and full failure/skip accounting.
+- **What the next agent must do:** PM reviews the resolved paths and parser residual, performs the committed-result archive/hash check and Git writes; then starts SAM-declare. Separately assign the parser/serialization inventory repair; retain all existing refusal assertions. Final mypy and remaining batch checks follow the original brief.
+- **What must not be repeated:** current passing tests/static checks on unchanged bytes, accepted branch mutants/broad/full-suite replays, Git metadata writes from Codex, gate re-pins, evidence edits, parser-refusal weakening, unavailable-child/network/model/provider workarounds or excluded-branch merges.
+
+Owned scratch cleanup reclaimed **43,704,185 bytes**, removing 1,815 files and 1,511 directories; the owned root no longer exists. Preflight rejected links/reparse points and verified containment before deletion. [Cleanup receipt](reports/r3-merge2-gen/cleanup.json). Only small scripts, audit/command/hash receipts, test logs/XML and selections are retained in `tasks/reports/r3-merge2-gen/`; both test/check sessions and static-inspection commands exited, with no detached process or service started.

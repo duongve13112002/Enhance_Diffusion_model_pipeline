@@ -1,0 +1,77 @@
+{
+  "added": [
+    {
+      "file": "editor_process.py",
+      "function": "_decode_generation_result",
+      "parser": "image_generation.GenerationResult.model_validate_json",
+      "ordinal": 1,
+      "call": "GenerationResult.model_validate_json(json.dumps(value))",
+      "bounded": false
+    },
+    {
+      "file": "image_generation.py",
+      "function": "strict_generation_json",
+      "parser": "json_depth.loads_bounded",
+      "ordinal": 1,
+      "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+      "bounded": false
+    },
+    {
+      "file": "image_generation.py",
+      "function": "parse_generation_requests",
+      "parser": "GenerationRequest.model_validate_json",
+      "ordinal": 1,
+      "call": "GenerationRequest.model_validate_json(json.dumps(row, allow_nan=False))",
+      "bounded": false
+    },
+    {
+      "file": "image_generation_client.py",
+      "function": "generate",
+      "parser": "UNKNOWN-PARSER-CAPABILITY",
+      "ordinal": 1,
+      "call": "__import__('json')",
+      "bounded": false
+    },
+    {
+      "file": "image_generation_client.py",
+      "function": "generate",
+      "parser": "image_generation.GenerationResult.model_validate_json",
+      "ordinal": 1,
+      "call": "GenerationResult.model_validate_json(__import__('json').dumps({**receipt, 'images': [row['b64_json'] for row in decoded['data']]}))",
+      "bounded": false
+    },
+    {
+      "file": "image_generation_client.py",
+      "function": "generate",
+      "parser": "UNKNOWN-PARSER-CAPABILITY",
+      "ordinal": 2,
+      "call": "__import__('json')",
+      "bounded": false
+    },
+    {
+      "file": "qwen21_editor.py",
+      "function": "__post_init__",
+      "parser": "json.loads",
+      "ordinal": 1,
+      "call": "json.loads(self.generation_settings_json)",
+      "bounded": false
+    },
+    {
+      "file": "qwen21_editor.py",
+      "function": "generation_settings",
+      "parser": "image_generation.GenerationSettings.model_validate_json",
+      "ordinal": 1,
+      "call": "GenerationSettings.model_validate_json(self.config.generation_settings_json)",
+      "bounded": false
+    },
+    {
+      "file": "qwen21_editor.py",
+      "function": "_generation_precision_scope",
+      "parser": "json.loads",
+      "ordinal": 1,
+      "call": "json.loads(config.generation_settings_json)",
+      "bounded": false
+    }
+  ],
+  "removed": []
+}

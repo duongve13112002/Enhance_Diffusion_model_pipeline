@@ -153,6 +153,10 @@ _REFERENCE_TRANSPOSES = (
     ("rotate", "ROTATE_180"),
 )
 IMPLEMENTATION_FILES = (
+    "owned_service_diagnostics.py",
+    "images_edit_qualification.py",
+    "image_generation.py",
+    "image_generation_client.py",
     "flux2_private_http.py",
     "cli.py",
     "config.py",
@@ -641,7 +645,7 @@ def implementation_sha256() -> str:
 
 
 def configuration_sha256(resolved: ResolvedRuntimeSettings, binding: FluxRouteBinding) -> str:
-    """Exclude only the HTTP report's own path/hash from its configuration closure."""
+    """Exclude generation policy and this HTTP report's own path/hash from Edit closure."""
 
     route = resolved.settings.editor.services[binding.route_id]
     local = resolved.settings.editor.local_for_route(binding.route_id)
@@ -653,7 +657,7 @@ def configuration_sha256(resolved: ResolvedRuntimeSettings, binding: FluxRouteBi
     material = {
         "route_id": binding.route_id,
         "route": projection,
-        "local": local.model_dump(mode="json"),
+        "local": local.edit_evidence_projection(),
         "managed_paths": {
             name: str(resolved.managed_paths[name])
             for name in ("cache_root", "temp_root", "output_root")
