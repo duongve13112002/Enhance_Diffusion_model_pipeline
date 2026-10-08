@@ -231,6 +231,7 @@ def qwen_config(root: Path, *, name: str = "q21", **updates: Any) -> Qwen21Backe
     for path in (transformer, encoder, vae):
         path.write_bytes(b"fixture")
     values: dict[str, Any] = {
+        "allow_tf32": False,
         "project_root": root,
         "official_snapshot_path": official,
         "transformer_gguf_path": transformer,

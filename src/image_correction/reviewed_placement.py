@@ -868,11 +868,14 @@ def _configured_sam_provenance(segmentation: Any) -> SamProvenance | None:
     ):
         return None
     # Artifact-bound: same pinned SAM contract identity used by sam3_service.
+    from .resources import configured_tf32
+
     return SamProvenance(
         model_revision=segmentation.artifact_revision,
         transformers_version="5.17.0",
         device=segmentation.device,
         dtype=segmentation.dtype,
+        tf32=configured_tf32(segmentation.allow_tf32),
     )
 
 

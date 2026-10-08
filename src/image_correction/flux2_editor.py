@@ -60,7 +60,7 @@ from .local_editor import (
 )
 from .paths import resolve_project_path, resolve_project_root
 from .references import EDITOR_INPUT_ROLES
-from .resources import editor_compute_bytes, exact_weellm_dtype, torch_tf32_scope
+from .resources import editor_compute_bytes, exact_weellm_dtype, tf32_environment, torch_tf32_scope
 from .runtime_pins import (
     RuntimePinError,
     module_is_from_distribution,
@@ -150,6 +150,7 @@ class Flux2BackendConfig:
     vram_reserve_gb: float
     ram_budget_gb: float
     prompt_max_tokens: int
+    allow_tf32: bool
     max_prompt_characters: int = 16_384
     reference_evaluation_enabled: bool = False
     reference_hard_limit: int = 0
@@ -158,7 +159,6 @@ class Flux2BackendConfig:
     max_total_reference_pixels: int = 1
 
     safetensors_package_json: str | None = None
-    allow_tf32: bool = False
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
@@ -298,6 +298,9 @@ class Flux2KleinNativeMaskBackend:
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
     _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
+    _precision_environment: dict[str, str | None] | None = field(
+        default=None, init=False, repr=False
+    )
     _inference_consumed: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -425,6 +428,7 @@ class Flux2KleinNativeMaskBackend:
         try:
             with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
                 self._precision = dict(tf32)
+                self._precision_environment = tf32_environment(self.config.allow_tf32)
                 output = pipeline(**kwargs)
         except LocalEditorError:
             raise
@@ -606,8 +610,19 @@ class Flux2KleinNativeMaskBackend:
                             if self.config.safetensors_package_json is not None
                             else "transformer-q4-k-m-text-encoder-q5-k-m"
                         ),
-                        "weights_cast": self.config.dtype == "float32",
+                        "stored_dtypes": getattr(
+                            self._pipeline, "_image_correction_stored_dtypes", None
+                        ),
+                        "weights_cast": None
+                        if not getattr(self._pipeline, "_image_correction_stored_dtypes", None)
+                        else any(
+                            dtype != self.config.dtype
+                            for dtype in getattr(
+                                self._pipeline, "_image_correction_stored_dtypes", ()
+                            )
+                        ),
                         "tf32": self._precision,
+                        "tf32_environment": self._precision_environment,
                     }
                 ),
                 provenance_id=f"provenance-{suffix}",
@@ -805,6 +820,7 @@ def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
 def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, ModuleType]:
     """Build the source-verified inpaint class with WeeLLM-streamed GGUF components."""
 
+    tf32_environment(config.allow_tf32)
     if config.safetensors_package_json is not None:
         from .editor_safetensors import load_safetensors_pipeline
 

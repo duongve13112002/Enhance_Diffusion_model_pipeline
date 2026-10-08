@@ -834,6 +834,7 @@ def backend_config(root: Path) -> Flux2BackendConfig:
     transformer.write_bytes(b"fixture")
     text_encoder.write_bytes(b"fixture")
     return Flux2BackendConfig(
+        allow_tf32=False,
         prompt_max_tokens=512,
         project_root=root,
         component_snapshot_path=components,

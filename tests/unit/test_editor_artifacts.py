@@ -224,7 +224,15 @@ def test_offline_verification_accepts_complete_snapshot_without_downloading(
     _patch_manifest(monkeypatch, manifest)
     expected = _install_fixture(root, manifest, payloads)
 
-    assert verify_sdxl_inpaint_snapshot(ProjectPaths(root)) == expected
+    assert (
+        verify_sdxl_inpaint_snapshot(
+            ProjectPaths(root),
+            weights_variant="fp16",
+            manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+            manifest_sha256=manifest.sha256,
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize("failure", ["missing", "unexpected", "hash"])
@@ -245,7 +253,12 @@ def test_offline_verification_rejects_incomplete_or_changed_snapshot(
         (directory / "model_index.json").write_bytes(b"tampered")
 
     with pytest.raises(SdxlArtifactError):
-        verify_sdxl_inpaint_snapshot(ProjectPaths(root))
+        verify_sdxl_inpaint_snapshot(
+            ProjectPaths(root),
+            weights_variant="fp16",
+            manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+            manifest_sha256=manifest.sha256,
+        )
 
 
 def test_manifest_rejects_full_precision_or_changed_file_selection(
@@ -328,7 +341,12 @@ def test_manifest_destination_and_snapshot_links_cannot_escape_project(
         pytest.skip("directory symlinks are unavailable on this test host")
 
     with pytest.raises(SdxlArtifactError):
-        verify_sdxl_inpaint_snapshot(ProjectPaths(root))
+        verify_sdxl_inpaint_snapshot(
+            ProjectPaths(root),
+            weights_variant="fp16",
+            manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+            manifest_sha256=manifest.sha256,
+        )
 
 
 def test_offline_verification_rejects_windows_junction_metadata(
@@ -348,7 +366,12 @@ def test_offline_verification_rejects_windows_junction_metadata(
     )
 
     with pytest.raises(SdxlArtifactError):
-        verify_sdxl_inpaint_snapshot(ProjectPaths(root))
+        verify_sdxl_inpaint_snapshot(
+            ProjectPaths(root),
+            weights_variant="fp16",
+            manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+            manifest_sha256=manifest.sha256,
+        )
 
 
 def test_checked_in_manifest_json_has_no_unexpected_root_fields(project_root: Path) -> None:

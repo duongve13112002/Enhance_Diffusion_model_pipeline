@@ -2975,3 +2975,13 @@ TF32 execution policy. BF16/F32 source support is separate from GPU qualificatio
 WeeLLM hardware dtype substitution is refused. Embedding defaults stay unchanged.
 Audit, attacks, checks, stale scopes and PM handoff: [R3-PREC](tasks/R3_PREC_TASK.md);
 primary-source findings and boundaries: [N065](docs/note/N065-explicit-model-precision.md).
+
+## 2026-10-08 R3-PREC fix round 1
+
+Accepted review classes: explicit precision identity propagation; selected-device native
+BF16 admission; environment-aware TF32 evidence and exact state restoration; duplicate
+precision YAML refusal; selected SDXL artifact propagation and header-derived cast evidence.
+Canonical acquisition refuses alternate identities. CPU embedding behavior/defaults and
+VAE safety remain unchanged. Historical GGUF artifact preflight is separate from active
+compute identity. [Behavior/research](docs/note/N065-explicit-model-precision.md);
+[dispositions, audit and checks](tasks/R3_PREC_TASK.md#fix-round-1). No live qualification.

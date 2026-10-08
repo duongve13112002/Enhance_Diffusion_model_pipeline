@@ -65,7 +65,7 @@ from .resource_envelope import (
     discover_resource_inventory,
     validate_managed_cuda_environment,
 )
-from .resources import torch_tf32_scope
+from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 
 # Runtime pins of requirements-embedding-gemma2.txt; 5.17.0 has no embedding_gemma2.
 EMBEDDINGGEMMA2_TRANSFORMERS_VERSION: Final = "5.19.0"
@@ -178,6 +178,7 @@ class TransformersEmbeddingGemma2BackendFactory:
         failure: EmbeddingGemma2BackendError | None = None
         try:
             selection = _parse_device(device_id)
+            tf32_environment(settings.allow_tf32)
             snapshot = self._artifact_verifier(settings)
             prompts = self._prompt_loader(settings)
             pooling = self._pooling_loader(settings)
@@ -437,7 +438,11 @@ class EmbeddingGemma2Backend:
             return ManagedEmbeddingBackendResult(
                 vectors=vectors,
                 token_counts=token_counts,
-                execution_precision={"compute_dtype": self._settings.dtype, "tf32": dict(tf32)},
+                execution_precision={
+                    "compute_dtype": self._settings.dtype,
+                    "tf32": dict(tf32),
+                    "tf32_environment": tf32_environment(self._settings.allow_tf32),
+                },
             )
 
     async def aclose(self) -> None:
@@ -771,6 +776,13 @@ def _validate_libraries(
             "managed_embedding_device_unavailable",
             "Managed embedding CUDA device is unavailable in the selected runtime.",
         )
+
+    try:
+        validate_device_dtype(libraries.torch, selection.torch_device, settings.dtype)
+    except RuntimeError as error:
+        raise EmbeddingGemma2BackendError(
+            "managed_embedding_dtype_unsupported", str(error)
+        ) from error
 
 
 def _admit_resources(

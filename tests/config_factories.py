@@ -217,6 +217,7 @@ def managed_segmentation_settings() -> SegmentationSettings:
     """Build the formerly implicit SAM service profile for bounded unit tests."""
 
     return SegmentationSettings(
+        allow_tf32=False,
         worker_startup_timeout_seconds=180.0,
         tls_ca_bundle_file=None,
         gpu_sharing=host_lease_sharing(),

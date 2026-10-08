@@ -345,3 +345,221 @@ Candidate paths only; ignored reports/scratch and PM input files are excluded.
 - tests/unit/test_r3_precision_attacks.py
 - tests/unit/test_r3a1_prompt_settings.py
 - tests/unit/test_sprint4_cli.py
+
+## Fix round 1
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name / role:** R3-PREC fix round 1; implementer; PM owns review/commit.
+- **Difficulty / model / effort:** High-risk; requested GPT-6.1 Sol, high.
+- **Preloaded skills:** None; repository audit template applies.
+- **Objective:** Close eight accepted classes; preserve embedding defaults.
+- **Current status:** REVIEWING; implementation complete, independent delta review pending; SAM process-test setup blocker remains.
+- **What was already done:** Both reviews/replays read fully; affected callers inspected.
+- **Scope / output:** Identities/loaders, TF32, YAML, SDXL binding/cast; regressions and uncommitted handoff.
+- **Acceptance:** Sibling sweeps, properties, 4-10 copied-source mutants, requested checks.
+- **Constraints:** No installs/GPU/model/provider/secrets/Git writes/PM live-file edits; owned scratch and read-only canonical venv.
+- **What must not be repeated:** Omission defaults, suffix-derived casts, lossy restoration, in-place mutants.
+
+### Research required before code
+
+- Torch native BF16, exact restoration and overrides; reuse N065 for unchanged APIs.
+- Bounded safetensors headers and YAML parsing boundary.
+
+### Research evidence
+
+| Question | Source / version | Read | Finding | Class |
+|---|---|---|---|---|
+| Native BF16 | [Torch 2.14 is_bf16_supported](https://docs.pytorch.org/docs/2.14/generated/torch.cuda.is_bf16_supported.html) | raw | Selected device, including_emulation=False | documented |
+| Restoration | [Torch 2.14 matmul precision](https://docs.pytorch.org/docs/2.14/generated/torch.set_float32_matmul_precision.html) | raw | Restore exact highest/high/medium plus cuDNN | documented |
+| Overrides | [Torch 2.14 environment](https://docs.pytorch.org/docs/2.14/cuda_environment_variables.html) | raw | Observe both variables, refuse conflicts and unknown values | documented |
+| Headers / YAML | Project HEAD 4e49fe2 editor_safetensors._headers/config.load_runtime_settings; installed PyYAML 6.0.3 SafeLoader construct_mapping/flatten_mapping and yaml.load(stream, Loader) | raw | Bounded headers; pre-fix YAML overwrites duplicates; mapping/merge APIs verified from installed source | source-verified |
+
+### Configuration impact
+
+- Existing editor.local/local_services, segmentation and knowledge.embedding dtype/TF32 only. Require explicit identity fields; embedding defaults unchanged.
+- Native selected-device BF16 admission on every loader; no substitution/emulation.
+- Observe/log both TF32 overrides; refuse conflicts/unknown values; restore exact matmul mode and cuDNN.
+- SDXL callers bind selected manifest/digest/variant; canonical acquisition refuses alternate identity. Stored header dtype drives cast; unknown stays null.
+- Remove duplicate YAML blocks; duplicate keys refuse including aliases. No provider, model pin, resource, geometry, path, deadline or lifecycle default changes.
+
+
+### Completion report / accepted-item dispositions
+
+All replay regressions below are in `tests/unit/test_r3_precision_fix1.py` unless another file is named. Behaviour and API evidence are owned by [N065](../docs/note/N065-explicit-model-precision.md); its index is updated. No independent review is claimed.
+
+| Accepted item | Root cause / fix | Sibling sweep / tracked evidence |
+|---|---|---|
+| 1: Sol F1 P1 | Expected SAM provenance omitted observed-policy flags; correct responses compared against null. Both expected builders now declare the configured three-flag policy. | Preview assembly and service factory; false/true exact reviewer image/query/mask replay accepts correct provenance and retains real mismatch refusal; `test_managed_sam_review_replay_matches_only_configured_policy`, `test_sam_service_advertised_identity_agrees_with_preview_factory`. |
+| 2: Claude F1 P2 / omissions | Knowledge index builder silently used false while auto-freeze used configured true. Explicit values reach both paths; identity factories, managed embedding settings, SAM provenance/settings and editor/SAM backend configs require the policy. Safetensors descriptor/preflight dtype is required. | Qwen/Gemma factories, managed server, knowledge production/runtime, service/worker/editor factories, SAM preview/advertising; AST caller inventory in report. `test_precision_identity_omission_refuses_at_construction`, true-policy real index build/activation plus auto-freeze with labelled embedding double; existing identity/digest/hash tests. Missing response policy refuses. |
+| 3: Sol F2 P2 | Direct loaders selected Torch BF16 without native selected-device admission. Shared gate uses including_emulation=False and refuses unknown/non-boolean/unsupported proof before model load. | SDXL, SAM, Qwen/Gemma embedding, FLUX/Qwen safetensors layouts and WeeLLM GGUF resolver. Seven-route supported/refused doubles, cuda:3 selection, cuda:0/3 property. CPU embedding BF16 software route retained; CPU SAM/editor F32 restriction retained. |
+| 4: Sol F3/F4 / Claude N1 | Driver overrides escaped boolean evidence; restoring matmul boolean collapsed medium to high. Pre-init and per-operation checks refuse forcing/unknown/conflicting overrides; both raw observations persist in results/logs. Paired getter/setter restores exact mode plus cuDNN. | All load/compute scopes; candidate, SAM and embedding metadata. Validator property, fresh faulthandler subprocess replay, pre-init refusal, contradictory recorded evidence, real CPU highest/high/medium normal/cancellation/nested restoration, environment-change refusal before success. Same-policy overlap/conflict policy retained. |
+| 5: Sol F5 P2 | YAML duplicate keys overwrote the user's precision selection before validation. Safe loader rejects physical duplicates and merged precision overlap. | All configs/examples parse with one precision declaration; aliases, malformed keys, exact duplicate replay, nondefault override and property. Six redundant editor triplets removed, ten absent SAM declarations set to the existing false policy; thirteen changed profiles total. Unrelated merge overrides retained. |
+| 6: Sol F6 P2 | CLI and qualifier omitted selected SDXL artifact identity, invoking canonical fp16 defaults. All five verifier callers pass variant/manifest/digest; those signature arguments are required. Malformed digest fails before reads. | CLI, concurrency smoke, editor service, editor smoke, backend load. Default/custom snapshot CLI replay, nondefault qualifier, exact constructor/caller AST inventory. Canonical acquisition refuses alternate selected identity rather than downloading/substituting it. |
+| 7: Claude F2 P2 / cast note | Variant suffix was treated as stored dtype. Verified selected safetensors headers now supply all stored floating dtypes, including mixed components; cast is any stored dtype differing from compute. Unknown is null/null. | SDXL variants x F16/BF16/F32/mixed storage x three compute dtypes (24 pairs); FLUX/Qwen both layouts retain actual header proof on loaded pipeline; GGUF storage/cast remains unknown. Cast-consistency property and existing safetensors proofs. Historical GGUF artifact descriptor baseline explicitly distinguished from active compute. |
+| 8: Claude F3 P3 | Existing checks did not kill skipping load-time identity verification. Added wrong variant, digest and changed-disk regressions before pipeline invocation. | `test_sdxl_load_rechecks_selected_manifest_before_pipeline`; M7 removes the entire verifier call and is killed. |
+
+### Updated Configuration audit
+
+Unchanged attempt-1 audit rows remain in force. Each changed value/validation/evidence path is covered below; no embedding profile default changed. Settings select compute; artifact headers describe storage.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| SAM requested TF32 | segmentation.allow_tf32; Sam3AdapterConfig | Required strict bool; CPU/precision constraints retained | services/sam3*.yaml unchanged; ten sibling examples explicit false | Omission + managed replay false/true + advertised identity | configurable |
+| SAM expected/returned dtype and flags | segmentation.dtype/allow_tf32 -> SamProvenance | Required dtype and three equal strict flags; exact provenance equality | SAM profiles; same configured values at both builders | Correct/mismatch replay, missing/partial flags | configurable (selection); protocol-bound (three keys) |
+| Managed embedding expected dtype/TF32 | knowledge.embedding.managed.dtype/allow_tf32 -> EmbeddingPromptIdentity/RunIdentity | Required factory parameters/managed policy; existing family dtype allowlist | services/embedding*.yaml unchanged | True index/auto-freeze end to end; knowledge runtime/identity/digest tests | configurable |
+| SDXL dtype/TF32 | editor.local or editor.local_services entries -> SdxlBackendConfig | Required explicit precision; CPU F32 restriction retained | dev/external-editor examples | Direct loader route and candidate tests; malformed/omitted identities refuse | configurable |
+| FLUX/Qwen dtype/TF32 | same editor paths -> Flux/Qwen configs | Required TF32; safetensors preflight/descriptor dtype required; F16 remains unsupported | FLUX/Qwen examples | Both layout loader doubles; supported/refused native BF16; existing F32 admission | configurable |
+| Native CUDA BF16 | configured device/gpu_id and dtype | Selected-device native support, strict True; no emulation/fallback | Existing selected GPU profiles; no topology change | Seven-route replay/property; refusal before real loader | safety-bound (native proof); configurable (selected device/dtype) |
+| Observed Torch/NVIDIA overrides | Host environment, never rewritten | Both keys, unset/0/1 only; false refuses either 1; true refuses NVIDIA 0; stable through operation | N065 documents fail-closed host contract | Override property/fresh subprocess; pre-init and changed-environment refusal | safety-bound (conflict rule); protocol-bound (external names/values) |
+| Exact prior matmul/cuDNN state | Scope entry snapshot; configured allow_tf32 controls active flags | Restore paired highest/high/medium getter/setter plus exact cuDNN; verify snapshot | N065 | Real CPU high/medium/highest + cancellation/nesting | protocol-bound (Torch API modes); safety-bound (restoration) |
+| TF32 environment evidence | execution_precision.tf32_environment; SamResponse metadata; embedding results | Both observations validated; null explicitly unknown for external/legacy; managed captures actual ambient | N065; response schema | Candidate/SAM contradictions, actual candidate/adapter tests | protocol-bound (metadata); safety-bound (no fabricated remote identity) |
+| YAML declaration uniqueness | load_runtime_settings / all mappings | Physical duplicates reject; dtype/TF32/variant/manifest merge overlap rejects | All changed profiles and remaining examples checked | Duplicate replay, property, alias/merge conflict, nondefault override | safety-bound (one precision source); protocol-bound (field names) |
+| SDXL selected variant | editor.*.weights_variant | Required fp16/none; manifest equality at startup and load | Existing dev canonical pin, custom test manifests | CLI/qualifier nondefault; both variants; no-op mutant | configurable (variant); artifact-bound (approved acquisition identity) |
+| SDXL manifest path | editor.*.artifact_manifest_path | Required callers; root containment and complete closure retained | Existing profile paths unchanged | Custom CLI/qualifier and backend fixture manifests | configurable |
+| SDXL manifest digest | editor.*.artifact_manifest_sha256 | Required lowercase 64-hex before reads; exact selected manifest match | Existing approved pins unchanged in fix round | Missing/malformed/wrong digest; load-time recheck | configurable (selection); artifact-bound (approved digest); protocol-bound (SHA-256 syntax) |
+| Stored floating dtypes / casts | Selected manifest files and safetensors headers -> stored_dtypes/weights_cast | Bounded header proof; unique known dtypes; cast equals any mismatch; unknown requires null | N065; no storage/dtype inference from suffix | 24 variant/storage/compute pairs, unknown and validator property | artifact-bound (observed storage); protocol-bound (dtype/cast schema) |
+| Historical GGUF preflight compute baseline | Existing artifact descriptor | Historical BF16 qualification baseline retained; active request binds configured precision separately | Unchanged GGUF package/profile | Existing artifact/precision tests; unsupported schema-only combinations retained | artifact-bound |
+| Worker tiny response fixture budget | Tests only, 512 -> named 768 bytes | Fits mandatory precision evidence; still tests bounded response refusal | tests/unit/test_sam3_worker.py | Worker response budget coverage; process guard failures remain disclosed | test-only |
+
+Literal sweep: precision/dtype/device/variant/manifest choices are explicit configurable values; wire keys, YAML tags, safetensors encodings, Torch modes and SHA-256 syntax are protocol-bound; pinned acquisition identities and existing GGUF baseline are artifact-bound; native admission, override refusal, overlap checks and restoration are safety-bound; fixture hashes/tiny dimensions/dummy identities are test-only. No retained literal classified defect. Provider/endpoints, model pins/quantization, RAM/VRAM/concurrency/batch/geometry/steps/guidance/seed/retries/deadlines/cache/output paths and unload policy are unchanged; their prior audit applies.
+
+### Checks and commands
+
+Evidence root: `<worktree>/.tmp/r3prec-fix1/reports/`. Exact harness, environment, changed-Python list, touched selection and deselections are in `commands.json`; exact mutant argv/hash/replacements in `mutants.json` and `mutants-final.json`. Canonical Python is `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; `-B -s -X faulthandler`, PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, forward-slash PYTHONPATH and pytest `-o pythonpath=<worktree>/src`, TEMP/TMP/basetemps under this owned scratch; at most `-n 2`. Origin and pip 25.0.1 are in `origin.txt`.
+
+| Check | Actual result / evidence |
+|---|---|
+| Broad touched/config/knowledge/auto-reference/identity/hash-scope selection | First relevant run: 2350 passed, 15 skipped, 30 failures from unchanged root-venv/runtime ownership guards (`touched-before-environment-metadata.txt`; exact nodes `environment-blocked.json`). Failures include secondary assertions after the guard refuses. No guard bypass. |
+| Post-metadata touched selection, same 30 setup failures not repeated | 2351 passed, 15 skipped, 1 response-field inventory failure (`touched-tests.txt`). Inventory updated for new metadata; its entire changed test file passed 42 (`preview-delta.txt`). This is delta evidence, not a claim the entire suite passed. |
+| Final changed precision bytes | 175 passed (`new-tests.txt`): test_r3_precision_fix1.py + test_r3_precision.py, including later mixed-storage/environment-exit guards. |
+| Digest-verifier delta | 94 passed, 1 unavailable symlink skip (`artifact-final-delta.txt`): artifact tests plus fix regressions at that change. Later storage/environment delta covered above. |
+| Ruff on changed Python | `All checks passed!`, exit 0 (`ruff.txt`). |
+| ruff format --check, exact output | `59 files already formatted`, exit 0 (`ruff-format-check.txt`). |
+| flake8 on changed Python | Empty stdout, exit 0 (`flake8.txt`). |
+| Project mypy | `Success: no issues found in 183 source files`, exit 0 (`mypy.txt`), --config-file pyproject.toml and owned cache. |
+| Scope / configuration sibling sweep | `invariants.json`: all thirteen changed profiles' complete knowledge.embedding values equal HEAD; every inventoried builder/verifier supplies required fields; PM live files unchanged; branch/head checked. `git diff --check` exit 0. |
+
+Development evidence limitations: an earlier overbroad knowledge selection included labelled local-loopback tests and obsolete fixture omissions; it is not accepted completion evidence. Four existing safetensors tests initially let the new admission check reach a real CUDA device query and failed with invalid ordinal before model loading; the hardware seam is now doubled. No GPU inference/model load was performed. These failed development runs do not establish native hardware support. Fifteen skips retain separate reasons: unavailable Gemma Transformers 5.19 environment, pinned FLUX tokenizer/Qwen processor files, native Linux ownership and symlink privileges.
+
+### Targeted mutations (10 unique)
+
+All changes applied only to the owned `<worktree>/.tmp/r3prec-fix1/src-copy`; original source not mutated. Copied import origin asserted; baseline 64 passed, later changed-target baseline 25 passed. Each mutant used only focused tests, two workers at most, and was restored afterwards. All ten killed by test failures, not collection errors.
+
+| Mutant | Removed/changed invariant | Result |
+|---|---|---|
+| M1 | Knowledge index configured TF32 argument | killed |
+| M2 | Expected SAM policy forced false | killed |
+| M3 | Native unsupported-device refusal | killed |
+| M4 | Forcing environment override rejection | killed |
+| M5 | Exact mode restoration replaced by boolean high | killed |
+| M6 | YAML physical/merge precision uniqueness | killed |
+| M7 | Entire SDXL load-time variant/manifest verifier | killed |
+| M8 | Header-derived cast forced false | killed; only target replayed as M8-final after mixed storage change |
+| M9 | CLI selected variant replaced with fp16 | killed |
+| M10 | Operation-exit ambient observation recheck | killed |
+
+Unchanged-target replays not_run per no-redundant-verification rule. Full suite/CI, Linux, GPU/live models, provider/network inference, selected WeeLLM commit qualification, requalification/threshold/role evidence, quality and performance are not_run. Thirty unchanged SAM child/runtime guard failures are blocked and were deselected only after their exact failures were recorded. No environment created/install or ownership guard workaround.
+
+### Self-review / remaining work
+
+| Dimension | Scope checked / conclusion |
+|---|---|
+| Correctness/configuration/API | All eight classes, callers, profiles, native admission, actual header casts and constructor omissions swept; tests/properties above. Installed-vs-selected WeeLLM limitation remains explicit in N065. |
+| Evidence/identity/security | Correct SAM accepts, wrong identity refuses; true embedding index/freeze agrees; unknown storage/ambient stays explicit; result hash field inventory updated. No credential inspection, repository .secrets access, pin substitution or pixel policy changes. |
+| Lifecycle/concurrency/failure | Exact mode restoration on normal/failure/cancellation, nested/shared same-policy behavior retained, conflicting policy refuses; load-time verification before model creation. Process ownership tests blocked as above, never inferred passing. |
+| Platform/testing/docs | CPU doubles separated from real CPU Torch state; new subprocess replay has faulthandler/import assertion. N065/index, implementation notes, lessons and this task updated; PM live files and Git metadata untouched. |
+
+### Exact paths for one PM commit
+
+This is the fix-round delta against HEAD 4e49fe2, not the earlier attempt-1 file list. Include the new untracked regression file explicitly. Scratch reports are retained outside Git. No commit/push performed.
+
+- configs/dev.yaml
+- configs/external-editor.example.yaml
+- configs/external-embeddings.example.yaml
+- configs/external-knowledge.example.yaml
+- configs/external-openai-images.example.yaml
+- configs/external-qwen.example.yaml
+- configs/flux2-klein-native-mask.example.yaml
+- configs/qwen-image-2-1.example.yaml
+- configs/r1-c06-three-route-evaluation.example.yaml
+- configs/r1-private-flux-evaluation.example.yaml
+- configs/vlm-llamacpp.example.yaml
+- configs/vlm-sglang.example.yaml
+- configs/vlm-vllm.example.yaml
+- docs/note/N065-explicit-model-precision.md
+- docs/note/README.md
+- implementation-notes.md
+- src/image_correction/cli.py
+- src/image_correction/config.py
+- src/image_correction/editor_artifacts.py
+- src/image_correction/editor_concurrency_smoke.py
+- src/image_correction/editor_contracts.py
+- src/image_correction/editor_model_packages.py
+- src/image_correction/editor_safetensors.py
+- src/image_correction/editor_smoke.py
+- src/image_correction/embedding_families.py
+- src/image_correction/embedding_gemma2_backend.py
+- src/image_correction/flux2_editor.py
+- src/image_correction/knowledge_auto_bundles.py
+- src/image_correction/knowledge_production.py
+- src/image_correction/local_editor.py
+- src/image_correction/managed_embeddings.py
+- src/image_correction/qwen21_editor.py
+- src/image_correction/qwen_embedding_backend.py
+- src/image_correction/resources.py
+- src/image_correction/reviewed_placement.py
+- src/image_correction/sam3_adapter.py
+- src/image_correction/sam3_contracts.py
+- src/image_correction/sam3_service.py
+- tasks/LESSONS_LEARNED.md
+- tasks/R3_PREC_TASK.md
+- tests/config_factories.py
+- tests/fixtures/sam3_worker_fixture.py
+- tests/integration/test_sam3_asgi_service.py
+- tests/unit/test_b3_cluster_smoke.py
+- tests/unit/test_config.py
+- tests/unit/test_correction_review_operator.py
+- tests/unit/test_editor_artifacts.py
+- tests/unit/test_editor_safetensors.py
+- tests/unit/test_editor_smoke.py
+- tests/unit/test_embedding_families.py
+- tests/unit/test_embedding_gemma2_artifacts.py
+- tests/unit/test_embedding_gemma2_backend.py
+- tests/unit/test_embedding_gemma2_runtime.py
+- tests/unit/test_embedding_server_gemma2.py
+- tests/unit/test_flux2_editor.py
+- tests/unit/test_flux2_reference_smoke.py
+- tests/unit/test_knowledge_auto_bundle_service.py
+- tests/unit/test_knowledge_auto_bundles.py
+- tests/unit/test_knowledge_digest_v2.py
+- tests/unit/test_local_editor.py
+- tests/unit/test_managed_embeddings.py
+- tests/unit/test_qwen21_editor.py
+- tests/unit/test_qwen_embedding_artifacts.py
+- tests/unit/test_qwen_embedding_backend.py
+- tests/unit/test_r3_precision.py
+- tests/unit/test_r3_precision_fix1.py
+- tests/unit/test_reviewed_fork.py
+- tests/unit/test_sam3_adapter.py
+- tests/unit/test_sam3_client.py
+- tests/unit/test_sam3_parity.py
+- tests/unit/test_sam3_process.py
+- tests/unit/test_sam3_service.py
+- tests/unit/test_sam3_smoke.py
+- tests/unit/test_sam3_worker.py
+- tests/unit/test_sprint4_failure_contracts.py
+- tests/unit/test_support_assembly.py
+- tests/unit/test_support_preview_attempt2.py
+
+### Handoff
+
+- **Current status:** REVIEWING; eight accepted classes implemented, CPU/source delta evidence ready for PM's independent review; environment/lifecycle and live-release acceptance unresolved.
+- **What was already done:** Full reviewer replays and sibling fixes, required configuration audit, properties, 10 killed copied-source mutants, requested lint/type checks, scoped tests and documentation; embedding defaults preserved. Cleanup disposition is recorded below.
+- **What the next agent must do:** PM requests fresh delta review of the eight fixes and validates the setup needed for the 30 unchanged SAM process/runtime guard failures. PM owns the exact commit set and any selected-runtime/live qualification. Keep evidence classes separate.
+- **What must not be repeated:** Full suite in this worktree, unchanged mutant replay, real GPU/model/provider calls, pin changes, precision identity defaults, canonical acquisition for a custom artifact, in-place mutations or PM-file/Git-metadata writes.
+
+
+### Cleanup disposition
+
+Automatic approval review rejected the owned-only native PowerShell recursive cleanup with "blocked by policy" before execution. No alternate deletion route attempted. Reclaimed 0 bytes; owned `.tmp/r3prec-fix1` remains (read-only inventory: 409,853,365 bytes before this report, 35,259 entries; exact top-level paths and policy result in `reports/cleanup.json`). This includes src-copy, pytest basetemps, redirected temp, Hypothesis/tool caches, patches/scripts and cited reports. PM may remove this exclusively owned tree when policy permits; never remove other tasks' scratch or models/.venv/.secrets/runs. All owned check/mutation harness subprocess calls completed; no background task remains scheduled.

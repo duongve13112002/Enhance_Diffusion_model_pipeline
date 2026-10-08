@@ -21,6 +21,7 @@ from image_correction.resource_envelope import DeviceMemory, HostMemory, Resourc
 
 def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
     values: dict[str, object] = {
+        "allow_tf32": False,
         "provider": "managed_local",
         "model": "Qwen/Qwen3-Embedding-0.6B",
         "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
@@ -430,6 +431,7 @@ async def test_cleanup_failure_still_shuts_down_owned_executor(project_tmp: Path
         ({"max_ram_bytes": 1_000_000_000}, _inventory(), "managed_embedding_ram_unavailable"),
         (
             {
+                "allow_tf32": False,
                 "device_ids": ("CUDA0",),
                 "dtype": "float16",
                 "max_vram_bytes_per_worker": 1_000_000_000,

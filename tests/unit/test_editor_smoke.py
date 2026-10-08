@@ -605,6 +605,14 @@ def test_capability_free_raw_core_makes_one_native_list_call(
     )
     backend = SdxlDiffusersBackend(
         SdxlBackendConfig(
+            allow_tf32=False,
+            weights_variant="fp16",
+            artifact_manifest_path=(
+                "./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json"
+            ),
+            artifact_manifest_sha256=(
+                "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+            ),
             project_root=project_tmp,
             snapshot_path=snapshot,
             device="cpu",

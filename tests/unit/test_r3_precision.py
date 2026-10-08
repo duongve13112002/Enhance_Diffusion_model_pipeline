@@ -117,9 +117,9 @@ def test_precision_settings_refuse_malformed_values(setting: str, bad: object) -
         LocalEditorSettings.model_validate(payload)
 
 
-def test_cpu_precision_remains_explicit_float32() -> None:
+def test_cpu_precision_remains_explicit_float32(tmp_path: Path) -> None:
     config = backend_config(
-        ROOT / ".tmp/r3prec/cpu-fixture",
+        tmp_path,
         device="cpu",
         gpu_id=None,
         enable_model_cpu_offload=False,
@@ -143,7 +143,17 @@ def fixture_snapshot(root: Path, variant: str) -> tuple[ArtifactManifest, Path]:
     files = []
     for role, old_name in sorted(base, key=lambda item: item[1]):
         name = old_name if variant == "fp16" else old_name.replace(".fp16.", ".")
-        data = ("test-only:" + name).encode()
+        if name.endswith(".safetensors"):
+            import struct
+
+            dtype = "F16" if variant == "fp16" else "F32"
+            width = 2 if dtype == "F16" else 4
+            header = json.dumps(
+                {"test_weight": {"dtype": dtype, "shape": [1], "data_offsets": [0, width]}}
+            ).encode()
+            data = struct.pack("<Q", len(header)) + header + bytes(width)
+        else:
+            data = ("test-only:" + name).encode()
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -219,7 +229,14 @@ def test_strict_sdxl_loader_separates_dtype_variant_and_applies_flags(
     tmp_path: Path,
     variant: str,
     dtype: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
+    monkeypatch.setattr(
+        torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation
+    )
     manifest, directory = fixture_snapshot(tmp_path, variant)
     pipeline = SimpleNamespace(
         vae=SimpleNamespace(),
@@ -343,7 +360,7 @@ def test_child_process_applies_and_reports_verified_tf32(enabled: bool) -> None:
         "assert read_tf32(torch)==baseline"
     )
     result = subprocess.run(
-        [sys.executable, "-B", "-s", "-c", code],
+        [sys.executable, "-B", "-s", "-X", "faulthandler", "-c", code],
         cwd=ROOT,
         env=os.environ.copy(),
         capture_output=True,
@@ -373,6 +390,7 @@ def test_safetensors_proof_float32_scales_and_keeps_stored_identity(
 
 def test_embedding_run_digest_binds_tf32_and_gemma_refusal_stays() -> None:
     base = qwen3_prompt_identity(
+        allow_tf32=False,
         instruction="Retrieve applicable evidence.",
         dtype="float32",
         max_length_tokens=512,
@@ -398,6 +416,7 @@ def test_execution_precision_refuses_unverified_flags_and_records_cast() -> None
         weights_variant="fp16",
         weight_quantization="none",
         weights_cast=True,
+        stored_dtypes=("float16",),
         tf32={
             "requested_allow_tf32": False,
             "cuda_matmul_allow_tf32": False,
@@ -518,11 +537,15 @@ def test_precision_config_changes_stale_backend_qualification(tmp_path: Path) ->
 
 def test_sdxl_candidate_records_observed_flags_and_cast(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from PIL import Image
 
     from image_correction.local_editor import EditorWorkItem
     from tests.unit.test_local_editor import make_request
+
+    monkeypatch.setenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "1")
+    monkeypatch.delenv("NVIDIA_TF32_OVERRIDE", raising=False)
 
     manifest, directory = fixture_snapshot(tmp_path, "fp16")
     config = backend_config(
@@ -566,6 +589,10 @@ def test_sdxl_candidate_records_observed_flags_and_cast(
         assert precision.compute_dtype == "float32"
         assert precision.weights_variant == "fp16" and precision.weights_cast
         assert precision.tf32["cudnn_allow_tf32"] is True
+        assert precision.tf32_environment == {
+            "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "1",
+            "NVIDIA_TF32_OVERRIDE": None,
+        }
         assert read_tf32(torch) == before
     finally:
         backend._torch = None
@@ -625,6 +652,7 @@ def test_sam_tf32_nondefault_override_reaches_adapter() -> None:
 
 def test_embedding_identity_never_assumes_missing_tf32_is_false() -> None:
     value = qwen3_prompt_identity(
+        allow_tf32=False,
         instruction="Retrieve evidence.",
         dtype="bfloat16",
         max_length_tokens=512,
@@ -647,6 +675,7 @@ def test_images_edit_discloses_observed_precision_in_response() -> None:
         weights_variant="fp16",
         weight_quantization="none",
         weights_cast=True,
+        stored_dtypes=("float16",),
         tf32={
             "requested_allow_tf32": False,
             "cuda_matmul_allow_tf32": False,
@@ -679,7 +708,7 @@ def test_weellm_hardware_dtype_substitution_is_refused_before_loading() -> None:
         finally:
             events.append("exit")
 
-    fake = SimpleNamespace(cuda=SimpleNamespace(device=selected_device))
+    fake = SimpleNamespace(bfloat16=object(), cuda=SimpleNamespace(device=selected_device))
     unchanged = SimpleNamespace(_resolve_dtype=lambda _device, dtype: dtype)
     assert exact_weellm_dtype(unchanged, "cuda:3", requested, fake) is requested
     changed = SimpleNamespace(_resolve_dtype=lambda _device, _dtype: object())

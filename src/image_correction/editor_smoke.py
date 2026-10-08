@@ -36,7 +36,6 @@ from pydantic import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .config import (
-    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     SDXL_INPAINT_REVISION,
@@ -70,16 +69,14 @@ from .runtime_pins import RuntimePinError, verify_pinned_diffusers
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess, establish_linux_parent_death
 
 
-def _verify_configured_snapshot(paths: ProjectPaths, local: object) -> Path:
+def _verify_configured_snapshot(paths: ProjectPaths, local: Any) -> Path:
     configured = getattr(local, "model_snapshot_path", SDXL_INPAINT_MODEL_SNAPSHOT_PATH)
     return verify_sdxl_inpaint_snapshot(
         paths,
         snapshot_path=configured,
-        weights_variant=getattr(local, "weights_variant", "fp16"),
-        manifest_path=getattr(local, "artifact_manifest_path", SDXL_INPAINT_ARTIFACT_MANIFEST_PATH),
-        manifest_sha256=getattr(
-            local, "artifact_manifest_sha256", SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
-        ),
+        weights_variant=local.weights_variant,
+        manifest_path=local.artifact_manifest_path,
+        manifest_sha256=local.artifact_manifest_sha256,
     )
 
 

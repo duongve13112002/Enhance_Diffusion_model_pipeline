@@ -54,6 +54,7 @@ def work_item() -> SamWorkItem:
 def launch_config(root: Path) -> dict[str, object]:
     adapter = asdict(
         Sam3AdapterConfig(
+            allow_tf32=False,
             snapshot_path=root / "models/sam3",
             device="cpu",
             dtype="float32",
@@ -103,6 +104,11 @@ class FakeAdapter:
                     for query in item.request.queries
                 ),
                 provenance=SamProvenance(
+                    tf32={
+                        "requested_allow_tf32": False,
+                        "cuda_matmul_allow_tf32": False,
+                        "cudnn_allow_tf32": False,
+                    },
                     model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
                     transformers_version="5.17.0",
                     device="cpu",
@@ -173,6 +179,11 @@ def _candidate_response(*, mask_bytes: int) -> SamResponse:
         image_id="image",
         results=(SamQueryResult(query_id="query", status="detected", candidates=(candidate,)),),
         provenance=SamProvenance(
+            tf32={
+                "requested_allow_tf32": False,
+                "cuda_matmul_allow_tf32": False,
+                "cudnn_allow_tf32": False,
+            },
             model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
             transformers_version="5.17.0",
             device="cpu",
@@ -181,9 +192,13 @@ def _candidate_response(*, mask_bytes: int) -> SamResponse:
     )
 
 
+# Test-only: mandatory TF32 provenance must fit, while the retained mask does not.
+SMALL_RESPONSE_BUDGET = 768
+
+
 def test_response_budget_returns_explicit_outcome_without_partial_candidates() -> None:
     original = _candidate_response(mask_bytes=1024)
-    limited = bounded_responses((original,), generation=1, max_response_bytes=512)
+    limited = bounded_responses((original,), generation=1, max_response_bytes=SMALL_RESPONSE_BUDGET)
 
     assert limited[0].results[0].status == "resource_limited"
     assert limited[0].results[0].candidates == ()
@@ -193,7 +208,7 @@ def test_response_budget_returns_explicit_outcome_without_partial_candidates() -
         "kind": "result",
         "responses": [response.model_dump(mode="json") for response in limited],
     }
-    assert len(encode_frame(payload, 512)) - 4 <= 512
+    assert len(encode_frame(payload, SMALL_RESPONSE_BUDGET)) - 4 <= SMALL_RESPONSE_BUDGET
 
 
 def test_child_applies_response_budget_before_writing_its_frame(
@@ -202,10 +217,10 @@ def test_child_applies_response_budget_before_writing_its_frame(
     adapter = FakeAdapter(responses=(_candidate_response(mask_bytes=1024),))
     install_doubles(monkeypatch, adapter)
     config = launch_config(project_root)
-    config["max_response_bytes"] = 512
+    config["max_response_bytes"] = SMALL_RESPONSE_BUDGET
     adapter_config = config["adapter"]
     assert isinstance(adapter_config, dict)
-    adapter_config["max_response_bytes"] = 512
+    adapter_config["max_response_bytes"] = SMALL_RESPONSE_BUDGET
     source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
     output = io.BytesIO()
 
@@ -213,7 +228,7 @@ def test_child_applies_response_budget_before_writing_its_frame(
     output.seek(0)
     read_ready(output, 1)
     payload = read_frame(output, 4096)
-    assert len(encode_frame(payload, 512)) - 4 <= 512
+    assert len(encode_frame(payload, SMALL_RESPONSE_BUDGET)) - 4 <= SMALL_RESPONSE_BUDGET
     response = parse_responses(payload, 1, (work_item(),))[0]
     assert response.results[0].status == "resource_limited"
     assert response.results[0].candidates == ()

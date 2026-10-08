@@ -95,7 +95,7 @@ from .qwen_prompt_tokens import (
     reserved_tokens as _shared_reserved_tokens,
 )
 from .references import EDITOR_INPUT_ROLES
-from .resources import editor_compute_bytes, exact_weellm_dtype, torch_tf32_scope
+from .resources import editor_compute_bytes, exact_weellm_dtype, tf32_environment, torch_tf32_scope
 from .runtime_pins import RuntimePinError, module_is_from_distribution, verify_pinned_diffusers
 
 QWEN21_BACKEND_ID = "qwen_image_2_1"
@@ -187,8 +187,8 @@ class Qwen21BackendConfig:
     reference_overflow_mode: str
     max_total_reference_pixels: int
 
+    allow_tf32: bool
     safetensors_package_json: str | None = None
-    allow_tf32: bool = False
     condition_size_policy: ConditionSizePolicy = "runtime_default"
 
     def __post_init__(self) -> None:
@@ -389,6 +389,9 @@ class Qwen21ReferenceEditBackend:
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
     _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
+    _precision_environment: dict[str, str | None] | None = field(
+        default=None, init=False, repr=False
+    )
     _tokenizer: Any | None = field(default=None, init=False, repr=False)
     _drop_tokens: int = field(default=0, init=False, repr=False)
     _tokenizer_lock: threading.Lock = field(
@@ -532,6 +535,7 @@ class Qwen21ReferenceEditBackend:
             )
             with context as observed, torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
                 self._precision = dict(tf32)
+                self._precision_environment = tf32_environment(self.config.allow_tf32)
                 output = pipeline(**kwargs)
         except QwenSizingError as error:
             raise LocalEditorError(error.code, "Qwen condition observation failed.") from error
@@ -858,8 +862,19 @@ class Qwen21ReferenceEditBackend:
                             if self.config.safetensors_package_json is not None
                             else "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32"
                         ),
-                        "weights_cast": self.config.dtype == "float32",
+                        "stored_dtypes": getattr(
+                            self._pipeline, "_image_correction_stored_dtypes", None
+                        ),
+                        "weights_cast": None
+                        if not getattr(self._pipeline, "_image_correction_stored_dtypes", None)
+                        else any(
+                            dtype != self.config.dtype
+                            for dtype in getattr(
+                                self._pipeline, "_image_correction_stored_dtypes", ()
+                            )
+                        ),
                         "tf32": self._precision,
+                        "tf32_environment": self._precision_environment,
                     }
                 ),
                 provenance_id=f"provenance-{suffix}",
@@ -1098,6 +1113,7 @@ def _load_pinned_tokenizer(config: Qwen21BackendConfig) -> tuple[Any, int]:
 def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, ModuleType]:
     """Build the source-verified Qwen-Image-2.1 class with WeeLLM-streamed components."""
 
+    tf32_environment(config.allow_tf32)
     if config.safetensors_package_json is not None:
         from .editor_safetensors import load_safetensors_pipeline
 

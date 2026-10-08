@@ -729,15 +729,34 @@ class TorchExecutionPrecision(EditorContractModel):
     compute_dtype: Literal["float16", "bfloat16", "float32"]
     weights_variant: Literal["fp16", "none"] | None = None
     weight_quantization: str | None = None
-    weights_cast: StrictBool = False
+    stored_dtypes: tuple[Literal["float16", "bfloat16", "float32"], ...] | None
+    weights_cast: StrictBool | None
     tf32: dict[str, StrictBool]
+    # Unknown for external/legacy observations; managed operations always record it.
+    tf32_environment: dict[str, Literal["0", "1"] | None] | None = None
 
     @model_validator(mode="after")
     def validate_flags(self) -> Self:
+        from .resources import validate_tf32_environment
+
         if set(self.tf32) != {"requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"}:
             raise ValueError("TF32 evidence requires requested and both observed flags")
         if len(set(self.tf32.values())) != 1:
             raise ValueError("TF32 evidence differs from the requested policy")
+        if self.tf32_environment is not None:
+            try:
+                validate_tf32_environment(self.tf32["requested_allow_tf32"], self.tf32_environment)
+            except (RuntimeError, ValueError) as error:
+                raise ValueError("TF32 environment evidence is inconsistent") from error
+        if self.stored_dtypes is None:
+            if self.weights_cast is not None:
+                raise ValueError("Unknown stored dtype requires unknown weights_cast")
+        elif not self.stored_dtypes or len(set(self.stored_dtypes)) != len(self.stored_dtypes):
+            raise ValueError("Stored dtypes must be a nonempty unique set")
+        elif self.weights_cast is not any(
+            dtype != self.compute_dtype for dtype in self.stored_dtypes
+        ):
+            raise ValueError("weights_cast differs from the recorded stored dtypes")
         return self
 
 

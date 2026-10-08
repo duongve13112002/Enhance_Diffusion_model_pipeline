@@ -51,6 +51,7 @@ _BOI, _SOFT, _EOI = 255_999, 258_880, 258_882
 
 def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
     values: dict[str, object] = {
+        "allow_tf32": False,
         "provider": "managed_local",
         "family": "embeddinggemma2",
         "model": "google/embeddinggemma-2",
@@ -881,6 +882,7 @@ async def test_family_device_and_artifact_failures_precede_any_library_load(
         ({"max_vram_bytes_per_worker": 1}, None, "managed_embedding_vram_invalid"),
         (
             {
+                "allow_tf32": False,
                 "device_ids": ("CUDA0",),
                 "dtype": "bfloat16",
                 "max_vram_bytes_per_worker": 877_520_943,
@@ -890,6 +892,7 @@ async def test_family_device_and_artifact_failures_precede_any_library_load(
         ),
         (
             {
+                "allow_tf32": False,
                 "device_ids": ("CUDA0",),
                 "dtype": "bfloat16",
                 "max_vram_bytes_per_worker": 3_000_000_000,
@@ -899,6 +902,7 @@ async def test_family_device_and_artifact_failures_precede_any_library_load(
         ),
         (
             {
+                "allow_tf32": False,
                 "device_ids": ("CUDA0",),
                 "dtype": "bfloat16",
                 "max_vram_bytes_per_worker": 3_000_000_000,

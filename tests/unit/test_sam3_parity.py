@@ -93,6 +93,11 @@ def _response(item: SamWorkItem, score: float, *, mask_change: str | None = None
         image_id=item.request.image_id,
         results=results,
         provenance=SamProvenance(
+            tf32={
+                "requested_allow_tf32": False,
+                "cuda_matmul_allow_tf32": False,
+                "cudnn_allow_tf32": False,
+            },
             model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
             transformers_version="5.17.0",
             device="cuda",

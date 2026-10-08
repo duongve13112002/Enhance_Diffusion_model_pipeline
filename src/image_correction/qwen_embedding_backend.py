@@ -33,7 +33,7 @@ from .resource_envelope import (
     discover_resource_inventory,
     validate_managed_cuda_environment,
 )
-from .resources import torch_tf32_scope
+from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 
 QWEN3_EMBEDDING_MIN_DIMENSIONS = 32
 QWEN3_EMBEDDING_MAX_DIMENSIONS = 1_024
@@ -129,6 +129,7 @@ class TransformersQwenEmbeddingBackendFactory:
         failure: QwenEmbeddingBackendError | None = None
         try:
             selection = _parse_device(device_id)
+            tf32_environment(settings.allow_tf32)
             snapshot = self._artifact_verifier(settings)
             if selection.inventory_id is not None:
                 self._cuda_environment_validator()
@@ -337,7 +338,11 @@ class _TransformersQwenEmbeddingBackend:
             return ManagedEmbeddingBackendResult(
                 vectors=vectors,
                 token_counts=token_counts,
-                execution_precision={"compute_dtype": self._settings.dtype, "tf32": dict(tf32)},
+                execution_precision={
+                    "compute_dtype": self._settings.dtype,
+                    "tf32": dict(tf32),
+                    "tf32_environment": tf32_environment(self._settings.allow_tf32),
+                },
             )
 
     async def aclose(self) -> None:
@@ -525,6 +530,13 @@ def _validate_libraries(
             "managed_embedding_device_unavailable",
             "Managed embedding CUDA device is unavailable in the selected runtime.",
         )
+
+    try:
+        validate_device_dtype(libraries.torch, selection.torch_device, settings.dtype)
+    except RuntimeError as error:
+        raise QwenEmbeddingBackendError(
+            "managed_embedding_dtype_unsupported", str(error)
+        ) from error
 
 
 def _parse_device(device_id: str) -> _DeviceSelection:

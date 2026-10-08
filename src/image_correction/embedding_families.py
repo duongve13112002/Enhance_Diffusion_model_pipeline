@@ -345,7 +345,7 @@ class EmbeddingPromptIdentity:
     prompt_template_id: str
     query_prompt_sha256: str
     document_prompt_sha256: str
-    allow_tf32: bool = False
+    allow_tf32: bool
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -369,7 +369,7 @@ def qwen3_prompt_identity(
     dtype: str,
     max_length_tokens: int,
     dimensions: int,
-    allow_tf32: bool = False,
+    allow_tf32: bool,
 ) -> EmbeddingPromptIdentity:
     """Identity of the Qwen envelope for one configured instruction."""
 
@@ -396,7 +396,7 @@ def embeddinggemma2_prompt_identity(
     max_length_tokens: int,
     dimensions: int,
     modalities: tuple[str, ...],
-    allow_tf32: bool = False,
+    allow_tf32: bool,
 ) -> EmbeddingPromptIdentity:
     """Identity of the Gemma prompts read from the verified snapshot."""
 

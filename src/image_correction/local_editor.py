@@ -18,7 +18,6 @@ from typing import Any, Protocol
 from PIL import Image
 
 from .config import (
-    SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
     SDXL_INPAINT_REVISION,
     SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS,
 )
@@ -47,13 +46,36 @@ from .reference_prompt_compiler import (
     ReferencePromptError,
     compiled_instruction_for_text,
 )
-from .resources import torch_tf32_scope
+from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 from .runtime_pins import verify_pinned_diffusers
 
 SDXL_BACKEND_ID = "sdxl_inpaint"
 SDXL_MODEL_ID = "sdxl-inpaint-0.1"
 # Artifact-bound runtime label; equals runtime_pins.DIFFUSERS_RUNTIME_LABEL.
 SDXL_RUNTIME_REVISION = "diffusers-0.41.0.dev0-e0118ade2f60"
+
+
+def sdxl_stored_dtypes(config: SdxlBackendConfig) -> tuple[str, ...] | None:
+    """Read verified selected files, never infer stored dtype from the variant name."""
+    from .editor_safetensors import _headers
+    from .model_artifacts import ArtifactRole, load_artifact_manifest
+    from .paths import ProjectPaths
+
+    try:
+        manifest = load_artifact_manifest(
+            ProjectPaths(config.project_root), config.artifact_manifest_path
+        )
+        headers = [
+            header
+            for item in manifest.files
+            if item.role is ArtifactRole.MODEL
+            for header in _headers(config.snapshot_path / item.filename).values()
+        ]
+    except (OSError, ValueError, RuntimeError):
+        return None
+    kinds = {header.dtype for header in headers if header.dtype != "I64"}
+    names = {"F16": "float16", "BF16": "bfloat16", "F32": "float32"}
+    return tuple(sorted(names[kind] for kind in kinds)) if kinds else None
 
 
 class LocalEditorError(RuntimeError):
@@ -204,15 +226,13 @@ class SdxlBackendConfig:
     enable_model_cpu_offload: bool
     enable_vae_tiling: bool
     enable_vae_slicing: bool
+    allow_tf32: bool
+    weights_variant: str
+    artifact_manifest_path: str
+    artifact_manifest_sha256: str
     max_prompt_characters: int = 16_384
     # R3-A1: the listener's optional negative prompt; None sends no negative prompt.
     negative_prompt: str | None = None
-    weights_variant: str = "fp16"
-    artifact_manifest_path: str = (
-        "./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json"
-    )
-    artifact_manifest_sha256: str = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
-    allow_tf32: bool = False
 
     def __post_init__(self) -> None:
         if self.weights_variant not in {"fp16", "none"} or type(self.allow_tf32) is not bool:
@@ -307,6 +327,10 @@ class SdxlDiffusersBackend:
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
     _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
+    _precision_environment: dict[str, str | None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _stored_dtypes: tuple[str, ...] | None = field(default=None, init=False, repr=False)
 
     @property
     def loaded(self) -> bool:
@@ -424,6 +448,7 @@ class SdxlDiffusersBackend:
         try:
             with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
                 self._precision = dict(tf32)
+                self._precision_environment = tf32_environment(self.config.allow_tf32)
                 output = pipeline(
                     prompt=[item.prompt for item in items],
                     **negative,
@@ -464,6 +489,7 @@ class SdxlDiffusersBackend:
         if self._pipeline is not None and self._torch is not None:
             return self._pipeline, self._torch
         try:
+            tf32_environment(self.config.allow_tf32)
             torch = self.torch_loader()
             from .editor_artifacts import verify_sdxl_inpaint_snapshot
             from .paths import ProjectPaths
@@ -475,6 +501,11 @@ class SdxlDiffusersBackend:
                 manifest_path=self.config.artifact_manifest_path,
                 manifest_sha256=self.config.artifact_manifest_sha256,
             )
+            try:
+                validate_device_dtype(torch, self._generator_device(), self.config.dtype)
+            except RuntimeError as error:
+                raise LocalEditorError("unsupported_precision", str(error)) from error
+            self._stored_dtypes = sdxl_stored_dtypes(self.config)
             dtype = getattr(torch, self.config.dtype)
             loader = self.pipeline_loader
             if loader is None:
@@ -606,9 +637,12 @@ class SdxlDiffusersBackend:
                         "compute_dtype": self.config.dtype,
                         "weights_variant": self.config.weights_variant,
                         "weight_quantization": "none",
-                        "weights_cast": self.config.weights_variant == "fp16"
-                        and self.config.dtype != "float16",
+                        "stored_dtypes": self._stored_dtypes,
+                        "weights_cast": None
+                        if self._stored_dtypes is None
+                        else any(dtype != self.config.dtype for dtype in self._stored_dtypes),
                         "tf32": self._precision,
+                        "tf32_environment": self._precision_environment,
                     }
                 ),
                 provenance_id=f"provenance-{suffix}",

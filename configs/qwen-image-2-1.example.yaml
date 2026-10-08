@@ -5,6 +5,7 @@
 # the all-zero digest fails closed until then.
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:
@@ -217,9 +218,6 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: bfloat16
-    allow_tf32: false
-    weights_variant: null
-    artifact_manifest_sha256: null
     allow_tf32: false
     weights_variant: null
     artifact_manifest_sha256: null

@@ -267,7 +267,7 @@ class AutoThresholdSet(_AutoModel):
 
 
 def threshold_set_digest(threshold_set: AutoThresholdSet) -> str:
-    """Hash a revalidated v2 set including all ten embedding-run identity fields."""
+    """Hash a revalidated v2 set including every explicit embedding-run identity field."""
 
     validated = AutoThresholdSet.model_validate(threshold_set.model_dump(mode="python"))
     return hashlib.sha256(canonical_json_bytes(validated.model_dump(mode="python"))).hexdigest()

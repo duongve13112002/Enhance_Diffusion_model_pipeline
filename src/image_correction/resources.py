@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -382,7 +383,85 @@ _TF32_LOCK = RLock()
 _TF32_USERS = 0
 _TF32_POLICY: bool | None = None
 _TF32_TORCH: Any = None
-_TF32_BASELINE: tuple[bool, bool] | None = None
+_TF32_BASELINE: tuple[tuple[bool, bool], str | None] | None = None
+
+
+def tf32_environment(allow_tf32: bool) -> dict[str, str | None]:
+    """Refuse ambiguous/contradictory driver overrides without changing the environment."""
+    if type(allow_tf32) is not bool:
+        raise ValueError("allow_tf32 must be a strict boolean")
+    observed = {
+        name: os.environ.get(name)
+        for name in ("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "NVIDIA_TF32_OVERRIDE")
+    }
+    validate_tf32_environment(allow_tf32, observed)
+    return observed
+
+
+def validate_tf32_environment(allow_tf32: bool, observed: Mapping[str, str | None]) -> None:
+    """Validate recorded observations without consulting a reader's ambient environment."""
+    if type(allow_tf32) is not bool:
+        raise ValueError("allow_tf32 must be a strict boolean")
+    if set(observed) != {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "NVIDIA_TF32_OVERRIDE"}:
+        raise RuntimeError("TF32 environment evidence requires both override observations")
+    if any(value not in (None, "0", "1") for value in observed.values()):
+        raise RuntimeError("Unknown TF32 environment override value")
+    if not allow_tf32 and "1" in observed.values():
+        raise RuntimeError("TF32 environment override conflicts with allow_tf32=false")
+    if allow_tf32 and observed["NVIDIA_TF32_OVERRIDE"] == "0":
+        raise RuntimeError("NVIDIA_TF32_OVERRIDE disables the requested TF32 policy")
+
+
+def configured_tf32(allow_tf32: bool) -> dict[str, bool]:
+    """Expected managed policy; runtime observation must match all three flags."""
+    if type(allow_tf32) is not bool:
+        raise ValueError("allow_tf32 must be a strict boolean")
+    return dict.fromkeys(
+        ("requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"), allow_tf32
+    )
+
+
+def validate_device_dtype(torch: Any, device: str, dtype: str) -> None:
+    """BF16 requires native support on the selected GPU, never implicit emulation."""
+    if dtype != "bfloat16":
+        return
+    # CPU embeddings retain their existing Torch BF16 software route; native-only
+    # admission applies to CUDA. SAM/editors independently require CPU float32.
+    if device == "cpu":
+        if getattr(torch, "bfloat16", None) is None:
+            raise RuntimeError("Torch CPU bfloat16 dtype is unavailable")
+        return
+    if not device.startswith("cuda"):
+        raise RuntimeError("bfloat16 requires a selected CUDA device with native BF16 support")
+    try:
+        with torch.cuda.device(device):
+            supported = torch.cuda.is_bf16_supported(including_emulation=False)
+    except Exception as error:
+        raise RuntimeError(f"Native bfloat16 support cannot be verified on {device}") from error
+    if supported is not True:
+        raise RuntimeError(f"Selected device {device} does not support native bfloat16")
+
+
+def _precision_snapshot(torch: Any) -> tuple[tuple[bool, bool], str | None]:
+    flags = read_tf32(torch)
+    getter = getattr(torch, "get_float32_matmul_precision", None)
+    precision = getter() if callable(getter) else None
+    if precision is not None and precision not in ("highest", "high", "medium"):
+        raise RuntimeError("Unknown Torch float32 matmul precision")
+    return flags, precision
+
+
+def _restore_precision(torch: Any, baseline: tuple[tuple[bool, bool], str | None]) -> None:
+    flags, precision = baseline
+    try:
+        if precision is None:
+            torch.backends.cuda.matmul.allow_tf32 = flags[0]
+        else:
+            torch.set_float32_matmul_precision(precision)
+    finally:
+        torch.backends.cudnn.allow_tf32 = flags[1]
+    if _precision_snapshot(torch) != baseline:
+        raise RuntimeError("Torch did not restore the prior TF32 policy")
 
 
 def read_tf32(torch: Any) -> tuple[bool, bool]:
@@ -403,21 +482,22 @@ def torch_tf32_scope(torch: Any, allow_tf32: bool) -> Iterator[dict[str, bool]]:
     if type(allow_tf32) is not bool:
         raise ValueError("allow_tf32 must be a strict boolean")
     with _TF32_LOCK:
+        environment = tf32_environment(allow_tf32)
         if _TF32_USERS:
             if _TF32_POLICY is not allow_tf32 or _TF32_TORCH is not torch:
                 raise RuntimeError("Concurrent Torch services require the same TF32 policy")
         else:
-            baseline = read_tf32(torch)
+            baseline = _precision_snapshot(torch)
             try:
-                torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+                if baseline[1] is None:
+                    torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+                else:
+                    torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
                 torch.backends.cudnn.allow_tf32 = allow_tf32
                 if read_tf32(torch) != (allow_tf32, allow_tf32):
                     raise RuntimeError("Torch did not apply the requested TF32 policy")
             except BaseException:
-                try:
-                    torch.backends.cuda.matmul.allow_tf32 = baseline[0]
-                finally:
-                    torch.backends.cudnn.allow_tf32 = baseline[1]
+                _restore_precision(torch, baseline)
                 raise
             _TF32_BASELINE = baseline
             _TF32_POLICY = allow_tf32
@@ -431,8 +511,12 @@ def torch_tf32_scope(torch: Any, allow_tf32: bool) -> Iterator[dict[str, bool]]:
             "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
         }
     try:
-        logging.getLogger(__name__).info("Torch precision applied", extra={"tf32": evidence})
+        logging.getLogger(__name__).info(
+            "Torch precision applied", extra={"tf32": evidence, "tf32_environment": environment}
+        )
         yield evidence
+        if tf32_environment(allow_tf32) != environment:
+            raise RuntimeError("TF32 environment changed during active execution")
         if read_tf32(torch) != (allow_tf32, allow_tf32):
             raise RuntimeError("Torch TF32 policy changed during active execution")
     finally:
@@ -444,12 +528,7 @@ def torch_tf32_scope(torch: Any, allow_tf32: bool) -> Iterator[dict[str, bool]]:
                 _TF32_BASELINE = None
                 _TF32_POLICY = None
                 _TF32_TORCH = None
-                try:
-                    torch.backends.cuda.matmul.allow_tf32 = baseline[0]
-                finally:
-                    torch.backends.cudnn.allow_tf32 = baseline[1]
-                if read_tf32(torch) != baseline:
-                    raise RuntimeError("Torch did not restore the prior TF32 policy")
+                _restore_precision(torch, baseline)
 
 
 def editor_compute_bytes(dtype: str) -> int:
@@ -466,6 +545,7 @@ def editor_compute_bytes(dtype: str) -> int:
 
 def exact_weellm_dtype(base: Any, device: str, requested: Any, torch: Any) -> Any:
     """Refuse the pinned builder's automatic dtype substitution before weight load."""
+    validate_device_dtype(torch, device, "bfloat16" if requested is torch.bfloat16 else "float32")
     resolver = getattr(base, "_resolve_dtype", None)
     if not callable(resolver):
         raise RuntimeError("Pinned WeeLLM dtype resolver is unavailable")

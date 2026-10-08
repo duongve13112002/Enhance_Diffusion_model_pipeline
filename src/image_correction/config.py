@@ -295,6 +295,49 @@ SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
 EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
 
 
+class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
+    """Reject duplicates before schema validation, including mappings used by aliases."""
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        # Inspect physical keys before merge flattening, then inspect expanded keys too.
+        keys = [
+            self.construct_object(key, deep=deep)
+            for key, _ in node.value
+            if key.tag != "tag:yaml.org,2002:merge"
+        ]
+        try:
+            unique = set(keys)
+        except TypeError as error:
+            raise yaml.constructor.ConstructorError(
+                None, None, "unhashable configuration key", node.start_mark
+            ) from error
+        if len(keys) != len(unique):
+            raise yaml.constructor.ConstructorError(
+                None, None, "duplicate configuration key", node.start_mark
+            )
+        self.flatten_mapping(node)
+        # Preserve established YAML merge overrides for unrelated settings. Precision
+        # selections must have one source even when inherited through a merge.
+        precision_keys = {
+            "dtype",
+            "allow_tf32",
+            "weights_variant",
+            "artifact_manifest_path",
+            "artifact_manifest_sha256",
+        }
+        keys = [
+            self.construct_object(key, deep=deep)
+            for key, _ in node.value
+            if key.value in precision_keys
+        ]
+        if len(keys) != len(set(keys)):
+            raise yaml.constructor.ConstructorError(
+                None, None, "duplicate or conflicting configuration key", node.start_mark
+            )
+        result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
+        return result
+
+
 class ConfigurationError(ValueError):
     """Raised when configuration cannot be loaded without changing its meaning."""
 
@@ -1277,7 +1320,7 @@ class SegmentationSettings(FrozenConfigModel):
     offline_only_startup: Literal[True] = True
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
-    allow_tf32: StrictBool = False
+    allow_tf32: StrictBool
     attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
     instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
     mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
@@ -6326,7 +6369,7 @@ def load_runtime_settings(
             encoded = handle.read(MAX_CONFIG_BYTES + 1)
         if len(encoded) > MAX_CONFIG_BYTES:
             raise ConfigurationError("configuration exceeds the size limit")
-        raw = yaml.safe_load(encoded.decode("utf-8"))
+        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):

@@ -22,7 +22,6 @@ from .concurrency import (
     qualification_failed_check,
 )
 from .config import (
-    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ResolvedRuntimeSettings,
     loopback_test_security_identity,
 )
@@ -386,18 +385,15 @@ def run_sdxl_editor_service_concurrency_smoke(
     base_report = _validate_json(base_raw, SdxlQualificationReport)
     base_sha256 = _sha256(base_raw)
     configured_snapshot = getattr(local, "model_snapshot_path", None)
-    if getattr(local, "backend", None) != "sdxl_inpainting" or configured_snapshot in (
-        None,
-        SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
-    ):
-        snapshot_path = verify_sdxl_inpaint_snapshot(paths)
-    else:
-        if not isinstance(configured_snapshot, (str, Path)):
-            raise EditorServiceConcurrencyError("SDXL snapshot path is invalid")
-        snapshot_path = verify_sdxl_inpaint_snapshot(
-            paths,
-            snapshot_path=configured_snapshot,
-        )
+    if not isinstance(configured_snapshot, (str, Path)):
+        raise EditorServiceConcurrencyError("SDXL snapshot path is invalid")
+    snapshot_path = verify_sdxl_inpaint_snapshot(
+        paths,
+        snapshot_path=configured_snapshot,
+        weights_variant=local.weights_variant,
+        manifest_path=local.artifact_manifest_path,
+        manifest_sha256=local.artifact_manifest_sha256,
+    )
     backend = _backend_config(paths.root, snapshot_path, local)
     source_path = resolve_project_path(
         paths.root,

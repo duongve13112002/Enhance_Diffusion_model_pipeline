@@ -75,6 +75,7 @@ _POOLING = {"embedding_dimension": 768, "pooling_mode": "mean", "include_prompt"
 
 def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
     values: dict[str, object] = {
+        "allow_tf32": False,
         "provider": "managed_local",
         "family": "embeddinggemma2",
         "model": "google/embeddinggemma-2",
@@ -454,6 +455,7 @@ def test_verification_imports_no_model_library(project_root: Path, project_tmp: 
         "values['project_root'] = root\n"
         "for key in ('snapshot_path', 'cache_path', 'temp_path'):\n"
         "    values[key] = root / values[key]\n"
+        "values['allow_tf32'] = False\n"
         "settings = ManagedEmbeddingSettings.model_validate(values)\n"
         "try:\n"
         "    verify_embeddinggemma2_snapshot(settings)\n"

@@ -74,13 +74,19 @@ def verify_sdxl_inpaint_snapshot(
     *,
     snapshot_path: str | Path = SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     bootstrapper: ArtifactBootstrapper | None = None,
-    weights_variant: str = "fp16",
-    manifest_path: str | Path = SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
-    manifest_sha256: str | None = None,
+    weights_variant: str,
+    manifest_path: str | Path,
+    manifest_sha256: str,
 ) -> Path:
     """Return the exact explicitly selected local snapshot without network or credential access."""
 
     try:
+        if (
+            not isinstance(manifest_sha256, str)
+            or len(manifest_sha256) != 64
+            or any(value not in "0123456789abcdef" for value in manifest_sha256)
+        ):
+            raise ValueError("SDXL verifier requires an explicit lowercase SHA-256 digest")
         source_manifest = load_artifact_manifest(paths, manifest_path)
         _validate_manifest(
             source_manifest, weights_variant=weights_variant, expected_sha256=manifest_sha256

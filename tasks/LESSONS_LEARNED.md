@@ -62,6 +62,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
+### 2026-10-08 R3 precision identity and CPU-double omissions
+
+- **Symptom:** accepted TF32/variant settings mismatched expected identities; old test dictionaries omitted newly required fields. A loader double reached a real CUDA device check.
+- **Root cause:** default-valued precision fields hid missing propagation; only typed constructor calls were swept, not dictionary/IPC factories or device-check seams.
+- **Prevention:** require precision identity parameters; sweep constructors, dictionaries, IPC and YAML aliases together; double every newly added hardware API before CPU tests. Restore full numerical state, not its boolean projection.
+- **Evidence:** [fix-round dispositions and development results](R3_PREC_TASK.md#fix-round-1).
+
 Add new full entries here (newest first).
 
 ### 2026-10-08 R3 integration fixture and tooling assumptions

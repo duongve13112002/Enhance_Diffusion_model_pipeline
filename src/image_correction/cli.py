@@ -21,7 +21,6 @@ from .config import (
     SAM3_MODEL_SNAPSHOT_PATH,
     SAM3_REPOSITORY,
     SAM3_REVISION,
-    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ConfigurationError,
     ModelSetupSettings,
     ResolvedRuntimeSettings,
@@ -1174,7 +1173,30 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             snapshot_path = local.model_snapshot_path
             if snapshot_path is None:
                 raise ConfigurationError("SDXL snapshot path is missing")
+            if (
+                local.weights_variant is None
+                or local.artifact_manifest_path is None
+                or local.artifact_manifest_sha256 is None
+            ):
+                raise ConfigurationError("SDXL selected artifact identity is missing")
             if setup is not None:
+                from .config import (
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+                )
+
+                if (
+                    local.weights_variant,
+                    local.artifact_manifest_path,
+                    local.artifact_manifest_sha256,
+                ) != (
+                    "fp16",
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+                ):
+                    raise ConfigurationError(
+                        "SDXL acquisition supports only the approved fp16 manifest"
+                    )
                 bootstrap_sdxl_inpaint_snapshot(
                     resolved.project_paths,
                     allow_download=True,
@@ -1186,12 +1208,13 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                     stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
                     lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
                 )
-            elif snapshot_path == SDXL_INPAINT_MODEL_SNAPSHOT_PATH:
-                verify_sdxl_inpaint_snapshot(resolved.project_paths)
             else:
                 verify_sdxl_inpaint_snapshot(
                     resolved.project_paths,
                     snapshot_path=snapshot_path,
+                    weights_variant=local.weights_variant,
+                    manifest_path=local.artifact_manifest_path,
+                    manifest_sha256=local.artifact_manifest_sha256,
                 )
     except (
         ArtifactBootstrapError,

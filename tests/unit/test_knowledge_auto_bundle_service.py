@@ -261,6 +261,7 @@ class _KeywordEmbedding(index_fixture._ProductionEmbedding):
         # Labelled CPU double, matching the explicit dev profile and tiny vector width.
         return EmbeddingRunIdentity.model_validate(
             qwen3_prompt_identity(
+                allow_tf32=False,
                 instruction="Given an image-correction requirement, retrieve applicable "
                 "authoritative reference evidence.",
                 dtype="float16",

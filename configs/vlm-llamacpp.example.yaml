@@ -5,6 +5,7 @@
 # Live status: not_run (no external endpoint exists).
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:

@@ -247,6 +247,7 @@ def test_external_prompt_owner_rules_fail_closed(values: dict[str, Any], message
 
 def test_qwen_identity_derivation_is_exact() -> None:
     identity = qwen3_prompt_identity(
+        allow_tf32=False,
         instruction="  Retrieve applicable evidence.  ",
         dtype="float16",
         max_length_tokens=512,
@@ -273,6 +274,7 @@ def test_qwen_identity_derivation_is_exact() -> None:
 
 def test_gemma_identity_derivation_is_exact() -> None:
     identity = embeddinggemma2_prompt_identity(
+        allow_tf32=False,
         query_prompt=GEMMA_QUERY_PROMPT,
         document_prompt=GEMMA_DOCUMENT_PROMPT,
         dtype="bfloat16",
@@ -297,6 +299,7 @@ def test_gemma_identity_derivation_is_exact() -> None:
     assert EMBEDDINGGEMMA2_PROMPT_TEMPLATE_ID == "embeddinggemma2-prompt-v1"
     # Another served prompt or dtype is another identity.
     other = embeddinggemma2_prompt_identity(
+        allow_tf32=False,
         query_prompt="task: question answering | query: ",
         document_prompt=GEMMA_DOCUMENT_PROMPT,
         dtype="float32",

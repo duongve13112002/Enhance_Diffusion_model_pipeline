@@ -69,7 +69,12 @@ from .qwen21_artifacts import (
     MAX_TENSOR_RANK,
     TensorHeader,
 )
-from .resources import editor_compute_bytes, torch_tf32_scope
+from .resources import (
+    editor_compute_bytes,
+    tf32_environment,
+    torch_tf32_scope,
+    validate_device_dtype,
+)
 from .runtime_pins import DIFFUSERS_RUNTIME_LABEL, verify_pinned_diffusers
 
 # Protocol-bound provider label; runtime and class names bind the pinned adapter APIs.
@@ -111,6 +116,7 @@ class SafetensorsPackageProof:
     snapshot: Path
     transformer: Path | None
     materialized_weight_bytes: int
+    stored_dtypes: tuple[str, ...]
 
 
 class _SerializedShapes(dict[str, tuple[int, ...]]):
@@ -616,7 +622,7 @@ def safetensors_descriptor(
     backend: str,
     manifest: ArtifactManifest,
     required_key_count: int,
-    dtype: str = "bfloat16",
+    dtype: str,
 ) -> ModelPackageDescriptor:
     editor_compute_bytes(dtype)
     flux = backend == "flux2_klein_native_mask"
@@ -670,7 +676,7 @@ def preflight_safetensors_package(
     root: Path,
     selection: SafetensorsEditorPackageSettings,
     backend: str,
-    dtype: str = "bfloat16",
+    dtype: str,
 ) -> SafetensorsPackageProof:
     width = editor_compute_bytes(dtype)
     if backend not in _CLASSES:
@@ -870,7 +876,18 @@ def preflight_safetensors_package(
         for name, value in expected.items()
         for key, shape in value.items()
     )
-    return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes)
+    dtype_names = {"F16": "float16", "BF16": "bfloat16", "F32": "float32"}
+    stored_dtypes = tuple(
+        sorted(
+            {
+                dtype_names[header.dtype]
+                for component in observed.values()
+                for header in component.values()
+                if header.dtype in dtype_names
+            }
+        )
+    )
+    return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes, stored_dtypes)
 
 
 def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
@@ -880,6 +897,7 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
         for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE")
     ):
         raise EditorModelPackageError("unsupported_runtime", "Diffusers loading must be offline.")
+    tf32_environment(config.allow_tf32)
     selection = validate_json_bounded(
         SafetensorsEditorPackageSettings,
         config.safetensors_package_json,
@@ -897,6 +915,7 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
     diffusers = importlib.import_module("diffusers")
     verify_pinned_diffusers(diffusers)
     torch = importlib.import_module("torch")
+    validate_device_dtype(torch, f"cuda:{config.gpu_id}", config.dtype)
     pipeline_name, transformer_name, _, _ = _CLASSES[backend]
     # Safety-bound offline enforcement: loading never reaches the network or a global cache.
     kwargs: dict[str, Any] = {"local_files_only": True, "torch_dtype": getattr(torch, config.dtype)}
@@ -924,6 +943,7 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
                 (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
             ):
                 getattr(pipeline.vae, enable if enabled else disable)()
+            pipeline._image_correction_stored_dtypes = proof.stored_dtypes
             return pipeline, torch
         except BaseException:
             pipeline.to("cpu")

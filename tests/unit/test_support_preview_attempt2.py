@@ -91,7 +91,11 @@ def test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation(project
     )
     parser = Sam3Adapter(
         Sam3AdapterConfig(
-            snapshot_path=project_tmp, device="cpu", dtype="float32", attention_backend="eager"
+            allow_tf32=False,
+            snapshot_path=project_tmp,
+            device="cpu",
+            dtype="float32",
+            attention_backend="eager",
         )
     )
     count = cap + extra
@@ -515,6 +519,7 @@ def test_all_query_and_response_identity_fields_remain_bound():
         "image_id": "other-image",
         "results": (),
         "provenance": response.provenance.model_copy(update={"device": "cuda"}),
+        "tf32_environment": {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "0", "NVIDIA_TF32_OVERRIDE": None},
     }
     assert set(changes) == set(type(response).model_fields)
     for field, value in changes.items():

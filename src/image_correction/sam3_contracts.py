@@ -198,11 +198,11 @@ class SamProvenance(SamContractModel):
     transformers_version: Literal["5.17.0"]
     device: Literal["cpu", "cuda"]
     dtype: Literal["float32", "float16", "bfloat16"]
-    tf32: dict[str, StrictBool] | None = None
+    tf32: dict[str, StrictBool]
 
     @model_validator(mode="after")
     def validate_precision_flags(self) -> SamProvenance:
-        if self.tf32 is not None and (
+        if (
             set(self.tf32) != {"requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"}
             or len(set(self.tf32.values())) != 1
         ):
@@ -220,6 +220,21 @@ class SamResponse(SamContractModel):
     image_id: str
     results: tuple[SamQueryResult, ...]
     provenance: SamProvenance
+    # Observations are response metadata, not fabricated configured provenance.
+    tf32_environment: dict[str, Literal["0", "1"] | None] | None = None
+
+    @model_validator(mode="after")
+    def validate_environment(self) -> SamResponse:
+        from .resources import validate_tf32_environment
+
+        if self.tf32_environment is not None:
+            try:
+                validate_tf32_environment(
+                    self.provenance.tf32["requested_allow_tf32"], self.tf32_environment
+                )
+            except (RuntimeError, ValueError) as error:
+                raise ValueError("SAM TF32 environment evidence is inconsistent") from error
+        return self
 
 
 @dataclass(frozen=True, slots=True)

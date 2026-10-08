@@ -1253,6 +1253,7 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
     "segmentation",
     [
         {
+            "allow_tf32": False,
             "deployment_mode": "external",
             "base_url": "http://sam3.internal.example:8090/v1",
             "allow_remote_endpoint": True,

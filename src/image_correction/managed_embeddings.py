@@ -82,7 +82,7 @@ class ManagedEmbeddingSettings(BaseModel):
     allowed_image_media_types: tuple[str, ...] = ()
     device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
     dtype: Literal["float32", "float16", "bfloat16"]
-    allow_tf32: StrictBool = False
+    allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
     max_length_tokens: StrictInt = Field(ge=1, le=32_768)
     worker_count: StrictInt = Field(ge=1, le=64)
