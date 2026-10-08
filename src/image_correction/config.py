@@ -6013,6 +6013,8 @@ def resolve_runtime_settings(
 def load_runtime_settings(
     config_path: str | Path,
     project_root: str | Path,
+    *,
+    config_bytes: bytes | None = None,
 ) -> ResolvedRuntimeSettings:
     """Load one project-local YAML file without reading either configured credential."""
 
@@ -6023,8 +6025,12 @@ def load_runtime_settings(
             approved_directories={"configs"},
             require_exists=True,
         )
-        with resolved_config.open("rb") as handle:
-            encoded = handle.read(MAX_CONFIG_BYTES + 1)
+        if config_bytes is None:
+            with resolved_config.open("rb") as handle:
+                encoded = handle.read(MAX_CONFIG_BYTES + 1)
+        else:
+            # E3 supplies its verified snapshot buffer; retain every parser/path gate.
+            encoded = config_bytes
         if len(encoded) > MAX_CONFIG_BYTES:
             raise ConfigurationError("configuration exceeds the size limit")
         raw = yaml.safe_load(encoded.decode("utf-8"))

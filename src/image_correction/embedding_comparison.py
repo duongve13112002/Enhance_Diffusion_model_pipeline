@@ -231,9 +231,11 @@ def canonical_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-def load_dataset(path: Path) -> tuple[list[Record], list[Query]]:
+def load_dataset(path: Path | bytes) -> tuple[list[Record], list[Query]]:
+    """Parse one buffer; byte callers never reopen a verified snapshot by path."""
     records, queries = [], []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    encoded = path if isinstance(path, bytes) else path.read_bytes()
+    for line in encoded.decode("utf-8").splitlines():
         raw = json.loads(line)
         if raw.get("kind") == "record":
             records.append(Record.model_validate(raw))
@@ -255,11 +257,13 @@ def load_dataset(path: Path) -> tuple[list[Record], list[Query]]:
     return records, queries
 
 
-def verify_dataset_manifest(path: Path, dataset: Path) -> None:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if raw["sha256"] != hashlib.sha256(dataset.read_bytes()).hexdigest():
+def verify_dataset_manifest(path: Path | bytes, dataset: Path | bytes) -> None:
+    manifest_bytes = path if isinstance(path, bytes) else path.read_bytes()
+    dataset_bytes = dataset if isinstance(dataset, bytes) else dataset.read_bytes()
+    raw = json.loads(manifest_bytes)
+    if raw["sha256"] != hashlib.sha256(dataset_bytes).hexdigest():
         raise ValueError("frozen dataset hash mismatch")
-    records, queries = load_dataset(dataset)
+    records, queries = load_dataset(dataset_bytes)
     counts = {
         label: sum(q.label == label for q in queries)
         for label in ("positive", "near_miss", "no_match")

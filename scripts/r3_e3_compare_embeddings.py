@@ -20,7 +20,8 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
@@ -153,6 +154,9 @@ def failure_reason(error: BaseException) -> dict[str, Any]:
     persistence_type = getattr(error, "e3_failure_write_error", None)
     if isinstance(persistence_type, type) and issubclass(persistence_type, BaseException):
         details[0]["failure_record_error"] = persistence_type.__name__
+    cleanup_errors = getattr(error, "e3_cleanup_errors", None)
+    if cleanup_errors:
+        details[0]["cleanup_error_classes"] = list(cleanup_errors)
     return details[0]
 
 
@@ -181,28 +185,13 @@ def variant_profile(
     root: Path, run: Path, output: Path, name: str, raw: dict[str, Any] | bytes
 ) -> Iterator[Path]:
     """Keep the admitted file until child teardown; retain byte-identical evidence."""
-    from image_correction.b3_cluster_smoke import directory_identity, no_links
-
     # Protocol filename; configs admission and exclusive creation are safety invariants.
     relative = Path("configs/evaluation") / f"r3-e3-{run.name}-{name}.local.yaml"
-    no_links(root / relative, root)
-    profile = resolve_project_path(root, relative, approved_directories={"configs"})
-    profile.parent.mkdir(parents=True, exist_ok=True)
     encoded = (
         raw if isinstance(raw, bytes) else yaml.safe_dump(raw, sort_keys=False).encode("utf-8")
     )
     digest = hashlib.sha256(encoded).hexdigest()
-    with profile.open("xb") as stream:
-        identity = directory_identity(profile)
-        try:
-            stream.write(encoded)
-        except BaseException:
-            # Close the handle before Windows deletion, even on a partial write.
-            stream.close()
-            if directory_identity(profile) == identity:
-                profile.unlink()
-            raise
-    try:
+    with staged_input(root, relative.as_posix(), encoded) as profile:
         with (output / "profile.yaml").open("xb") as evidence:
             evidence.write(encoded)
         write_json(
@@ -210,11 +199,6 @@ def variant_profile(
             {"config_path": relative.as_posix(), "sha256": digest},
         )
         yield profile
-    finally:
-        no_links(profile, root)
-        if directory_identity(profile) != identity:
-            raise RuntimeError("owned evaluation profile identity changed; retained")
-        profile.unlink()
 
 
 def source_hashes(source: Path) -> dict[str, str]:
@@ -237,29 +221,85 @@ def embedding_manifest_inputs() -> dict[str, str]:
 
 @contextmanager
 def staged_input(root: Path, relative: str, data: bytes) -> Iterator[Path]:
-    """Own one exclusive non-linked file until all consumers have stopped."""
+    """Publish a fully closed buffer without clobbering; cover failed entry too."""
     from image_correction.b3_cluster_smoke import directory_identity, no_links
 
     no_links(root / relative, root)
     path = resolve_project_path(root, relative, approved_directories={"configs"})
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("xb") as stream:
-        identity = directory_identity(path)
-        try:
-            stream.write(data)
-        except BaseException:
-            stream.close()
-            if directory_identity(path) == identity:
-                path.unlink()
-            raise
+    # Safety-bound: a private exclusive partial, then a no-clobber hard-link publish.
+    partial = path.with_name(path.name + "." + uuid.uuid4().hex + ".partial")
+    descriptor: int | None = None
+    stream: Any = None
+    identity: tuple[int, int] | None = None
+    primary: BaseException | None = None
+    cleanup_errors: list[BaseException] = []
     try:
-        yield path
-    finally:
+        descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        stat = os.fstat(descriptor)
+        identity = (stat.st_dev, stat.st_ino)
+        # Ownership exists before stream construction or any buffered write.
+        if directory_identity(partial) != identity:
+            raise RuntimeError("owned evaluation profile identity changed; retained")
+        stream = os.fdopen(descriptor, "wb")
+        descriptor = None  # The stream owns the handle from here, even if close fails.
+        if stream.write(data) != len(data):
+            raise OSError("incomplete staged input write")
+        stream.flush()
+        stream.close()
         no_links(path, root)
-        if path.exists():
-            if directory_identity(path) != identity:
-                raise RuntimeError("owned evaluation profile identity changed; retained")
-            path.unlink()
+        os.link(partial, path)  # Atomic and refuses an occupied destination on both OSes.
+        yield path
+    except BaseException as error:
+        primary = error
+        raise
+    finally:
+        # Always attempt every owner; a close failure must not skip either unlink.
+        if descriptor is not None:
+            try:
+                if identity is None:
+                    stat = os.stat(descriptor)
+                    identity = (stat.st_dev, stat.st_ino)
+            except BaseException as error:
+                cleanup_errors.append(error)
+            try:
+                os.close(descriptor)
+            except BaseException as error:
+                cleanup_errors.append(error)
+        if stream is not None:
+            try:
+                stream.close()
+            except BaseException as error:
+                cleanup_errors.append(error)
+                if not stream.closed:
+                    try:
+                        # Close the raw owner without retrying a broken buffered flush.
+                        stream.raw.close()
+                    except BaseException as close_error:
+                        cleanup_errors.append(close_error)
+        for owned in (path, partial):
+            try:
+                no_links(owned, root)
+                if identity is not None and owned.exists():
+                    try:
+                        current_identity = directory_identity(owned)
+                    except BaseException:
+                        stat = owned.stat(follow_symlinks=False)
+                        current_identity = (stat.st_dev, stat.st_ino)
+                    if current_identity != identity:
+                        if owned == path and isinstance(primary, FileExistsError):
+                            continue  # A collision never grants ownership of the old file.
+                        raise RuntimeError("owned evaluation profile identity changed; retained")
+                    owned.unlink()
+            except BaseException as error:
+                cleanup_errors.append(error)
+        if cleanup_errors:
+            if primary is None:
+                cast(Any, cleanup_errors[0]).e3_cleanup_errors = tuple(
+                    type(e).__name__ for e in cleanup_errors[1:]
+                )
+                raise cleanup_errors[0]
+            cast(Any, primary).e3_cleanup_errors = tuple(type(e).__name__ for e in cleanup_errors)
 
 
 @contextmanager
@@ -270,6 +310,7 @@ def tracked_inputs(
     inputs: Sequence[Path],
     seconds: float,
     commit: str = "HEAD",
+    initial: dict[str, bytes] | None = None,
 ) -> Iterator[dict[str, TrackedInputBinding]]:
     """Freeze the complete branch closure before staging or launching a child."""
     manifests = embedding_manifest_inputs()
@@ -296,8 +337,18 @@ def tracked_inputs(
             raise TrackedInputError(relative, "not_tracked_at_HEAD")
         digest = hashlib.sha256(result.stdout).hexdigest()
         binding = TrackedInputBinding(path=relative, sha256=digest)
-        data_by_path[relative] = binding.read(source)
+        if initial is not None and relative in initial:
+            data = initial[relative]
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise TrackedInputError(relative, "sha256_mismatch")
+        else:
+            data = binding.read(source)
+        data_by_path[relative] = data
         frozen[relative] = {"sha256": digest, "staged_path": None}
+        snapshot = run / "inputs" / relative
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        with snapshot.open("xb") as stream:
+            stream.write(data)
     with ExitStack() as stack:
         bindings: dict[str, TrackedInputBinding] = {}
         for family, relative in manifests.items():
@@ -306,20 +357,42 @@ def tracked_inputs(
             frozen[relative]["staged_path"] = staged
             bindings[family] = TrackedInputBinding(path=staged, sha256=frozen[relative]["sha256"])
         write_json(run / "tracked-inputs.json", frozen)
-        verify_tracked_inputs(root, source, run)
         yield bindings
 
 
-def verify_tracked_inputs(root: Path, source: Path, run: Path) -> None:
-    """Revalidate frozen branch bytes and staged copies before any model entry."""
+def verify_tracked_inputs(root: Path, source: Path, run: Path) -> dict[str, bytes]:
+    """Return verified snapshot buffers; never reopen the mutable branch inputs."""
     frozen = json.loads((run / "tracked-inputs.json").read_bytes())
     for relative in embedding_manifest_inputs().values():
         if relative not in frozen or frozen[relative].get("staged_path") is None:
             raise TrackedInputError(relative, "missing_run_binding")
+    buffers = {}
     for relative, entry in frozen.items():
-        TrackedInputBinding(path=relative, sha256=entry["sha256"]).read(source)
+        TrackedInputBinding.validate_path(relative)
+        buffers[relative] = verified_buffer(
+            root, run / "inputs" / relative, entry["sha256"], relative
+        )
         if entry["staged_path"] is not None:
             TrackedInputBinding(path=entry["staged_path"], sha256=entry["sha256"]).read(root)
+    return buffers
+
+
+def verified_buffer(root: Path, path: Path, digest: str, relative: str) -> bytes:
+    """Read, verify and return the same buffer for a run-owned input."""
+    try:
+        # Keep child preflight dependency-light, including the isolated Gemma profile.
+        current = root
+        for part in ("", *path.absolute().relative_to(root.absolute()).parts):
+            current = current / part
+            if current.is_symlink() or current.is_junction():
+                raise ValueError("tracked input links are forbidden")
+        resolve_project_path(root, path, require_exists=True)
+        data = path.read_bytes()
+    except (OSError, ValueError, RuntimeError) as error:
+        raise TrackedInputError(relative, type(error).__name__) from error
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise TrackedInputError(relative, "sha256_mismatch")
+    return data
 
 
 def gpu_sample(seconds: float) -> dict[str, Any]:
@@ -740,9 +813,16 @@ async def _child(args: argparse.Namespace) -> None:
         or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != frozen["script_sha256"]
     ):
         raise RuntimeError("source changed after run freeze")
-    resolved = load_runtime_settings(args.profile, args.root)
-    _require_embedding_environment(resolved)
     verify_tracked_inputs(args.root, source, args.run)
+    profile_binding = json.loads((output / "profile-sha256.json").read_bytes())
+    profile_relative = args.profile.relative_to(args.root).as_posix()
+    if profile_binding["config_path"] != profile_relative:
+        raise TrackedInputError(profile_relative, "profile_binding_mismatch")
+    profile_bytes = verified_buffer(
+        args.root, args.profile, profile_binding["sha256"], profile_relative
+    )
+    resolved = load_runtime_settings(args.profile, args.root, config_bytes=profile_bytes)
+    _require_embedding_environment(resolved)
     assert resolved.settings.knowledge is not None
     binding = resolved.settings.knowledge.embedding.manifest_binding
     relative = embedding_manifest_inputs()[resolved.settings.knowledge.embedding.family]
@@ -751,7 +831,8 @@ async def _child(args: argparse.Namespace) -> None:
     if binding != expected:
         raise TrackedInputError(relative, "profile_binding_mismatch")
     if project_main(
-        ["embedding-bootstrap", "--project-root", str(args.root), "--config", str(args.profile)]
+        ["embedding-bootstrap", "--project-root", str(args.root), "--config", str(args.profile)],
+        config_bytes=profile_bytes,
     ):
         raise RuntimeError("offline embedding bootstrap failed")
     validate_host_service_set(resolved, "embedding")
@@ -837,7 +918,7 @@ async def _child(args: argparse.Namespace) -> None:
 
 
 def overlay(
-    profile: Path,
+    profile: Path | bytes,
     root: Path,
     owned: Any,
     cfg: ComparisonConfig,
@@ -845,7 +926,9 @@ def overlay(
     candidate: bool,
     cpu: bool,
 ) -> dict[str, Any]:
-    raw: dict[str, Any] = yaml.safe_load(profile.read_text(encoding="utf-8"))
+    raw: dict[str, Any] = yaml.safe_load(
+        profile if isinstance(profile, bytes) else profile.read_bytes()
+    )
     if raw["knowledge"]["embedding"]["family"] != backend.family:
         raise RuntimeError("profile family mismatch")
     raw["loopback_test_security"] = {
@@ -912,6 +995,8 @@ def run_variant(
     arm: str,
     candidate: bool,
     cpu: bool,
+    *,
+    frozen_inputs: Mapping[str, bytes] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     from image_correction.b3_cluster_smoke import OwnedScratch, generate_material
     from image_correction.cli import main as project_main
@@ -927,6 +1012,12 @@ def run_variant(
     output = run / name
     output.mkdir(exist_ok=False)
     with failure_scope(output, "parent_variant"):
+        inputs = (
+            frozen_inputs if frozen_inputs is not None else verify_tracked_inputs(root, source, run)
+        )
+        base_bytes = inputs[paths[backend.family + "_profile"].relative_to(source).as_posix()]
+        dataset_bytes = inputs[paths["dataset"].relative_to(source).as_posix()]
+        sanity_bytes = inputs[paths["sanity_dataset"].relative_to(source).as_posix()]
         baseline = gpu_sample(cfg.resource_probe_seconds)
         write_json(output / "baseline.json", baseline)
         if any(b["used_mib"] > cfg.baseline_max_mib for b in baseline["boards"]):
@@ -966,17 +1057,16 @@ def run_variant(
                 generate_material(owned, "127.0.0.1")
                 base_output = output / "base"
                 base_output.mkdir(exist_ok=False)
-                base_profile = profile_stack.enter_context(
+                profile_stack.enter_context(
                     variant_profile(
                         root,
                         run,
                         base_output,
                         name + "-base",
-                        paths[backend.family + "_profile"].read_bytes(),
+                        base_bytes,
                     )
                 )
-                raw = overlay(base_profile, root, owned, cfg, backend, candidate, cpu)
-                verify_tracked_inputs(root, source, run)
+                raw = overlay(base_bytes, root, owned, cfg, backend, candidate, cpu)
                 frozen = json.loads((run / "tracked-inputs.json").read_bytes())[
                     embedding_manifest_inputs()[backend.family]
                 ]
@@ -984,10 +1074,16 @@ def run_variant(
                     "path": frozen["staged_path"],
                     "sha256": frozen["sha256"],
                 }
-                profile = profile_stack.enter_context(variant_profile(root, run, output, name, raw))
-                load_runtime_settings(profile, root)
+                profile_bytes = yaml.safe_dump(raw, sort_keys=False).encode("utf-8")
+                profile = profile_stack.enter_context(
+                    variant_profile(root, run, output, name, profile_bytes)
+                )
+                load_runtime_settings(profile, root, config_bytes=profile_bytes)
                 # doctor is intentionally canonical-.venv-only; parent owns that preflight.
-                if project_main(["doctor", "--project-root", str(root), "--config", str(profile)]):
+                if project_main(
+                    ["doctor", "--project-root", str(root), "--config", str(profile)],
+                    config_bytes=profile_bytes,
+                ):
                     raise RuntimeError("doctor failed")
                 owned.add_tree(paths["temp_parent"] / name.replace("_", "-"))
                 temp = paths["temp_parent"] / name.replace("_", "-")
@@ -1082,7 +1178,7 @@ def run_variant(
                                 ),
                             },
                         )
-                        records, queries = load_dataset(paths["dataset"])
+                        records, queries = load_dataset(dataset_bytes)
                         if cfg.query_limit < len(queries):
                             raise RuntimeError("full N059 evaluation needs all 296 queries")
                         for form in cfg.text_forms:
@@ -1100,7 +1196,7 @@ def run_variant(
                                 raw["knowledge"]["index"],
                             )
                         if arm == "baseline":
-                            smoke_records, smoke_queries = load_dataset(paths["sanity_dataset"])
+                            smoke_records, smoke_queries = load_dataset(sanity_bytes)
                             smoke_docs = embed_all(
                                 client,
                                 cfg,
@@ -1216,7 +1312,8 @@ def run(args: argparse.Namespace) -> Path:
     TrackedInputBinding.validate_path(config_relative)
     try:
         resolve_project_path(root, cfg_path, require_exists=True)
-        cfg = ComparisonConfig.model_validate(yaml.safe_load(cfg_path.read_text(encoding="utf-8")))
+        config_bytes = cfg_path.read_bytes()
+        cfg = ComparisonConfig.model_validate(yaml.safe_load(config_bytes))
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise TrackedInputError(config_relative, type(error).__name__) from error
     paths = cfg.resolve_paths(root)
@@ -1231,7 +1328,6 @@ def run(args: argparse.Namespace) -> Path:
     args.failure_dir = run_dir
     try:
         with failure_scope(run_dir, "parent_run"), ExitStack() as input_stack:
-            write_json(run_dir / "configuration.json", cfg.model_dump())
             source_commit = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
                 cwd=source,
@@ -1260,11 +1356,20 @@ def run(args: argparse.Namespace) -> Path:
                     ],
                     cfg.resource_probe_seconds,
                     source_commit,
+                    {config_relative: config_bytes},
                 )
             )
-            verify_dataset_manifest(paths["dataset_manifest"], paths["dataset"])
+            inputs = verify_tracked_inputs(root, source, run_dir)
+            cfg = ComparisonConfig.model_validate(yaml.safe_load(inputs[config_relative]))
+            write_json(run_dir / "configuration.json", cfg.model_dump())
+            verify_dataset_manifest(
+                inputs[paths["dataset_manifest"].relative_to(source).as_posix()],
+                inputs[paths["dataset"].relative_to(source).as_posix()],
+            )
             for name in ("dataset", "dataset_manifest", "sanity_dataset"):
-                (run_dir / paths[name].name).write_bytes(paths[name].read_bytes())
+                (run_dir / paths[name].name).write_bytes(
+                    inputs[paths[name].relative_to(source).as_posix()]
+                )
             results: dict[str, Any] = {}
             try:
                 qwen, gemma = cfg.backends
@@ -1272,16 +1377,43 @@ def run(args: argparse.Namespace) -> Path:
                     if candidate:
                         cooldown(cfg, run_dir, 1)
                     results[f"qwen-{'candidate' if candidate else 'current'}"] = run_variant(
-                        root, source, run_dir, cfg, paths, qwen, "baseline", candidate, False
+                        root,
+                        source,
+                        run_dir,
+                        cfg,
+                        paths,
+                        qwen,
+                        "baseline",
+                        candidate,
+                        False,
+                        frozen_inputs=inputs,
                     )
                 for arm_index, arm in enumerate(cfg.gemma_arms):
                     cooldown(cfg, run_dir, arm_index + 2)
                     results[f"gemma-{arm}"] = run_variant(
-                        root, source, run_dir, cfg, paths, gemma, arm, False, False
+                        root,
+                        source,
+                        run_dir,
+                        cfg,
+                        paths,
+                        gemma,
+                        arm,
+                        False,
+                        False,
+                        frozen_inputs=inputs,
                     )
                 if cfg.gemma_cpu_float32_reference:
                     results["gemma-cpu-float32"] = run_variant(
-                        root, source, run_dir, cfg, paths, gemma, "baseline", False, True
+                        root,
+                        source,
+                        run_dir,
+                        cfg,
+                        paths,
+                        gemma,
+                        "baseline",
+                        False,
+                        True,
+                        frozen_inputs=inputs,
                     )
                 paired = {}
                 for form in cfg.text_forms:

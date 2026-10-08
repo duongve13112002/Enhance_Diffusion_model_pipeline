@@ -421,9 +421,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _doctor(project_root: Path, config_path: Path) -> int:
+def _doctor(project_root: Path, config_path: Path, *, config_bytes: bytes | None = None) -> int:
     try:
-        resolved = load_runtime_settings(config_path, project_root)
+        resolved = load_runtime_settings(config_path, project_root, config_bytes=config_bytes)
         environment = Path(sys.prefix).resolve()
         expected_environment = resolved.project_paths.resolve(
             ".venv", approved_directories={".venv"}, require_exists=True
@@ -799,7 +799,7 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
-def _embedding_bootstrap(args: argparse.Namespace) -> int:
+def _embedding_bootstrap(args: argparse.Namespace, *, config_bytes: bytes | None = None) -> int:
     """Verify or acquire only the exact pinned managed embedding snapshot."""
     from .embedding_gemma2_artifacts import (
         EmbeddingGemma2ArtifactError,
@@ -818,7 +818,7 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
     from .tracked_inputs import setup_detail
 
     try:
-        resolved = load_runtime_settings(args.config, args.project_root)
+        resolved = load_runtime_settings(args.config, args.project_root, config_bytes=config_bytes)
         _require_embedding_environment(resolved)
         setup = resolved.settings.require_model_setup() if args.download else None
         knowledge = assemble_knowledge_runtime_settings(resolved)
@@ -2045,19 +2045,23 @@ def _correction_retention_plan(args: argparse.Namespace) -> int:
 
 def main(
     argv: Sequence[str] | None = None,
+    *,
+    config_bytes: bytes | None = None,
 ) -> int:
     """Run one bounded command without starting a long-lived service."""
     from .service_contracts import unconfigured_service_info
 
     args = _build_parser().parse_args(argv)
+    if config_bytes is not None and args.command not in {"doctor", "embedding-bootstrap"}:
+        raise ConfigurationError("verified configuration bytes are unsupported for this command")
     if args.command == "doctor":
-        return _doctor(args.project_root, args.config)
+        return _doctor(args.project_root, args.config, config_bytes=config_bytes)
     if args.command == "qwen-bootstrap":
         return _qwen_bootstrap(args)
     if args.command == "sam3-bootstrap":
         return _sam3_bootstrap(args)
     if args.command == "embedding-bootstrap":
-        return _embedding_bootstrap(args)
+        return _embedding_bootstrap(args, config_bytes=config_bytes)
     if args.command == "qwen-live-smoke":
         return _qwen_live_smoke(args)
     if args.command == "qwen-audit-smoke":

@@ -110,11 +110,11 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(server, "compose_managed_embedding_service", compose_with_backend_double)
 
-    def bootstrap_equivalent_double(arguments: list[str]) -> int:
+    def bootstrap_equivalent_double(arguments: list[str], *, config_bytes: bytes) -> int:
         assert arguments[0] == "embedding-bootstrap"
         root = Path(arguments[arguments.index("--project-root") + 1])
         profile = Path(arguments[arguments.index("--config") + 1])
-        resolved = load_runtime_settings(profile, root)
+        resolved = load_runtime_settings(profile, root, config_bytes=config_bytes)
         cli._require_embedding_environment(resolved)
         runtime = assemble_knowledge_runtime_settings(resolved)
         assert runtime.managed_embedding is not None
@@ -176,12 +176,22 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             (tmp_path / staged).write_bytes(data)
             digest = hashlib.sha256(data).hexdigest()
             frozen_inputs[relative] = {"sha256": digest, "staged_path": staged}
+            snapshot = run / "inputs" / relative
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            snapshot.write_bytes(data)
             if selected_family == family:
                 raw["knowledge"]["embedding"]["manifest_binding"] = {
                     "path": staged,
                     "sha256": digest,
                 }
         profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
+        runner.write_json(
+            output / "profile-sha256.json",
+            {
+                "config_path": profile.relative_to(tmp_path).as_posix(),
+                "sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
+            },
+        )
         runner.write_json(run / "tracked-inputs.json", frozen_inputs)
         runner.write_json(
             run / "source.json",
@@ -217,6 +227,35 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 def test_source_origin() -> None:
     assert Path(image_correction.__file__).resolve().parent.parent == EXPECTED_SOURCE
     assert Path(comparison_module.__file__).resolve().parent.parent == EXPECTED_SOURCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["qwen3_embedding", "embeddinggemma2"])
+async def test_child_parses_verified_buffer_after_profile_path_changes(
+    child_case: Any, monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    import image_correction.config as config
+
+    args = child_case.arguments(family, "baseline", False)
+    encoded = args.profile.read_bytes()
+    real_loader = config.load_runtime_settings
+    consumed = []
+
+    def mutate_path_before_parse(
+        path: Path, root: Path, *, config_bytes: bytes | None = None
+    ) -> Any:
+        assert config_bytes == encoded, "child discarded the verified profile buffer"
+        path.write_bytes(b"changed: [")
+        resolved = real_loader(path, root, config_bytes=config_bytes)
+        assert resolved.settings.knowledge is not None
+        consumed.append(resolved.settings.knowledge.embedding.family)
+        return resolved
+
+    monkeypatch.setattr(config, "load_runtime_settings", mutate_path_before_parse)
+    await child_case.runner.child(args)
+    assert consumed == [family]
+    assert "bootstrap-equivalent-artifact-double" in child_case.events
+    assert len(child_case.compositions) == 1
 
 
 @pytest.mark.asyncio

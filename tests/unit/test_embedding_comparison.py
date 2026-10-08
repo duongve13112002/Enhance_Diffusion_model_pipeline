@@ -625,11 +625,13 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     monkeypatch.setattr(runner, "port_free", lambda port: True)
     admitted: list[Path] = []
 
-    def doctor_double(args: list[str]) -> int:
+    def doctor_double(args: list[str], *, config_bytes: bytes) -> int:
         assert args[0] == "doctor"
         profile = Path(args[args.index("--config") + 1])
         # Real production admission, with a canonical-shaped root; no model/credential I/O.
-        resolved = runtime_config.load_runtime_settings(profile, tmp_path)
+        resolved = runtime_config.load_runtime_settings(
+            profile, tmp_path, config_bytes=config_bytes
+        )
         assert resolved.config_path == profile
         assert profile.parent == tmp_path / "configs/evaluation"
         assert len(list(profile.parent.glob("*.local.yaml"))) == 2
@@ -745,13 +747,16 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
 
     monkeypatch.setattr(runner, "request_embeddings", fail)
     monkeypatch.setattr(runner, "evaluate", lambda *args: [])
+    real_dataset_loader = runner.load_dataset
+
+    def frozen_dataset_loader(encoded: bytes) -> Any:
+        assert isinstance(encoded, bytes), "variant reopened a dataset path after verification"
+        return real_dataset_loader(encoded)
+
+    monkeypatch.setattr(runner, "load_dataset", frozen_dataset_loader)
     run_dir = tmp_path / "runs"
     run_dir.mkdir()
-    base_profile = tmp_path / ".tmp/worktrees/selected/configs/services/custom-qwen.yaml"
-    base_profile.parent.mkdir(parents=True)
-    base_profile.write_bytes(
-        (ROOT / "configs/services/embedding-b3-single-gpu.example.yaml").read_bytes()
-    )
+    base_profile = ROOT / "configs/services/embedding-b3-single-gpu.example.yaml"
     paths = {
         "qwen3_embedding_profile": base_profile,
         "qwen3_embedding_interpreter": tmp_path / "python",
@@ -774,7 +779,13 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         "interrupt": KeyboardInterrupt,
     }.get(failure_mode, RuntimeError)
     with (
-        runner.tracked_inputs(tmp_path, ROOT, run_dir, [], config.resource_probe_seconds),
+        runner.tracked_inputs(
+            tmp_path,
+            ROOT,
+            run_dir,
+            [base_profile, paths["dataset"], paths["sanity_dataset"]],
+            config.resource_probe_seconds,
+        ),
         nullcontext()
         if failure_mode == "success"
         else pytest.raises(expected_error, match=reasons[failure_mode]),

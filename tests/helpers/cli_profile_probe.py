@@ -264,12 +264,22 @@ def embedding_probe(root: Path, scratch: Path, mode: str, family: str) -> None:
                 (scratch / staged).write_bytes(data)
                 digest = hashlib.sha256(data).hexdigest()
                 frozen_inputs[relative] = {"sha256": digest, "staged_path": staged}
+                snapshot = run / "inputs" / relative
+                snapshot.parent.mkdir(parents=True, exist_ok=True)
+                snapshot.write_bytes(data)
                 if selected_family == family:
                     raw["knowledge"]["embedding"]["manifest_binding"] = {
                         "path": staged,
                         "sha256": digest,
                     }
             profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            runner.write_json(
+                output / "profile-sha256.json",
+                {
+                    "config_path": profile.relative_to(scratch).as_posix(),
+                    "sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
+                },
+            )
             runner.write_json(run / "tracked-inputs.json", frozen_inputs)
             runner.write_json(
                 run / "source.json",

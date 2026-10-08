@@ -246,7 +246,7 @@ def test_closure_setup_failure_blocks_consumer_and_cleans(
         elif failure == "changed_stage":
             stage.write_bytes(b"changed")
         elif failure == "changed_contract":
-            (source / "contracts/custom.md").write_bytes(b"changed")
+            (run / "inputs/contracts/custom.md").write_bytes(b"changed")
         runner.verify_tracked_inputs(tmp_path, source, run)
         model_entries.append("must never load")
     assert not model_entries
@@ -337,6 +337,8 @@ def test_initial_comparison_config_has_safe_path_diagnostic(
         "profile_missing",
         "dataset_missing",
         "canonical_profile",
+        "parsed_config_restored",
+        "branch_changes_after_freeze",
     ],
 )
 def test_parent_setup_stops_before_any_variant(
@@ -378,18 +380,25 @@ def test_parent_setup_stops_before_any_variant(
         "profile_missing": "configs/services/embedding-gemma2.example.yaml",
         "dataset_missing": "evaluation-data/r3-e3-v1/synthetic-v1.jsonl",
         "canonical_profile": "configs/services/embedding-gemma2.example.yaml",
+        "parsed_config_restored": config_path,
+        "branch_changes_after_freeze": config_path,
     }[failure]
     # A canonical-root manifest is explicitly irrelevant to this branch binding.
     canonical = tmp_path / runner.embedding_manifest_inputs()["embeddinggemma2"]
     canonical.parent.mkdir(parents=True)
     canonical.write_bytes(committed[runner.embedding_manifest_inputs()["embeddinggemma2"]])
-    if failure == "manifest_changed":
+    if failure == "parsed_config_restored":
+        dirty = dict(raw, query_limit=297)
+        (source / config_path).write_bytes(yaml.safe_dump(dirty).encode())
+    elif failure == "manifest_changed":
         (source / relative).write_bytes(b"changed")
-    elif failure != "canonical_profile":
+    elif failure not in {"canonical_profile", "branch_changes_after_freeze"}:
         (source / relative).unlink()
 
     def git_double(command: list[str], **kwargs: Any) -> Any:
         if command[1] == "rev-parse":
+            if failure == "parsed_config_restored":
+                (source / config_path).write_bytes(committed[config_path])
             return SimpleNamespace(stdout="labelled-branch-head")
         assert command[2].startswith("labelled-branch-head:")
         return subprocess.CompletedProcess(command, 0, committed[command[2].split(":", 1)[1]])
@@ -405,7 +414,29 @@ def test_parent_setup_stops_before_any_variant(
     monkeypatch.setattr(runner, "assert_origin", fixture_origin)
     entries = []
 
+    if failure == "branch_changes_after_freeze":
+        original_read = Path.read_bytes
+        branch_paths = {source / name for name in committed}
+        reads: set[Path] = set()
+
+        def read_then_mutate(path: Path) -> bytes:
+            encoded = original_read(path)
+            if path in branch_paths:
+                assert path not in reads, "parent reopened an already acquired tracked input"
+                reads.add(path)
+                if reads == branch_paths:
+                    for selected in branch_paths:
+                        selected.write_bytes(b"dirty after frozen acquisition")
+            return encoded
+
+        monkeypatch.setattr(Path, "read_bytes", read_then_mutate)
+
     def forbidden_variant(*args: Any, **kwargs: Any) -> None:
+        if failure == "branch_changes_after_freeze":
+            assert kwargs["frozen_inputs"] == committed
+            assert args[3].query_limit == 296
+            entries.append("verified CPU sentinel")
+            raise TrackedInputError(config_path, "labelled_stop")
         entries.append("model entry forbidden")
         pytest.fail("Setup must finish before model, GPU or variant entry")
 
@@ -416,10 +447,14 @@ def test_parent_setup_stops_before_any_variant(
         "exception_class": {
             "manifest_changed": "sha256_mismatch",
             "canonical_profile": "outside_selected_branch",
+            "parsed_config_restored": "sha256_mismatch",
+            "branch_changes_after_freeze": "labelled_stop",
         }.get(failure, "ProjectPathError"),
         "path": relative,
     }
-    assert not entries
+    assert entries == (
+        ["verified CPU sentinel"] if failure == "branch_changes_after_freeze" else []
+    )
     run = next((tmp_path / "runs/r3-e3").iterdir())
     detail = json.loads((run / "failure.json").read_bytes())
     assert relative in detail["reason"]

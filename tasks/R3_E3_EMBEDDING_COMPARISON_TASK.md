@@ -846,3 +846,210 @@ Automatic approval review rejected the single native PowerShell cleanup of this 
 - **What was already done:** Single-commit branch closure, exclusive manifest staging, both-family raw and semantic verification, precise payload-free diagnostics with unchanged CLI stdout/exit, sibling sweep/configuration audit, final 193 E3 passes, requested broader suites with all observed failures resolved, passing static/delta checks and exactly three killed mutants. Protected PM evidence and canonical tracked files were not modified.
 - **What the next agent must do:** Review these 18 paths and cited reports; integrate/commit the selected inputs; update central accepted docs/snapshot once; run the exact canonical command with existing authorization and write authority; inspect staged-input leaks and actual model/lifecycle/quality/performance results. PM may remove the retained owned scratch only through an allowed cleanup path.
 - **What must not be repeated:** No live/GPU/provider/network/credential work in this sandbox, main tracked-file patching, root fallback, relaxed manifest verification, historical evidence rebinding, unsupported fixture-setup failures counted as mutant kills, unchanged broad static/mutant replay, cleanup-policy bypass, or implementer commit/push.
+
+## E3 fix 5
+
+### Task brief
+
+- **Task name:** R3-E3 fix 5, accepted P2 classes F1/F2 from R3_E3_REVIEW_FIX4_SOL.md.
+- **Responsible role:** implementer; GPT-6.1 Sol, high effort (PM assignment).
+- **Task difficulty and assigned model:** high-risk evidence/lifecycle repair; GPT-6.1 Sol assigned by the PM, in this worktree.
+- **Reasoning effort and reason:** high; preserve exact consumed-byte authority and ownership through interrupted context entry.
+- **Preloaded skills:** none; repository template, review evidence and existing research reused.
+- **Objective:** exact frozen-buffer consumption and all-or-nothing staging, including failed entry.
+- **Current status:** IMPLEMENTING; branch r3-a2-digest-v2-20261007, base a8a0005; clean initial index/worktree.
+- **What was already done:** fix 4 at 3c70601; fresh review reproduced both classes. Read relevant consumers, tests, task template, lessons and parent rules.
+- **Scope and affected files:** E3 harness, byte parser/CLI adapters if needed, E3 tests and this task handoff.
+- **Expected output / acceptance criteria:** tracked reviewer regressions and sibling sweep; parametrized staging failures; 3-5 killed mutants; bounded CPU and one changed-file static round; no publication.
+- **Constraints and security cautions:** canonical read-only .venv; worktree origin and forward-slash paths; all task scratch under .tmp/e3fix5; no live/GPU/model/provider/network/secret access or commit/push.
+- **What must not be repeated:** unchanged broad checks, historic inference, fix 4 cleanup attempts, live calls or private evidence rebinding.
+
+### Research required before code
+
+Pure project-owned evidence/lifecycle repair. Inspect raw review probes, all parser consumers, installed Python staging primitives and existing parser validation; no new provider/library/model integration and no network research.
+
+### Research evidence
+
+| Question | Source and version | Form | Finding | Class |
+|---|---|---|---|---|
+| Which buffers are consumed? | E3 harness, embedding_comparison.py and raw reviewer probes at a8a0005/3c70601 | raw | Initial config and profile/dataset parsers reopen paths independently of bindings. Preserve initial config bytes and freeze all subsequent parser buffers. | source-verified |
+| Failed context entry ownership? | staged_input/variant_profile and contextlib ExitStack in Python 3.12.10; review F2 | raw | Cleanup must surround acquisition, write, flush, close and publication before yield. Close failure cannot prevent removal or replace first failure. | source-verified |
+| Existing parser and CLI policy? | config.py load_runtime_settings; cli.py doctor/bootstrap at a8a0005 | raw | Reuse validation and offline setup; pass verified bytes directly through the existing parsers. No model/default change. | source-verified |
+
+### Configuration impact
+
+No new deployment choice, profile default or dependency. Affected existing configured paths: ComparisonConfig source_root/dataset/dataset_manifest/sanity_dataset/backends[].profile (embedding_comparison.py; configs/evaluation/r3-e3.example.yaml), generated profile config_path and knowledge.embedding.manifest_binding.path/sha256 (config.py, tracked_inputs.py; both embedding service examples). Their bytes and lifecycle become strictly frozen. Model/provider/device/dtype/RAM/VRAM/workers/batch/inference/seed/retries/deadlines/cache/temp/output remain as validated in fix 4. New input snapshot filenames/hash metadata and atomic staging rules are protocol-bound and safety-bound, never hidden operational defaults.
+
+### Implementation plan
+
+1. Bind the initial comparison buffer to frozen Git bytes before writing effective configuration or entering a variant. Freeze each other tracked input once; evidence copies and parent/child parser consumers use verified run-owned buffers.
+2. Reuse one transactional staging helper for manifests and generated profiles. Own the temporary handle before writing, publish without overwrite, clean partial/published owned files on every BaseException and preserve first-error precedence.
+3. Track every review probe plus sibling/step faults, source origin and parent/both-family child parser binding. Run selected E3 and embedding/CLI suites; historical regressions at 3c70601 and 3-5 focused mutants.
+4. One changed-file Ruff format/check, Flake8 and mypy round (MYPYPATH points here); self-review and complete audit/checks/live-command/commit-path/four-label handoff. Cleanup only owned scratch if allowed.
+
+### Completion report
+
+Pending implementation and checks. Central accepted docs/status/snapshot are PM-owned under decision 113; this section holds current continuation state.
+
+### Work completed and result
+
+F1/F2 repaired as classes. The initial comparison YAML buffer must match the frozen commit even if the branch file is restored later. The eight-file closure is copied once into `run/inputs/<tracked-relative-path>` with the Git-bound hashes. Parent evidence/configuration/dataset/profile consumers use verified buffers; the parent shares one acquired buffer map across all variants. Each child independently verifies its frozen closure and reads/verifies/parses its effective profile once; doctor/bootstrap receive those same profile bytes through the existing production validators. No parser reopens a verified profile/dataset buffer.
+
+One shared staged_input transaction now owns an exclusive private partial through its raw descriptor before buffered acquisition/write, closes it completely, and publishes it with os.link (same directory, atomic no-clobber; no rename/replace operation). The cleanup guard covers entry and body BaseException paths; flush/close failures cannot prevent attempting removal of both owned names. A broken buffered close releases its raw owner. Acquisition identity recovery uses os.stat(descriptor), never ownership inferred from a mutable path. Cleanup compares identities, preserves pre-existing/replaced files, and records cleanup error classes in deterministic owner order without replacing the first failure. Filesystems without hard links refuse and clean the owned partial; no fallback.
+
+Self-review covered all tracked input consumers, both child families, ordinary CLI/config compatibility, raw/semantic artifact approval, path containment and links, staging acquisition/body/close/publication and first-error precedence, deterministic diagnostics, settings/literals, regressions and diff scope. This is Windows CPU/source evidence; independent acceptance and live qualification remain PM-owned.
+
+### Research evidence supplement
+
+| Question | Source and version | Form | Finding | Class |
+|---|---|---|---|---|
+| Descriptor/stream ownership and publication API | Python 3.12.10 installed Lib/os.py fdopen implementation, Lib/contextlib.py generator entry, os.open/fstat/fdopen/link/close signatures and docstrings; reports/environment.txt | raw | os.open returns an exclusive fd; fdopen wraps that fd via io.open. Ownership precedes buffered writes. ExitStack cannot unwind a generator that failed before yield. Same-directory hard-link publication refuses an occupied destination. No GPU/device/dtype semantics involved. | source-verified; fault tests experiment |
+| Identity recovery after acquisition interruption | os.stat(fd) and os.fstat on Python 3.12.10/Windows; test_staging_step_faults_leave_no_owned_files[handle_identity-*] | raw/experiment | Descriptor-based recovery survives injected fstat failure; path identity checks and native fallback remove only the owned object. | experiment |
+| Review probes and risk boundaries | tasks/R3_E3_REVIEW_FIX4_SOL.md plus raw .tmp/review-e3fix4/test_review_probes.py; reports/historical-3c70601.txt | raw | All finding probes are tracked and fail on fix 4. Positive real-Git, collision, path and Windows-junction probes remain acceptance controls, not expected historic failures. | source-verified / experiment |
+
+### Sibling sweep and tracked reviewer replay
+
+| Class / consumer or step | Repair / tracked regression | Evidence |
+|---|---|---|
+| F1 initial config parsed as 297, restored to committed 296 at rev-parse | test_parent_setup_stops_before_any_variant[parsed_config_restored]: bind initial buffer, refuse sha256_mismatch before variant | Fails at 3c70601; passes fix 5 |
+| F1 parent closure/evidence and every variant | test_parent_setup_stops_before_any_variant[branch_changes_after_freeze]: mutate all eight branch files after last acquisition; assert no source reread and exact frozen map at real variant boundary | Passes fix 5; no compute |
+| F1 both base profiles and synthetic/manifest/sanity dataset | test_frozen_snapshot_consumers_never_reopen_branch_paths: mutate branch files and snapshot path immediately after read; parse retained same-byte buffers; dataset semantic/count checks preserved | Fails at 3c70601; passes fix 5 |
+| F1 dataset inference-time consumers | live_variant_request_failure[..., success] requires load_dataset bytes for synthetic and sanity calls | Passes fix 5; M2 killed |
+| F1 both effective child profiles | test_child_parses_verified_buffer_after_profile_path_changes, both families; mutate profile path at parser entry and prove frozen bytes survive through bootstrap/composition | Both pass; M4 killed |
+| F1 doctor/bootstrap and ordinary settings loader | test_verified_runtime_buffer_is_the_only_parser_input (both profiles), test_cli_passes_frozen_bytes_to_parser (both commands), parser failure gates, unsupported-buffer refusal; ordinary CLI suites | Pass; no file reopen; size/YAML/schema/path gates retained |
+| F1 artifacts/contracts/prompts | Approved manifest raw/semantic verification remains unchanged; manifest snapshots are included. Generic closure covers admitted contract/prompt bytes, although no current E3 parser uses them | Both artifact suites and existing tracked-input properties pass; no model read/load |
+| F2 buffered close after successful write | test_staging_step_faults_leave_no_owned_files[buffered_close-*], manifests and profile sibling | All six fail on fix 4, pass fix 5 |
+| F2 write followed by close failure | [write_and_close-*], both staged kinds; assert exception object identity and removal | All six fail on fix 4, pass fix 5 |
+| F2 interrupt during ownership acquisition | [identity_interrupt-*], including persistent injected identity failure with independent native identity fallback | All six fail on fix 4, pass fix 5 |
+| F2 all fallible staging stages | 13 stages x OSError/KeyboardInterrupt/CancelledError x manifest/profile = 78 cases: open, handle identity, path identity, buffer acquisition, write, short write, flush, buffered close, close before release, write+close, publish before link, publish after link, body | 78 pass; publication replaces rename and is injected before/after its actual filesystem effect |
+| F2 existing-file collision/replacement | Both staged kinds preserve pre-existing bytes; replacement tests preserve foreign inode, clean own private partial, and retain first interrupt with cleanup diagnostics | Pass; old reviewer collision control tracked |
+| Path/platform controls from reviewer | Real Git eight-input binding, nine unsafe paths, Windows junction refusal; original property tests | All pass on Windows; Linux live not_run |
+
+### Configuration audit
+
+No material default, model identity, provider, dependency or approved artifact content changed.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Selected comparison YAML/source_root | ComparisonConfig.source_root and --config; initial buffer binding | Project containment, safe relative path, equality with frozen Git SHA before effective settings are emitted | configs/evaluation/r3-e3.example.yaml | parsed_config_restored; branch_changes_after_freeze; initial safe-diagnostic cases | configurable; equality safety-bound |
+| dataset path/bytes | ComparisonConfig.dataset | Frozen snapshot SHA; existing Record/Query validation, ids/targets/splits/counts | Same E3 profile | frozen_snapshot_consumers; live variant byte-loader assertion; M2 | configurable; N059 closure/count literals artifact-bound |
+| dataset_manifest | ComparisonConfig.dataset_manifest | Same-buffer JSON parse and dataset SHA; existing semantic/count checks | Same E3 profile | frozen_snapshot_consumers; snapshot_tampering | configurable; hash artifact-bound |
+| sanity_dataset | ComparisonConfig.sanity_dataset | Same-buffer JSONL/label parsing from frozen bytes | Same E3 profile | frozen_snapshot_consumers; live variant byte-loader assertion | configurable |
+| Both base profile paths | ComparisonConfig.backends[].profile | Selected-branch containment and frozen SHA; overlay parses returned bytes | Both embedding service examples | parent canonical_profile/missing; eight-input freeze test; overlay override tests | configurable |
+| Both effective child profiles | Generated config_path / profile-sha256.json | Exact config_path and SHA, same-buffer load_runtime_settings; every existing schema/path/resource validation retained | Generated configs/evaluation/*.local.yaml | both-family child mutation test; existing child/config/environment tests; M4 | configurable path; binding safety-bound; metadata keys protocol-bound |
+| In-memory parser/variant transport | config_bytes and frozen_inputs (Python-only internal parameters) | Ordinary None preserves ordinary loader; bytes keep size/YAML/schema/path validation; unsupported CLI consumers refuse | Doctor/bootstrap adapters; no YAML option or new operational default | both-profile parser tests, both-command CLI tests, size/YAML/schema and unsupported-buffer tests | safety-bound; None protocol-bound |
+| Approved manifest path/SHA/family identity | knowledge.embedding.manifest_binding.path/sha256 | Existing grammar, managed-only schema, raw SHA and full approved semantic artifact closure | Both service examples, E3 overlay | both-family bootstrap/artifact tests and existing profile assembly tests | configurable path; SHA/approved identity artifact-bound |
+| Snapshot path/hash metadata | run/inputs/<safe tracked path>, tracked-inputs.json | Safe path, project containment, no links, read-verify-return one buffer; no source/canonical fallback | Configured output_parent owns run | frozen_snapshot_consumers; snapshot_tampering; real Git eight-input control; M1 | protocol-bound filenames/keys; hashes artifact-bound; checks safety-bound |
+| Staged manifest/profile acquisition/publication | Existing configs/evaluation staged names; generated private *.partial | Exclusive O_CREAT/O_EXCL; mode 0o600; fd ownership; closed same-directory os.link publication; no overwrite/fallback | Same existing generated profiles/manifests | 78 step faults, both collision controls, profile evidence failure, M3 | protocol-bound names/.partial suffix; exclusivity/permission/UUID/ownership safety-bound |
+| Lifecycle/cleanup diagnostics | Existing run/child/parent evidence | Attempt fd/stream close and both names; retain foreign/pre-existing identities; first failure and deterministic class-only diagnostics | Existing failure.json contract | step faults, replacement/first-interrupt test, all existing teardown paths | safety-bound invariants; cleanup_error_classes key protocol-bound |
+| Model family/variant/task/format, provider/paths/endpoints | Existing knowledge.embedding/model_setup/backends schema | Unchanged validated settings and approved artifacts | Both embedding profiles | Selected Gemma/Qwen artifact/config/runtime/managed/CLI tests | configurable; approved artifacts artifact-bound |
+| Device topology/dtype/RAM/VRAM, workers/concurrency/batching | Existing ComparisonConfig + knowledge.embedding schema | Unchanged capacities, overrides and environment gates | Same profiles | Existing overlay/child/embedding config and concurrency tests | configurable; no new default |
+| Geometry/steps/guidance/strength, token budgets, seed/retries/deadlines | Existing comparison/calibration/embedding settings | Editing geometry not applicable; other validators/values unchanged | Same E3/service profiles | Existing comparison/config tests; no new setting | configurable; no changed literals |
+| Cache/temp/output/interpreters | Existing ComparisonConfig path fields and overlay settings | Existing containment/environment/cleanup rules unchanged | Same profiles | Existing overlay/environment/variant tests | configurable; directory admission safety-bound |
+| Fault/Git/stream/backend/serving fixtures and data literals | Tests only | Explicit CPU doubles and import origin; no runtime inference values | Synthetic tracked fixtures | Entire selected CPU suite, tracked historical probes and four mutants | test-only |
+
+Retained literals in the changed path are classified above: wire/evidence keys and filenames are protocol-bound; hashes and approved N059 semantics artifact-bound; containment, exclusivity, permissions, identity and cleanup policy safety-bound; selected profile settings configurable; labelled fixture values test-only. No defect or unclassified material default remains in the changed path.
+
+### Commands, checks and actual outcomes
+
+Every pytest invocation used the canonical read-only interpreter, PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, forward-slash PYTHONPATH and matching -o pythonpath; TEMP/TMP, Hypothesis, pytest caches and basetemps under this worktree/.tmp/e3fix5; CUDA_VISIBLE_DEVICES=-1; -n 2 maximum. Source origin was asserted in collection, standalone environment evidence, dependency-profile children and every copied tree. Pip 25.0.1 / Python 3.12.10 are recorded in reports/environment.txt. No install or inference command ran.
+
+```powershell
+$python = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = ($PWD.Path + '/src') -replace '\\','/'
+$env:MYPYPATH = $env:PYTHONPATH
+$env:TEMP = $PWD.Path + '/.tmp/e3fix5/temp'
+$env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = $PWD.Path + '/.tmp/e3fix5/hypothesis'
+$env:CUDA_VISIBLE_DEVICES = '-1'
+$e3 = @('tests/unit/test_e3_fix5.py','tests/unit/test_e3_tracked_inputs.py','tests/unit/test_embedding_comparison.py','tests/unit/test_embedding_comparison_child.py','tests/unit/test_cli_dependency_profiles.py')
+$extra = @('tests/unit/test_cli.py','tests/unit/test_embedding_gemma2_artifacts.py','tests/unit/test_qwen_embedding_artifacts.py','tests/unit/test_embedding_gemma2_config.py','tests/unit/test_embedding_gemma2_backend.py','tests/unit/test_embedding_gemma2_runtime.py','tests/unit/test_managed_embeddings.py','tests/unit/test_knowledge_runtime.py','tests/unit/test_model_artifacts.py')
+# Broad selection (selection.txt); final changed E3/script/helper selection (read-once-final.txt).
+& $python -m pytest @e3 @extra -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix5/pytest-cache -n 2 --basetemp=.tmp/e3fix5/selection -q
+& $python -m pytest @e3 -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix5/pytest-cache -n 2 --basetemp=.tmp/e3fix5/read-once-final -q
+# Historical/mutant commands and origins are exact in reports/mutants.json.
+& $python .tmp/e3fix5/run_mutants.py
+# One full changed-file static round; only new-byte corrections checked thereafter.
+$files = @(git diff --name-only -- '*.py') + @('tests/unit/test_e3_fix5.py')
+& $python -m ruff format @files
+& $python -m ruff check --fix @files --cache-dir .tmp/e3fix5/ruff
+& $python -m flake8 @files
+& $python -m mypy --cache-dir .tmp/e3fix5/mypy @files
+```
+
+| Check | Actual outcome / report under .tmp/e3fix5/reports |
+|---|---|
+| First E3 integration | 177 passed, 16 expected fixture/schema-transition failures; initial.txt. Updated old fixtures to create snapshots/profile hashes and pass verified CLI bytes. No failure counted as acceptance. |
+| Broad requested selection | 632 passed, 3 child dependency-profile failures, 4 skips; selection.txt. The 3 failures identified an unwanted cryptography import in lightweight child preflight and missing snapshot fixture metadata; both corrected. |
+| Corrected E3/dependency-profile selection | 301 passed; delta.txt. Resolves all 3 broad-selection failures. |
+| Added child/parser/first-error tests | 310 passed; final-e3.txt. Concrete fd-identity cleanup strengthening and fixture type correction then passed 124 focused cases; post-static-delta.txt. |
+| Final read-once parent/variant bytes | 311 passed in 20.45 s; read-once-final.txt. Added CLI unsupported-buffer guard subsequently passed 1 focused test (103 deselected); cli-buffer-guard.txt. No unchanged broad replay. |
+| Ruff format/check and Flake8 | One 9-file round: 3 formatted, Ruff pass, Flake8 clean; format.txt/ruff.txt/flake8.txt. Final script/parent-test bytes only: 2 formatted, Ruff pass, Flake8 clean; *-read-once-delta.txt. |
+| mypy with worktree MYPYPATH | One 9-file round found one missing None assertion in the new child fixture; mypy.txt. Corrected child fixture + script: 2 files clean; mypy-delta.txt. Final script + parent test: 2 clean; mypy-read-once-delta.txt. Repeats were only concrete changed-byte deltas. |
+| Last CLI guard test static delta | Only the subsequently added test bytes: format check, Ruff, Flake8 and mypy pass (1 source file); *-guard-delta.txt. No full-scope repetition. |
+| Self-review/Git | git diff --check passes; no secrets/model manifests/dependencies or prior run evidence in intended diff. 10 uncommitted intended paths, index empty; branch/HEAD unchanged. No commit/push. |
+
+The four broad skips are explicitly: isolated Transformers 5.19.0 Gemma parity case; Qwen and Gemma filesystem-symlink privilege cases; knowledge-runtime symlink privilege case. The newly tracked Windows junction control passes. These skips are not inferred passes.
+
+### Historical regressions and four targeted mutants
+
+Every copied tree sets forward-slash PYTHONPATH and matching -o pythonpath to its own src, E3_RUNNER_PATH to its own harness, -n 0, and its own basetemp below .tmp/e3fix5. Each standalone/pytest origin assertion passed. Reports/mutants.json retains exact commands, selectors, exit codes and origins; all exit codes are 1 from behavioural regression failures, never collection/setup failures. The historic tree is extracted from git archive 3c70601 (src and harness only; no secrets). Mutants copy only current src and change one targeted harness behavior.
+
+| Case | Target / selector | Actual result |
+|---|---|---|
+| Historical 3c70601 | Initial parsed-config/restored-file probe; snapshot no-reopen probe; close/write-close/acquisition probes for both kinds and all three BaseException classes | 20 failed, 2 origin checks passed, 121 deselected; historical-3c70601.txt. These are the expected fix 4 wrong-result failures. |
+| M1-buffer-hash | Remove verified_buffer SHA comparison; snapshot_tampering + origin | Killed: 1 failed, 1 passed; M1-buffer-hash.txt |
+| M2-dataset-path | Reopen paths[dataset] instead of consuming dataset_bytes at inference-time parser; successful labelled run_variant + origins | Killed: 1 failed, 2 passed; M2-dataset-path.txt |
+| M3-entry-unlink | Omit shared owned-name cleanup; close/write-close/acquisition faults + origin | Killed: 18 failed, 1 passed; M3-entry-unlink.txt |
+| M4-child-buffer | Discard verified profile_bytes before child settings parse; both-family path-change probe + origin | Killed: 2 failed, 1 passed; M4-child-buffer.txt |
+
+The last parent buffer-sharing refinement did not change any mutant target or its killing assertion; unchanged mutants were not replayed. Positive reviewer controls (Git/path/junction/collision) pass rather than fail at the old commit by design. Old untracked reviewer probes are superseded by the tracked tests; no broad old metric/identity mutant replay.
+
+**not_run:** live command, GPU/model/provider/network calls, actual CPU inference, artifact loads/downloads/installs, real credential access, actual listeners, Linux live/CI/full repository suite, GPU resource/lifecycle/quality/performance acceptance, independent review, default switch, commit/push, old unrelated mutants. No doubles are reported as live qualification.
+
+### Unchanged next live command (PM only; not executed)
+
+Use the fix 4 operator setup unchanged, after independent review and one PM commit of these paths. Verify selected tracked inputs are clean against that commit. Existing failed runs remain immutable; no main manifest copy or manual staging is required. Hard-link staging requires a filesystem supporting same-directory links; unsupported publication refuses precisely and cleans its owned partial.
+
+```powershell
+Set-Location D:/Project_github/Enhance_Diffusion_model_pipeline
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$env:TEMP = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/e3-operator/temp'
+$env:TMP = $env:TEMP
+$env:PIP_CACHE_DIR = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.cache/pip'
+New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+Inspect the fresh run's frozen inputs, profile hashes, parent/child evidence and cleanup, descendants/ports/VRAM and real measurements. Source/CPU checks here do not establish those live results.
+
+### Exact paths for one PM commit
+
+```text
+scripts/r3_e3_compare_embeddings.py
+src/image_correction/cli.py
+src/image_correction/config.py
+src/image_correction/embedding_comparison.py
+tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md
+tests/helpers/cli_profile_probe.py
+tests/unit/test_e3_fix5.py
+tests/unit/test_e3_tracked_inputs.py
+tests/unit/test_embedding_comparison.py
+tests/unit/test_embedding_comparison_child.py
+```
+
+### Cleanup and handoff
+
+A native PowerShell metadata inventory checked the agent-owned .tmp/e3fix5 targets for containment and links, skipping any protected directory before traversal: 22 targets, 226,597,381 visible bytes, 0 links, 0 protected directories. Small reports are under .tmp/e3fix5/reports; cleanup-inventory.json records exact owned targets. Automatic approval review rejected the single native PowerShell Remove-Item -LiteralPath cleanup as "blocked by policy" before process creation. No deletion ran, no alternate method/escalation/retry was attempted: **0 bytes reclaimed**, scratch retained. Shared .tmp/tests fixture paths were not deleted because this agent did not register their ownership; no time-based deletion of shared trees. Prior .tmp/e3fix4 and reviewer scratch, models, environments, secrets and runs were untouched by cleanup. All test/mutant processes started here completed; no owned server was started.
+
+- **Current status:** REVIEWING. Fix 5 is ready for PM CPU/source delta review; no independent/live/release acceptance claimed. Branch r3-a2-digest-v2-20261007, HEAD a8a000542fba4df2b209113bd26e74b9362312ec; 10 intended uncommitted paths, empty index; no commit/push. Cleanup policy rejection is a retained-scratch limitation.
+- **What was already done:** F1 same-buffer binding for parent/variants/both children and dataset/profile consumers; F2 shared transactional staging, first-error cleanup and collision/replacement controls; all reviewer probes tracked, 78 step faults, row-by-row audit/sweep, broad tests with failures fixed by focused deltas, static checks, 20 expected historical failures and four killed mutants.
+- **What the next agent must do:** Review only this delta and small reports; obtain independent acceptance; make one PM commit of the exact paths; update central acceptance docs/status/snapshot once under decision 113; run the unchanged live command with existing authorization and canonical write authority; verify actual lifecycle/quality/performance. Remove retained task scratch only through an allowed policy path.
+- **What must not be repeated:** No live/GPU/provider/network/real-secret work in this sandbox, relaxed artifact hashes, canonical input fallback, main manifest copying, prior-evidence rebinding, unchanged broad static/mutant replay, policy bypass, shared-temp deletion by date, or implementer commit/push.
