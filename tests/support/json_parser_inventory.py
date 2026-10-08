@@ -555,10 +555,32 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
             return False
         name = argument.id
         values: list[ast.expr] = []
-        for child in ast.walk(scope):
-            if isinstance(child, ast.arg) and child.arg == name:
-                return False
-            if isinstance(child, (ast.Global, ast.Nonlocal)) and name in child.names:
+        # Walk only this function's own scope: nested functions, lambdas and classes
+        # have their own namespaces, but their names bind here.
+        stack: list[ast.AST] = list(ast.iter_child_nodes(scope))
+        while stack:
+            child = stack.pop()
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if child.name == name:
+                    return False
+                continue
+            if isinstance(child, ast.Lambda):
+                continue
+            stack.extend(ast.iter_child_nodes(child))
+            # Binding forms that store the target as a string, not an ast.Name node.
+            if (
+                (isinstance(child, ast.arg) and child.arg == name)
+                or (isinstance(child, (ast.Global, ast.Nonlocal)) and name in child.names)
+                or (
+                    isinstance(child, ast.alias)
+                    and (child.asname or child.name.split(".")[0]) == name
+                )
+                or (
+                    isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar))
+                    and child.name == name
+                )
+                or (isinstance(child, ast.MatchMapping) and child.rest == name)
+            ):
                 return False
             if isinstance(child, ast.Name) and child.id == name and child is not argument:
                 parent = parents.get(child)

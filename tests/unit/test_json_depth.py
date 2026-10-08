@@ -449,6 +449,19 @@ DYNAMIC_IMPORT_PREFIX = "import importlib\ndef load(flag, given):\n"
         ("    name, other = 'sqlite3', 'x'\n", False),
         ("    global name\n    name = 'sqlite3'\n", False),
         ("", False),
+        # Bindings stored as strings rather than ast.Name nodes, and nested scopes.
+        ("    name = 'sqlite3'\n    match given:\n        case name: pass\n", False),
+        ("    name = 'sqlite3'\n    match given:\n        case [*name]: pass\n", False),
+        ("    name = 'sqlite3'\n    match given:\n        case {**name}: pass\n", False),
+        ("    name = 'sqlite3'\n    from os import sep as name\n", False),
+        ("    name = 'sqlite3'\n    import name\n", False),
+        ("    name = 'sqlite3'\n    import name.sub\n", False),
+        ("    name = 'sqlite3'\n    try: pass\n    except Exception as name: pass\n", False),
+        ("    def inner():\n        name = 'sqlite3'\n", False),
+        ("    class Holder:\n        name = 'sqlite3'\n", False),
+        ("    name = 'sqlite3'\n    def name(): pass\n", False),
+        ("    name = 'sqlite3'\n    class name: pass\n", False),
+        ("    name = 'sqlite3'\n    def inner():\n        name = given\n", True),
     ],
 )
 def test_dynamic_import_name_is_proven_only_by_safe_constant_bindings(

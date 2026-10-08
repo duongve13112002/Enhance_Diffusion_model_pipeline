@@ -39,13 +39,27 @@ MODULES = frozenset(path.stem for path in SOURCE.glob("*.py"))
 def _gemini_module_imports(filename: str, *, module_level: bool) -> set[str]:
     tree = ast.parse((SOURCE / filename).read_text(encoding="utf-8"))
     nodes = tree.body if module_level else list(ast.walk(tree))
-    return {
-        node.module.removeprefix("image_correction.") + ".py"
-        for node in nodes
-        if isinstance(node, ast.ImportFrom)
-        and node.module is not None
-        and node.module.startswith("image_correction.")
-    }
+    found: set[str] = set()
+    for node in nodes:
+        # Every spelling: from image_correction.x, from image_correction import x,
+        # relative from .x / from . import x, and import image_correction.x.
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level and not module:
+                found.update(alias.name for alias in node.names)
+            elif node.level:
+                found.add(module.split(".")[0])
+            elif module == "image_correction":
+                found.update(alias.name for alias in node.names)
+            elif module.startswith("image_correction."):
+                found.add(module.split(".")[1])
+        elif isinstance(node, ast.Import):
+            found.update(
+                alias.name.split(".")[1]
+                for alias in node.names
+                if alias.name.startswith("image_correction.")
+            )
+    return {stem + ".py" for stem in found}
 
 
 GEMINI_SCOPE_FILES = ("gemini_editor.py", "gemini_smoke.py")
