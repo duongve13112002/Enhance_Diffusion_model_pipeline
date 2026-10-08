@@ -104,7 +104,9 @@ Add new full entries here (newest first).
 - **Prevention:**
   - For a merge, the PM runs `git merge --no-commit` and stages; the agent only edits conflict markers and never runs Git write commands.
   - Briefs ask for the exact `ruff format --check` output, and the PM reruns it before every commit.
-  - Cancel only a job whose output is no longer wanted; otherwise wait.
+  - Cancel only a job whose output is no longer wanted; otherwise wait. Run `cancel` and `status` in the foreground with a short timeout, never as an unbounded background shell: the `task-muz6sold-afu4r0` cancel shell blocked for 4 hours until the user noticed. Check for leftover background shells on every wake.
+  - Parallel reviewers of one worktree run mutants on a copied source tree, never in place (the A3 merge Sol review stopped on the Claude reviewer's in-place mutant).
+  - Subprocess-heavy tests run with `faulthandler` so a native crash leaves a traceback, not only a Windows error dialog.
   - Run `python -m mypy` with no file arguments.
   - Verify every factual claim in a Gemini report against code or a pinned source before it reaches a brief, and list the corrections in the brief.
 - **Evidence:** jobs `task-muzahde9-yl6t72` (merge blocker), `task-muz87ai2-j8gofq` (format), `task-muz6sold-afu4r0` (cancel); `.tmp/pm-state/dtype-inventory-gemini-20261008.md`.
