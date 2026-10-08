@@ -607,6 +607,8 @@ correction:
     max_transaction_records: 100
     max_recovery_jobs: 1000
     retention_seconds: 604800
+    handoff_max_attempts: 3
+    handoff_retry_backoff_seconds: 0.05
     recovery_policy: pause_incomplete
   review:
     mode: policy_selectable

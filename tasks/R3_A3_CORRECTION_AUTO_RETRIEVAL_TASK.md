@@ -1980,3 +1980,191 @@ Automatic approval review rejected the native PowerShell cleanup command **befor
 Total retained: **402,733,654 logical bytes**. The inventory rejected reparse points before descent; none were encountered. The retained tree includes synthetic stores/fixtures, copied-source bases and mutants, local tool caches and redirected temporary files. It does not authorize touching the canonical environment, models, real secrets, other task scratch or durable user evidence. All started peer processes were joined by their test owners; tool sessions completed. No service was started. Global process enumeration was unavailable as noted above.
 
 Small retained evidence includes `.tmp/a8/{bases-results,base-comparison-results,mutants-results,mutant4-final-results,mutant8-results,mutant9-results}.json`, pytest result logs named in the command table, final static logs, and the disposable drivers. The PM may remove the two listed paths when deletion policy permits; the essential results and commands are already recorded here.
+
+## Attempt 8 fix round 1 (2026-10-08)
+
+### Task brief
+
+- **Task name:** R3-A3 attempt 8, fix round 1, PM merged Sol/Claude findings.
+- **Responsible role:** implementer; assigned GPT-6 Astra, high effort (authorization, durable outcomes and lifecycle).
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md`, `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** fix durable-phase outcomes, pre-H refusal typing, bounded reservation retry without Gemini budget consumption, and truthful off-loop cancellation/wait; preserve I1-I10, D1-D8 and 176a.
+- **Current status:** IMPLEMENTING.
+- **What was already done:** read both complete reviews, attempt-8 handoff and primary-source research; verified clean branch `r3-a3-20261007`, HEAD `0861f2b`.
+- **Scope and affected files:** store/API/access/admitted threads/Gemini/config/runtime composition, tracked regression tests and profiles; this task-local plan replaces edits to prohibited PM files.
+- **Expected output:** one local candidate with real-store/ASGI/process regressions, baseline controls, 3-6 mutants, configuration audit and scoped checks.
+- **Acceptance criteria:** all five merged items, real phase table, full project-config mypy and evidence scopes; bounded CPU tests only.
+- **Constraints and security cautions:** canonical environment read-only; no secrets, network, provider, GPU, model, commit or push; scratch only `.tmp/a8fix1`; at most two test workers; PM live files untouched.
+- **What must not be repeated:** manufactured outcome exceptions as the only phase evidence, SQL under L, proxy completion as backing termination, spending provider budget before H, or claiming release qualification from this Windows CPU run.
+
+### Research required before code
+
+Reuse the supplied primary-source research for SQLite BEGIN/COMMIT/rollback, fresh readers, Python owner-loop Future mutation and backing cancellation. Trace add_artifact post-commit cleanup, both purge entry points, API mappings, Gemini reserve/claim/settle and every release caller. No external API addition or network research is needed or authorized.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| SQLite arbitration and publication phases | `R3_A3_A8_DESIGN_RESEARCH_ASTRA.md` E11/E12/E20/E22; current `correction_jobs.py`, HEAD 0861f2b | Reused primary-source record and raw source | B excludes writers; immutable marker publication can fail before or after COMMIT; retry must preserve already observed D and remove redundant writes | documented / source-verified |
+| Owner-loop cancellation and terminal observation | Same research E13; Python 3.12.10; current `admitted_threads.py` | Reused raw Python research and project source | asyncio proxies are owner-loop-only; a cancelled proxy is not backing termination; concurrent Future.cancel returns true on successful pending cancellation | documented / source-verified |
+| Accounting boundary | `gemini_editor.py`, `gemini_call_ledger.py`, HEAD 0861f2b | Raw | reserve consumes a role slot; claim consumes an attempt. Both must follow successful H to make pre-H contention cost zero | source-verified |
+| Retry clock and backoff APIs | Astra E13/E16; CPython 3.12.10 `time.monotonic()`, `time.sleep(seconds)`, `asyncio.sleep(delay, result=None)` | Reused primary research, local signatures/docstrings and tracked tests | Monotonic seconds cap the retry window; sync sleep and awaited async sleep take seconds; async backoff yields the owner loop; no GPU/device state | documented / source-verified / experiment |
+| Runtime and configuration | Canonical `.venv` probe; `CorrectionStoreSettings`, `CorrectionStoreLimits`, `correction_store_from_runtime`; N061 | Raw and local probe | Python 3.12.10, SQLite 3.49.1, pip 25.0.1; worktree origin asserted; fixed SQLite release qualification remains pending | experiment / source-verified |
+
+### Configuration impact
+
+Add `correction.store.handoff_max_attempts` and `handoff_retry_backoff_seconds` to `CorrectionStoreSettings` and `CorrectionStoreLimits`, wired by `correction_store_from_runtime`. Profiles explicitly declare 3 attempts and 0.05 seconds fixed backoff; all tracked correction profiles receive the fields so omission never selects a hidden production policy. Direct injected store limits retain documented configurable defaults. Strict integer/finite float bounds reject invalid input. Each attempt keeps SQLite timeout zero; retry sleeps outside B/L, checks authority again, and is capped by the earlier request/lease deadline. PM retry choice remains **PM decision pending user review**, implemented as explicitly assigned.
+
+Model family/variant/task/format, provider/path/endpoint, device/dtype/RAM/VRAM, worker/concurrency/batch, geometry/steps/guidance/strength/seed, inference settings, retention cadence and cache/temp/output deployment settings are unchanged. Provider retry budgets are unchanged; reservation retries do not call a provider. Lifecycle changes only separate proxy cancellation from backing termination and move Gemini accounting after H. All retained literals will be classified below.
+
+### Implementation plan
+
+1. Centralize phase-aware purge error translation around both entry points, make existing D non-writing, classify completion/cleanup failures after D, and correct API pre-D mappings.
+2. Type all private reservation failures as release refusals; retry only BUSY through the shared gate, within configured attempts/backoff and deadline, with a fresh B and validation each time.
+3. Move Gemini reserve/claim inside the invocation after successful H; keep transport retries and settlement semantics for actual attempts.
+4. Repair wait/cancel observation without early ownership release; pin MR1/MR2/MR3 with causal behavioural tests.
+5. Run tracked phase/API and randomized two-process regressions, negative controls against 61d3f4e, 3-6 targeted mutants, requested scoped suite and single static pass; self-review, audit and cleanup.
+
+### Completion report
+
+Pending checks and completed audit below; this paragraph is not acceptance evidence.
+
+### Outcome phase table and sibling sweep
+
+Here D means a validated started/completed marker has been observed, including on a retry. Publication is non-writing when the requested reason (or a completed rights purge) already exists. First interrupts remain interrupts; they are not relabelled as HTTP success or storage outcomes.
+
+| Phase | Failure or result | Durable state known to this operation | Outcome | HTTP |
+|---|---|---|---|---|
+| Request/authentication/schema | Wrong owner / malformed request | No mutation attempted | Existing forbidden / invalid request | 403 / 422 |
+| Owner lookup / ETag | Missing job, stale ETag, read/storage error | No D published by this operation | not_committed | 409 |
+| Marker inspection / capacity / subject | Unreadable marker, capacity rejection, missing subject | No validated D established | not_committed | 409 |
+| First marker write | Peer holds B; publication error, reread proves no marker | none | not_committed | 409 |
+| First marker write cleanup | add_artifact raised after COMMIT; reread proves marker | started | revoked_drain_incomplete | 409 |
+| Ambiguous first publication plus failed observation | Publication failed and recovery read itself is unavailable | Cannot determine commit state | commit_state_unknown (never invent either phase) | 503 |
+| Existing marker / redundant helper publication | Peer holds B | started; marker check does not write | Continue drain, then completed-marker contention is revoked_drain_incomplete | 409 if contended |
+| Acquire U after D | Active consumer or descriptor/path failure | started | revoked_drain_incomplete | 409 |
+| Enumerate / verify / unlink | Any ordinary error, mismatch, unsafe path or partial drain | started | revoked_drain_incomplete | 409 |
+| Completed-marker publication | BUSY or any ordinary error | started (or completed if COMMIT preceded cleanup failure) | revoked_drain_incomplete | 409 |
+| Lease cleanup after drain | Descriptor release failure | D remains durable | revoked_drain_incomplete | 409 |
+| Drain success / already complete | All artifacts drained, or validated completion exists | completed | Success; no remote recall claim | 204 |
+| Automatic reservation before H | BUSY at BEGIN or wrapped connection-open BUSY | No handoff | Bounded retry; exhausted handoff_busy | Pipeline refusal, no provider call |
+| Automatic reservation before H | Other open/identity/cleanup failure | No usable handoff | Typed release refusal | Pipeline authority refusal, no provider failure |
+| Reservation cleanup after H | Error including BUSY | H cannot be reused | Typed release refusal, never retry this H | No invocation |
+
+Swept both purge entry points, owner API, retention and job-end callers, started-marker inspection/publication/retry, derived artifact drain and completed publication/lease cleanup. The public and locked paths share the same marker classifier; the public path retains confirmed D while acquiring U and delegating. Read-only idempotence removes the second write; ordinary drain errors are translated after D rather than by SQL exception class. The unknown-publication branch is an honest storage-observation limit recommended in Claude F1, not an assertion that a known D disappeared.
+
+Swept sync and async shared gates, connection validation/BEGIN/rollback/close, Gemini reserve/claim/retryable/settle and logging/destination revalidation, Images/Qwen/visual shared consumers, and thread/task terminal observers. The retry loop catches only pre-reservation BUSY, sleeps outside B/L, never reuses a committed H, and retains U -> B -> L. A new monotonic retry cap supplements (does not replace) the existing aware-clock authority checks. Gemini reserve and claim execute in the invocation after H and after B/L release, preserving decision 176a. Existing destination revalidation remains after the claim and preserves its charged-refusal semantics.
+
+### Configuration audit
+
+All ten tracked correction profiles explicitly declare the retry policy; the three requested profiles are included. Existing off/reference-synthesis choices remain unchanged. `handoff_max_attempts` includes the initial try. Backoff is fixed, with no jitter, and only pre-reservation BUSY is retried. Defaults for directly injected `CorrectionStoreLimits` are the same documented 3 / 0.05 values; production `CorrectionStoreSettings` requires both fields.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Reservation attempt count, default 3 | `correction.store.handoff_max_attempts`; config/limits/runtime factory | Strict integer, 1..100; production field required | All ten correction profiles, explicitly 3 | `test_configured_handoff_retry_precedes_transport` observes 4 attempts; `test_retry_profile_override_reaches_store_factory` observes 7; invalid 0/bool/101 rejected | configurable |
+| Reservation backoff, default 0.05 s | `correction.store.handoff_retry_backoff_seconds` | Strict finite positive float <=60 s; production field required | Same profiles, explicitly 0.05 | Retry tests observe 0.012; factory observes 0.123; zero/NaN/infinity rejected | configurable |
+| Retry parser limits (1..100 attempts; positive backoff <=60 s) | Both retry schemas | Explicit finite/bounded validation; these are maximum accepted values, not selected deployment values | All correction profiles | Invalid count/backoff parameter matrix | protocol-bound |
+| SQLite SQL keywords and low-byte BUSY mask | Existing SQLite protocol | BEGIN/ROLLBACK and error-code interpretation; unchanged zero timeout connection contract | All stores | Connection oracle and wrapped-open/cleanup BUSY test | protocol-bound |
+| Ordinary writer wait | Existing `correction.store.busy_timeout_ms` | Existing validation and ms/seconds conversion unchanged | Three comments now distinguish each timeout-zero B attempt | Real peer phase matrix uses 20 ms; existing store tests use 321 ms; A8 storage controls pass | configurable |
+| Request/lease deadline cap | Existing durable `job.deadline_at` and bound `AutoReferenceLease.deadline` | Earlier deadline; remaining aware-clock time caps backoff, monotonic cap checked before B; final authority clock check unchanged | Existing request/lease profiles; no new timeout setting | `test_retry_backoff_is_capped_by_request_deadline` observes one B attempt, one capped sleep and no send; A8 clock matrix | configurable inputs; safety-bound cap and zero-time comparisons |
+| Each B attempt | SQLite timeout=0, BEGIN IMMEDIATE, rollback/close; U -> B -> L | No wait or transport under B/L; no retry after reservation succeeded | All automatic consumers through shared gates | Real peer retry matrix, wrapped-open/cleanup BUSY test, A8 connection oracle and D/H tests | safety-bound |
+| Gemini accounting | Existing role ceiling and provider `max_safe_transport_attempts` unchanged | reserve/claim after H; settlement only for a claimed attempt; no handoff retry invokes provider | Existing Gemini profiles | `test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt` (busy/open), full Gemini adapter suite, debug/destination controls | safety-bound ordering; existing budgets configurable |
+| Purge phase and idempotence | Internal durable marker protocol | Validated existing D is read-only; all ordinary post-D errors typed; unreadable unobserved commit has explicit unknown outcome | All correction stores/API | Real store/API before/second/retry/completed matrix; pre-D validation; post-commit/lease cleanup; randomized two-process schedule; peer during prepublication failure | safety-bound; marker identities and outcome strings protocol-bound |
+| API outcome codes | Existing 409 pre-/post-D codes; new 503 `auto_reference_revocation_state_unknown` | Only known D maps incomplete; no raw SQLite error labels a valid revoke invalid | Versioned correction jobs API | Real in-memory ASGI phase tests and unobservable-publication test; no socket | protocol-bound |
+| Typed reservation refusal | `AutoReferenceRevokedError` / pre-B BUSY subtype | Connection/path/identity/cleanup failures refuse transport; first interrupt preserved | Images/Gemini/Qwen/visual shared access layer | Open-failure test; wrapped-open BUSY versus post-reservation cleanup; A8 cleanup tests; zero-budget Gemini tests | safety-bound; error names protocol-bound |
+| Ownership wait / cancellation | Existing consumer timeout values unchanged | wait(None) waits for backing termination; direct awaiting still receives proxy cancellation; cancel reports pending success and terminal refusal truthfully | Shared admitted work/task implementation | Three cancel/wait pins plus terminal-copy-lag pin; A8 thread/task matrix; Images and embeddings suites | safety-bound; initial booleans / states safety-bound |
+| Marker I/O and final validator lock order | No deployment override | Marker never takes L; durable validation remains inside B; final local allowlist remains under L | All store consumers | MR1/MR2 behavioral pins; A8 leaf-lock/fresh-reader tests | safety-bound |
+| Model family/variant/task/format; provider/path/endpoint | Existing configuration, unchanged | No identity/interface or provider selection change | Existing profiles | Full parsed-profile delta equality check; adapter/evidence scopes | configurable, unchanged |
+| Device/dtype/RAM/VRAM; workers/concurrency/batch | Existing configuration, unchanged | No GPU or residency change; Gemini capacity still acquired outside L | Existing profiles | Existing overlap/ownership tests; no live hardware claim | configurable, unchanged |
+| Geometry/steps/guidance/strength/seed; inference/provider retry budget | Existing configuration, unchanged | No quality/default/model changes; transport retries remain separate from reservation retry | Existing profiles | Gemini and Images editor suites | configurable, unchanged |
+| Cache/temp/output directories; retention/recovery lifecycle | Existing contained paths/cadence, unchanged | All task scratch below `.tmp/a8fix1`; purge recovery retains markers and drains disk only | Existing profiles | Retention/revocation tests; phase recovery assertions; cleanup receipt below | configurable, unchanged |
+| Synthetic bytes, watchdog WAIT, random seed 176, fixtures and injected faults | Tests only | Causal acknowledgements; watchdogs do not assert product latency; 8 shuffled two-process schedules | None | Tracked fix1 module; expanded peer command is test-only | test-only |
+
+No new artifact-bound identity, hidden production default, ignored setting or unclassified literal is retained. Validation caps (100 attempts / 60 seconds) bound parser/resource policy; effective values remain explicit profile choices. Stable diagnostic/protocol strings and initial state flags are classified above, not exposed as deployment settings.
+
+### Self-review and evidence limits
+
+Reviewed the final runtime diff and callers for all five merged classes, I1-I10/D1-D8 and decision 176a: U/B/L order, callback-free final local check, fresh validation under B, no provider under B/L, post-H buffer ownership, one H per release, PID binding, monotone close, backing-terminal observation, no pre-H Gemini accounting and exact durable outcomes. Existing D8 occupancy evidence is reused because the B body is unchanged; retry availability is tested separately, not sold as production throughput/fairness. No independent review is claimed.
+
+Initial verification corrected test-only actor selection and inventories, preserved existing Gemini destination/debug behavior, and updated the existing lease-I/O regression to assert the new typed outcome and original cause. A flake8 launcher invocation failed because the disposable runpy launcher was re-entered by Windows multiprocessing; it was interrupted and replaced with `--jobs=1`. This failed invocation is not passing lint evidence and is recorded as a once-only-process deviation. The first base control failed collection because old runtime source was paired with new required profile fields; corrected controls use the archived base profiles with base source and only the new tracked regression/peer tests overlaid. Collection failures never count as killed mutants or reproduced defects.
+
+### Checks, commands and results
+
+Aliases: `W=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3`, `S=W/.tmp/a8fix1`, `P=D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`. Every pytest command was launched through `P -s -B S/check.py pytest`. The launcher set `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, absolute forward-slash `PYTHONPATH=W/src` and matching `-o pythonpath=W/src`, `TEMP=TMP=S/env`, `CUDA_VISIBLE_DEVICES=-1`, plus S-local Hypothesis/Ruff/mypy/pytest caches. The plugin relocated `project_tmp` below S. Parent/source-copy/peer origins were asserted; the final sweep/control plugin also asserts the origin and flags in every pytest worker. No installation occurred.
+
+Exact main selection (no full suite):
+
+```powershell
+& P -s -B S/check.py pytest -q -n 2 --basetemp=.tmp/a8fix1/pytest-main tests/unit/test_auto_reference_a8.py tests/unit/test_auto_reference_a8_regressions.py tests/unit/test_auto_reference_a8_storage.py tests/unit/test_auto_reference_a8_fix1.py tests/unit/test_correction_jobs.py tests/unit/test_auto_reference_reader_inventory.py tests/unit/test_gemini_editor.py tests/unit/test_openai_images_editor.py tests/unit/test_evidence_hash_scopes.py tests/unit/test_auto_reference_use_guard.py tests/unit/test_auto_reference_revocation.py tests/unit/test_auto_reference_consumer_lifetime.py tests/unit/test_openai_embeddings.py
+```
+
+| Command / selection | Actual result | Evidence class and receipt |
+|---|---|---|
+| Initial fix1 module, `-q -n 2 --basetemp=S/pytest-first` | 28 passed, 7 fixture-actor failures; corrected actor, no product failure inferred | Windows CPU unit/ASGI/process |
+| Targeted actor/Gemini/config follow-up, `-q -n 2 --basetemp=S/pytest-delta tests/unit/test_auto_reference_a8_fix1.py -k 'api or True or profile or gemini'` | 16 passed, 19.56 s | Windows CPU contract |
+| Main selection above | 516 passed, 18 failed, 2 skipped, 529.27 s; failures were inventory entries (13), maintenance reader name (1), Gemini destination/debug ordering (3), typed lease failure assertion (1), all addressed | Windows CPU unit/contract/process; original stdout in execution transcript, summarized here |
+| `-q -n 2 --basetemp=S/pytest-final-delta tests/unit/test_auto_reference_a8_fix1.py tests/unit/test_auto_reference_reader_inventory.py tests/unit/test_gemini_editor.py tests/unit/test_auto_reference_revocation.py::test_lease_io_failure_keeps_invalidation_retryable tests/unit/test_auto_reference_consumer_lifetime.py::test_maintenance_reads_are_classified_and_export_metadata_only tests/unit/test_auto_reference_consumer_lifetime.py::test_gemini_sdk_body_debug_refuses_automatic_references tests/unit/test_auto_reference_a8.py -o junit_family=xunit2 --junitxml=S/final-delta.xml` | **162 passed, 1 Linux skip**, 132.06 s | `S/final-delta.log`, `S/final-delta.xml` |
+| Final new race/interrupt/refusal/config/evidence sweep: `-q -n 2 --basetemp=S/pytest-sweep tests/unit/test_auto_reference_a8_fix1.py tests/unit/test_auto_reference_config.py tests/unit/test_evidence_hash_scopes.py --junitxml=S/final-sweep.xml` | **195 passed**, 120.33 s; includes all 45 fix1 cases | `S/final-sweep.log`, `S/final-sweep.xml`; no GPU/inference |
+| `P -s -B S/controls.py base` | **15 expected behavioral failures, 2 passing pre-D BUSY controls**, 28 deselected, 30.46 s on actual archived `61d3f4e` source/profiles | `S/base-regressions.log`, `S/controls-base.json`; initial mismatched-profile collection error superseded, not counted |
+| `P -s -B S/controls.py mutants` | **6/6 targeted mutants killed**, one focused selector each, `-n 0` | `S/controls-mutants.json`, `S/{MR1,MR2,MR3,M4,M5,M6}.log`; source copies removed |
+| `P -s -B S/check.py ruff format <S/python-files.txt>` | 5 files formatted, 9 unchanged | One formatting pass over 14 changed Python files |
+| `P -s -B S/check.py ruff check --fix <same files>` | 2 import-order fixes, zero remaining errors | One Ruff lint pass |
+| `P -s -B S/check.py flake8 --jobs=1 --max-line-length=100 '--extend-ignore=E203,W503' <same files>` | Passed, no diagnostics | `S/flake8.log`; failed default-multiprocessing launcher invocation recorded above |
+| `P -s -B S/check.py mypy --config-file pyproject.toml` | **Success: no issues found in 189 source files** | `S/mypy.log`; no file arguments, so project `files=src/image_correction` applied |
+| `P -s -B S/audit.py`; `git diff --check` | Ten profiles differ semantically only by the two new retry fields; AGENTS/CLAUDE byte-identical; prohibited PM files unchanged; diff clean | `S/audit.json`; source/config/test hashes in `S/final-files.json` |
+
+Counts overlap and must not be added. The two platform skips were Linux fork inheritance and unavailable directory links. All requested modules were run; after failures, only affected suites/tests and the final changed-path sweep were repeated. The baseline controls use archived configs and runtime with current regression/peer test files only; the mutation copies contain current source with exactly the stated change. Parent and spawned-peer import origins point at each copied source, never the canonical checkout. No collection/setup failure is counted as a kill.
+
+### Targeted mutants
+
+| ID | Changed target / deliberately broken invariant | Behavioral killing regression | Result |
+|---|---|---|---|
+| MR1 | Move `require_current()` before B | `test_during_durable_validation_peer_cannot_commit_d`; real peer commits D during the validator and dispatch is revoked | Killed, 8.68 s; no connection-oracle-only claim |
+| MR2 | Wrap started-marker `add_artifact` in L | `test_marker_io_never_blocks_local_close`; local close cannot acknowledge while marker I/O is paused | Killed, 37.43 s |
+| MR3 | Cancel the proxy directly off-loop | `test_off_loop_cancel_mutates_proxy_only_on_owner_loop`; captures mutation thread before the owner loop resumes and truthful cancel result | Killed, 6.70 s |
+| M4 | Map post-D drain failure to NotCommitted | Real API `test_real_peer_purge_phase_outcomes[True-completed]` | Killed, 7.96 s |
+| M5 | Ignore configured attempt count, allow one attempt | `test_configured_handoff_retry_precedes_transport[True-True]`; causal peer release on backoff | Killed, 8.76 s |
+| M6 | Reserve Gemini role slot before H | `test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt[busy]`; real ledger used becomes 1 instead of 0 | Killed, 11.03 s |
+
+### Exact paths for one PM commit
+
+```text
+configs/dev.yaml
+configs/external-sglang-qwen-image-2-1.example.yaml
+configs/external-vllm-omni-flux2-klein-9b.example.yaml
+configs/external-vllm-omni-flux2-klein.example.yaml
+configs/linux-h200.yaml
+configs/r1-c06-three-route-evaluation.example.yaml
+configs/r1-gemini-planner-e2e.example.yaml
+configs/r1-private-flux-evaluation.example.yaml
+configs/r1-white-mug-e2e.example.yaml
+configs/services/correction.example.yaml
+src/image_correction/admitted_threads.py
+src/image_correction/auto_reference_access.py
+src/image_correction/config.py
+src/image_correction/correction_jobs.py
+src/image_correction/correction_jobs_api.py
+src/image_correction/correction_runtime.py
+src/image_correction/gemini_editor.py
+tests/unit/auto_reference_a8_peer.py
+tests/unit/test_auto_reference_a8_fix1.py
+tests/unit/test_auto_reference_a8_regressions.py
+tests/unit/test_auto_reference_a8_storage.py
+tests/unit/test_auto_reference_consumer_lifetime.py
+tests/unit/test_auto_reference_reader_inventory.py
+tests/unit/test_auto_reference_revocation.py
+tasks/R3_A3_CORRECTION_AUTO_RETRIEVAL_TASK.md
+```
+
+### Cleanup, not_run and handoff
+
+Cleanup succeeded with native PowerShell after resolving every target below `W/.tmp/a8fix1` and checking the entire candidate tree without following links. Removed **332,536,921 logical bytes** (about 317 MiB); **zero scratch subdirectories remain**. Retained only small logs, XML/JSON receipts and disposable reproduction scripts at `S` (about 164 KiB, plus the final hash receipt). `S/cleanup.json` lists all removed trees and sizes. Baseline/mutant source copies, pytest stores, dummy ledgers, fixture trees, redirected temp and tool caches are gone. Earlier attempts' scratch was neither inspected for deletion nor removed. SQLite test peers were joined by their test owners; tool sessions finished. No service was started. The failed flake8 multiprocessing run was interrupted; its failed-spawn children exited with ImportError, rather than running a test/service.
+
+**not_run:** Linux/Ubuntu CI and fork execution on Linux; fixed-SQLite release qualification (local SQLite 3.49.1 remains unqualified); GPU/model/provider/network calls; visual quality or production throughput/fairness; power-loss durability; full suite; other unchanged historical mutants; old-binary migration/explicit-off historical comparison (reused attempt-8 evidence, no affected schema or provider protocol); independent review; commit/push. No real credential path was opened, searched, copied or hashed, and no dependency/environment was changed.
+
+- **Current status:** REVIEWING. All five merged fix classes implemented; local CPU evidence and self-review complete. Ready for PM delta review, not a production-release qualification.
+- **What was already done:** durable phase classification, non-writing existing markers, typed reservation failures, configurable bounded pre-H retries, zero-cost Gemini pre-H refusal, truthful wait/cancel, behavioral MR1/MR2/MR3 pins, 15 baseline defect reproductions and six killed mutants; final requested evidence/config/static checks; scratch cleanup. Branch `r3-a3-20261007`, HEAD remains `0861f2b25678014078e2e29a13e390a82845fdef`; 25 intended paths, no commit or push.
+- **What the next agent must do:** review only this delta against the merged findings and the phase/audit tables; review the explicitly assigned retry policy as PM decision pending user review; consolidate public API/profile documentation at acceptance, including the honest 503 unknown-publication observation boundary; obtain Linux and fixed-SQLite release evidence separately; commit only the listed paths if authorized by the PM.
+- **What must not be repeated:** reclassifying by the failing SQL statement, redundant marker writes, SQL under L, validation outside B, proxy completion as ownership completion, pre-H Gemini budget consumption, SDK-entry/remote-recall reinterpretation of 176a, treating doubles as live inference, broad unchanged-suite/mutant replay, touching PM live files or secrets, or publishing this worktree.
+
+Lessons for PM consolidation: archive a baseline's profiles with its source before running new tests; use a guarded Python launcher or flake8 `--jobs=1` on Windows; make new private helper inventory entries explicit; preserve unrelated post-claim destination/debug guards while moving accounting across H. These lessons are recorded here because PM-owned central lessons/status files are prohibited in this assignment.

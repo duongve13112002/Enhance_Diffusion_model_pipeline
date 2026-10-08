@@ -17,10 +17,12 @@ handed to the transport, the SDK or the remote; it cannot be recalled.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import os
 import threading
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -29,7 +31,11 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex
 from weakref import WeakSet
 
 from image_correction.admitted_threads import AUTHORITY_LOCK, current_admission
-from image_correction.correction_jobs import _AUTO_REFERENCE_DISPATCH, AutoReferenceRevokedError
+from image_correction.correction_jobs import (
+    _AUTO_REFERENCE_DISPATCH,
+    AutoReferenceHandoffBusyError,
+    AutoReferenceRevokedError,
+)
 
 if TYPE_CHECKING:
     from image_correction.correction_jobs import AutoReferenceLease, AutoReferenceUse
@@ -320,12 +326,21 @@ def _encode(value: ReferenceWireValue) -> bytes | str:
 class _Release:
     """One released plan: encodings computed before the gate, containers owned here."""
 
-    __slots__ = ("__weakref__", "_owned", "_plan", "_resolved", "_scope", "handed")
+    __slots__ = (
+        "__weakref__",
+        "_owned",
+        "_plan",
+        "_resolved",
+        "_retry_deadline",
+        "_scope",
+        "handed",
+    )
 
     def __init__(self, plan: Any) -> None:
         self._plan = plan
         self._owned: list[Any] = []
         self._scope: _Scope | None = None
+        self._retry_deadline: float | None = None
         self._resolved: Any = None
         self.handed = False
         if not _contains_wire_values(plan):
@@ -372,6 +387,8 @@ class _Release:
 
         if self.handed:
             raise AutoReferenceRevokedError("automatic reference release was already handed")
+        if self._retry_deadline is not None and time.monotonic() >= self._retry_deadline:
+            raise AutoReferenceRevokedError("automatic reference retry deadline expired")
         with scope.registry.store._handoff_reservation():
             scope.use.require_current()
             with AUTHORITY_LOCK:
@@ -389,12 +406,53 @@ class _Release:
             container.clear()
         self._owned.clear()
 
+    def retry_delays(self) -> Iterator[float]:
+        """Bound admission attempts by policy and the already bound request lease.
+
+        Sleeping never holds B or L. A monotonic cap prevents clock rollback from
+        extending this retry budget; every H still performs its final live checks.
+        """
+        scope = self._scope
+        if scope is None:
+            yield 0.0
+            return
+        limits = scope.registry.store._limits
+        try:
+            job = scope.registry.store.get_job(scope.lease.job_id)
+        except Exception as error:
+            raise AutoReferenceRevokedError("automatic reference job is unreadable") from error
+        if job is None:
+            raise AutoReferenceRevokedError("automatic reference job is unavailable")
+        request_deadline = min(scope.lease.deadline, job.deadline_at)
+        remaining = (request_deadline - scope.registry.auto_reference_now()).total_seconds()
+        deadline = time.monotonic() + max(0.0, remaining)
+        self._retry_deadline = deadline
+        for attempt in range(limits.handoff_max_attempts):
+            remaining = min(
+                deadline - time.monotonic(),
+                (request_deadline - scope.registry.auto_reference_now()).total_seconds(),
+            )
+            if remaining <= 0:
+                raise AutoReferenceRevokedError("automatic reference retry deadline expired")
+            if attempt:
+                yield min(limits.handoff_retry_backoff_seconds, remaining)
+            else:
+                yield 0.0
+
 
 def release_to_transport[ResultT](plan: Any, invoke: Callable[[Any], ResultT]) -> ResultT:
     """Release ``plan`` to a synchronous transport invocation through the single gate."""
     release = _Release(plan)
     try:
-        return invoke(release.hand_off())
+        for delay in release.retry_delays():
+            if delay:
+                time.sleep(delay)
+            try:
+                resolved = release.hand_off()
+            except AutoReferenceHandoffBusyError:
+                continue
+            return invoke(resolved)
+        raise AutoReferenceHandoffBusyError("handoff_busy")
     finally:
         release.clear()
 
@@ -405,7 +463,15 @@ async def release_to_transport_async[ResultT](
     """Release ``plan`` to an asynchronous transport invocation through the single gate."""
     release = _Release(plan)
     try:
-        return await invoke(release.hand_off())
+        for delay in release.retry_delays():
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                resolved = release.hand_off()
+            except AutoReferenceHandoffBusyError:
+                continue
+            return await invoke(resolved)
+        raise AutoReferenceHandoffBusyError("handoff_busy")
     finally:
         release.clear()
 

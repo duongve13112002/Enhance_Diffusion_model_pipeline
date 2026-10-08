@@ -467,8 +467,10 @@ def test_lease_io_failure_keeps_invalidation_retryable(
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "open", deny_lease)
-        with pytest.raises(CorrectionJobStoreError, match="lease is unavailable"):
+        with pytest.raises(AutoReferencePurgeError) as failure:
             revoke(stored)
+        assert failure.value.reason_code == "revoked_drain_incomplete"
+        assert "lease is unavailable" in str(failure.value.__cause__)
     assert stored.store.auto_reference_purge_state("job-1") == "started"
     with pytest.raises(AutoReferenceRevokedError):
         prepared.use.dispatch(

@@ -27,7 +27,9 @@ from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, 
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
 from image_correction.correction_gate import CorrectionGateInvocation
 from image_correction.correction_jobs import (
+    AutoReferencePurgeError,
     AutoReferencePurgeNotCommittedError,
+    AutoReferencePurgeStateUnknownError,
     CorrectionArtifactKind,
     CorrectionJobConflictError,
     CorrectionJobState,
@@ -1013,8 +1015,12 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except AutoReferencePurgeNotCommittedError:
             return _error(409, "auto_reference_revocation_not_committed", limits)
-        except CorrectionJobStoreError:
+        except AutoReferencePurgeError:
             return _error(409, "auto_reference_revocation_incomplete", limits)
+        except AutoReferencePurgeStateUnknownError:
+            return _error(503, "auto_reference_revocation_state_unknown", limits)
+        except CorrectionJobStoreError:
+            return _error(409, "auto_reference_revocation_not_committed", limits)
         except Exception:
             return _error(422, "auto_reference_revocation_invalid", limits)
 
@@ -1024,13 +1030,18 @@ def create_correction_jobs_app(
 def _revoke_owned_auto_references(
     store: CorrectionJobStore, job_id: str, actor_id: str, expected_etag: str
 ) -> None:
-    job = store.get_job(job_id)
-    if job is None:
-        raise CorrectionJobConflictError("correction job does not exist")
-    if job.actor_id != actor_id:
-        raise CorrectionAuthenticationError(403, "correction_job_forbidden")
-    if job.etag != expected_etag:
-        raise CorrectionJobConflictError("correction job ETag is stale")
+    try:
+        job = store.get_job(job_id)
+        if job is None:
+            raise CorrectionJobConflictError("correction job does not exist")
+        if job.actor_id != actor_id:
+            raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+        if job.etag != expected_etag:
+            raise CorrectionJobConflictError("correction job ETag is stale")
+    except CorrectionAuthenticationError:
+        raise
+    except Exception as error:
+        raise AutoReferencePurgeNotCommittedError("not_committed") from error
     purge_and_report(store, job_id, reason="rights_revoked")
 
 

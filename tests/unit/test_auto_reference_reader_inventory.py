@@ -33,7 +33,7 @@ EXPECTED = Counter(
         ("correction_jobs.py", "_read_artifact_record", "_read_stable_artifact"): 1,
         # Integrity reads compare content/digest and export metadata/counts only.
         ("correction_jobs.py", "add_artifact", "_read_stable_artifact"): 2,
-        ("correction_jobs.py", "_purge_auto_reference_images_locked", "_read_stable_artifact"): 1,
+        ("correction_jobs.py", "_drain_auto_reference_images", "_read_stable_artifact"): 1,
         (
             "reviewed_authorizations.py",
             "_dispatch_auto_reference_grant",
@@ -127,7 +127,7 @@ PRODUCER_EXPECTED = Counter(
         ("auto_reference_access.py", "release_to_transport_async", "hand_off"): 1,
     }
 )
-RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear"}
+RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}
 RELEASE_BUFFERS = {"_resolved", "_owned"}
 RELEASE_BUFFER_EXPECTED = Counter(
     {
@@ -346,6 +346,7 @@ def test_hand_off_computes_no_encoding_under_the_lock():
     )
     called = {_called_name(node) for node in ast.walk(section)} - {None}
     assert called == {
+        "monotonic",
         "_check_release",
         "_handoff_reservation",
         "require_current",

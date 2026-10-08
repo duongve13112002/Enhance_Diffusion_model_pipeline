@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn, SupportsIndex, cast
 from uuid import uuid4
 from weakref import ref
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
 from image_correction.admitted_threads import AUTHORITY_LOCK
 from image_correction.commit_identity import (
@@ -97,9 +97,15 @@ class AutoReferencePurgeError(CorrectionJobStoreError):
 
 
 class AutoReferencePurgeNotCommittedError(CorrectionJobStoreError):
-    """SQLite refused the started marker; this call did not commit revocation."""
+    """Revocation failed before a durable started marker was established."""
 
     reason_code = "not_committed"
+
+
+class AutoReferencePurgeStateUnknownError(CorrectionJobStoreError):
+    """Marker publication failed and its commit outcome cannot be read safely."""
+
+    reason_code = "commit_state_unknown"
 
 
 class AutoReferenceRevokedError(CorrectionJobStoreError):
@@ -239,6 +245,11 @@ class CorrectionStoreLimits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    # Configurable defaults for injected stores; deployment profiles declare both.
+    handoff_max_attempts: StrictInt = Field(default=3, ge=1, le=100)
+    handoff_retry_backoff_seconds: StrictFloat = Field(
+        default=0.05, gt=0.0, le=60.0, allow_inf_nan=False
+    )
     max_transaction_records: StrictInt = Field(gt=0, le=10_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     retention_seconds: StrictInt = Field(ge=0, le=315_360_000)
@@ -1935,12 +1946,29 @@ class CorrectionJobStore:
         _validate_identifier(job_id, "job_id")
         if reason not in AUTO_REFERENCE_PURGE_REASONS:
             raise ValueError("automatic reference purge reason is invalid")
-        _, completed = self._auto_reference_purge_reasons(job_id)
-        if reason not in completed and not completed - {"job_ended"}:
-            # SQLite writer exclusion orders the durable marker with every handoff.
-            self._mark_auto_reference_purge(job_id, reason)
-        with self._auto_reference_lease(job_id):
-            return self._purge_auto_reference_images_locked(job_id, reason=reason)
+        self._mark_auto_reference_purge(job_id, reason)
+        interrupt: BaseException | None = None
+        try:
+            with self._revoked_auto_reference_drain(), self._auto_reference_lease(job_id):
+                try:
+                    return self._purge_auto_reference_images_locked(job_id, reason=reason)
+                except (asyncio.CancelledError, KeyboardInterrupt, SystemExit) as error:
+                    interrupt = error
+                    raise
+        except BaseException as error:
+            if interrupt is not None and error is not interrupt:
+                raise interrupt from error
+            raise
+
+    @contextmanager
+    def _revoked_auto_reference_drain(self) -> Iterator[None]:
+        """Once D is established, no ordinary drain failure can undo that outcome."""
+        try:
+            yield
+        except AutoReferencePurgeError:
+            raise
+        except Exception as error:
+            raise AutoReferencePurgeError("automatic reference drain is incomplete") from error
 
     def _purge_auto_reference_images_locked(
         self,
@@ -1963,6 +1991,11 @@ class CorrectionJobStore:
         _validate_identifier(job_id, "job_id")
         if reason not in AUTO_REFERENCE_PURGE_REASONS:
             raise ValueError("automatic reference purge reason is invalid")
+        self._mark_auto_reference_purge(job_id, reason)
+        with self._revoked_auto_reference_drain():
+            return self._drain_auto_reference_images(job_id, reason=reason)
+
+    def _drain_auto_reference_images(self, job_id: str, *, reason: str) -> AutoReferencePurgeResult:
         started, completed = self._auto_reference_purge_reasons(job_id)
         pending_rights = (started - completed) - {"job_ended"}
         if reason == "job_ended" and pending_rights:
@@ -1972,7 +2005,6 @@ class CorrectionJobStore:
             return AutoReferencePurgeResult(
                 job_id=job_id, reason=reason, removed=0, already_absent=0, already_complete=True
             )
-        self._mark_auto_reference_purge(job_id, reason)
         images = tuple(
             item
             for item in self.artifacts_for_job(job_id)
@@ -2044,17 +2076,38 @@ class CorrectionJobStore:
 
     def _mark_auto_reference_purge(self, job_id: str, reason: str) -> None:
         """Idempotent D: immutable marker identity, ordinary store timeout, no L."""
+        durable = False
+        inspected = False
         try:
+            started, completed = self._auto_reference_purge_reasons(job_id)
+            inspected = True
+            durable = bool(started or completed)
+            if reason in started or reason in completed or completed - {"job_ended"}:
+                return
+            # Capacity and subject validation precede publication, so failure here
+            # never needs to guess whether add_artifact reached COMMIT.
+            self._require_transaction_capacity(1)
+            if self.get_job(job_id) is None:
+                raise CorrectionJobConflictError("correction job does not exist")
             self.add_artifact(
                 job_id,
                 CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
                 AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
                 _purge_marker(job_id, reason, "started", ()),
             )
-        except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
-                raise
-            raise AutoReferencePurgeNotCommittedError("not_committed") from None
+        except Exception as error:
+            if not durable and inspected:
+                # add_artifact can raise during cleanup after COMMIT. Reconcile
+                # from durable state rather than classifying its failing statement.
+                try:
+                    started, completed = self._auto_reference_purge_reasons(job_id)
+                    durable = bool(started or completed)
+                except Exception as observation:
+                    raise AutoReferencePurgeStateUnknownError(
+                        "automatic reference marker commit state is unreadable"
+                    ) from observation
+            failure = AutoReferencePurgeError if durable else AutoReferencePurgeNotCommittedError
+            raise failure(failure.reason_code) from error
 
     @staticmethod
     def _auto_reference_purge_marked(connection: sqlite3.Connection, job_id: str) -> bool:
@@ -2636,27 +2689,22 @@ class CorrectionJobStore:
         """Private B; one nonblocking try, fresh WAL readers, rollback before invoke.
 
         The connection never escapes. No generation or token is committed. The zero
-        wait is safety-bound, independent of the ordinary configured write budget.
+        wait per attempt is safety-bound; the release gate owns bounded retries.
         """
         if self._origin_pid != os.getpid():
             raise AutoReferenceRevokedError("automatic reference store belongs to another process")
-        self._validate_handoff_files()
         owner = (os.getpid(), threading.get_ident())
         failure: BaseException | None = None
         cleanup_failed = False
+        reserved = False
         try:
+            self._validate_handoff_files()
             with self._connection(nonblocking=True) as connection:
                 mode = connection.execute("PRAGMA journal_mode").fetchone()
                 if mode != ("wal",):
                     raise AutoReferenceRevokedError("automatic reference store requires WAL")
-                try:
-                    connection.execute("BEGIN IMMEDIATE")
-                except sqlite3.OperationalError as error:
-                    if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
-                        raise
-                    with AUTHORITY_LOCK:
-                        self._handoff_busy_count += 1
-                    raise AutoReferenceHandoffBusyError("handoff_busy") from None
+                connection.execute("BEGIN IMMEDIATE")
+                reserved = True
                 try:
                     yield
                 except BaseException as error:
@@ -2677,9 +2725,22 @@ class CorrectionJobStore:
         if failure is not None:
             if isinstance(failure, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                 raise failure from None
-            if cleanup_failed or isinstance(failure, sqlite3.Error):
-                raise AutoReferenceRevokedError("automatic reference reservation failed") from None
-            raise failure from None
+            if not reserved:
+                cause: BaseException | None = failure
+                while cause is not None:
+                    if (
+                        isinstance(cause, sqlite3.Error)
+                        and getattr(cause, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
+                    ):
+                        with AUTHORITY_LOCK:
+                            self._handoff_busy_count += 1
+                        raise AutoReferenceHandoffBusyError("handoff_busy") from failure
+                    cause = cause.__cause__
+            if cleanup_failed or not isinstance(failure, AutoReferenceRevokedError):
+                raise AutoReferenceRevokedError(
+                    "automatic reference reservation failed"
+                ) from failure
+            raise failure
 
     def _validate_handoff_files(self) -> None:
         """Refuse aliases that could split SQLite's pathname-derived WAL authority."""

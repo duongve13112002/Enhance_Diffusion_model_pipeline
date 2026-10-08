@@ -222,13 +222,16 @@ class _AdmittedOperation[ResultT]:
         A lapsed timeout revokes the admission before the owner resumes, so an operation
         the owner stopped waiting for cannot release afterwards.
         """
+        return await self._wait(timeout, terminal_only=True)
+
+    async def _wait(self, timeout: float | None, *, terminal_only: bool) -> bool:
         self._reconcile()
         if self.done():
             return True
         waiter = _OperationWaiter(self._admission, loop=self._loop)
 
-        def settle(_: asyncio.Future[ResultT]) -> None:
-            if not waiter.done():
+        def settle(_: object) -> None:
+            if not waiter.done() and (self.done() or not terminal_only):
                 waiter.set_result(True)
 
         def expire() -> None:
@@ -242,6 +245,9 @@ class _AdmittedOperation[ResultT]:
             waiter.set_result(self.done())
 
         self._result.add_done_callback(settle)
+        # A cancelled caller proxy may settle long before its thread terminates.
+        # Ownership waiters need a distinct notification from the backing object.
+        self.add_done_callback(settle)
         handle = None if timeout is None else self._loop.call_later(timeout, expire)
         try:
             await waiter
@@ -258,7 +264,7 @@ class _AdmittedOperation[ResultT]:
         return self._await().__await__()
 
     async def _await(self) -> ResultT:
-        await self.wait(None)
+        await self._wait(None, terminal_only=False)
         return self._result.result()
 
 
@@ -308,17 +314,17 @@ class AdmittedWork[ResultT](_AdmittedOperation[ResultT]):
             self._copy_result()
 
     def _cancel_inner(self, msg: str | None) -> bool:
-        self._inner.cancel()
+        cancelled = self._inner.cancel()
         try:
             owner_loop = asyncio.get_running_loop() is self._loop
         except RuntimeError:
             owner_loop = False
         if owner_loop:
             self._reconcile()
-            return self._result.cancel(msg)
+            return self._result.cancel(msg) or cancelled
         # Only the owner loop mutates asyncio proxies, including explicit cancel.
         self._loop.call_soon_threadsafe(self._cancel_proxy, msg)
-        return not self._result.done()
+        return cancelled or (not self._inner.done() and not self._result.done())
 
     def _cancel_proxy(self, msg: str | None) -> None:
         self._reconcile()

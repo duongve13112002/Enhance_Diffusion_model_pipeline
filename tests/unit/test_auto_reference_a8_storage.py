@@ -550,7 +550,7 @@ def test_pipeline_preserves_busy_without_claiming_durable_revocation(tmp_path):
     with store._handoff_reservation():
         result = pipeline.run(attempt.work)
     assert result.reason_codes == ("handoff_busy",)
-    assert not sent and store._handoff_busy_count == 1
+    assert not sent and store._handoff_busy_count == store._limits.handoff_max_attempts
     assert store.auto_reference_purge_state("job-1") == "none"
 
 

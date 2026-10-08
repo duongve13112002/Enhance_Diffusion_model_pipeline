@@ -361,43 +361,65 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             result: EditorResult | None = None
             try:
                 loaded = self._secret_loader.load(self._settings.secret_path)
-                reservation = await self._call_ledger.reserve(
-                    self._call_role,
-                    request.request_id,
-                )
                 for attempt_index in range(self._settings.max_safe_transport_attempts):
-                    transport_claimed = await self._call_ledger.claim_transport_attempt(
-                        reservation,
-                        max_attempts=self._settings.max_safe_transport_attempts,
-                    )
-                    if not transport_claimed:
-                        return _failed(
-                            request,
-                            EditorResultStatus.FAILED,
-                            "gemini_call_already_attempted",
-                        )
+                    transport_claimed = False
                     if _unsafe_reference_logging(request):
                         return _failed(
                             request, EditorResultStatus.FAILED, "gemini_reference_logging_unsafe"
                         )
-                    client = self._new_client(loaded.value)
+                    client: _GeminiClient | None = None
                     result = None
                     try:
                         input_blocks = _input_blocks(request, instruction)
-                        if pre_dispatch_validate is not None:
-                            try:
-                                pre_dispatch_validate()
-                            except Exception as error:
-                                raise GeminiPreDispatchRejectedError() from error
                         if _unsafe_reference_logging(request):
                             return _failed(
                                 request,
                                 EditorResultStatus.FAILED,
                                 "gemini_reference_logging_unsafe",
                             )
-                        response = await release_to_transport_async(
-                            input_blocks, self._interaction_call(client)
-                        )
+
+                        async def invoke(blocks: Any) -> Any:
+                            nonlocal reservation, transport_claimed, client, result
+                            # H has succeeded and B/L are released. Pre-H refusal
+                            # spends neither a role slot nor a transport attempt.
+                            reservation = await self._call_ledger.reserve(
+                                self._call_role, request.request_id
+                            )
+                            transport_claimed = await self._call_ledger.claim_transport_attempt(
+                                reservation,
+                                max_attempts=self._settings.max_safe_transport_attempts,
+                            )
+                            if not transport_claimed:
+                                return None
+                            if _unsafe_reference_logging(request):
+                                result = _failed(
+                                    request,
+                                    EditorResultStatus.FAILED,
+                                    "gemini_reference_logging_unsafe",
+                                )
+                                return None
+                            client = self._new_client(loaded.value)
+                            if pre_dispatch_validate is not None:
+                                try:
+                                    pre_dispatch_validate()
+                                except Exception as error:
+                                    raise GeminiPreDispatchRejectedError() from error
+                            if _unsafe_reference_logging(request):
+                                result = _failed(
+                                    request,
+                                    EditorResultStatus.FAILED,
+                                    "gemini_reference_logging_unsafe",
+                                )
+                                return None
+                            return await self._interaction_call(client)(blocks)
+
+                        response = await release_to_transport_async(input_blocks, invoke)
+                        if result is not None:
+                            return result
+                        if not transport_claimed:
+                            return _failed(
+                                request, EditorResultStatus.FAILED, "gemini_call_already_attempted"
+                            )
                         try:
                             result = self._parse_response(request, response)
                         except Exception:
@@ -412,6 +434,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             attempt_index + 1 >= self._settings.max_safe_transport_attempts
                         )
                         if _is_safe_retry_status(error) and not final_attempt:
+                            assert reservation is not None
                             retryable = await self._call_ledger.mark_retryable_failure(
                                 reservation,
                                 "rate_limited",
@@ -431,7 +454,8 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             reason,
                         )
                     finally:
-                        await _close_client(client)
+                        if client is not None:
+                            await _close_client(client)
                     assert result is not None
                     ledger_outcome = (
                         "completed" if result.status is EditorResultStatus.COMPLETED else "failed"

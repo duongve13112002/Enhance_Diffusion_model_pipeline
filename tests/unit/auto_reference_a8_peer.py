@@ -44,6 +44,12 @@ def main() -> None:
                 print("B", flush=True)
                 assert sys.stdin.readline().strip() == "exit"
                 os._exit(23)
+        if action == "hold-b":
+            with store._handoff_reservation():
+                print("B", flush=True)
+                assert sys.stdin.readline().strip() == "release-b"
+            print("released", flush=True)
+            continue
         try:
             if action == "purge":
                 store.purge_auto_reference_images("job-1", reason="rights_revoked")

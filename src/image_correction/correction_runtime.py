@@ -1519,6 +1519,8 @@ def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
         store.artifact_root,
         CorrectionStoreLimits(
             busy_timeout_ms=store.busy_timeout_ms,
+            handoff_max_attempts=store.handoff_max_attempts,
+            handoff_retry_backoff_seconds=store.handoff_retry_backoff_seconds,
             max_transaction_records=store.max_transaction_records,
             max_recovery_jobs=store.max_recovery_jobs,
             retention_seconds=store.retention_seconds,

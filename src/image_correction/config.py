@@ -4427,6 +4427,8 @@ class CorrectionStoreSettings(FrozenConfigModel):
     database_path: str
     artifact_root: str
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    handoff_max_attempts: StrictInt = Field(ge=1, le=100)
+    handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
     max_transaction_records: StrictInt = Field(gt=0, le=100_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     retention_seconds: StrictInt = Field(ge=0, le=31_536_000)

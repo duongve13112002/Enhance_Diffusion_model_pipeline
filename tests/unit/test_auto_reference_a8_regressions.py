@@ -135,7 +135,7 @@ def test_sync_images_close_between_revocation_and_closed_flag(tmp_path, monkeypa
         assert preflight.wait(WAIT)
         finish_close.set()
         with adapter._sync_condition:
-            adapter._sync_condition.wait_for(lambda: adapter._sync_closed, timeout=0.1)
+            adapter._sync_condition.wait_for(lambda: adapter._sync_closed, timeout=WAIT)
         assert adapter._sync_closed
         resume.set()
 
