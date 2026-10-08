@@ -15,7 +15,7 @@
   "max_tiles": 324,
   "model_cache_directory": ".cache/n4-pilot",
   "model_manifest": "configs/artifacts/dinov2-base.json",
-  "model_manifest_sha256": null,
+  "model_manifest_sha256": "4ef1355fec9082721810848f733c958d58d9799a7affdefa5219c1087213f673",
   "model_variant": "base",
   "ms_k": [
     0.01,
