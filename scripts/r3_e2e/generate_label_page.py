@@ -4,22 +4,26 @@ Generates an offline, self-contained single-page HTML evaluation interface and
 companion blinding key manifest from an input manifest of test cases.
 
 Primary sources:
-  - input/E2E_LABEL_PAGE_SPEC.md (sections 1-4, 6, 8)
-  - input/QUALITY_ACCEPTANCE_PROTOCOL.md (sections 1, 5)
-  - input/E2E_PROMPTS.json
-  - input/README_E2E_PROMPTS.md
+  - .tmp/pm-input/E2E_LABEL_PAGE_SPEC.md (sections 1-4, 6, 8)
+  - .tmp/pm-input/QUALITY_ACCEPTANCE_PROTOCOL.md (sections 1, 5)
+  - .tmp/pm-input/E2E_PROMPTS.json
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
+import stat
 import sys
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
+
+# Protocol bound: exported JSON numbers must retain exact integer identity in JavaScript.
+MAX_SAFE_SEED = (1 << 53) - 1
 
 
 class PathContainmentError(ValueError):
@@ -41,7 +45,21 @@ def validate_path_containment(path: Path | str, root_dir: Path | str) -> Path:
     Raises:
         PathContainmentError: If `path` is not inside `root_dir`.
     """
+    if not str(path).strip() or not str(root_dir).strip():
+        raise PathContainmentError("Paths must not be blank.")
+    for candidate in (Path(root_dir).absolute(), Path(path).absolute()):
+        for component in (*reversed(candidate.parents), candidate):
+            try:
+                info = component.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(
+                stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0
+            ):
+                raise PathContainmentError(f"Links/reparse points are refused: {component}")
     resolved_root = Path(root_dir).resolve()
+    if not resolved_root.is_dir():
+        raise PathContainmentError("Root must be an existing directory.")
     resolved_path = Path(path).resolve()
     try:
         resolved_path.relative_to(resolved_root)
@@ -63,16 +81,35 @@ def sanitize_and_copy_png(src_path: Path, dst_path: Path) -> None:
         src_path: Source image file path.
         dst_path: Target destination PNG path.
     """
-    dst_path.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(src_path) as img:
-        # Retain alpha if original has transparency, else RGB
-        mode = "RGBA" if img.mode in ("RGBA", "LA") or ("transparency" in img.info) else "RGB"
-        converted = img.convert(mode)
-        # Create a fresh image with clean memory buffer and zero info dictionary
-        clean_img = Image.new(mode, converted.size)
-        clean_img.putdata(list(converted.getdata()))
-        # Saving without passing exif or pnginfo ensures no metadata chunks
-        clean_img.save(dst_path, format="PNG")
+    # Decode identically for comparison and display, including EXIF orientation.
+    with decode_pixels(src_path) as clean_img:
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        with dst_path.open("xb") as stream:
+            clean_img.save(stream, format="PNG")
+
+
+def decode_pixels(path: Path) -> Image.Image:
+    """Return an owned, metadata-free oriented RGBA8 image."""
+    with (
+        Image.open(path) as image,
+        ImageOps.exif_transpose(image) as oriented,
+        oriented.convert("RGBA") as converted,
+    ):
+        return Image.frombytes("RGBA", converted.size, converted.tobytes())
+
+
+def pixel_hash(image: Image.Image) -> str:
+    """Bind geometry and RGBA8 bytes; geometry prevents equal-buffer ambiguity."""
+    header = f"RGBA8:{image.width}:{image.height}:".encode("ascii")
+    return hashlib.sha256(header + image.tobytes()).hexdigest()
+
+
+def script_json(value: Any) -> str:
+    """Encode JSON for an HTML script element without markup terminators."""
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    for char in ("<", ">", "&", "\u2028", "\u2029"):
+        encoded = encoded.replace(char, f"\\u{ord(char):04x}")
+    return encoded
 
 
 def build_html_page(
@@ -101,7 +138,7 @@ def build_html_page(
     Returns:
         Complete HTML string.
     """
-    cases_json = json.dumps(cases_data, indent=2, sort_keys=True)
+    cases_json = script_json(cases_data)
 
     html_template = f"""<!DOCTYPE html>
 <html lang="en">
@@ -118,7 +155,7 @@ def build_html_page(
       --text: #f8fafc;
       --text-muted: #94a3b8;
       --primary: #38bdf8;
-      --primary-hover: #0284c7;
+      --primary-hover: #0369a1;
       --success: #4ade80;
       --warning: #fbbf24;
       --danger: #f87171;
@@ -473,7 +510,7 @@ def build_html_page(
       <button type="button" id="btn-next" title="Next Case (] or K)">Next ]</button>
       <button type="button" id="btn-view-toggle" class="btn-primary"
         title="Switch View Mode (V)">View: Toggle</button>
-      <button type="button" id="btn-export-json" title="Export JSON (Ctrl+S)">Export JSON</button>
+      <button type="button" id="btn-export-json" title="Export JSON">Export JSON</button>
       <button type="button" id="btn-export-csv" title="Export CSV">Export CSV</button>
     </div>
   </header>
@@ -523,13 +560,13 @@ def build_html_page(
 
         <!-- Side-by-Side Viewport -->
         <div class="sbs-viewport" id="viewport-sbs" style="display: none;">
-          <div class="sbs-col">
+          <div class="sbs-col" data-candidate="A" tabindex="0">
             <div class="sbs-col-header" style="color: #38bdf8;">Candidate A</div>
             <div class="sbs-img-wrapper">
               <img id="img-sbs-a" src="" alt="Candidate A side-by-side">
             </div>
           </div>
-          <div class="sbs-col">
+          <div class="sbs-col" data-candidate="B" tabindex="0">
             <div class="sbs-col-header" style="color: #4ade80;">Candidate B</div>
             <div class="sbs-img-wrapper">
               <img id="img-sbs-b" src="" alt="Candidate B side-by-side">
@@ -551,7 +588,7 @@ def build_html_page(
         <!-- Candidate A & B Artefacts and Usability -->
         <div class="candidate-scoring">
           <!-- Candidate A Pane -->
-          <fieldset>
+          <fieldset data-candidate="A" tabindex="0">
             <legend>Candidate A Judgement</legend>
             <div style="margin-bottom: 12px;">
               <div style="font-weight: 600; margin-bottom: 4px;">
@@ -585,7 +622,7 @@ def build_html_page(
           </fieldset>
 
           <!-- Candidate B Pane -->
-          <fieldset>
+          <fieldset data-candidate="B" tabindex="0">
             <legend>Candidate B Judgement</legend>
             <div style="margin-bottom: 12px;">
               <div style="font-weight: 600; margin-bottom: 4px;">Artefact Severity:</div>
@@ -633,7 +670,7 @@ def build_html_page(
             </label>
             <label class="radio-label">
               <input type="radio" name="exterior_preservation"
-                value="not_applicable"> Not Applicable (O)
+                value="not_applicable"> Not Applicable (global only)
             </label>
           </div>
         </fieldset>
@@ -668,7 +705,7 @@ def build_html_page(
     (function() {{
       "use strict";
 
-      const PAGE_VERSION = "{page_version}";
+      const PAGE_VERSION = {script_json(page_version)};
       const SEED = {seed};
       const STORAGE_KEY = "r3_e2e_ratings_" + PAGE_VERSION + "_" + SEED;
 
@@ -676,6 +713,7 @@ def build_html_page(
       const cases = rawData;
 
       let currentIndex = 0;
+      let focusedRequirementIndex = null;
       let activeToggleCandidate = "A"; // 'A' or 'B'
       let viewMode = "toggle"; // 'toggle' or 'sbs'
       let currentZoom = 100;
@@ -771,20 +809,25 @@ def build_html_page(
         // Render Reference Drawer
         const refDrawer = document.getElementById("ref-drawer");
         const refListContainer = document.getElementById("ref-list-container");
-        refListContainer.innerHTML = "";
+        refListContainer.replaceChildren();
         if (c.needs_reference && Array.isArray(c.references) && c.references.length > 0) {{
           refDrawer.style.display = "block";
           refDrawer.open = true; // Open by default for reference cases per PM answer 3
           c.references.forEach(ref => {{
             const item = document.createElement("div");
             item.className = "ref-item";
-            item.innerHTML = '<img src="' + ref.path + '" alt="Reference Concept Image">' +
-              '<div class="ref-meta">' +
-              '<span class="badge" style="background:#0284c7;color:#fff;">' +
-              (ref.license || "CC") + '</span><br>' +
-              (ref.attribution ? '<span style="color:#cbd5e1;">' +
-              ref.attribution + '</span>' : '') +
-              '</div>';
+            const image = document.createElement("img");
+            image.src = ref.path;
+            image.alt = "Reference Concept Image";
+            const meta = document.createElement("div");
+            meta.className = "ref-meta";
+            const license = document.createElement("span");
+            license.className = "badge";
+            license.textContent = ref.license;
+            const credit = document.createElement("p");
+            credit.textContent = ref.attribution;
+            meta.append(license, credit);
+            item.append(image, meta);
             refListContainer.appendChild(item);
           }});
         }} else {{
@@ -799,9 +842,10 @@ def build_html_page(
 
         updateToggleView();
 
+        focusedRequirementIndex = null;
         // Render Requirements Form
         const reqContainer = document.getElementById("req-form-container");
-        reqContainer.innerHTML = "";
+        reqContainer.replaceChildren();
         const rState = ratingsState[c.case_id] || {{
           ratings_a: {{ requirements: [] }},
           ratings_b: {{ requirements: [] }}
@@ -816,40 +860,35 @@ def build_html_page(
           const valB = (rState.ratings_b && rState.ratings_b.requirements)
             ? rState.ratings_b.requirements[idx] : "";
 
-          row.innerHTML = '<div class="req-text">' + (idx + 1) + '. ' + reqText + '</div>' +
-            '<div class="req-options-grid">' +
-              '<div>' +
-                '<span style="font-size:0.8rem;color:#38bdf8;font-weight:700;">' +
-                'Candidate A:</span>' +
-                '<div class="rating-group">' +
-                  '<label class="radio-label"><input type="radio" name="req_a_' + idx +
-                  '" value="satisfied"' + (valA === 'satisfied' ? ' checked' : '') +
-                  '> Satisfied (1)</label>' +
-                  '<label class="radio-label"><input type="radio" name="req_a_' + idx +
-                  '" value="partly"' + (valA === 'partly' ? ' checked' : '') +
-                  '> Partly (2)</label>' +
-                  '<label class="radio-label"><input type="radio" name="req_a_' + idx +
-                  '" value="violated"' + (valA === 'violated' ? ' checked' : '') +
-                  '> Violated (3)</label>' +
-                '</div>' +
-              '</div>' +
-              '<div>' +
-                '<span style="font-size:0.8rem;color:#4ade80;font-weight:700;">' +
-                'Candidate B:</span>' +
-                '<div class="rating-group">' +
-                  '<label class="radio-label"><input type="radio" name="req_b_' + idx +
-                  '" value="satisfied"' + (valB === 'satisfied' ? ' checked' : '') +
-                  '> Satisfied</label>' +
-                  '<label class="radio-label"><input type="radio" name="req_b_' + idx +
-                  '" value="partly"' + (valB === 'partly' ? ' checked' : '') +
-                  '> Partly</label>' +
-                  '<label class="radio-label"><input type="radio" name="req_b_' + idx +
-                  '" value="violated"' + (valB === 'violated' ? ' checked' : '') +
-                  '> Violated</label>' +
-                '</div>' +
-              '</div>' +
-            '</div>';
-
+          row.tabIndex = 0;
+          row.dataset.requirementIndex = String(idx);
+          const text = document.createElement("div");
+          text.className = "req-text";
+          text.textContent = (idx + 1) + ". " + reqText;
+          const grid = document.createElement("div");
+          grid.className = "req-options-grid";
+          ["a", "b"].forEach(arm => {{
+            const group = document.createElement("fieldset");
+            group.dataset.candidate = arm.toUpperCase();
+            const legend = document.createElement("legend");
+            legend.textContent = "Candidate " + arm.toUpperCase();
+            group.appendChild(legend);
+            ["satisfied", "partly", "violated"].forEach(value => {{
+              const label = document.createElement("label");
+              label.className = "radio-label";
+              const radio = document.createElement("input");
+              radio.type = "radio";
+              radio.name = "req_" + arm + "_" + idx;
+              radio.value = value;
+              radio.checked = (arm === "a" ? valA : valB) === value;
+              const caption = document.createElement("span");
+              caption.textContent = value;
+              label.append(radio, caption);
+              group.appendChild(label);
+            }});
+            grid.appendChild(group);
+          }});
+          row.append(text, grid);
           // Radio listeners
           row.querySelectorAll('input[name="req_a_' + idx + '"]').forEach(r => {{
             r.addEventListener("change", () => saveFormState());
@@ -874,7 +913,7 @@ def build_html_page(
           setRadioValue("exterior_preservation", "not_applicable");
           presRadios.forEach(r => r.disabled = true);
         }} else {{
-          presRadios.forEach(r => r.disabled = false);
+          presRadios.forEach(r => r.disabled = r.value === "not_applicable");
           setRadioValue("exterior_preservation", rState.exterior_preservation || "");
         }}
 
@@ -1037,7 +1076,7 @@ def build_html_page(
           const aUse = (r.ratings_a && r.ratings_a.usable) || "";
           const bUse = (r.ratings_b && r.ratings_b.usable) || "";
           const pres = r.exterior_preservation || "";
-          const notesClean = '"' + (r.notes || "").replace(/"/g, '""') + '"';
+          const notesClean = r.notes || "";
 
           const reqsA = (r.ratings_a && r.ratings_a.requirements) || [];
           const reqsB = (r.ratings_b && r.ratings_b.requirements) || [];
@@ -1061,7 +1100,7 @@ def build_html_page(
               aUse,
               bUse,
               notesClean
-            ].join(","));
+            ].map(value => '"' + String(value).replace(/"/g, '""') + '"').join(","));
           }}
         }});
 
@@ -1082,21 +1121,12 @@ def build_html_page(
 
       // Keyboard Event Handler
       window.addEventListener("keydown", function(e) {{
-        // Do not intercept hotkeys if typing in text inputs or textarea
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") {{
-          if (e.ctrlKey && (e.key === "s" || e.key === "S")) {{
-            e.preventDefault();
-            exportJson();
-          }}
-          return;
-        }}
-
-        if (e.ctrlKey && (e.key === "s" || e.key === "S")) {{
-          e.preventDefault();
-          exportJson();
-          return;
-        }}
-
+        if (e.ctrlKey || e.altKey || e.metaKey) {{ return; }}
+        const target = e.target;
+        if (target.isContentEditable || target.closest("[contenteditable]")) {{ return; }}
+        if (["TEXTAREA", "SELECT"].includes(target.tagName) ||
+            (target.tagName === "INPUT" && target.type !== "radio")) {{ return; }}
+        if (target.tagName === "BUTTON" && [" ", "Enter"].includes(e.key)) {{ return; }}
         const key = e.key.toUpperCase();
 
         if (e.code === "Space" || key === "T") {{
@@ -1123,10 +1153,13 @@ def build_html_page(
           return;
         }}
 
-        // Shortcuts 1, 2, 3: select Requirement Fidelity on first or active requirement
+        // Shortcuts 1, 2, 3: select fidelity on the focused requirement and candidate.
         if (key === "1" || key === "2" || key === "3") {{
           const mapVal = {{ "1": "satisfied", "2": "partly", "3": "violated" }};
-          const prefix = activeToggleCandidate === "A" ? "req_a_0" : "req_b_0";
+          if (focusedRequirementIndex === null) {{ return; }}
+          e.preventDefault();
+          const prefix = "req_" + activeToggleCandidate.toLowerCase() +
+            "_" + focusedRequirementIndex;
           setRadioValue(prefix, mapVal[key]);
           saveFormState();
           return;
@@ -1149,12 +1182,12 @@ def build_html_page(
           return;
         }}
 
-        // Shortcuts P, M, C, O: Exterior Preservation
-        if (["P", "M", "C", "O"].includes(key)) {{
+        // Shortcuts P, M, C: local exterior preservation.
+        if (["P", "M", "C"].includes(key)) {{
           const c = getCurrentCase();
           if (c.edit_scope !== "global") {{
             const mapPres = {{
-              "P": "preserved", "M": "mild_drift", "C": "corrupted", "O": "not_applicable"
+              "P": "preserved", "M": "mild_drift", "C": "corrupted"
             }};
             setRadioValue("exterior_preservation", mapPres[key]);
             saveFormState();
@@ -1162,6 +1195,19 @@ def build_html_page(
           return;
         }}
       }});
+
+      // Focus and pointer selection share the same shortcut context.
+      function rememberFocus(event) {{
+        const row = event.target.closest(".req-row");
+        focusedRequirementIndex = row ? Number(row.dataset.requirementIndex) : null;
+        const pane = event.target.closest("[data-candidate]");
+        if (pane) {{
+          activeToggleCandidate = pane.dataset.candidate;
+          updateToggleView();
+        }}
+      }}
+      document.addEventListener("focusin", rememberFocus);
+      document.addEventListener("click", rememberFocus);
 
       // UI Element Event Listeners
       document.getElementById("btn-prev").addEventListener("click", () => navigateCase(-1));
@@ -1204,174 +1250,177 @@ def generate_label_page(
     output_dir: Path | str,
     page_version: str = "1.0.0",
     root_dir: Path | str | None = None,
+    *,
+    key_dir: Path | str,
 ) -> tuple[Path, Path]:
-    """Generate the static R3-E2E blind rating page and key manifest.
+    """Generate public HTML/assets and a create-only key in a disjoint directory.
 
-    Args:
-        manifest_path: Path to input manifest JSON file.
-        seed: Random integer seed for deterministic permutation and A/B flipping.
-        output_dir: Target output directory for index.html, assets, and blinding_key.json.
-        page_version: Version tag for rating page contract.
-        root_dir: Configured root boundary. If None, defaults to current working directory.
-
-    Returns:
-        Tuple of (generated_html_path, blinding_key_path).
-
-    Raises:
-        PathContainmentError: If any path escapes root_dir.
-        FileNotFoundError: If manifest or referenced images cannot be found.
-        ValueError: If manifest schema is invalid.
+    Relative image paths are relative to the manifest, with no root fallback.
+    Validate the entire manifest and every planned destination before writing.
     """
-    effective_root = Path(root_dir or Path.cwd()).resolve()
-
-    # Validate CLI arguments containment
+    if type(seed) is not int or abs(seed) > MAX_SAFE_SEED:
+        raise ValueError("Seed must be a JavaScript-safe integer (absolute value <= 2**53-1).")
+    if not isinstance(page_version, str) or not page_version.strip():
+        raise ValueError("Page version must be nonblank text.")
+    effective_root = validate_path_containment(
+        Path.cwd() if root_dir is None else root_dir, Path.cwd() if root_dir is None else root_dir
+    )
     resolved_manifest = validate_path_containment(manifest_path, effective_root)
-    resolved_output_dir = validate_path_containment(output_dir, effective_root)
+    output = validate_path_containment(output_dir, effective_root)
+    keys = validate_path_containment(key_dir, effective_root)
+    if output.is_relative_to(keys) or keys.is_relative_to(output):
+        raise ValueError("Key and public output directories must be disjoint.")
+    for directory in (output, keys):
+        if directory.exists() and not directory.is_dir():
+            raise ValueError(f"Not a directory: {directory}")
+    manifest_data = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+    if not isinstance(manifest_data, list) or not manifest_data:
+        raise ValueError("Manifest must contain a nonempty JSON list of case objects.")
 
-    resolved_output_dir.mkdir(parents=True, exist_ok=True)
-    assets_dir = resolved_output_dir / "assets"
-    assets_dir.mkdir(parents=True, exist_ok=True)
+    def image_path(value: Any) -> Path:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Image path must be nonblank text.")
+        path = Path(value)
+        if not path.is_absolute():
+            path = resolved_manifest.parent / path
+        result = validate_path_containment(path, effective_root)
+        if not result.is_file():
+            raise FileNotFoundError(f"Image not found: {result}")
+        return result
 
-    with open(resolved_manifest, encoding="utf-8") as f:
-        manifest_data = json.load(f)
+    seen: set[str] = set()
+    for case in manifest_data:
+        if not isinstance(case, dict):
+            raise ValueError("Every manifest row must be an object.")
+        cid = case.get("case_id")
+        if not isinstance(cid, str) or not cid.strip():
+            raise ValueError("Missing or invalid case_id.")
+        if cid in seen:
+            raise ValueError(f"Duplicate case_id: {cid}")
+        seen.add(cid)
+        if case.get("edit_scope") not in ("local", "global"):
+            raise ValueError(f"Case {cid}: edit_scope must be local or global.")
+        if not isinstance(case.get("original_prompt"), str) or not case["original_prompt"].strip():
+            raise ValueError(f"Case {cid}: original_prompt must be nonblank text.")
+        reqs = case.get("checkable_requirements")
+        if (
+            not isinstance(reqs, list)
+            or not reqs
+            or any(not isinstance(req, str) or not req.strip() for req in reqs)
+        ):
+            raise ValueError(f"Case {cid}: checkable_requirements must be nonempty text list.")
+        image_path(case.get("generation_image_path"))
+        image_path(case.get("corrected_image_path"))
+        refs = case.get("reference_images", [])
+        if not isinstance(refs, list):
+            raise ValueError(f"Case {cid}: reference_images must be a list.")
+        needs_ref = case.get("needs_reference", False)
+        if type(needs_ref) is not bool:
+            raise ValueError(f"Case {cid}: needs_reference must be boolean.")
+        # Registered reference-concept cases cannot be hidden by a missing/false flag.
+        if (needs_ref or cid in {f"e2e-{i:03d}" for i in range(41, 51)}) and not refs:
+            raise ValueError(f"Case {cid}: reference images required.")
+        for ref in refs:
+            if not isinstance(ref, dict):
+                raise ValueError(f"Case {cid}: reference must be an object.")
+            image_path(ref.get("path"))
+            if (
+                ref.get("license") not in ("CC0 1.0", "CC-BY-4.0")
+                or not isinstance(ref.get("attribution"), str)
+                or not ref["attribution"].strip()
+            ):
+                raise ValueError(f"Case {cid}: approved license and attribution required.")
+        if not isinstance(case.get("hidden_arm_identity", {}), dict):
+            raise ValueError(f"Case {cid}: hidden_arm_identity must be an object.")
 
-    if not isinstance(manifest_data, list):
-        raise ValueError("Manifest must contain a JSON list of case objects.")
-
-    # Sort cases first by case_id to ensure determinism before shuffle
-    sorted_cases = sorted(manifest_data, key=lambda c: str(c.get("case_id", "")))
-
-    # Deterministic permutation using the provided seed
     rng = random.Random(seed)
-    shuffled_cases = list(sorted_cases)
-    rng.shuffle(shuffled_cases)
-
-    case_order: list[str] = []
-    ab_assignment: dict[str, dict[str, str]] = {}
-    hidden_arm_identity: dict[str, Any] = {}
-    blind_ids: dict[str, str] = {}
-    sanitized_cases_for_html: list[dict[str, Any]] = []
-
-    for idx, case in enumerate(shuffled_cases):
-        case_id = str(case["case_id"])
-        case_order.append(case_id)
-
-        blind_id = f"blind_{idx + 1:03d}"
-        blind_ids[case_id] = blind_id
-
-        # Record hidden arm identity for unblinding
-        hidden_arm_identity[case_id] = case.get("hidden_arm_identity", {})
-
-        # Resolve input image paths (checked against containment root)
-        manifest_dir = resolved_manifest.parent
-        gen_path = Path(case["generation_image_path"])
-        if not gen_path.is_absolute():
-            gen_path = (manifest_dir / gen_path).resolve()
-            if not gen_path.exists():
-                gen_path = (effective_root / case["generation_image_path"]).resolve()
-
-        corr_path = Path(case["corrected_image_path"])
-        if not corr_path.is_absolute():
-            corr_path = (manifest_dir / corr_path).resolve()
-            if not corr_path.exists():
-                corr_path = (effective_root / case["corrected_image_path"]).resolve()
-
-        validate_path_containment(gen_path, effective_root)
-        validate_path_containment(corr_path, effective_root)
-
-        if not gen_path.exists():
-            raise FileNotFoundError(f"Generation image not found: {gen_path}")
-        if not corr_path.exists():
-            raise FileNotFoundError(f"Corrected image not found: {corr_path}")
-
-        # Deterministic A/B coin-flip: 0 => A is Gen, B is Corr; 1 => A is Corr, B is Gen
-        coin_flip = rng.randint(0, 1)
-        if coin_flip == 0:
-            a_source = gen_path
-            b_source = corr_path
-            ab_assignment[case_id] = {"A": "generation", "B": "correction"}
-        else:
-            a_source = corr_path
-            b_source = gen_path
-            ab_assignment[case_id] = {"A": "correction", "B": "generation"}
-
-        asset_a_rel = f"assets/{blind_id}_a.png"
-        asset_b_rel = f"assets/{blind_id}_b.png"
-        asset_a_target = resolved_output_dir / asset_a_rel
-        asset_b_target = resolved_output_dir / asset_b_rel
-
-        # Re-encode and strip EXIF using Pillow
-        sanitize_and_copy_png(a_source, asset_a_target)
-        sanitize_and_copy_png(b_source, asset_b_target)
-
-        # Process reference images if present
-        sanitized_references: list[dict[str, str]] = []
-        raw_refs = case.get("reference_images") or []
-        for r_idx, ref_obj in enumerate(raw_refs):
-            ref_rel_path = ref_obj.get("path", "")
-            if not ref_rel_path:
-                continue
-            ref_path = Path(ref_rel_path)
-            if not ref_path.is_absolute():
-                ref_path = (manifest_dir / ref_path).resolve()
-                if not ref_path.exists():
-                    ref_path = (effective_root / ref_rel_path).resolve()
-
-            validate_path_containment(ref_path, effective_root)
-            if not ref_path.exists():
-                raise FileNotFoundError(f"Reference image not found: {ref_path}")
-
-            sanitized_ref_rel = f"assets/{blind_id}_ref_{r_idx + 1}.png"
-            sanitized_ref_target = resolved_output_dir / sanitized_ref_rel
-            sanitize_and_copy_png(ref_path, sanitized_ref_target)
-
-            sanitized_references.append(
-                {
-                    "path": sanitized_ref_rel,
-                    "license": str(ref_obj.get("license", "CC")),
-                    "attribution": str(ref_obj.get("attribution", "")),
-                }
-            )
-
-        # Build clean data structure for the HTML
-        needs_ref = bool(case.get("needs_reference", False) or len(sanitized_references) > 0)
-        sanitized_cases_for_html.append(
-            {
-                "case_id": case_id,
-                "prompt": case.get("original_prompt") or case.get("prompt", ""),
-                "checkable_requirements": case.get("checkable_requirements", []),
-                "edit_scope": case.get("edit_scope") or case.get("preferred_edit_scope", "local"),
-                "needs_reference": needs_ref,
-                "image_a": asset_a_rel,
-                "image_b": asset_b_rel,
-                "references": sanitized_references,
-            }
-        )
-
-    # Write blinding key manifest
-    blinding_key_payload = {
+    cases = sorted(manifest_data, key=lambda case: case["case_id"])
+    rng.shuffle(cases)
+    key: dict[str, Any] = {
         "seed": seed,
         "page_version": page_version,
-        "case_order": case_order,
-        "blind_ids": blind_ids,
-        "ab_assignment": ab_assignment,
-        "hidden_arm_identity": hidden_arm_identity,
+        "case_order": [],
+        "blind_ids": {},
+        "ab_assignment": {},
+        "hidden_arm_identity": {},
+        "no_op": {},
     }
-    blinding_key_path = resolved_output_dir / "blinding_key.json"
-    with open(blinding_key_path, "w", encoding="utf-8") as f:
-        json.dump(blinding_key_payload, f, indent=2, sort_keys=True)
-
-    # Render static HTML
-    html_markup = build_html_page(
-        page_version=page_version,
-        seed=seed,
-        cases_data=sanitized_cases_for_html,
-    )
-    html_path = resolved_output_dir / "index.html"
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html_markup)
-
-    return html_path, blinding_key_path
+    public = []
+    copies: list[tuple[Path, Path]] = []
+    for idx, case in enumerate(cases):
+        cid = case["case_id"]
+        blind_id = f"blind_{idx + 1:03d}"
+        key["case_order"].append(cid)
+        key["blind_ids"][cid] = blind_id
+        key["hidden_arm_identity"][cid] = case.get("hidden_arm_identity", {})
+        gen = image_path(case["generation_image_path"])
+        corr = image_path(case["corrected_image_path"])
+        roles = ("generation", "correction")
+        sources = (gen, corr)
+        if rng.randint(0, 1):
+            roles = roles[::-1]
+            sources = sources[::-1]
+        key["ab_assignment"][cid] = dict(zip(("A", "B"), roles, strict=True))
+        item = {
+            "case_id": cid,
+            "prompt": case["original_prompt"],
+            "checkable_requirements": case["checkable_requirements"],
+            "edit_scope": case["edit_scope"],
+            "needs_reference": bool(case.get("reference_images")),
+            "references": [],
+        }
+        for arm, source in zip(("a", "b"), sources, strict=True):
+            relative = f"assets/{blind_id}_{arm}.png"
+            item[f"image_{arm}"] = relative
+            copies.append((source, validate_path_containment(output / relative, effective_root)))
+        for ri, ref in enumerate(case.get("reference_images", []), 1):
+            relative = f"assets/{blind_id}_ref_{ri}.png"
+            item["references"].append(
+                {
+                    "path": relative,
+                    "license": ref["license"],
+                    "attribution": ref["attribution"],
+                }
+            )
+            copies.append(
+                (
+                    image_path(ref["path"]),
+                    validate_path_containment(output / relative, effective_root),
+                )
+            )
+        public.append(item)
+    html_path = validate_path_containment(output / "index.html", effective_root)
+    key_path = validate_path_containment(keys / "blinding_key.json", effective_root)
+    for target in (html_path, key_path, *(target for _, target in copies)):
+        if target.exists():
+            raise ValueError(f"Refusing to overwrite existing output: {target}")
+    for source, target in copies:
+        validate_path_containment(target, effective_root)
+        sanitize_and_copy_png(source, target)
+    # Bind no-op evidence to the decoded source pixels actually shown in the page.
+    for item in public:
+        cid = item["case_id"]
+        assignment = key["ab_assignment"][cid]
+        gen_asset = item["image_a"] if assignment["A"] == "generation" else item["image_b"]
+        corr_asset = item["image_b"] if assignment["A"] == "generation" else item["image_a"]
+        with (
+            decode_pixels(output / gen_asset) as gen_pixels,
+            decode_pixels(output / corr_asset) as corr_pixels,
+        ):
+            key["no_op"][cid] = {
+                "is_noop": gen_pixels.size == corr_pixels.size
+                and gen_pixels.tobytes() == corr_pixels.tobytes(),
+                "generation_pixel_sha256": pixel_hash(gen_pixels),
+                "correction_pixel_sha256": pixel_hash(corr_pixels),
+            }
+    validate_path_containment(key_path, effective_root)
+    validate_path_containment(html_path, effective_root)
+    keys.mkdir(parents=True, exist_ok=True)
+    with key_path.open("x", encoding="utf-8") as stream:
+        json.dump(key, stream, indent=2, sort_keys=True)
+    with html_path.open("x", encoding="utf-8") as stream:
+        stream.write(build_html_page(page_version, seed, public))
+    return html_path, key_path
 
 
 def main() -> None:
@@ -1395,8 +1444,9 @@ def main() -> None:
         "--output-dir",
         type=str,
         required=True,
-        help="Output directory to write index.html, assets/, and blinding_key.json.",
+        help="Public output directory for index.html and assets/.",
     )
+    parser.add_argument("--key-dir", required=True, help="Separate private key directory.")
     parser.add_argument(
         "--page-version",
         type=str,
@@ -1419,11 +1469,12 @@ def main() -> None:
             output_dir=args.output_dir,
             page_version=args.page_version,
             root_dir=args.root_dir,
+            key_dir=args.key_dir,
         )
         print("Successfully generated blind label page:")
         print(f"  HTML: {html_path}")
         print(f"  Key:  {key_path}")
-    except (PathContainmentError, FileNotFoundError, ValueError) as err:
+    except (OSError, ValueError) as err:
         print(f"Error: {err}", file=sys.stderr)
         sys.exit(1)
 
