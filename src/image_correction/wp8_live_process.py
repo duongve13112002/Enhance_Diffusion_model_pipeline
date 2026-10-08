@@ -745,7 +745,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
         images = settings.editor.openai_images_for_route(route.route_id)
         components: dict[str, object] = {
             "route": settings.editor.services[route.route_id].model_dump(mode="json"),
-            "listener": listener.model_dump(mode="json"),
+            "listener": listener.edit_evidence_projection(),
             "images_binding": None if images is None else images.model_dump(mode="json"),
         }
         limits = correction_api_limits_from_runtime(resolved)

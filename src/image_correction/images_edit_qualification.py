@@ -3782,7 +3782,7 @@ def run_images_edit_qualification(
         "route_id": plan.route_id,
         "listener_mode": local.concurrency_mode,
         "binding": plan.binding.model_dump(mode="json"),
-        "listener": local.model_dump(mode="json"),
+        "listener": local.edit_evidence_projection(),
         # R2 P4a (D3): the editor package the listener served (None for SDXL).
         "package_identity": served_package_identity(paths, local),
         "managed_listener_budget": None

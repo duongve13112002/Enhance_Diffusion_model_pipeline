@@ -1744,6 +1744,10 @@ class SafetensorsEditorPackageSettings(FrozenConfigModel):
 
 
 class LocalEditorSettings(FrozenConfigModel):
+    def edit_evidence_projection(self) -> dict[str, Any]:
+        """Bind every shared/Edit setting, excluding the independent generation policy."""
+        return self.model_dump(mode="json", exclude={"images_generations"})
+
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None

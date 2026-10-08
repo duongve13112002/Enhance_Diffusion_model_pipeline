@@ -80,6 +80,7 @@ from .gpu_lease import (
 )
 from .image_generation import (
     GENERATIONS_PATH,
+    SERVER_ERROR_CODES,
     GenerationError,
     GenerationRequest,
     GenerationResult,
@@ -1596,6 +1597,8 @@ def create_editor_app(
             )
 
             def failure(status: int, code: str, param: str | None = None) -> Any:
+                if code not in SERVER_ERROR_CODES:
+                    status, code, param = 500, "runtime_failed", None
                 body = openai_error_body(code, status=status)
                 if param is not None:
                     body["error"]["param"] = param
@@ -1679,6 +1682,7 @@ def _service_failure(error: Exception, *, invalid_status: int) -> tuple[int, str
         status = {
             "condition_output_size_mismatch": 400,
             "out_of_memory": 507,
+            "output_mode_unsupported": 502,
             "setup_required": 503,
             "resource_limited": 429,
             "runtime_failed": 500,

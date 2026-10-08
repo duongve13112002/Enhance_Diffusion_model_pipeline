@@ -13,6 +13,7 @@ from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, model
 
 from .image_generation import (
     EXTENSION_FIELDS,
+    SERVER_ERROR_CODES,
     GenerationError,
     GenerationModel,
     GenerationResult,
@@ -440,39 +441,6 @@ class AsyncImageGenerationClient:
 
     async def __aexit__(self, *_: object) -> None:
         await self.close()
-
-
-SERVER_ERROR_CODES = frozenset(
-    {
-        "generation_disabled",
-        "model_mismatch",
-        "unsupported_field",
-        "invalid_request",
-        "invalid_prompt",
-        "size_geometry_unsupported",
-        "inference_setting_out_of_bounds",
-        "guidance_negative_prompt_ineffective",
-        "unsupported_precision",
-        "unsupported_output_format",
-        "unsupported_response_format",
-        "runtime_field_unsupported",
-        "prompt_reserved_token",
-        "prompt_too_long",
-        "overloaded",
-        "deadline_exceeded",
-        "startup_timed_out",
-        "gpu_lease_conflict",
-        "runtime_failed",
-        "out_of_memory",
-        "output_mode_unsupported",
-        "generation_evidence_invalid",
-        "unsupported_runtime",
-        "invalid_output",
-        "generation_binding_mismatch",
-        "unauthorized",
-        "cleanup_failed",
-    }
-)
 
 
 def _bounded_async_transport(http: Any, inner: Any, credential: str, limit: int) -> Any:

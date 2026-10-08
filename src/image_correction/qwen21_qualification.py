@@ -2310,7 +2310,7 @@ def validate_qwen21_http_report(
 def http_configuration_sha256(
     resolved: ResolvedRuntimeSettings, binding: Qwen21RouteBinding
 ) -> str:
-    """Hash the route closure, excluding only the HTTP report's own path and hash."""
+    """Hash Edit/shared closure, excluding generation policy and this report's binding."""
 
     route = resolved.settings.editor.services[binding.route_id]
     local = resolved.settings.editor.local_for_route(binding.route_id)
@@ -2322,7 +2322,7 @@ def http_configuration_sha256(
     material = {
         "route_id": binding.route_id,
         "route": projection,
-        "local": local.model_dump(mode="json"),
+        "local": local.edit_evidence_projection(),
         "managed_paths": {
             name: str(resolved.managed_paths[name])
             for name in ("cache_root", "temp_root", "output_root")

@@ -811,6 +811,7 @@ class EditorProcessAdapter:
                             "runtime_failed",
                             "deadline_exceeded",
                             "unsupported_runtime",
+                            "output_mode_unsupported",
                             QWEN21_PROMPT_TOO_LONG,
                             QWEN21_PROMPT_RESERVED_TOKEN,
                             "no_exact_condition_scalar",

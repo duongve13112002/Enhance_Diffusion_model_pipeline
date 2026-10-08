@@ -364,3 +364,107 @@ Checks after these source changes: deadline/cancel/heartbeat/admission subset **
 Final seal: after moving the expiry check after metadata hashing, the three deadline/configuration ownership regressions passed (15.72 s); Ruff on the two changed files passed (`2 files already formatted`), and final client mypy passed. The prior complete changed-file format check output is exactly `13 files already formatted`; the other eleven files did not change. M6-R2 and M9 final replays killed (8 and 3 failed respectively); no other unchanged mutant replayed. All source/cache snapshot changes are covered by the final 231-pass generation run plus this three-test seal.
 
 Final cleanup total: 412,118,086 bytes / 2,357 files, including final mutant copy and deadline test/cache trees. Only small report files remain under `.tmp/genqi21-f1`; all owned command handles completed and the final source manifest matches. Git HEAD remains 6729dc1 on r3-gen-qi21-20261008; 22 fix-round files listed above, no commit.
+
+## N1-N4 follow-up (2026-10-09)
+
+### Task brief and Configuration impact
+
+- Objective: isolate every Edit listener evidence projection from generation-only policy; share the generation error vocabulary, preserve the parent output-mode refusal, cover every generation listener digest field. CPU/source scope only.
+- Configuration impact: no new operational settings, defaults or profile changes. Existing `editor.local_services.*.images_generations` must not affect Edit HTTP/served evidence or Edit route identity. Shared model/artifact/topology/resource settings remain bound. Error codes and statuses are protocol-bound; fixture values are test-only. Schemas/profiles remain unchanged (`config.py`, dev/linux-h200 and Qwen examples).
+- Constraints: canonical read-only venv, serial direct CPU tests (PM slot exception), no real child startup, GPU, network, model load, installs or Git writes.
+
+### Research evidence
+
+| Question | Source / version | Read | Finding | Class |
+|---|---|---|---|---|
+| Remaining Edit binding consumers/producers | `qwen21_qualification.py:2310-2337`, `images_edit_served_evidence.py:785-791`, `images_edit_qualification.py:3785`, sibling `flux2_private_http.py:650`, `wp8_live_process.py:748`; fix1 review | raw | Whole listener dumps bind generation state; base/service digests already isolate it. Replace only generation-policy projection, retaining every Edit/shared field. | source-verified |
+| Error boundary | `editor_service.py:1598-1646,1667-1699`, `image_generation_client.py:394,445-475,523`, `qwen21_editor.py:132-141`, `editor_process.py:806-829` | raw | Precise server statuses survive SDK mapping only for allowlisted codes; parent drops output mode. Reuse existing SDK evidence in fix-round section; no new external API. | source-verified |
+| Listener field inventory | `managed_service_server.py:513-599` | raw | Explicit inventory includes transformer GGUF and all shared loader/resource fields; excluded child fields are Edit evidence/inference only. Independent parameterized test inventory must kill omission. | source-verified |
+
+### Design and sibling sweep as built
+
+- N1: `LocalEditorSettings.edit_evidence_projection()` excludes only `images_generations`. Qwen and FLUX HTTP evidence producers, served Images Edit producer/consumer and correction route facts use it. Legacy recorded full snapshots are projected before comparison. Every other listener field remains bound; changing Edit steps still refuses. Base/service/wire digests were swept: their explicit backend/capacity/transport projections already isolate generation policy. Profile digests remain provenance, as documented by the served-evidence contract. N072's disabled-block claim is now true for these scopes without a wording change.
+- N2: `image_generation.SERVER_ERROR_CODES` is the single server/client vocabulary. Both client error mappers retain the HTTP status, including multiple legitimate statuses for one code; the server maps an unknown internal code to payload-free `runtime_failed` 500. The independent frozen status oracle covers every catalogued code, literal GenerationError producer, parent geometry refusal and six finite stages. The real installed SDK is exercised through an in-memory `httpx2.MockTransport`, never a provider call.
+- N3: parent framing preserves `output_mode_unsupported`; service mapping preserves the adapter's 502. The framing regression uses BytesIO and the actual IPC thread/decoder with a labelled process double, joins it, and never launches a child.
+- N4: independent test inventory binds 65 top-level listener fields and 23 Qwen/service fields, including every artifact field, dtype, topology, limits and lifecycle field. DTO changes deliberately isolate digest coverage from configuration validators; these are test-only values, not qualified configurations.
+
+### Configuration audit
+
+| Changed behavior/value | Configuration path | Validation | Profile/example | Override/refusal test | Literal class |
+|---|---|---|---|---|---|
+| Generation state excluded from Edit evidence | `editor.local_services.*.images_generations` (mode, evidence path/SHA, all policy fields) | Existing GenerationSettings unchanged; projection omits only this block | Existing dev/linux-h200/Qwen examples unchanged | `test_edit_http_digest_generation_invariance`, all 25 served-state pairs; Edit-step change refuses; exact remaining-field projection assertion | protocol-bound field name; configurable values unchanged |
+| Shared listener inventory remains bound | Existing LocalEditorSettings, qwen_image, service | Existing validators unchanged; hash tests use explicitly unvalidated copied DTOs to isolate each field | Existing profiles unchanged | `test_every_generation_listener_field_bound`, `test_generation_listener_child_field_bound`; all declared inventory fields | protocol-bound inventory; test-only overrides |
+| Error vocabulary and exact status | Generation server/client protocol (no deployment setting) | Shared allowlist; unknown code maps to runtime_failed 500; HTTP status stays in 400-599 | No profile field: wire contract | `test_server_vocabulary_single_source_and_complete`, every 52 code / 54 code-status pair, `test_generation_server_refuses_unknown_error_vocabulary` | protocol-bound codes/statuses; test-only response bodies |
+| Parent output mode error | Existing worker protocol | Framed generation identity/envelope and fixed code allowlist; explicit service 502 | No setting: unsupported decoded mode refusal | `test_parent_preserves_output_mode_error_frame`, `test_generation_service_worker_status` | protocol-bound code/status; test-only stream/process |
+
+### Checks
+
+Exact commands, interpreter flags, forward-slash source selection and exit codes: `.tmp/genqi21-n14/commands.jsonl` and `mutants.json`. TEMP/TMP/basetemp/caches are task-local; ambient ANTHROPIC_BASE_URL was removed by name. Import origin asserted in parent, test modules/xdist workers and copied tree. No slot-limiter workaround; tests ran serially under the PM exception.
+
+| Check | Actual result | Class/report |
+|---|---|---|
+| Pre-fix regressions | Qwen HTTP has 5 distinct digests; served state changes refuse; projection/producer tests fail; corrected parent framing fails at the precise error-code guard | CPU; `before-corrected.txt`, `before-parent.txt`. Initial fixture mistakes (route lookup, stream consumption, zero frame generation) were corrected and are not defect evidence. N2's valid pre-fix counterfactual is N2-vocabulary below. |
+| 14 affected modules, including shared Edit producers/consumers, worker, evidence scopes and golden profiles | **914 passed, 7 skipped, 1 failed**, 256.23 s | CPU / labelled doubles; `regression.txt`. Failure is untouched Windows real-child ownership test requiring absent worktree `.venv`; it failed before spawn, no retry/workaround. |
+| Final copied-source follow-up baseline | **161 passed**, 14.99 s; copied src/test bytes verified identical to final worktree | CPU / labelled doubles; `mutant-baseline.txt`, `mutant-origin.txt`, `source-manifest.json` |
+| Ruff, 11 changed Python files | **All checks passed!** Final test oracle extension also linted | `ruff-final.txt`, `final-test-lint.txt` |
+| Ruff format --check, 11 final files | **`11 files already formatted`** (exact output) | `final-format.txt` |
+| Mypy, 10 changed production modules | **Success: no issues found in 10 source files** | `mypy.txt`; production bytes unchanged afterwards |
+| Targeted mutants on copied source, one command at a time | **10/10 killed** by intended assertions, no survivor | `mutants.json` and per-ID logs |
+| Source/scope self-review | Projection keeps all non-generation fields; unknown codes fail closed; preserved status/credential redaction; IPC thread joined; no schema/profile defaults changed; hash closures remain valid | `source-manifest.json`, `stale-scopes.json`; no hardware/quality claim |
+
+### Targeted mutants
+
+| ID | Changed guard/line | Killing regression |
+|---|---|---|
+| N1-http | Restore Qwen full listener hash | Edit HTTP five-state invariance |
+| N1-flux-http | Restore sibling FLUX full listener hash | Same invariance, FLUX branch |
+| N1-current-projection | Remove generation exclusion from common projection | Exact Edit/shared field projection |
+| N1-recorded-projection | Keep generation in recorded snapshot | Served snapshot invariance (4 failed, 1 passed) |
+| N1-producer | Restore full served report snapshot | Frozen producer-site projection assertion |
+| N2-vocabulary | Remove setup_required from shared vocabulary (pre-fix class) | Real SDK preserves setup_required 503; observed transport_failed 502 kills |
+| N2-emitter-guard | Disable server vocabulary guard | Unknown code must become runtime_failed 500 |
+| N3-parent | Remove output_mode_unsupported parent allowlist entry | In-memory framed error must retain precise code |
+| N3-status | Remove explicit output-mode 502 | Worker/service status assertion |
+| N4-transformer | Remove transformer_gguf_path listener field | Independent transformer field binding assertion |
+
+### not_run and residuals
+
+- No full suite, GPU/model loading/downloads/external network/provider calls, live generation, external SGLang/vLLM, multi-GPU, quality/performance acceptance, or smoke script execution: unauthorized/unavailable CPU-only scope. Runtime doubles are not live qualification.
+- Scope deviation: the broader selection included two existing loopback socket unit cases (`test_live_run_fails_closed_before_any_process_or_output`, `test_port_release_is_polled_until_refused_and_fails_closed_on_deadline`). They should have been excluded under the no-network constraint; both close their test-owned sockets. No external or provider calls occurred.
+- The 15 `test_editor_process.py` child-process failures were not rerun (PM exclusion). The untouched `test_flux2_private_http.py::test_windows_venv_launcher_and_real_child_share_the_owned_job` did run once and failed before spawning at `project_editor_python`: worktree `.venv` absent. Its actual child body remains not_run; no environment/ownership code changed and no workaround was attempted.
+- Seven skips: four absent pinned tokenizer tests in `test_qwen21_editor.py`; Linux procfs case and absent ignored diagnostic replay in `test_flux2_private_http.py`; Windows directory-symlink privilege case in `test_loopback_test_security.py`. Exact names/reasons are in `regression.txt`.
+- Hypothesis explore and original/fix1 mutants R1/R2: not_run, unchanged grammar and unchanged already-killed guards; this follow-up mutates only its changed paths and N4.
+- Pinned WeeLLM f9330d1 vs installed de0fa799 remains the accepted phase-2 GPU qualification residual; this follow-up adds no new external API assumption.
+
+### Stale evidence scopes
+
+Every hash-scoped source byte change requires source evidence refresh at the planned qualification batch; no old run, bound digest or config pin was rewritten. Exact changed-file overlap is in `.tmp/genqi21-n14/stale-scopes.json`:
+
+- Qwen BASE, SERVICE and HTTP implementation scopes; Qwen/FLUX HTTP configuration scopes now intentionally omit generation policy.
+- Editor concurrency and FLUX service-concurrency SERVICE scopes; FLUX private HTTP IMPLEMENTATION scope.
+- Served Images Edit MICRO_BATCH and CAPACITY_ONE scopes; Gemini reference IMPLEMENTATION scope; generation's 179-file implementation closure.
+- Correction route facts now omit generation state. Schema/profile serialization and golden root pins are unchanged; the golden tests passed. Already-stale r2-final reports remain unsuitable baselines.
+
+### Exact PM file list
+
+- `src/image_correction/config.py`
+- `src/image_correction/editor_process.py`
+- `src/image_correction/editor_service.py`
+- `src/image_correction/flux2_private_http.py`
+- `src/image_correction/image_generation.py`
+- `src/image_correction/image_generation_client.py`
+- `src/image_correction/images_edit_qualification.py`
+- `src/image_correction/images_edit_served_evidence.py`
+- `src/image_correction/qwen21_qualification.py`
+- `src/image_correction/wp8_live_process.py`
+- `tests/unit/test_image_generation_followup.py`
+- `tasks/R3_GEN_QI21_TASK.md`
+
+### Handoff
+
+- **Current status:** READY for CPU/source delta review. N1-N4 fixed and ten mutants killed; the one untouched missing-venv test remains explicitly environment-blocked, not claimed passing.
+- **What was already done:** generation-state isolation across Edit evidence paths; shared code/status boundary; precise parent error; complete listener inventory regressions; source/type/lint checks and owned copied-tree mutation checks.
+- **What the next agent must do:** PM review/integration and qualified GPU evidence refresh under the pinned runtime batch; run the environment-blocked ownership case in its valid project environment when scheduled. No commit/push was made.
+- **What must not be repeated:** full suite or the excluded 15 child cases here; already-killed R1/R2; this round's unchanged-byte checks; using old r2-final reports as a baseline or reporting doubles as live inference.
+
+Owned cleanup: removed 1418 files / 204,117,711 bytes (copied source, basetemps, mypy/ruff/Hypothesis caches and helper scripts); kept only cited small reports under `.tmp/genqi21-n14/`. No links/junctions traversed. All owned command sessions completed; no detached server/worker was started; the in-memory IPC thread joined and existing socket fixtures closed. Previous cited attempt/fix reports and pre-existing shared caches were untouched. Details: `.tmp/genqi21-n14/cleanup.json`.

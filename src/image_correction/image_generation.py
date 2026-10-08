@@ -58,6 +58,65 @@ WIRE_FIELDS = frozenset(
 EXTENSION_FIELDS = frozenset(
     {"num_inference_steps", "true_cfg_scale", "negative_prompt", "seed", "precision"}
 )
+# Protocol-bound vocabulary shared by the server emitter and both client error mappers.
+# Status is carried by the HTTP response: a code can legitimately have multiple statuses.
+SERVER_ERROR_CODES = frozenset(
+    {
+        "cleanup_failed",
+        "condition_geometry_exceeded",
+        "condition_output_size_mismatch",
+        "deadline_exceeded",
+        "generation_batch_capacity",
+        "generation_binding_mismatch",
+        "generation_disabled",
+        "generation_encoder_not_configured",
+        "generation_evidence_invalid",
+        "generation_scope_missing",
+        "gpu_lease_conflict",
+        "guidance_negative_prompt_ineffective",
+        "incompatible_batch",
+        "inference_setting_out_of_bounds",
+        "invalid_generation_batch",
+        "invalid_generation_work_item",
+        "invalid_json",
+        "invalid_output",
+        "invalid_prompt",
+        "invalid_request",
+        "json_required",
+        "lifecycle_reuse_unsupported",
+        "missing_geometry_observations",
+        "model_mismatch",
+        "no_exact_condition_scalar",
+        "observed_condition_mismatch",
+        "out_of_memory",
+        "output_mode_unsupported",
+        "overloaded",
+        "prompt_reserved_token",
+        "prompt_too_long",
+        "qwen_non_finite_decode",
+        "qwen_non_finite_denoise",
+        "qwen_non_finite_latent_init",
+        "qwen_non_finite_prompt",
+        "qwen_non_finite_scheduler_step",
+        "qwen_non_finite_transformer",
+        "reference_geometry_exceeded",
+        "reference_pixel_budget_exceeded",
+        "request_too_large",
+        "resource_limited",
+        "runtime_failed",
+        "runtime_field_unsupported",
+        "setup_required",
+        "size_geometry_unsupported",
+        "startup_timed_out",
+        "unauthorized",
+        "unsupported_field",
+        "unsupported_output_format",
+        "unsupported_precision",
+        "unsupported_response_format",
+        "unsupported_runtime",
+    }
+)
+
 OUTPUT_TYPES = {"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}
 
 
