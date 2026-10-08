@@ -10,7 +10,7 @@ import threading
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import BinaryIO, TextIO
+from typing import Any, BinaryIO, TextIO
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
@@ -230,8 +230,12 @@ def _run_generation(
             max_process_rss_bytes=launch["max_process_rss_bytes"],
         )
         frame_limit = config.max_frame_bytes
+        payload = read_frame(source, frame_limit)
+        generation_request = payload.get("kind") == "run_generation"
+        if generation_request:
+            return _run_text_generation(config, payload, generation, wire, frame_limit)
         requests = parse_requests(
-            read_frame(source, frame_limit),
+            payload,
             generation,
             max_image_bytes=config.max_image_bytes,
             max_request_body_bytes=config.max_request_body_bytes,
@@ -340,6 +344,53 @@ def _run_generation(
         if registry is not None:
             with suppress(Exception):
                 registry.unload()
+
+
+def _run_text_generation(
+    config: Any, payload: dict[str, Any], generation: int, wire: Any, frame_limit: int
+) -> int:
+    """Text-only work uses the same transient process owner and model loader as Edit."""
+    import time
+
+    import torch
+
+    from .editor_progress import step_reporting
+    from .editor_worker_protocol import envelope, write_frame
+    from .image_generation import GenerationError, GenerationWorkItem, parse_generation_requests
+    from .qwen21_editor import Qwen21BackendConfig, Qwen21ReferenceEditBackend
+
+    if not isinstance(config.backend, Qwen21BackendConfig):
+        raise GenerationError("unsupported_runtime", 503)
+    requests = parse_generation_requests(payload, generation)
+    if sum(request.n for request in requests) > config.max_batch_size:
+        raise GenerationError("generation_batch_capacity", 429)
+    torch.set_num_threads(config.cpu_threads)
+    torch.set_num_interop_threads(config.cpu_threads)
+    backend = Qwen21ReferenceEditBackend(config.backend)
+    try:
+        for request in requests:
+            backend.validate_generation(request)
+        backend.load()
+        write_frame(wire, envelope(generation, "ready"), frame_limit)
+        with step_reporting(_progress_writer(wire, generation, frame_limit)):
+            results = backend.generate_batch(
+                tuple(
+                    GenerationWorkItem(request, time.monotonic() + config.request_timeout_seconds)
+                    for request in requests
+                )
+            )
+        write_frame(
+            wire,
+            envelope(
+                generation,
+                "result",
+                generation_results=[result.model_dump(mode="json") for result in results],
+            ),
+            frame_limit,
+        )
+        return 0
+    finally:
+        backend.unload()
 
 
 if __name__ == "__main__":

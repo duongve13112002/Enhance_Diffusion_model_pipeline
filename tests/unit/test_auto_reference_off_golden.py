@@ -12,6 +12,9 @@ The gate-fixture digests retain their original ``6eb159b`` baseline. These tests
   ``test_correction_gate`` edit and no-op fixtures, which run the coordinator with no
   automatic reference stage.
 
+GEN-QI21 adds explicit disabled generation policies to dev/Linux; their new profile
+pins and the 415b9b7 base comparison are recorded in tasks/R3_GEN_QI21_TASK.md.
+
 A deliberate profile or gate-fixture change outside A3 updates these pins in its own
 change set, with the same base-versus-head computation.
 """
@@ -30,8 +33,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 BASE_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "a44f05c43be4a8f88a56ae891abdfd2f7c4c197d68c714a1f9b6047bc1fe9053",
-    "configs/linux-h200.yaml": "c3ef2ea215d8f15a636ecbef4b40b727b588245e7291df5b3b709292effccf88",
+    "configs/dev.yaml": "0a74267589691bb19e330b893fa8818afec6b00c1b06d01ef415767c251618b4",
+    "configs/linux-h200.yaml": "178bdb280cce81c885d6278b18f859dbc774e3b4cf9e54faa5c97e53ffd7a12b",
     "configs/services/correction.example.yaml": (
         "6baf684fa3954685f9b312aea8849ebd934f7a1fefeca4ec987181bf90d8f631"
     ),

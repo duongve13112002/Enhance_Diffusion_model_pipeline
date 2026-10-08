@@ -1,0 +1,511 @@
+"""OpenAI Images Generations client with runtime-specific verified extension mapping."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from pathlib import Path
+from typing import Any, Literal, Self
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
+
+from .image_generation import (
+    EXTENSION_FIELDS,
+    GenerationError,
+    GenerationModel,
+    GenerationResult,
+    GenerationSettings,
+    decode_image,
+    json_digest,
+    normalize_generation,
+    require_generation_evidence,
+    strict_generation_json,
+)
+from .openai_transport_safety import (
+    reject_ambient_openai_configuration,
+    validate_openai_model_identifier,
+)
+from .outbound_tls import client_verify, resolve_ca_bundle, validate_ca_bundle_setting
+
+
+class GenerationClientSettings(GenerationModel):
+    runtime: Literal["managed_weellm", "sglang_diffusion", "vllm_omni"]
+    base_url: StrictStr
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: StrictStr | None
+    tls_ca_bundle_file: StrictStr | None
+    identity: dict[StrictStr, StrictStr]
+    extension_map: dict[StrictStr, StrictStr]
+    request: GenerationSettings
+    request_timeout_seconds: StrictFloat = Field(gt=0, le=3600)
+    max_concurrent_requests: StrictInt = Field(ge=1, le=1024)
+    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
+
+    @model_validator(mode="after")
+    def endpoint(self) -> Self:
+        url = urlsplit(self.base_url)
+        _ = url.port  # Validate the configured port before any SDK/network work.
+        loopback = url.hostname in {"127.0.0.1", "localhost", "::1"}
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.path.rstrip("/") != "/v1"
+            or url.username is not None
+            or url.password is not None
+            or url.query
+            or url.fragment
+            or (
+                not loopback
+                and (
+                    url.scheme != "https"
+                    or not self.allow_remote_endpoint
+                    or self.service_api_key_file is None
+                )
+            )
+            or (self.allow_remote_endpoint is False and not loopback)
+        ):
+            raise ValueError("generation endpoint security invalid")
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="generation"
+        )
+        if self.service_api_key_file is not None:
+            from pathlib import PurePosixPath
+
+            p = PurePosixPath(self.service_api_key_file.replace("\\", "/"))
+            if len(p.parts) != 2 or p.parts[0] != ".secrets" or p.parts[1] in {".", ".."}:
+                raise ValueError("generation credential must be a direct project secret child")
+        if set(self.identity) != {"provider_id", "model", "model_revision", "runtime_revision"}:
+            raise ValueError("generation identity incomplete")
+        for value in self.identity.values():
+            validate_openai_model_identifier(value, max_length=256)
+        if not set(self.extension_map).issubset(EXTENSION_FIELDS) or len(
+            set(self.extension_map.values())
+        ) != len(self.extension_map):
+            raise ValueError("generation extension mapping invalid")
+        if any(
+            value
+            not in {
+                "num_inference_steps",
+                "true_cfg_scale",
+                "negative_prompt",
+                "seed",
+                "precision",
+                "steps",
+                "guidance_scale",
+            }
+            for value in self.extension_map.values()
+        ):
+            raise ValueError("generation extension alias unknown")
+        if (self.runtime == "managed_weellm") != (self.request.encoding is not None):
+            raise ValueError("encoder settings belong only to the managed runtime")
+        if self.runtime == "managed_weellm" and self.extension_map != {
+            key: key for key in EXTENSION_FIELDS
+        }:
+            raise ValueError("managed generation mapping differs from implemented protocol")
+        return self
+
+    def deployment(self) -> dict[str, Any]:
+        # Bind every transport/limit/mapping choice. Exclude evidence reference itself.
+        values = self.model_dump(mode="json", exclude={"request"})
+        return {"client_sha256": json_digest(values)}
+
+
+class AsyncImageGenerationClient:
+    """Bounded concurrent admission, one total deadline and explicit owned close.
+
+    Test transport injection is at the runtime/SDK boundary only. Production uses the
+    installed OpenAI SDK's raw streaming-response API to bound bytes before JSON parsing.
+    """
+
+    def __init__(
+        self,
+        settings: GenerationClientSettings,
+        root: Path,
+        credential_provider: Any,
+        *,
+        transport: Any = None,
+        ca_bundle: Path | None = None,
+    ) -> None:
+        self.settings, self.root = settings, root
+        self.evidence = require_generation_evidence(
+            root, settings.request, settings.identity, deployment=settings.deployment()
+        )
+        self._transport = transport
+        self._client: Any = None
+        self._condition = asyncio.Condition()
+        self._close_lock = asyncio.Lock()
+        self._close_done = False
+        self._close_task: asyncio.Task[None] | None = None
+        self._closed = False
+        self._active = 0
+        if transport is None:
+            import openai
+
+            if openai.__version__ != "3.13.0":
+                raise GenerationError("unsupported_sdk", 503)
+            reject_ambient_openai_configuration()
+            import httpx2
+
+            from .openai_images_editor import _load_validated_credential
+
+            credential = _load_validated_credential(credential_provider)
+            boundary = _bounded_async_transport(
+                httpx2,
+                httpx2.AsyncHTTPTransport(verify=client_verify(ca_bundle), trust_env=False),
+                credential,
+                settings.max_response_bytes,
+            )
+            self._client = openai.AsyncOpenAI(
+                api_key=credential,
+                admin_api_key="",
+                organization="",
+                project="",
+                webhook_secret="",
+                base_url=settings.base_url,
+                max_retries=0,
+                timeout=settings.request_timeout_seconds,
+                default_headers={"Accept-Encoding": "identity"},
+                default_query={},
+                http_client=openai.DefaultAsyncHttpxClient(
+                    follow_redirects=False, trust_env=False, transport=boundary
+                ),
+            )
+
+    @classmethod
+    def from_resolved(cls, resolved: Any) -> AsyncImageGenerationClient:
+        from .config import (
+            ResolvedRuntimeSettings,
+            outbound_ca_forbidden_secret_root,
+            project_service_secret_loader,
+        )
+        from .qwen_client import ProjectSecretCredentialProvider
+
+        if (
+            not isinstance(resolved, ResolvedRuntimeSettings)
+            or resolved.settings.generation is None
+        ):
+            raise GenerationError("generation_not_configured", 503)
+        settings = resolved.settings.generation
+        if settings.request.mode == "disabled":
+            raise GenerationError("generation_disabled", 503)
+        loader = project_service_secret_loader(resolved)
+        credential = (
+            (lambda: "loopback-generation-placeholder")
+            if settings.service_api_key_file is None
+            else ProjectSecretCredentialProvider(loader, settings.service_api_key_file, resolved)
+        )
+        ca = resolve_ca_bundle(
+            resolved.project_paths,
+            settings.tls_ca_bundle_file,
+            forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+        )
+        return cls(settings, resolved.project_paths.root, credential, ca_bundle=ca)
+
+    async def generate(
+        self, prompt: str, *, enhanced_prompt: str | None = None, **fields: Any
+    ) -> dict[str, Any]:
+        raw = {"prompt": prompt, **fields}
+        if enhanced_prompt is not None:
+            raw["enhanced_prompt"] = enhanced_prompt
+        request = normalize_generation(raw, self.settings.request, request_id=uuid4().hex)
+        if "model" in fields and fields["model"] != self.settings.identity["model"]:
+            raise GenerationError("model_mismatch")
+        if self.settings.request.mode == "disabled":
+            raise GenerationError("generation_disabled", 503)
+        # Re-read immutable qualification before each transport handoff.
+        evidence = require_generation_evidence(
+            self.root,
+            self.settings.request,
+            self.settings.identity,
+            deployment=self.settings.deployment(),
+        )
+        supported = (
+            set(evidence["supported_fields"])
+            if evidence
+            else set(EXTENSION_FIELDS)
+            | {"model", "prompt", "size", "n", "output_format", "response_format"}
+        )
+        missing = (set(EXTENSION_FIELDS) - set(self.settings.extension_map)) | (
+            set(EXTENSION_FIELDS) - supported
+        )
+        missing |= {"model", "prompt", "size", "n", "output_format", "response_format"} - supported
+        if (
+            enhanced_prompt is not None
+            and self.settings.runtime == "managed_weellm"
+            and evidence is not None
+            and "enhanced_prompt" not in supported
+        ):
+            missing.add("enhanced_prompt")
+        if missing:
+            raise GenerationError("runtime_field_unsupported", param=sorted(missing)[0])
+        body = {
+            "prompt": request.prompt,
+            "model": self.settings.identity["model"],
+            "size": request.size,
+            "n": request.n,
+            "output_format": request.output_format,
+            "response_format": "b64_json",
+        }
+        extension = {
+            self.settings.extension_map[key]: getattr(request, key) for key in EXTENSION_FIELDS
+        }
+        if self.settings.runtime == "managed_weellm":
+            body["prompt"] = prompt
+            if enhanced_prompt is not None:
+                extension["enhanced_prompt"] = enhanced_prompt
+        async with self._condition:
+            if self._closed:
+                raise GenerationError("client_closed", 503)
+            if self._active >= self.settings.max_concurrent_requests:
+                raise GenerationError("overloaded", 429)
+            self._active += 1
+        try:
+            failure: str | None = None
+            failure_status = 502
+            failure_param: str | None = None
+            try:
+                async with asyncio.timeout(self.settings.request_timeout_seconds):
+                    if self._transport is not None:
+                        response = await self._transport.generate(**body, extra_body=extension)
+                        data = (
+                            response
+                            if isinstance(response, bytes)
+                            else __import__("json").dumps(response, allow_nan=False).encode()
+                        )
+                    else:
+                        chunks = bytearray()
+                        async with self._client.images.with_streaming_response.generate(
+                            **body, extra_body=extension
+                        ) as exchange:
+                            async for chunk in exchange.iter_bytes():
+                                if len(chunks) + len(chunk) > self.settings.max_response_bytes:
+                                    raise GenerationError("response_too_large", 502)
+                                chunks.extend(chunk)
+                        data = bytes(chunks)
+                    if len(data) > self.settings.max_response_bytes:
+                        raise GenerationError("response_too_large", 502)
+                    decoded = strict_generation_json(data)
+                    if (
+                        not isinstance(decoded, dict)
+                        or type(decoded.get("created")) is not int
+                        or decoded["created"] < 0
+                        or not isinstance(decoded.get("data"), list)
+                        or len(decoded["data"]) != request.n
+                    ):
+                        raise GenerationError("invalid_output", 502)
+                    images = tuple(
+                        decode_image(
+                            row.get("b64_json"),
+                            request,
+                            max_bytes=self.settings.max_candidate_bytes,
+                        )
+                        for row in decoded["data"]
+                        if isinstance(row, dict) and row.get("url") is None
+                    )
+                    if len(images) != request.n:
+                        raise GenerationError("invalid_output", 502)
+                    if self.settings.runtime == "managed_weellm":
+                        receipt = decoded.get("generation")
+                        if not isinstance(receipt, dict):
+                            raise GenerationError("generation_binding_mismatch", 502)
+                        # Server owns the request ID; wire/effective settings remain client-bound.
+                        server_request = request.model_copy(
+                            update={"request_id": receipt.get("request_id")}
+                        )
+                        result = GenerationResult.model_validate_json(
+                            __import__("json").dumps(
+                                {**receipt, "images": [row["b64_json"] for row in decoded["data"]]}
+                            )
+                        )
+                        result.validate_for(
+                            server_request,
+                            identity=self.settings.identity,
+                            max_bytes=self.settings.max_candidate_bytes,
+                        )
+                    return {
+                        "request": request.model_dump(mode="json"),
+                        "identity": self.settings.identity,
+                        "images": images,
+                        "image_sha256s": tuple(
+                            hashlib.sha256(image).hexdigest() for image in images
+                        ),
+                        "qualified": evidence is not None,
+                        "quality_acceptance": "not_evaluated",
+                    }
+            except GenerationError:
+                raise
+            except TimeoutError:
+                failure = "deadline_exceeded"
+            except Exception as error:
+                # Only fixed, known API codes/field names survive an SDK status error.
+                error_body = getattr(error, "body", None)
+                status = getattr(error, "status_code", None)
+                code = error_body.get("code") if isinstance(error_body, dict) else None
+                param = error_body.get("param") if isinstance(error_body, dict) else None
+                if (
+                    isinstance(code, str)
+                    and code in SERVER_ERROR_CODES
+                    and type(status) is int
+                    and 400 <= status <= 599
+                ):
+                    failure = code
+                    failure_status = status
+                    failure_param = param if isinstance(param, str) else None
+                else:
+                    failure = "generation_transport_failed"
+            # Do not expose SDK exception/headers or credential-bearing traceback chaining.
+            raise GenerationError(
+                failure or "generation_transport_failed", failure_status, param=failure_param
+            )
+        finally:
+            async with self._condition:
+                self._active -= 1
+                self._condition.notify_all()
+
+    async def close(self) -> None:
+        async with self._close_lock:
+            if self._close_done:
+                return
+            self._closed = True
+            if self._close_task is None or self._close_task.done():
+                self._close_task = asyncio.create_task(self._close_when_idle())
+            close_task = self._close_task
+        # A caller cancelling close cannot abandon the owned transport cleanup.
+        await asyncio.shield(close_task)
+
+    async def _close_when_idle(self) -> None:
+        async with self._condition:
+            await self._condition.wait_for(lambda: self._active == 0)
+        failure = False
+        try:
+            if self._client is not None:
+                await self._client.close()
+            elif self._transport is not None and callable(getattr(self._transport, "close", None)):
+                await self._transport.close()
+        except Exception:
+            failure = True
+        if failure:
+            raise GenerationError("client_cleanup_failed", 503)
+        self._close_done = True
+
+    async def __aenter__(self) -> AsyncImageGenerationClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+
+SERVER_ERROR_CODES = frozenset(
+    {
+        "generation_disabled",
+        "model_mismatch",
+        "unsupported_field",
+        "invalid_request",
+        "invalid_prompt",
+        "size_geometry_unsupported",
+        "inference_setting_out_of_bounds",
+        "guidance_negative_prompt_ineffective",
+        "unsupported_precision",
+        "unsupported_output_format",
+        "unsupported_response_format",
+        "runtime_field_unsupported",
+        "prompt_reserved_token",
+        "prompt_too_long",
+        "overloaded",
+        "deadline_exceeded",
+        "startup_timed_out",
+        "gpu_lease_conflict",
+        "runtime_failed",
+        "out_of_memory",
+        "generation_evidence_invalid",
+        "unsupported_runtime",
+        "invalid_output",
+        "generation_binding_mismatch",
+        "unauthorized",
+        "cleanup_failed",
+    }
+)
+
+
+def _bounded_async_transport(http: Any, inner: Any, credential: str, limit: int) -> Any:
+    """Bound every status before the SDK; mirror the Edit qualifier's response boundary."""
+    import json
+
+    from .image_generation import WIRE_FIELDS
+    from .images_edit_qualification import (
+        _credential_forms,
+        _forwarded_headers,
+        _success_body_problem,
+        _transport_tracing_enabled,
+    )
+
+    forms = _credential_forms((credential,))
+
+    class BoundaryTransport(http.AsyncBaseTransport):  # type: ignore[misc]
+        async def handle_async_request(self, request: Any) -> Any:
+            if _transport_tracing_enabled():
+                raise http.TransportError("credential transport tracing is unsupported")
+            response = None
+            forwarded = None
+            refusal = None
+            try:
+                response = await inner.handle_async_request(request)
+                status = response.status_code
+                headers = _forwarded_headers(response.headers, forms)
+                if headers is None or 300 <= status < 400:
+                    raise ValueError
+                if any(
+                    name == "content-encoding" and value.strip().lower() != "identity"
+                    for name, value in headers
+                ):
+                    raise ValueError
+                chunks = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(chunks) + len(chunk) > limit:
+                        raise ValueError
+                    chunks.extend(chunk)
+                data = bytes(chunks)
+                if _success_body_problem(data, limit, forms) is not None:
+                    raise ValueError
+                if status >= 400:
+                    raw = strict_generation_json(data)
+                    error = raw.get("error") if isinstance(raw, dict) else None
+                    code = error.get("code") if isinstance(error, dict) else None
+                    param = error.get("param") if isinstance(error, dict) else None
+                    if not isinstance(code, str) or code not in SERVER_ERROR_CODES:
+                        code = "generation_transport_failed"
+                    param = param if isinstance(param, str) and param in WIRE_FIELDS else None
+                    data = json.dumps(
+                        {
+                            "error": {
+                                "code": code,
+                                "message": "Image generation refused",
+                                "param": param,
+                            }
+                        }
+                    ).encode()
+                kept = [
+                    (name, value)
+                    for name, value in headers
+                    if name not in {"content-length", "content-encoding"}
+                ]
+                forwarded = http.Response(status, headers=kept, stream=http.ByteStream(data))
+            except Exception:
+                refusal = "generation response refused"
+            finally:
+                if response is not None:
+                    try:
+                        await response.aclose()
+                    except Exception:
+                        refusal = "generation response cleanup failed"
+            if refusal is not None:
+                raise http.TransportError(refusal)
+            return forwarded
+
+        async def aclose(self) -> None:
+            await inner.aclose()
+
+    return BoundaryTransport()

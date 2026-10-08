@@ -782,3 +782,49 @@ placement_semantic_guard:
     - [car, automobile]
     - [sofa, couch]
     - [child, kid]
+
+
+generation:
+  runtime: vllm_omni
+  base_url: https://qwen-image.example.invalid/v1
+  allow_remote_endpoint: true
+  service_api_key_file: .secrets/qwen-generation.key
+  tls_ca_bundle_file: null
+  identity:
+    model: Qwen/Qwen-Image-2.1
+    provider_id: vllm_omni
+    model_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+    runtime_revision: unqualified-runtime-revision
+  extension_map: {}
+  request:
+    mode: disabled
+    size: 1024x1024
+    num_inference_steps: 40
+    true_cfg_scale: 1.0
+    negative_prompt: null
+    seed: 42
+    n: 1
+    output_format: png
+    precision: bfloat16
+    min_side: 32
+    max_side: 1536
+    max_pixels: 1572864
+    min_steps: 1
+    max_steps: 80
+    min_cfg: 1.0
+    max_cfg: 8.0
+    max_seed: 2147483647
+    max_n: 2
+    max_prompt_characters: 8192
+    max_prompt_tokens: 2048
+    output_formats:
+    - png
+    - jpeg
+    - webp
+    encoding: null
+    evidence_path: null
+    evidence_sha256: null
+  request_timeout_seconds: 1200.0
+  max_concurrent_requests: 2
+  max_response_bytes: 67108864
+  max_candidate_bytes: 16777216

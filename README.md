@@ -259,3 +259,5 @@ D3 CPU/source candidate (2026-10-01): managed Klein 4B distilled and Qwen-Image-
 ## D5 Attempt 2 lifecycle boundary
 
 Failed launches retain ownership and cannot restore adapter health without done/reaped proof and guardian exit zero. Initial TERM/KILL escalation uses the configured absolute cleanup window. After unverified reporting the guardian stays alive and continues SIGKILL/adoption/reaping until ECHILD. Linux live execution remains not_run locally. Other Linux paths still use process groups: base FLUX qualification (`flux2_smoke`), `editor_smoke`, `sam3_process` and Qwen acquisition (`qwen21_acquisition`). D5 does not claim containment proof for those paths.
+
+Qwen-Image-2.1 also exposes an independently qualified Images Generations route and client; see [N072](docs/note/N072-qwen21-images-generations.md) for configuration and the operator GPU smoke. The shipped generation profiles remain disabled.

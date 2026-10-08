@@ -1,0 +1,594 @@
+"""Strict text-only image requests, settings and independent qualification evidence.
+
+Protocol literals are named below. Settings have no material source defaults.
+The selected enhanced prompt is already supplied text; this module never invokes a VLM.
+"""
+
+from __future__ import annotations
+
+import ast
+import base64
+import hashlib
+import io
+import itertools
+import json
+import math
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Self
+
+from PIL import Image
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
+
+from .image_headers import require_single_frame_image
+from .json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from .paths import resolve_project_path
+
+GENERATIONS_PATH = "/v1/images/generations"
+GENERATION_PROTOCOL = "openai-images-generations-v1"
+GENERATION_EVIDENCE = "qwen21-generation-qualification-v1"
+GEOMETRY_MULTIPLE = 32  # Artifact-bound: pinned Qwen21 DiT/VAE geometry.
+SEED_LIMIT = 2**63 - 1  # Protocol-bound: nonnegative signed-64 seed wire envelope.
+WIRE_FIELDS = frozenset(
+    {
+        "model",
+        "prompt",
+        "enhanced_prompt",
+        "size",
+        "num_inference_steps",
+        "true_cfg_scale",
+        "negative_prompt",
+        "seed",
+        "n",
+        "output_format",
+        "response_format",
+        "precision",
+    }
+)
+EXTENSION_FIELDS = frozenset(
+    {"num_inference_steps", "true_cfg_scale", "negative_prompt", "seed", "precision"}
+)
+OUTPUT_TYPES = {"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}
+
+
+class GenerationError(ValueError):
+    """Fixed, payload-free error safe to return through the Images API."""
+
+    def __init__(self, code: str, status: int = 400, *, param: str | None = None) -> None:
+        self.param = param if param in WIRE_FIELDS else None
+        super().__init__(code if self.param is None else f"{code}: {self.param}")
+        self.code, self.status = code, status
+
+
+class GenerationModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=False, hide_input_in_errors=True)
+
+
+class GenerationEncodingSettings(GenerationModel):
+    """Managed encoder choices; external endpoints own their encoding policy."""
+
+    png_compress_level: StrictInt = Field(ge=0, le=9)
+    jpeg_quality: StrictInt = Field(ge=1, le=100)
+    jpeg_subsampling: Literal[0, 1, 2]
+    webp_quality: StrictFloat = Field(ge=0.0, le=100.0)
+    webp_lossless: bool
+    webp_method: StrictInt = Field(ge=0, le=6)
+
+    @model_validator(mode="before")
+    @classmethod
+    def strict_choices(cls, value: Any) -> Any:
+        if isinstance(value, dict) and (
+            type(value.get("webp_lossless")) is not bool
+            or type(value.get("jpeg_subsampling")) is not int
+        ):
+            raise ValueError("generation encoder choices invalid")
+        return value
+
+    def parameters(self, output_format: str) -> dict[str, Any]:
+        if output_format == "png":
+            return {"compress_level": self.png_compress_level, "optimize": False}
+        if output_format == "jpeg":
+            return {"quality": self.jpeg_quality, "subsampling": self.jpeg_subsampling}
+        if output_format == "webp":
+            return {
+                "quality": self.webp_quality,
+                "lossless": self.webp_lossless,
+                "method": self.webp_method,
+            }
+        raise GenerationError("unsupported_output_format")
+
+
+class GenerationSettings(GenerationModel):
+    mode: Literal["disabled", "qualification", "qualified"]
+    size: StrictStr
+    num_inference_steps: StrictInt
+    true_cfg_scale: StrictFloat
+    negative_prompt: StrictStr | None
+    seed: StrictInt
+    n: StrictInt
+    output_format: Literal["png", "jpeg", "webp"]
+    precision: Literal["bfloat16", "float32"]
+    min_side: StrictInt = Field(ge=32, le=8192)
+    max_side: StrictInt = Field(ge=32, le=8192)
+    max_pixels: StrictInt = Field(ge=1024, le=67_108_864)
+    min_steps: StrictInt = Field(ge=1, le=100)
+    max_steps: StrictInt = Field(ge=1, le=100)
+    min_cfg: StrictFloat = Field(ge=1.0, le=30.0)
+    max_cfg: StrictFloat = Field(ge=1.0, le=30.0)
+    max_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
+    max_n: StrictInt = Field(ge=1, le=8)
+    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    max_prompt_tokens: StrictInt = Field(ge=1, le=8192)
+    output_formats: tuple[Literal["png", "jpeg", "webp"], ...] = Field(min_length=1, max_length=3)
+    encoding: GenerationEncodingSettings | None
+    evidence_path: StrictStr | None
+    evidence_sha256: StrictStr | None
+
+    @model_validator(mode="after")
+    def bounds(self) -> Self:
+        if (
+            self.min_side > self.max_side
+            or self.min_side % GEOMETRY_MULTIPLE
+            or self.max_side % GEOMETRY_MULTIPLE
+        ):
+            raise ValueError("generation side bounds invalid")
+        if (
+            self.max_pixels < self.min_side**2
+            or self.min_steps > self.max_steps
+            or self.min_cfg > self.max_cfg
+        ):
+            raise ValueError("generation bounds reversed or empty")
+        if len(set(self.output_formats)) != len(self.output_formats):
+            raise ValueError("generation output formats duplicated")
+        if (self.evidence_path is None) != (self.evidence_sha256 is None):
+            raise ValueError("generation evidence pair incomplete")
+        if self.mode == "qualified" and self.evidence_path is None:
+            raise ValueError("qualified generation requires evidence")
+        if self.evidence_sha256 is not None and not re.fullmatch(
+            r"[0-9a-f]{64}", self.evidence_sha256
+        ):
+            raise ValueError("generation evidence digest invalid")
+        # Validate defaults through exactly the request validator used at admission.
+        normalize_generation({"prompt": "x"}, self)
+        return self
+
+    def policy_digest(self) -> str:
+        values = self.model_dump(mode="json", exclude={"mode", "evidence_path", "evidence_sha256"})
+        return json_digest(values)
+
+
+class GenerationRequest(GenerationModel):
+    request_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    prompt: StrictStr
+    plain_prompt_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    enhanced_prompt_sha256: StrictStr | None
+    size: StrictStr
+    num_inference_steps: StrictInt
+    true_cfg_scale: StrictFloat
+    negative_prompt: StrictStr | None
+    seed: StrictInt
+    n: StrictInt
+    output_format: Literal["png", "jpeg", "webp"]
+    precision: Literal["bfloat16", "float32"]
+    policy_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        return parse_size(self.size)
+
+    @property
+    def digest(self) -> str:
+        return json_digest(self.model_dump(mode="json"))
+
+    def compatibility_key(self) -> tuple[object, ...]:
+        return (
+            GENERATION_PROTOCOL,
+            self.policy_sha256,
+            self.size,
+            self.num_inference_steps,
+            self.true_cfg_scale,
+            self.negative_prompt is not None,
+            self.n,
+            self.precision,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationWorkItem:
+    request: GenerationRequest
+    deadline_monotonic: float
+    admitted_monotonic: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.request, GenerationRequest) or not math.isfinite(
+            self.deadline_monotonic
+        ):
+            raise GenerationError("invalid_generation_work_item")
+        if self.admitted_monotonic is not None and not math.isfinite(self.admitted_monotonic):
+            raise GenerationError("invalid_generation_work_item")
+
+
+class GenerationResult(GenerationModel):
+    request_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    request_sha256: StrictStr
+    identity: dict[str, str]
+    images: tuple[StrictStr, ...]  # bounded base64 encoded bytes on worker wire
+    image_sha256s: tuple[StrictStr, ...]
+    output_format: Literal["png", "jpeg", "webp"]
+    size: StrictStr
+
+    def validate_for(
+        self, request: GenerationRequest, *, identity: dict[str, str], max_bytes: int
+    ) -> tuple[bytes, ...]:
+        if (
+            self.request_id != request.request_id
+            or self.request_sha256 != request.digest
+            or self.identity != identity
+            or self.size != request.size
+            or self.output_format != request.output_format
+            or len(self.images) != request.n
+            or len(self.image_sha256s) != request.n
+        ):
+            raise GenerationError("generation_binding_mismatch", 502)
+        images = tuple(decode_image(value, request, max_bytes=max_bytes) for value in self.images)
+        if tuple(hashlib.sha256(value).hexdigest() for value in images) != self.image_sha256s:
+            raise GenerationError("generation_binding_mismatch", 502)
+        return images
+
+    def response(
+        self, request: GenerationRequest, *, identity: dict[str, str], max_bytes: int
+    ) -> dict[str, Any]:
+        self.validate_for(request, identity=identity, max_bytes=max_bytes)
+        return {
+            "created": int(time.time()),
+            "data": [{"b64_json": value} for value in self.images],
+            "generation": self.model_dump(mode="json", exclude={"images"}),
+        }
+
+
+def json_digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode()
+    ).hexdigest()
+
+
+def parse_size(value: str) -> tuple[int, int]:
+    if (
+        not isinstance(value, str)
+        or re.fullmatch(r"[1-9][0-9]{0,3}x[1-9][0-9]{0,3}", value) is None
+    ):
+        raise GenerationError("size_geometry_unsupported")
+    w, h = value.split("x")
+    return int(w), int(h)
+
+
+def normalize_generation(
+    raw: dict[str, Any], settings: GenerationSettings, *, request_id: str = "configuration-check"
+) -> GenerationRequest:
+    if not isinstance(raw, dict):
+        raise GenerationError("invalid_request")
+    if set(raw) - WIRE_FIELDS:
+        raise GenerationError("unsupported_field")
+    if raw.get("response_format", "b64_json") != "b64_json":
+        raise GenerationError("unsupported_response_format")
+    plain = raw.get("prompt")
+    enhanced = raw.get("enhanced_prompt")
+    for text in (plain, enhanced, raw.get("negative_prompt", settings.negative_prompt)):
+        if text is not None and (
+            not isinstance(text, str)
+            or not text.strip()
+            or len(text) > settings.max_prompt_characters
+            or "\x00" in text
+        ):
+            raise GenerationError("invalid_prompt")
+    if plain is None:
+        raise GenerationError("invalid_prompt")
+    selected = enhanced if enhanced is not None else plain
+    size = raw.get("size", settings.size)
+    width, height = parse_size(size)
+    if (
+        any(
+            side % GEOMETRY_MULTIPLE or not settings.min_side <= side <= settings.max_side
+            for side in (width, height)
+        )
+        or width * height > settings.max_pixels
+    ):
+        raise GenerationError("size_geometry_unsupported")
+    steps, seed, n = (
+        raw.get(key, getattr(settings, key)) for key in ("num_inference_steps", "seed", "n")
+    )
+    for value, low, high in (
+        (steps, settings.min_steps, settings.max_steps),
+        (seed, 0, settings.max_seed),
+        (n, 1, settings.max_n),
+    ):
+        if type(value) is not int or not low <= value <= high:
+            raise GenerationError("inference_setting_out_of_bounds")
+    if seed + n - 1 > settings.max_seed:
+        raise GenerationError("inference_setting_out_of_bounds")
+    cfg = raw.get("true_cfg_scale", settings.true_cfg_scale)
+    if type(cfg) not in (int, float) or not settings.min_cfg <= cfg <= settings.max_cfg:
+        raise GenerationError("inference_setting_out_of_bounds")
+    negative = raw.get("negative_prompt", settings.negative_prompt)
+    if (cfg > 1.0) != (negative is not None):
+        raise GenerationError("guidance_negative_prompt_ineffective")
+    precision = raw.get("precision", settings.precision)
+    if precision != settings.precision:
+        # Precision is a loaded-service choice, never a per-request model reload.
+        raise GenerationError("unsupported_precision")
+    output = raw.get("output_format", settings.output_format)
+    if output not in settings.output_formats:
+        raise GenerationError("unsupported_output_format")
+    return GenerationRequest(
+        request_id=request_id,
+        prompt=selected,
+        plain_prompt_sha256=hashlib.sha256(plain.encode()).hexdigest(),
+        enhanced_prompt_sha256=None
+        if enhanced is None
+        else hashlib.sha256(enhanced.encode()).hexdigest(),
+        size=size,
+        num_inference_steps=steps,
+        true_cfg_scale=float(cfg),
+        negative_prompt=negative,
+        seed=seed,
+        n=n,
+        output_format=output,
+        precision=precision,
+        policy_sha256=settings.policy_digest(),
+    )
+
+
+def validate_normalized(request: GenerationRequest, settings: GenerationSettings) -> None:
+    raw = request.model_dump(
+        exclude={"request_id", "plain_prompt_sha256", "enhanced_prompt_sha256", "policy_sha256"}
+    )
+    normalized = normalize_generation(raw, settings, request_id=request.request_id)
+    if (
+        request.policy_sha256 != settings.policy_digest()
+        or normalized.compatibility_key() != request.compatibility_key()
+    ):
+        raise GenerationError("generation_binding_mismatch")
+    if (
+        request.enhanced_prompt_sha256 is not None
+        and request.enhanced_prompt_sha256 != hashlib.sha256(request.prompt.encode()).hexdigest()
+    ):
+        raise GenerationError("generation_binding_mismatch")
+    if (
+        request.enhanced_prompt_sha256 is None
+        and request.plain_prompt_sha256 != hashlib.sha256(request.prompt.encode()).hexdigest()
+    ):
+        raise GenerationError("generation_binding_mismatch")
+
+
+def decode_image(value: object, request: GenerationRequest, *, max_bytes: int) -> bytes:
+    if not isinstance(value, str) or len(value) > 4 * ((max_bytes + 2) // 3):
+        raise GenerationError("invalid_output", 502)
+    try:
+        data = base64.b64decode(value, validate=True)
+        if not 0 < len(data) <= max_bytes:
+            raise ValueError
+        with Image.open(io.BytesIO(data)) as image:
+            if (
+                image.size != request.dimensions
+                or image.format != OUTPUT_TYPES[request.output_format]
+            ):
+                raise ValueError
+            require_single_frame_image(data)
+            image.load()
+    except (ValueError, OSError, Image.DecompressionBombError) as error:
+        raise GenerationError("invalid_output", 502) from error
+    return data
+
+
+def strict_generation_json(data: bytes) -> Any:
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate field")
+            result[key] = value
+        return result
+
+    def reject_constant(_: str) -> Any:
+        raise ValueError("nonfinite JSON")
+
+    return loads_bounded(
+        data,
+        max_depth=MAX_STORED_JSON_DEPTH,
+        object_pairs_hook=unique,
+        parse_constant=reject_constant,
+    )
+
+
+async def read_generation_json(request: Any, *, max_bytes: int) -> dict[str, Any]:
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        != "application/json"
+    ):
+        raise GenerationError("json_required", 415)
+    chunks = bytearray()
+    async for part in request.stream():
+        if len(chunks) + len(part) > max_bytes:
+            raise GenerationError("request_too_large", 413)
+        chunks.extend(part)
+
+    try:
+        raw = strict_generation_json(bytes(chunks))
+        if not isinstance(raw, dict):
+            raise ValueError
+    except (ValueError, UnicodeError, RecursionError) as error:
+        raise GenerationError("invalid_json") from error
+    return raw
+
+
+def implementation_files() -> tuple[Path, ...]:
+    """Full static/dynamic import and subprocess-entry closure, without exemptions."""
+    here = Path(__file__).parent
+    modules = {path.stem for path in here.glob("*.py")}
+    pending = [
+        "__init__",
+        "image_generation",
+        "image_generation_client",
+        "editor_service",
+        "editor_worker",
+        "qwen21_editor",
+        "managed_service_server",
+        "external_openai_services",
+    ]
+    visited: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        path = here / (name + ".py")
+        if not path.is_file():
+            raise GenerationError("generation_scope_missing", 503)
+        visited.add(name)
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+        for node in ast.walk(tree):
+            targets: set[str] = set()
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if (node.level == 1 and not module) or module == "image_correction":
+                    targets.update(alias.name for alias in node.names)
+                elif node.level == 1:
+                    targets.add(module.split(".")[0])
+                elif module.startswith("image_correction."):
+                    targets.add(module.split(".")[1])
+            elif isinstance(node, ast.Import):
+                targets.update(
+                    alias.name.split(".")[1]
+                    for alias in node.names
+                    if alias.name.startswith("image_correction.")
+                )
+            elif isinstance(node, ast.Call):
+                function = node.func
+                method = (
+                    function.attr
+                    if isinstance(function, ast.Attribute)
+                    else getattr(function, "id", "")
+                )
+                if (
+                    method in {"import_module", "__import__"}
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                ):
+                    value = node.args[0].value
+                    if isinstance(value, str) and value.startswith("image_correction."):
+                        targets.add(value.split(".")[1])
+                    elif isinstance(value, str) and value.startswith("."):
+                        targets.add(value.lstrip(".").split(".")[0])
+            items = (
+                node.elts
+                if isinstance(node, (ast.List, ast.Tuple, ast.Set))
+                else node.args
+                if isinstance(node, ast.Call)
+                else []
+            )
+            values = [item.value if isinstance(item, ast.Constant) else None for item in items]
+            for flag, entry in itertools.pairwise(values):
+                if flag == "-m" and isinstance(entry, str):
+                    if entry == "image_correction":
+                        targets.add("__main__")
+                    elif entry.startswith("image_correction."):
+                        targets.add(entry.split(".")[1])
+            pending.extend(targets & modules - visited)
+    return tuple(here / (name + ".py") for name in sorted(visited))
+
+
+def implementation_digest() -> str:
+    return json_digest(
+        {
+            path.stem: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in implementation_files()
+        }
+    )
+
+
+def require_generation_evidence(
+    root: Path,
+    settings: GenerationSettings,
+    identity: dict[str, str],
+    *,
+    deployment: dict[str, Any],
+) -> dict[str, Any] | None:
+    if settings.mode != "qualified":
+        return None
+    assert settings.evidence_path is not None
+    try:
+        path = resolve_project_path(
+            root, settings.evidence_path, approved_directories={"runs"}, require_exists=True
+        )
+        data = path.read_bytes()
+        if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != settings.evidence_sha256:
+            raise ValueError
+        report = strict_generation_json(data)
+        if (
+            not isinstance(report, dict)
+            or set(report)
+            != {
+                "schema",
+                "evidence_type",
+                "identity",
+                "policy_sha256",
+                "implementation_sha256",
+                "deployment",
+                "supported_fields",
+                "passed",
+            }
+            or report["schema"] != GENERATION_EVIDENCE
+            or report["evidence_type"] != "gpu_live"
+            or report["passed"] is not True
+            or report["identity"] != identity
+            or report["policy_sha256"] != settings.policy_digest()
+            or report["implementation_sha256"] != implementation_digest()
+            or json_digest(report["deployment"]) != json_digest(deployment)
+            or not isinstance(report["supported_fields"], list)
+            or len(report["supported_fields"]) != len(set(report["supported_fields"]))
+            or not set(report["supported_fields"]).issubset(WIRE_FIELDS)
+        ):
+            raise ValueError
+    except (ValueError, OSError, TypeError, KeyError) as error:
+        raise GenerationError("generation_evidence_invalid", 503) from error
+    return report
+
+
+def generation_batch_payload(requests: Any, generation: int) -> dict[str, Any]:
+    from .editor_worker_protocol import MAX_BATCH_ITEMS, envelope
+
+    if not 1 <= len(requests) <= MAX_BATCH_ITEMS or len({r.request_id for r in requests}) != len(
+        requests
+    ):
+        raise GenerationError("invalid_generation_batch")
+    return envelope(
+        generation, "run_generation", requests=[r.model_dump(mode="json") for r in requests]
+    )
+
+
+def parse_generation_requests(
+    payload: dict[str, Any], generation: int
+) -> tuple[GenerationRequest, ...]:
+    from .editor_worker_protocol import MAX_BATCH_ITEMS, check_envelope
+
+    check_envelope(payload, generation, "run_generation", {"requests"})
+    raw = payload["requests"]
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_BATCH_ITEMS:
+        raise GenerationError("invalid_generation_batch")
+    requests = tuple(
+        GenerationRequest.model_validate_json(json.dumps(row, allow_nan=False)) for row in raw
+    )
+    if len({r.request_id for r in requests}) != len(requests):
+        raise GenerationError("invalid_generation_batch")
+    return requests

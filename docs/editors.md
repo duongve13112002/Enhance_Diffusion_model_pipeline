@@ -776,3 +776,7 @@ bind this report to any route, rerun either condition, spend an extra diagnostic
 interpret a CPU test double as live reference influence. The earlier matrix command in
 this document is historical guidance for its original allocation, not authorization to
 repeat the failed baseline.
+
+## Qwen-Image-2.1 generation
+
+The same managed image listener has an additive Images Generations route with its own settings and qualification. Generation is disabled in checked-in profiles; it does not inherit Edit evidence. See [N072](note/N072-qwen21-images-generations.md) for request fields, shared scheduling, precision and the operator smoke command.

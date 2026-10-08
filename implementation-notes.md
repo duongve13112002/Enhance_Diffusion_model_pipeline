@@ -2967,3 +2967,7 @@ R3 implementation attempt 3 (Claude Opus 5.5, a redesign to invariants I1-I3 aft
 - **Count truth.** The final count and the final ACCEPT re-resolve the decision-bound SOURCE attestation and lineage, and the job store re-checks both read-only in its own transaction before COMPLETED, so a direct store transition cannot bypass them; stopping states stay exempt. A read-only display command renders the clause text beside the count fields with the scope rule (count what the clause names; PM decision pending user review).
 - **Absent guard** means no placement call at all.
 - Evidence is CPU unit and contract tests with labelled doubles, explore-profile passes and targeted mutants (attempt 2: 8 killed; attempt 3: see the brief); no live, GPU, quality or human-review evidence. The WP13 holdout test is an autonomous-stop regression only.
+
+### GEN-QI21 attempt 1 (2026-10-08)
+
+Decisions 185/186/188a: one Qwen image service gains text-only Generations beside Edit; explicit enhanced text wins, without a VLM call. Shared scheduler/process ownership, separate generation request/evidence, and disabled unqualified profiles are implemented. Precision is a shared service choice; unsupported request/runtime fields refuse. See [N072](docs/note/N072-qwen21-images-generations.md) and [task checks/audit](tasks/R3_GEN_QI21_TASK.md). Installed WeeLLM remains the earlier build until PM's phase-2 install; no live acceptance is claimed.

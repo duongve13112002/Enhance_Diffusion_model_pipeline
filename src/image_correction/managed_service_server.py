@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import uvicorn
 
@@ -21,6 +21,7 @@ from .editor_service import (
 )
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import slot_gpu_leases_from_settings
+from .image_generation import json_digest
 from .owned_service_events import run_listener
 from .private_flux_evaluation import (
     FluxRouteError,
@@ -279,6 +280,21 @@ def serve_editor_service(
             service = editor_service_from_settings(resolved, capabilities=capabilities)
         try:
             _attach_gpu_leases(resolved, local, service)
+            generation_options: dict[str, Any] = {}
+            generation_settings = getattr(local, "images_generations", None)
+            if generation_settings is not None:
+                generation_options = {
+                    "images_generations": generation_settings,
+                    "generation_root": cast(Any, resolved).project_paths.root,
+                    "generation_deployment": {
+                        "base_url": local.base_url,
+                        "gpu_ids": list(local.gpu_ids or ()),
+                        "dtype": local.dtype,
+                        "listener_sha256": json_digest(
+                            local.model_dump(mode="json", exclude={"images_generations"})
+                        ),
+                    },
+                }
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
                     create_editor_app(
@@ -286,6 +302,7 @@ def serve_editor_service(
                         authorization_value=security.raw_authorization(),
                         # R2 WP12-A2: absent on pre-A2 profiles, which serve no endpoint.
                         images_edit=getattr(local, "images_edit", None),
+                        **generation_options,
                     ),
                     security,
                     bearer=False,

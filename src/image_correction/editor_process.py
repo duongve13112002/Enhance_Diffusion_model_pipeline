@@ -39,6 +39,13 @@ from .flux2_editor import (
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
 )
+from .image_generation import (
+    GenerationError,
+    GenerationRequest,
+    GenerationResult,
+    GenerationWorkItem,
+    generation_batch_payload,
+)
 from .linux_process_ownership import (
     FIRST_INHERITABLE_DESCRIPTOR,
     LinuxLaunchError,
@@ -584,6 +591,26 @@ class EditorProcessAdapter:
             )
         return rss
 
+    def generate_batch(
+        self, work_items: Sequence[GenerationWorkItem]
+    ) -> tuple[GenerationResult, ...]:
+        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
+            raise GenerationError("unsupported_runtime", 503)
+        results = self._execute_batch(cast(Sequence[EditorWorkItem], work_items))
+        if any(not isinstance(result, GenerationResult) for result in results):
+            raise GenerationError("invalid_output", 502)
+        return cast(tuple[GenerationResult, ...], results)
+
+    def validate_generation(self, request: GenerationRequest) -> None:
+        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
+            raise GenerationError("unsupported_runtime", 503)
+        self._admission.validate_generation(request)
+
+    def _request_payload(self, requests: Any, generation: int) -> dict[str, Any]:
+        if requests and isinstance(requests[0], GenerationRequest):
+            return generation_batch_payload(requests, generation)
+        return batch_payload(requests, generation)
+
     def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
         results = self._execute_batch(work_items)
         if any(not isinstance(result, EditorResult) for result in results):
@@ -593,6 +620,34 @@ class EditorProcessAdapter:
     def _decode_generation_result(
         self, payload: dict[str, Any], requests: Sequence[EditRequest]
     ) -> tuple[Any, ...]:
+        if requests and isinstance(requests[0], GenerationRequest):
+            check_envelope(payload, self._generation, "result", {"generation_results"})
+            raw = payload["generation_results"]
+            if not isinstance(raw, list) or len(raw) != len(requests):
+                raise GenerationError("invalid_output", 502)
+            from .config import QWEN21_REVISION
+            from .qwen21_editor import (
+                QWEN21_MODEL_ID,
+                QWEN21_PROVIDER_ID,
+                QWEN21_RUNTIME_REVISION,
+            )
+
+            identity = {
+                "model": QWEN21_MODEL_ID,
+                "provider_id": QWEN21_PROVIDER_ID,
+                "model_revision": QWEN21_REVISION,
+                "runtime_revision": QWEN21_RUNTIME_REVISION,
+            }
+            generated = tuple(
+                GenerationResult.model_validate_json(json.dumps(value)) for value in raw
+            )
+            for request, result in zip(requests, generated, strict=True):
+                result.validate_for(
+                    cast(GenerationRequest, request),
+                    identity=identity,
+                    max_bytes=self.config.max_output_bytes,
+                )
+            return generated
         results = parse_results(
             payload, self._generation, requests, max_output_bytes=self.config.max_output_bytes
         )
@@ -652,7 +707,9 @@ class EditorProcessAdapter:
             def exchange() -> None:
                 try:
                     frame = encode_frame(
-                        batch_payload(tuple(item.request for item in items), self._generation),
+                        self._request_payload(
+                            tuple(item.request for item in items), self._generation
+                        ),
                         self.config.max_frame_bytes,
                     )
                     assert process.stdin is not None and process.stdout is not None
@@ -932,6 +989,22 @@ class EditorProcessAdapter:
         identities = [item.request.request_id for item in items]
         if len(identities) != len(set(identities)):
             raise EditorWorkerProtocolError("editor worker request identities are duplicated")
+        if isinstance(items[0], GenerationWorkItem):
+            generated = cast(tuple[GenerationWorkItem, ...], items)
+            if (
+                any(not isinstance(item, GenerationWorkItem) for item in items)
+                or sum(item.request.n for item in generated) > self.config.max_batch_size
+            ):
+                raise GenerationError("generation_batch_capacity", 429)
+            if len({item.request.compatibility_key() for item in generated}) != 1:
+                raise GenerationError("incompatible_batch")
+            for item in generated:
+                self.validate_generation(item.request)
+            encode_frame(
+                generation_batch_payload(tuple(item.request for item in generated), 1),
+                self.config.max_frame_bytes,
+            )
+            return
         total = 0
         keys = {self.compatibility_key(item.request) for item in items}
         if len(keys) != 1:

@@ -1,0 +1,97 @@
+"""Operator-run generation HTTP smoke; transport evidence never implies quality acceptance.
+
+No service/model is started here. Repeat --config for individually configured runtimes.
+Profiles must explicitly select qualification/qualified mode and verified field aliases.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib.metadata
+import json
+import platform
+import sys
+from pathlib import Path
+from typing import Any
+
+from image_correction.config import load_runtime_settings
+from image_correction.image_generation import GenerationError
+from image_correction.image_generation_client import AsyncImageGenerationClient
+from image_correction.paths import resolve_project_path
+
+
+async def run(args: argparse.Namespace) -> int:
+    import image_correction
+
+    root = Path(args.project_root).resolve(strict=True)
+    if not Path(image_correction.__file__).resolve().is_relative_to(root / "src"):
+        raise ValueError("smoke import origin differs from selected project")
+    if not 1 <= args.count <= 8:
+        raise ValueError("smoke count must be 1..8")
+    output = resolve_project_path(
+        root, args.output, approved_directories={"runs"}, require_exists=False
+    )
+    output.mkdir(parents=True, exist_ok=False)
+    metadata: dict[str, Any] = {
+        "evidence_class": "HTTP smoke; quality not evaluated",
+        "platform": platform.platform(),
+        "python": sys.version,
+        "client_versions": {
+            name: importlib.metadata.version(name)
+            for name in ("openai", "pydantic", "httpx", "Pillow")
+        },
+        "server_environment": (
+            "not observed; supply server hardware/runtime records during qualification"
+        ),
+        "runs": [],
+    }
+    status = 0
+    try:
+        for index, config_path in enumerate(args.config):
+            resolved = load_runtime_settings(config_path, root)
+            config = resolved.settings.generation
+            if config is None:
+                raise GenerationError("generation_not_configured", 503)
+            entry: dict[str, Any] = {
+                "runtime": config.runtime,
+                "identity": config.identity,
+                "results": [],
+            }
+            metadata["runs"].append(entry)
+            async with AsyncImageGenerationClient.from_resolved(resolved) as client:
+                for sample in range(args.count):
+                    # Inference values/bounds come from the profile or explicit CLI prompt.
+                    result = await client.generate(
+                        args.prompt,
+                        enhanced_prompt=args.enhanced_prompt,
+                        seed=config.request.seed + sample,
+                    )
+                    for image_index, data in enumerate(result.pop("images")):
+                        name = f"runtime-{index}-sample-{sample}-image-{image_index}"
+                        path = output / f"{name}.{config.request.output_format}"
+                        with path.open("xb") as handle:
+                            handle.write(data)
+                    entry["results"].append(result)
+    except GenerationError as error:
+        metadata["failure_code"] = error.code
+        status = 1
+    finally:
+        with (output / "environment-and-results.json").open("x", encoding="utf-8") as handle:
+            json.dump(metadata, handle, indent=2)
+    return status
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project-root", required=True)
+    parser.add_argument("--config", action="append", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--prompt", required=True)
+    parser.add_argument("--enhanced-prompt")
+    parser.add_argument("--count", type=int, required=True)
+    return asyncio.run(run(parser.parse_args()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

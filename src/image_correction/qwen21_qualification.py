@@ -219,6 +219,8 @@ HTTP_CALLER_IDS = frozenset({"qwen-http-a", "qwen-http-b"})
 HTTP_REFERENCE_ID = "qwen-http-reference"
 _HTTP_WRONG_ID = "qwen-http-wrong"
 BASE_IMPLEMENTATION_FILES = (
+    "image_generation.py",
+    "image_generation_client.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -241,6 +243,8 @@ BASE_IMPLEMENTATION_FILES = (
     "json_depth.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
+    "image_generation.py",
+    "image_generation_client.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -259,6 +263,10 @@ SERVICE_IMPLEMENTATION_FILES = (
     "json_depth.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
+    "owned_service_diagnostics.py",
+    "images_edit_qualification.py",
+    "image_generation.py",
+    "image_generation_client.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",

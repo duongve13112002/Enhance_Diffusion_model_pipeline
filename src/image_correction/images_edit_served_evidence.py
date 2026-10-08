@@ -152,6 +152,8 @@ _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids"
 # other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
 # checks that the list equals that closure.
 MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+    "image_generation.py",
+    "image_generation_client.py",
     "images_edit_qualification.py",
     "images_edit_served_evidence.py",
     "images_edit_endpoint.py",
