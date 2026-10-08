@@ -1283,3 +1283,205 @@ async def test_provider_mask_and_pixel_exact_mismatches_stop_before_paid_work() 
         assert result.status is EditorResultStatus.UNSUPPORTED
     assert not interactions_client.calls and loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["revoked", "cancel_flag", "deadline", "operation_token"])
+async def test_final_dispatch_admission_refuses_after_preparation(project_tmp, mode):
+    import threading
+
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    valid = True
+    order = []
+    instance, factory, _, ledger = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+
+    def invalidate():
+        nonlocal valid
+        valid = False
+        order.append(mode)
+
+    def prepare():
+        assert threading.get_ident() != loop_thread
+        order.append("prepared")
+        loop.call_soon_threadsafe(invalidate)
+
+    def admit():
+        assert threading.get_ident() == loop_thread
+        order.append("admit")
+        if not valid:
+            raise ValueError("test-owned invalid authority")
+
+    result = await instance.edit(
+        request,
+        compile_gemini_instruction(request),
+        pre_dispatch_prepare=prepare,
+        pre_dispatch_validate=admit,
+    )
+    assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+    assert order == ["prepared", mode, "admit"]
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+@pytest.mark.asyncio
+async def test_final_admission_checks_pending_task_cancel():
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+    task = asyncio.current_task()
+    assert task is not None
+
+    def cancel():
+        task.cancel()
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await instance.edit(
+                request, compile_gemini_instruction(request), pre_dispatch_validate=cancel
+            )
+    finally:
+        task.uncancel()
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_final_admission_and_dispatch_have_no_loop_gap():
+    import threading
+
+    loop = asyncio.get_running_loop()
+    thread = threading.get_ident()
+    order = []
+
+    class Transport(FakeInteractions):
+        async def create(self, **kwargs):
+            assert threading.get_ident() == thread
+            order.append("dispatch")
+            return await super().create(**kwargs)
+
+    instance, _, _, _ = adapter(Transport(interaction()))
+    request = edit_request()
+
+    def admit():
+        assert threading.get_ident() == thread
+        order.append("admit")
+        loop.call_soon(order.append, "scheduled")
+
+    result = await instance.edit(
+        request, compile_gemini_instruction(request), pre_dispatch_validate=admit
+    )
+    assert result.status is EditorResultStatus.COMPLETED
+    assert order == ["admit", "dispatch", "scheduled"]
+
+
+@pytest.mark.asyncio
+async def test_preparation_failure_refuses_and_closes():
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+
+    def prepare():
+        raise ValueError("test-owned failed ledger witness")
+
+    result = await instance.edit(
+        request, compile_gemini_instruction(request), pre_dispatch_prepare=prepare
+    )
+    assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_final_admission_pending_cancel_without_callback():
+    request = edit_request()
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    original_factory = instance._client_factory
+    task = asyncio.current_task()
+    assert task is not None
+
+    def cancelling_factory(**kwargs):
+        client = original_factory(**kwargs)
+        task.cancel()
+        return client
+
+    instance._client_factory = cancelling_factory
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await instance.edit(request, compile_gemini_instruction(request))
+    finally:
+        task.uncancel()
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_preparation_drains_without_dispatch():
+    import threading
+
+    entered = threading.Event()
+    released = threading.Event()
+    drained = threading.Event()
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+
+    def prepare():
+        entered.set()
+        assert released.wait(30)
+        drained.set()
+
+    task = asyncio.create_task(
+        instance.edit(request, compile_gemini_instruction(request), pre_dispatch_prepare=prepare)
+    )
+    async with asyncio.timeout(30):
+        while not entered.is_set():
+            await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert drained.is_set()
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_safe_retry_repeats_preparation_and_final_admission():
+    import threading
+
+    failure = genai_errors.APIError(429, {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY})
+    transport = ScriptedInteractions([failure, interaction()])
+    instance, factory, _, ledger = adapter(
+        transport, settings=GeminiEditorSettings(max_safe_transport_attempts=3)
+    )
+    request = edit_request()
+    thread = threading.get_ident()
+    prepared = 0
+    admitted = 0
+
+    def prepare():
+        nonlocal prepared
+        assert threading.get_ident() != thread
+        prepared += 1
+
+    def admit():
+        nonlocal admitted
+        assert threading.get_ident() == thread
+        admitted += 1
+        if admitted == 2:
+            raise ValueError("test-owned revocation before retry")
+
+    result = await instance.edit(
+        request,
+        compile_gemini_instruction(request),
+        pre_dispatch_prepare=prepare,
+        pre_dispatch_validate=admit,
+    )
+    assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+    assert prepared == admitted == 2
+    assert len(transport.calls) == 1
+    assert len(factory.clients) == 2
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1

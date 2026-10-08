@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -22,6 +22,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StringConstraints,
     ValidationInfo,
     field_validator,
     model_serializer,
@@ -3437,7 +3438,9 @@ class SqliteSettings(FrozenConfigModel):
 
     sqlite_driver: Literal["stdlib", "pysqlite3"]
     sqlite_minimum_version: str
-    sqlite_accepted_risk: str | None = Field(max_length=1024)
+    sqlite_accepted_risk: Annotated[str, StringConstraints(strip_whitespace=False)] | None = Field(
+        max_length=1024
+    )
 
     @model_validator(mode="after")
     def validate_sqlite_policy(self) -> SqliteSettings:
@@ -3461,7 +3464,9 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
     sqlite_source_id: str = Field(min_length=1, max_length=256)
     minimum_version: str
     wal_reset_fixed: StrictBool
-    accepted_risk: str | None = Field(max_length=1024)
+    accepted_risk: Annotated[str, StringConstraints(strip_whitespace=False)] | None = Field(
+        max_length=1024
+    )
 
     @model_validator(mode="after")
     def validate_engine_policy(self) -> SqliteRuntimeIdentity:

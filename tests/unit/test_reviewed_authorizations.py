@@ -97,6 +97,10 @@ class StoredReviewProbe(CorrectionJobStore):
         assert authorization_id == self.authorization.authorization_id
         return self.authorization
 
+    def authorization_for_job_route(self, job_id, service_id):
+        assert (job_id, service_id) == (self.authorization.job_id, self.authorization.service_id)
+        return self.authorization
+
     def bind(self, authorization, raw_bundle):
         review = self.put("review", CorrectionArtifactKind.PLAN_REVIEW_BUNDLE, raw_bundle)
         authorization = replace(authorization, review_bundle_sha256=review.sha256)
@@ -928,3 +932,78 @@ def test_v1_exact_byte_etag_and_version_specific_fields():
     raw["upgraded_from_version"] = None
     with pytest.raises(ReviewedAuthorizationError, match="payload is invalid"):
         decode_reviewed_execution_authorization(json.dumps(raw).encode())
+
+
+@pytest.mark.parametrize(
+    "failure", ["revoked", "expired", "wrong_registry", "wrong_authorization", "forged", "reused"]
+)
+def test_prepared_dispatch_admission_is_live_and_exact(monkeypatch, failure):
+    from image_correction.reviewed_authorizations import DestinationDispatchAdmission
+
+    store, registry, authorization, _ = _stored_review_probe()
+    raw = store.payloads["request"]
+    request = CorrectionRequest.model_validate_json(raw)
+    references = bind_schema_05_request(request)
+    token = registry.prepare_destination_dispatch(authorization, destination_references=references)
+    # Final admission must never revisit any durable reader.
+    monkeypatch.setattr(
+        registry, "validate_destination_now", lambda *a, **k: pytest.fail("late durable read")
+    )
+    monkeypatch.setattr(store, "get_job", lambda *a: pytest.fail("late store read"))
+    target = registry
+    selected = authorization
+    if failure == "revoked":
+        registry.revoke_destination_dispatch(authorization.authorization_id)
+    elif failure == "expired":
+        # Expiry participates in the token binding even without a reference bundle.
+        selected = replace(authorization, expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        registry._dispatch_admissions[token] = selected
+    elif failure == "wrong_registry":
+        target = ReviewedExecutionRegistry(store, config_sha256=authorization.config_sha256)
+    elif failure == "wrong_authorization":
+        selected = replace(authorization, authorization_id="other")
+    elif failure == "forged":
+        token = DestinationDispatchAdmission()
+    else:
+        registry.admit_destination_dispatch(token, selected)
+    with pytest.raises(ReviewedAuthorizationError):
+        target.admit_destination_dispatch(token, selected)
+
+
+def test_revocation_during_preparation_refuses_new_token(monkeypatch):
+    _, registry, authorization, _ = _stored_review_probe()
+    original = registry.validate_destination_now
+
+    def validate(*args, **kwargs):
+        original(*args, **kwargs)
+        registry.revoke_destination_dispatch(authorization.authorization_id)
+
+    monkeypatch.setattr(registry, "validate_destination_now", validate)
+    request, _ = request_artifacts(
+        authorization.support_request.reviewed_plan, authorization.audit_context
+    )
+    with pytest.raises(ReviewedAuthorizationError, match="revoked"):
+        registry.prepare_destination_dispatch(
+            authorization, destination_references=bind_schema_05_request(request)
+        )
+
+
+def test_cancelled_preparation_token_is_not_retained():
+    import gc
+    import pickle
+    import weakref
+
+    _, registry, authorization, _ = _stored_review_probe()
+    request, _ = request_artifacts(
+        authorization.support_request.reviewed_plan, authorization.audit_context
+    )
+    token = registry.prepare_destination_dispatch(
+        authorization, destination_references=bind_schema_05_request(request)
+    )
+    with pytest.raises(TypeError, match="serialized"):
+        pickle.dumps(token)
+    reference = weakref.ref(token)
+    del token
+    gc.collect()
+    assert reference() is None
+    assert not registry._dispatch_admissions

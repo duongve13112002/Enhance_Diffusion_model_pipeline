@@ -493,3 +493,201 @@ tests/unit/test_vlm_diagnostic.py
 - **What was already done:** Whole merged list fixed; required selection plus focused repairs/additions and caller sweep; configuration audit; five killed mutants; archived dbb8edb failures; permitted cleanup.
 - **What the next agent must do:** Review only this delta and listed fixed classes; PM decides integration. Retain wheel/warning residuals and part-2/platform/all-writer gates.
 - **What must not be repeated:** Provider/install/GPU/network calls, local-profile/PM-owned edits, full-suite worktree runs, unchanged mutant/base replay, protected-evidence deletion or treating synthetic cloud-shaped reports as live qualification.
+
+
+## Attempt 2
+
+### Task brief
+
+- **Task name / role:** SQLite part 1 redesign, Developer; user-assigned GPT-6.1 Sol / high effort on Codex. No delegated implementation or review claimed.
+- **Objective:** Close Sol F1/F2 and Claude N1/N2, preserving every confirmed fix.
+- **Current status:** IMPLEMENTING; base d9deac7 (runtime/test bytes equal ee4aa4a).
+- **What was already done:** Both reviews and retained Sol probe source read fully. Reused cross-family attack catalogue (Claude N1-N5 and Sol schedules).
+- **Scope / expected output:** Editor/route/registry admission, reference witness preparation, risk validation, tracked regressions, docs and this append; exact manifest at completion.
+- **Acceptance criteria:** Invariants below; requested scoped/static checks; 3-6 targeted mutants; old-candidate refusal regressions.
+- **Constraints:** Read-only canonical venv; scratch .tmp/sqlite-a2; no installs/network/provider/GPU/model calls, secrets access, commits/pushes or PM-owned live-file edits.
+- **Preloaded skills:** Repository config-audit and handoff-report.
+- **What must not be repeated:** Unchanged review probes/mutants/full suite; doubles are not provider evidence.
+
+### Invariants / plan
+
+1. Blocking durable authorization, provenance and witness preparation finishes off-loop. Final task cancellation, candidate/request deadlines, destination expiry/revocation and one-use operation admission run synchronously on the loop immediately before SDK dispatch, without an await/thread/scheduling gap.
+2. Risk reason is null or 1..1024 printable ASCII characters U+0020..U+007E with at least one non-space glyph; any disallowed code point anywhere refuses. Accepted text stays verbatim.
+3. Preserve AST attribute-name detection plus aliases; health docs describe startup refusal.
+4. Split preparation/admission hooks; mint registry-owned tokens after durable validation, bound to exact registry/authorization and revocation state. Sweep all Gemini async callers. N4 hardening optional.
+5. Track three Sol schedules and randomized interleavings, task cancellation, preparation/refusal/retry, reference accounting, mixed Unicode properties and linter forms; replay regressions on ee4aa4a, mutate changed lines, run requested checks, self-review and owned cleanup.
+
+### Research required before code
+
+Inspect asyncio scheduling/cancellation, durable versus live registry checks and all async hook/provenance consumers. Reuse existing SQLite primary-source evidence and installed library source; online research is forbidden by this brief.
+
+### Configuration impact
+
+- SqlitePolicy/SqliteSettings tighten sqlite_accepted_risk in knowledge.store, correction.store, requirement_planner and vlm_diagnostic. Profiles (null reasons), selected drivers/minima, evidence fields and the 1024 bound stay unchanged.
+- GeminiEditorSettings timeout/concurrency/retry values and CandidateExecutionContext candidate/support deadlines/cancellation stay explicit. Admission lifecycle changes; registry expiry/revocation/one-use ownership are safety invariants, no deployment default.
+- Reference ledger/witness preparation stays off-loop through a separate hook. Provenance remains owned worker work.
+- No model/family/variant/task/format/provider/endpoint/artifact/device/dtype/RAM/VRAM/worker/batch/geometry/inference/seed/retry/path/cache/output setting changes. Only test temp uses the assigned scratch. Correction-job migration remains part 2.
+
+### Research evidence
+
+| Question | Source/version | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| Worker scheduling / cancellation | resources.py and retained Sol probes at d9deac7; installed CPython 3.12.10 asyncio.to_thread / Task.cancel | Raw | to_thread awaits executor work; cancellation increments pending count immediately. Owned drain is separate from final admission | source-verified / recorded experiment |
+| Durable vs live rights | reviewed_authorizations.py / correction_jobs.py at d9deac7 | Raw | Route authorization is immutable; validator reads artifacts/store. Expiry and in-process revocation must be live release checks | source-verified |
+| Gemini siblings | editor, correction route, reference smoke, smoke and diagnostic source at d9deac7 | Raw | Route hook mixes durable/live checks; witness hook reads ledger/writes file; report provenance is not authority | source-verified |
+| SQLite APIs / fix floors | docs/note/sqlite-driver-part1.md and part-1 research table | Raw | Existing pinned APIs/floors reused unchanged; no new installation claim | documented via existing research |
+| Whole-string policy | User invariant; SqlitePolicy, SqliteSettings and evidence schema | Raw | Explicit ASCII choice avoids default-ignorable/category ambiguity; reject any outside code point | user requirement / source-verified |
+
+### Completion report
+
+Results follow after implementation and checks.
+
+
+### Research supplement and per-item disposition
+
+| Item / class | Disposition | Sibling sweep / tracked evidence |
+|---|---|---|
+| Sol F1, P1 authorization handoff | Fixed: owned worker preparation; synchronous on-loop admission immediately before SDK invocation. Final registry admission consumes an exact token, checks expiry/revocation, and performs no durable reads. | Real route revocation, cancellation flag, candidate and support deadlines refuse; 12 seeded queue-order interleavings refuse. Direct adapter proves same-loop check-to-dispatch order, pending task cancellation (with/without hook), cancellation during preparation, preparation failure and per-retry re-admission. |
+| F1 cancellation reader sibling | Fixed: CandidateExecutionContext now carries an explicit in-memory dispatch_cancel_requested signal. Coordinator wires its existing cancellation/deadline events. Durable cancel_requested remains in off-loop preparation. Missing dispatch signal refuses. | Coordinator test forbids get_job while reading final signal; route probes forbid durable cancellation reads on the running loop. Context's nullable default means unknown authority, not an operational default/fallback. OpenAI route consumers retain existing behavior; sibling suite passes. |
+| Sol F2 / Claude N3, P2 validation allowlist | Fixed: whole string printable ASCII U+0020..U+007E; minimum one non-space glyph; existing 1024 bound. Pydantic reason fields disable whitespace stripping so edge controls cannot disappear and accepted reasons remain verbatim. | Hypothesis mixed-string generator independently inserts every non-ASCII/control range; SqlitePolicy and SqliteSettings refuse. Eighteen explicit mixed Unicode/control/combining/private/surrogate/separator/filler siblings refuse. Bounds, spaces and edge controls; health/evidence accept only validated reasons. ee4aa4a accepts the forbidden forms. |
+| Claude N1, P3 static inventory | Fixed: attribute-name rule restored alongside qualified aliases and literal-name variables. | loader assignment, self.importer.import_module, importlib.__import__, self.importer.find_spec; all 14 forms pass. Old function fails four new cases. Existing scripts scan/chokepoint tests retained. Computed arbitrary names remain outside this static inventory. |
+| Claude N2, health docs | Fixed: setup errors prevent store/app construction; defensive 503 described conditionally. | architecture.md and deployment.md; no health runtime branch or existing confirmed health fix changed. |
+| Claude N4, paid diagnostic evidence | Deferred residual, as permitted. | Post-settlement provenance read cancellation/error can still prevent stage evidence writing; accounting remains settled. Fixing the older settlement/client-close evidence-loss class is separate work; no N4 improvement claimed. |
+| Claude N5 / other confirmed fixes | Retained. | Git-backed profile inventory still requires a checkout and git on PATH. Health setup-only identity, store read limits, origin checks/closure, policy/runtime evidence binding, canonical versions and owned read drain were unchanged and covered in requested selection. |
+
+Async consumer sweep: correction route is the only final authorization callback; reference smoke is the only blocking witness callback (now preparation). Both smoke producers' identity reads and diagnostic _request_settings reads stay in owned workers and produce provenance, never dispatch authority. Reference binding/open/row/report reads remain off-loop. Gemini planner has no callback/provenance move in fix round 1 and is unchanged; broader A3 transport/lifecycle qualification is not claimed.
+
+Additional primary-source evidence: installed CPython 3.12.10 WeakKeyDictionary pop/setitem (exact token identity, weak ownership), Pydantic 2.13.5 StringConstraints(strip_whitespace=False), and pinned google-genai 2.23.0 Interactions call contract checked by the existing installed-API test in the main selection. Raw local source/signature report: [local-api-source.txt](../.tmp/sqlite-a2/reports/local-api-source.txt). No external API invented; no online research or installs. Token __reduce__ uses Never and refuses serialization. Immutable persisted route authorizations have no replacement/revocation API; new revocation is explicitly local to the owning registry and permanently blocks that authorization's new/prepared tokens. Cross-process/durable revocation is not introduced.
+
+### Configuration audit
+
+Changed values/behavior only; driver/minimum, profiles, resource budgets, artifacts, provider and inference configuration remain the confirmed fix-round-1 audit above.
+
+| Operational value / behavior | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Knowledge accepted risk | knowledge.store.sqlite_accepted_risk | Shared whole-string ASCII policy, raw spaces retained | Existing dev/H200/knowledge/embedding profiles, null unchanged | mixed_disallowed_risk_reason_refused; only_validated_risk_reason_serializes, both drivers | configurable |
+| Planner accepted risk | requirement_planner.sqlite_accepted_risk | Same shared policy | All non-null planner profiles unchanged | mixed property; profile_policy_and_override; smoke/evidence tests | configurable |
+| Diagnostic accepted risk | vlm_diagnostic.sqlite_accepted_risk | Same shared policy | Existing dev diagnostic block | mixed property; config/diagnostic tests | configurable |
+| Correction accepted risk | correction.store.sqlite_accepted_risk | Same shared schema; runtime remains part 2 | Existing correction/route profiles | mixed property; profile inventory/config tests | configurable |
+| Risk evidence serialization / exact spaces | SqliteRuntimeIdentity.accepted_risk / SqliteSettings.sqlite_accepted_risk | Field-local strip_whitespace=False; whole policy before acceptance | Existing health/report schemas | risk_reason_preserved_verbatim_in_config_and_evidence; bounds_and_edge_controls_refused; health/evidence refusal | protocol-bound |
+| Printable reason alphabet / visible minimum / length | Shared SqlitePolicy | U+0020..U+007E only, at least one non-space, <=1024 | Documented note | reason oracle/property, 18 mixed probes, ! and 1024/1025 boundaries | safety-bound (alphabet/minimum); protocol-bound (existing length) |
+| Candidate and support deadlines | CandidateExecutionContext.deadline_monotonic / support_deadline_monotonic from candidate_policy | Live monotonic checks before/after token consumption, no yield | Existing correction route profiles | real_route_resume_gap_refuses deadline/support_deadline; M6; coordinator deadline tests | configurable |
+| Final cancellation signal / missing signal | CandidateExecutionContext.dispatch_cancel_requested from coordinator-owned events | Required for Gemini release; no store read; None refuses | Internal contract, no profile choice | dispatch_cancel_signal_reads_no_store_and_tracks_cancel; missing_synchronous_cancellation_admission_refuses; route flag schedule | safety-bound |
+| Task cancellation / operation ownership | Existing asyncio task / _OwnedGeminiCall | Pending cancelling count checked at final handoff; owned worker drains | Existing lifecycle, no new user field | pending_task_cancel; pending_cancel_without_callback; cancel_during_preparation; route cancellation tests; M2 | safety-bound |
+| Destination token identity, single use, expiry/revocation | Registry + exact ReviewedExecutionAuthorization | Mint after durable checks; weak-key ownership; consume under lock; reject forged/cross-registry/reused/revoked/expired/wrong authorization | Existing immutable route authorization expiry; no deployment default | prepared_dispatch_admission_is_live_and_exact; revocation_during_preparation; cancelled token weak retention; M4/M5 | safety-bound |
+| Preparation / witness read lifecycle | Existing ledger policy and reference accounting paths/busy timeout | Owned worker finishes before final loop check; cancellation retains drain/closure | Existing planner/reference profiles | reference_ledger_reads_all_run_off_loop; preparation failure/cancellation; reference suite | safety-bound |
+| Concurrency, retries and request timeout | Existing GeminiEditorSettings and correction cloud budget | Unchanged settings; admission repeated on every safe retry | Existing Gemini/route profiles | safe_retry_repeats_preparation_and_final_admission; existing configured retry/timeout/overlap tests | configurable |
+| Refusal labels / SDK arguments / static import names | Existing editor result and import contracts | No schema/status renaming; direct pinned SDK invocation | Existing reports/protocol | existing installed API/retry tests; linter aliases/chokepoint | protocol-bound |
+| Test clocks, seed 130, 12 queue schedules, 30-second hang guards and dummy policies | Tests only | Explicit labelled doubles; bounded native SQLite and synthetic images | Tests only | focused regressions and old-candidate replay | test-only |
+
+No material source default or ignored deployment field added. Model identity/format/provider/endpoints/device topology/dtype/RAM/VRAM/workers/batch/geometry/steps/guidance/strength/seed, deployment retries/timeouts and cache/temp/output directory settings are unchanged. Test TEMP/TMP/basetemp/caches are explicitly rooted under .tmp/sqlite-a2; existing project_tmp/registry fixtures retain their own .tmp/tests ownership and teardown.
+
+### Checks, commands and results
+
+Common environment (also inherited by every mutant/replay child):
+
+~~~powershell
+$env:PYTHONNOUSERSITE='1'; $env:PYTHONDONTWRITEBYTECODE='1'
+$env:PYTHONPATH='D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-sqlite-driver/src'
+$env:TEMP=(Get-Location).Path+'/.tmp/sqlite-a2/temp'; $env:TMP=$env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY=(Get-Location).Path+'/.tmp/sqlite-a2/hypothesis'
+$env:MYPY_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite-a2/mypy'
+$env:RUFF_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite-a2/ruff'
+$sqlitePython='D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+~~~
+
+Canonical interpreter/pip confirmed: CPython 3.12.10 / pip 25.0.1; worktree image_correction origin asserted before tests. Every copied-source child asserts its own exact origin and sets both PYTHONPATH and -o pythonpath with forward slashes. All pytest commands use -p no:cacheprovider and task-local --basetemp; -n 2 is the maximum, focused/mutant runs serial.
+
+Main command: python -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=.tmp/sqlite-a2/main followed by exactly:
+
+~~~text
+tests/unit/test_sqlite_driver.py tests/unit/test_knowledge_store.py tests/unit/test_gemini_call_ledger.py tests/unit/test_reference_retrieval.py tests/unit/test_gemini_reference_smoke.py tests/unit/test_gemini_smoke.py tests/unit/test_vlm_diagnostic.py tests/unit/test_gemini_editor.py tests/unit/test_gemini_correction_route.py tests/unit/test_reviewed_authorizations.py tests/unit/test_config.py tests/unit/test_config_r1_edges.py tests/unit/test_config_preservation.py tests/unit/test_vlm_diagnostic_config.py tests/unit/test_knowledge_runtime.py tests/unit/test_knowledge_api.py tests/unit/test_evidence_hash_scopes.py tests/unit/test_editor_route_profiles.py tests/unit/test_embedding_gemma2_config.py tests/unit/test_wp12_service_profiles.py tests/unit/test_wp12_a2_profiles.py tests/unit/test_knowledge_index.py tests/unit/test_requirement_pins.py
+~~~
+
+| Check | Actual result / report |
+|---|---|
+| Main requested scoped selection | **1647 passed, 24 skipped**, 234.32 s; [tests.txt](../.tmp/sqlite-a2/reports/tests.txt). Six unavailable Windows symlink privileges and eighteen profiles with no editor. |
+| After cancellation-callback/serialization-type repair: test_candidate_coordinator.py, test_gemini_correction_route.py, test_reviewed_authorizations.py, test_openai_images_correction_route.py, test_evidence_hash_scopes.py; -n 2, cancellation-delta basetemp | **421 passed**, 92.77 s; [cancellation-delta.txt](../.tmp/sqlite-a2/reports/cancellation-delta.txt). No repeat of unchanged broad selection. |
+| Final isolated route guards, randomized schedules and retry hook: route/editor -k 'safe_retry_repeats or real_route_resume_gap_refuses or randomized_route', final-probes basetemp | **6 passed**, 4.00 s; [final-probes.txt](../.tmp/sqlite-a2/reports/final-probes.txt). Deadline/cancel double isolated from revocation; durable cancellation forbidden on loop. |
+| Initial new delta selection | **39 passed, 18 failed**, 7.05 s; [delta.txt](../.tmp/sqlite-a2/reports/delta.txt). Harness mistakes: wrong refusal-code expectation (10 cases), missing store-double route lookup (8). Corrected without runtime accommodation. |
+| Corrected affected delta, -k 'final_admission or final_dispatch or resume_gap or randomized or preparation or prepared_dispatch' | **20 passed**, 4.34 s; delta-fixed.txt. |
+| Added pending-cancel/owned-drain/space-boundary checks | **9 passed**, 2.16 s; additional.txt. Included in main selection. |
+| python -m ruff check src tests scripts | **All checks passed!**; [ruff.txt](../.tmp/sqlite-a2/reports/ruff.txt). Preparatory scoped fix: one import-order error fixed; later changed files checked clean. |
+| python -m ruff format --check src tests scripts | Exact output: **494 files already formatted**; [format.txt](../.tmp/sqlite-a2/reports/format.txt). Later changed-file check: **6 files already formatted**, format-delta.txt. |
+| python -m flake8 src tests | No output, exit 0; flake8.txt (once broad). |
+| python -m mypy (pyproject.toml configuration) | First run: token __reduce__ return annotation incompatible, 1 error / 184 files. Corrected to Never. Final: **Success: no issues found in 184 source files**; [mypy-final.txt](../.tmp/sqlite-a2/reports/mypy-final.txt). |
+| git diff --check / scope / instructions | Clean; AGENTS/CLAUDE byte-identical and unchanged; configs, correction_jobs.py and PM-owned live files unchanged. HEAD d9deac7; no commit/push/staging. |
+
+Evidence classes: unit, mock_contract, replay and Windows CPU native SQLite only. Health and evidence tests exercise both installed drivers without provider/model/network calls. No performance or editing-quality acceptance claimed.
+
+### Archived candidate and targeted mutants
+
+Exact runner, replacement counts, child command arguments and origin assertions: [targeted_checks.py](../.tmp/sqlite-a2/reports/targeted_checks.py), [mutants.json](../.tmp/sqlite-a2/reports/mutants.json). Only src was archived/copied; tests stay current. The fixture's compatibility branch allows the old CandidateExecutionContext to run the same route schedules, without masking behavior.
+
+| Candidate / mutant | Focused result and substantive assertion |
+|---|---|
+| ee4aa4a src, three Sol schedules plus support deadline/randomized and mixed Unicode | **24 failed**: four route invalid transports + randomized invalid transport + mixed property + eighteen forbidden reasons accepted. ee4aa4a-regressions.txt; all failures inspected, no import/harness failure counted. |
+| ee4aa4a AST function in current test module | **4 failed, 10 passed**; loader assignment/self.importer/importlib.__import__/attribute find_spec are missed. ee4aa4a-linter.txt. |
+| M1: final callback returned to worker | **Killed, 1 failed**: on-loop/no-gap transport control refuses to complete. M1-worker-admission.txt. |
+| M2: remove both pending-cancel checks | **Killed, 2 failed**: transport called despite task.cancel in hook/client creation. M2-pending-cancel.txt. |
+| M3: whole-string all becomes any | **Killed, 18 failed**: forbidden mixed reasons accepted. M3-any-character.txt. |
+| M4: consume pop becomes get | **Killed, 1 failed, DID NOT RAISE** for token reuse. M4-reusable-token.txt. |
+| M5: omit final revocation check | **Killed, 1 failed, DID NOT RAISE** after revocation. M5-late-revocation.txt. |
+| M6: omit both final candidate/support deadline checks | **Killed, 2 failed**: dispatch-invalid for each expired deadline. M6-late-deadlines.txt. |
+
+No unchanged RA/RB/RC or prior author mutant replay. No broad suite on copied trees.
+
+### Self-review, residuals and not_run
+
+| Dimension | Final self-review |
+|---|---|
+| Correctness / failure paths | All four requested findings fixed; existing confirmed health/store/binding work retained. Missing prepared/synchronous authority fails closed. Retry and cancellation refusal retain ledger accounting and client closure. |
+| Authorization / evidence | Registry identity/one-use/expiry/revocation, task and context cancellation checked at release. No SQLite/artifact/witness read in final guard. Reports remain measured engine evidence, not authority tokens. |
+| Parsing / configuration | Whole-string ASCII invariant plus independent mixed-string property; raw configuration/evidence reasons retain spaces and reject edge controls. Every changed row/literal above classified. |
+| Concurrency / lifecycle / cleanup | Worker drains on cancellation; weak registry token entries vanish when abandoned; consumed tokens cannot replay; clients/tasks/routes drain. No new executor/pool/server/subprocess service. |
+| API / platform | Installed APIs inspected/tested; Windows CPU evidence only; no claim of Linux/native/CI/provider acceptance. |
+| Tests / docs / scope | Requested selection plus delta sibling tests; old candidate and six mutants fail substantively. Note/index and health wording updated. PM-owned files untouched. |
+
+Residuals retained: N4 post-paid diagnostic evidence loss; N5 Git-checkout inventory requirement; unchanged process-global warnings context; wheel-selection availability/fail-closed approved-hash behavior; inherited bootstrap timing sensitivity (passed in this run); correction-job part 2 and A3 all-writer qualification. Local token revocation is not a cross-process durable revocation protocol.
+
+not_run: full suite (worktree rule); Linux execution and hosted Windows/Ubuntu CI; dependency/wheel installation/download; GPU/model/provider/network/paid calls; live quality/performance; correction-job/A3 all-writer migration/recovery; fresh independent attempt-2 reviews (PM responsibility). No new review chain launched.
+
+Lessons for PM: the prior callback worker move mixed preparation with authority. Keep blocking evidence preparation and live final admission separate, including nested cancellation callbacks. Initial test harness failures above were fixed; no runtime was weakened to satisfy them. As instructed, PM-owned LESSONS_LEARNED.md and implementation-notes.md are unchanged; PM can record this acceptance-time lesson.
+
+
+### Cleanup and exact paths for one commit
+
+Removed **379.73 MiB**, 17,315 owned files, including archived/mutant source copies, disposable pytest scratch and tool caches. Retained only reports plus the main test scratch's 620 protected ledger/run/link entries; exact paths and removal counts are in [cleanup.json](../.tmp/sqlite-a2/reports/cleanup.json). No traversal through links, protected evidence, models or credentials. Mypy incremental-cache databases were explicitly identified as tool caches, not runtime ledgers, and removed. Existing fixture-owned .tmp/tests scopes clean themselves. All tool/process sessions finished; no service started.
+
+The one broad Flake8 run was followed only by a check of the subsequently changed coordinator/route/registry/test files: exit 0, no output, flake8-delta.txt. No repeat on unchanged broad bytes. Final documentation-only task edits do not require runtime replay.
+
+Future PM commit includes exactly the following **17 paths**; exclude .tmp reports/fixtures and the already committed reviews:
+
+~~~text
+docs/architecture.md
+docs/deployment.md
+docs/note/README.md
+docs/note/sqlite-driver-part1.md
+src/image_correction/candidate_coordinator.py
+src/image_correction/config.py
+src/image_correction/gemini_correction_route.py
+src/image_correction/gemini_editor.py
+src/image_correction/gemini_reference_smoke.py
+src/image_correction/reviewed_authorizations.py
+src/image_correction/sqlite_driver.py
+tasks/R3_SQLITE_DRIVER_TASK.md
+tests/unit/test_candidate_coordinator.py
+tests/unit/test_gemini_correction_route.py
+tests/unit/test_gemini_editor.py
+tests/unit/test_reviewed_authorizations.py
+tests/unit/test_sqlite_driver.py
+~~~
+
+Frozen current file hashes: [candidate-files.json](../.tmp/sqlite-a2/reports/candidate-files.json). No staging, commit or push. Branch r3-sqlite-driver-20261008, HEAD d9deac7085882df5d570470060d7406ab9a91d03.
+
+### Handoff
+
+- **Current status:** REVIEWING; **VERDICT: READY for independent attempt-2 review in the assigned CPU/source scope**. R3 release remains gated.
+- **What was already done:** Sol F1/F2 and Claude N1/N2 fixed as classes; confirmed fixes retained. Required scoped suite (1647 passed/24 skipped), final affected delta (421 passed), isolated final schedules/retry (6 passed), static checks, archived candidate replay and six killed mutants; row-by-row audit and permitted cleanup complete.
+- **What the next agent must do:** PM arranges fresh independent delta reviews and decides integration using the 17-path manifest/current hashes. Retain N4/N5 and part-2/platform/CI/all-writer gates; record the lesson in PM-owned files at acceptance.
+- **What must not be repeated:** Broad checks or unchanged mutants on identical bytes; full-suite worktree runs; installs/network/provider/GPU/model calls; secrets/PM-owned/config changes; protected-evidence cleanup; publishing this branch; or treating synthetic cloud-shaped reports as live qualification.

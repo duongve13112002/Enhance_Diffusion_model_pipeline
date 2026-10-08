@@ -296,6 +296,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         instruction: CompiledEditorInstruction,
         *,
         pre_dispatch_validate: Callable[[], None] | None = None,
+        pre_dispatch_prepare: Callable[[], None] | None = None,
     ) -> EditorResult:
         """Send ordered inline image blocks and retain exactly one raw image output."""
 
@@ -305,6 +306,8 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             return _failed(request, EditorResultStatus.FAILED, "gemini_instruction_invalid")
         if pre_dispatch_validate is not None and not callable(pre_dispatch_validate):
             raise TypeError("Gemini pre-dispatch validator must be callable")
+        if pre_dispatch_prepare is not None and not callable(pre_dispatch_prepare):
+            raise TypeError("Gemini pre-dispatch preparation must be callable")
         admission = self._admission_rejection(request, instruction)
         if admission is not None:
             return _failed(request, *admission)
@@ -335,11 +338,21 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                     result = None
                     try:
                         input_blocks = _input_blocks(request, instruction)
-                        if pre_dispatch_validate is not None:
-                            try:
-                                await run_non_abandonable_thread(pre_dispatch_validate)
-                            except Exception as error:
-                                raise GeminiPreDispatchRejectedError() from error
+                        try:
+                            if pre_dispatch_prepare is not None:
+                                await run_non_abandonable_thread(pre_dispatch_prepare)
+                            # Safety-bound: pending cancellation may not have been delivered
+                            # yet (for example cancel() in the final callback).
+                            task = asyncio.current_task()
+                            if task is None or task.cancelling():
+                                raise asyncio.CancelledError()
+                            if pre_dispatch_validate is not None:
+                                pre_dispatch_validate()
+                            if task.cancelling():
+                                raise asyncio.CancelledError()
+                        except Exception as error:
+                            raise GeminiPreDispatchRejectedError() from error
+                        # No scheduling point between final admission and SDK invocation.
                         response = await client.aio.interactions.create(
                             model=self._settings.model_id,
                             input=input_blocks,

@@ -57,13 +57,15 @@ class SqlitePolicy:
         sqlite_version_tuple(self.minimum_version)
         if self.accepted_risk is not None and (
             not isinstance(self.accepted_risk, str)
-            # Safety-bound: a closed visible-glyph alphabet cannot admit Unicode fillers.
-            or not any("!" <= char <= "~" for char in self.accepted_risk)
+            # Safety-bound: reject every code point outside printable ASCII, including
+            # invisible characters mixed into an otherwise visible reason.
+            or not all(" " <= char <= "~" for char in self.accepted_risk)
+            or not self.accepted_risk.strip(" ")
             or len(self.accepted_risk) > 1024
         ):
             raise ValueError(
-                "SQLite accepted risk must be null or contain visible ASCII text "
-                "in a reason of at most 1024 characters"
+                "SQLite accepted risk must be null or printable ASCII text with "
+                "at least one non-space character and at most 1024 characters"
             )
 
 

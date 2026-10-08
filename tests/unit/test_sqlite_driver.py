@@ -89,11 +89,18 @@ def sqlite_imports(source):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
             names = [node.module or ""]
-        elif isinstance(node, ast.Call) and qualified(node.func) in (
-            "importlib.import_module",
-            "importlib.util.find_spec",
-            "__import__",
-            "builtins.__import__",
+        elif isinstance(node, ast.Call) and (
+            qualified(node.func)
+            in (
+                "importlib.import_module",
+                "importlib.util.find_spec",
+                "__import__",
+                "builtins.__import__",
+            )
+            or (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("import_module", "__import__", "find_spec")
+            )
         ):
             argument = (
                 node.args[0]
@@ -125,6 +132,10 @@ def sqlite_imports(source):
         'from builtins import __import__ as load; load("sqlite3")',
         'from importlib import import_module as load; name = "pysqlite3"; load(name)',
         "import sqlite3 as sql",
+        'import importlib; loader = importlib; loader.import_module("sqlite3")',
+        'self.importer.import_module("sqlite3")',
+        'import importlib; importlib.__import__("sqlite3")',
+        'self.importer.find_spec("pysqlite3")',
     ],
 )
 def test_import_linter_aliases(source):
@@ -763,8 +774,12 @@ def test_version_rejects_noncanonical_leading_zeros(parts, index):
 
 @given(st.text(max_size=1050))
 def test_risk_reason_visible_allowlist(text):
-    visible = any("!" <= char <= "~" for char in text)
-    if visible and len(text) <= 1024:
+    # Independent public-contract oracle: string.printable also contains whitespace
+    # controls, which are excluded explicitly by the allowed alphabet below.
+    import string
+
+    allowed = set(string.ascii_letters + string.digits + string.punctuation + " ")
+    if set(text) <= allowed and text.strip(" ") and len(text) <= 1024:
         assert SqlitePolicy("stdlib", "3.51.3", text).accepted_risk == text
     else:
         with pytest.raises(ValueError):
@@ -896,3 +911,98 @@ def test_import_chokepoint_scans_scripts(project_tmp, monkeypatch):
     monkeypatch.setitem(test_driver_import_chokepoint.__globals__, "SOURCE", source)
     with pytest.raises(AssertionError, match=r"scripts/probe\.py"):
         test_driver_import_chokepoint()
+
+
+# The generator inserts an independently classified forbidden character at every
+# possible position in printable text; it never uses the production predicate.
+@given(
+    st.text(
+        alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !?", max_size=40
+    ),
+    st.characters(min_codepoint=127) | st.characters(max_codepoint=31),
+    st.integers(min_value=0, max_value=40),
+)
+def test_mixed_disallowed_risk_reason_refused(text, forbidden, index):
+    position = min(index, len(text))
+    reason = text[:position] + forbidden + text[position:] + " reviewed reason"
+    with pytest.raises(ValueError):
+        SqlitePolicy("stdlib", "999.0.0", reason)
+    with pytest.raises(ValidationError):
+        SqliteSettings(
+            sqlite_driver="stdlib",
+            sqlite_minimum_version="999.0.0",
+            sqlite_accepted_risk=reason,
+        )
+
+
+@pytest.mark.parametrize(
+    "character",
+    [
+        "\u200b",
+        "\u202e",
+        "\u2066",
+        "\x00",
+        "\x1b",
+        "\u0301",
+        "\u034f",
+        "\ue000",
+        "\ud800",
+        "\u2028",
+        "\u2029",
+        "\ufeff",
+        "\u3164",
+        "\u2800",
+        "\u115f",
+        "\u1160",
+        "\u00ad",
+        "\uffa0",
+    ],
+)
+def test_risk_reason_mixed_invisible_probe_refused(character):
+    with pytest.raises(ValueError):
+        SqlitePolicy("stdlib", "999.0.0", "review" + character + " reason")
+
+
+def test_only_validated_risk_reason_serializes(driver, project_tmp):
+    from image_correction.config import SqliteRuntimeIdentity
+    from tests.unit.test_knowledge_api import _client
+
+    accepted = SqlitePolicy(driver.policy.driver, "999.0.0", "Reviewed CPU legacy risk")
+    selected = SqliteDriver(accepted)
+    identity = SqliteRuntimeIdentity.model_validate(selected.identity.as_dict())
+    assert identity.model_dump(mode="json")["accepted_risk"] == accepted.accepted_risk
+    store = KnowledgeStore(
+        project_tmp,
+        "reason.sqlite3",
+        "blobs",
+        store_limits().model_copy(update={"sqlite_policy": accepted}),
+    )
+    with _client(store) as client:
+        body = client.get("/health").json()
+    assert body["status"] == "degraded"
+    assert body["sqlite"]["accepted_risk"] == accepted.accepted_risk
+    forged = selected.identity.as_dict() | {"accepted_risk": "review\u202e reason"}
+    with pytest.raises(ValidationError):
+        SqliteRuntimeIdentity.model_validate(forged)
+
+
+@pytest.mark.parametrize("reason", [" reviewed reason ", "!", "A" * 1024])
+def test_risk_reason_preserved_verbatim_in_config_and_evidence(reason):
+    from image_correction.config import SqliteRuntimeIdentity
+
+    configured = SqliteSettings(
+        sqlite_driver="stdlib", sqlite_minimum_version="999.0.0", sqlite_accepted_risk=reason
+    )
+    assert configured.sqlite_accepted_risk == reason
+    identity = SqliteDriver(configured.sqlite_policy).identity.as_dict()
+    assert SqliteRuntimeIdentity.model_validate(identity).accepted_risk == reason
+
+
+@pytest.mark.parametrize("reason", [" " * 1024, "A" * 1025, "\tReviewed", "Reviewed\n"])
+def test_risk_reason_bounds_and_edge_controls_refused(reason):
+    with pytest.raises(ValueError):
+        SqlitePolicy("stdlib", "3.51.3", reason)
+    with pytest.raises(ValidationError):
+        SqliteSettings(
+            sqlite_driver="stdlib", sqlite_minimum_version="3.51.3", sqlite_accepted_risk=reason
+        )

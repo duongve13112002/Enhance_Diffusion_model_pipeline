@@ -1776,10 +1776,10 @@ async def _run_reference_qualification(
 
             token = _ACTIVE_CASE.set(case_id)
             try:
-                # The immutable witness is written by the adapter's pre-dispatch hook:
-                # after the reservation and transport claim, immediately before dispatch.
+                # Blocking accounting/witness work finishes in an owned worker.
+                # The adapter checks live cancellation on-loop at the SDK handoff.
                 result = await adapter.edit(
-                    request, instruction, pre_dispatch_validate=write_witness
+                    request, instruction, pre_dispatch_prepare=write_witness
                 )
             finally:
                 _ACTIVE_CASE.reset(token)
