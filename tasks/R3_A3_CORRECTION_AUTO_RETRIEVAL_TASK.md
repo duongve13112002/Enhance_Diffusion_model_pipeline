@@ -1,4 +1,4 @@
-# R3-A3: correction-side automatic reference retrieval
+﻿# R3-A3: correction-side automatic reference retrieval
 
 ## Task brief
 
@@ -1707,3 +1707,69 @@ Base tree: `git archive f053381` (`src`, `tests`, `configs`, `contracts`, `promp
 - **What was already done:** F1-F3 and N1 fixed as classes under one invariant; every Sol reproduction is a tracked regression failing on `f053381`; property and pinned sweep added; focused suites, lint, format, flake8, mypy and nine mutants run; scratch removed.
 - **What the next agent must do:** review the delta only (round 2); PM triage; on acceptance update the central docs once (README, `docs/`, `implementation-notes.md`, lessons) and commit the files listed above.
 - **What must not be repeated:** the full suite in the worktree; replaying unchanged mutants; a lock across transport I/O; per-instance fixes; byte accessors on carriers; secrets, GPU, provider or network work; commit or push by the implementer.
+
+## PM triage of attempt 7 fix review round 2 (2026-10-08, final round of the chain)
+
+- Sol round 2 (`tasks/R3_A3_REVIEW_A7FIX_SOL.md`): FAIL. FIX-F1 P1 (consumer close revokes a snapshot, then admits fresh operations), FIX-F2 P1 (process-local `AUTHORITY_LOCK` cannot order another process's durable purge marker), FIX-F3 P2 (a completed backing task is reported timed out). Round-1 F3 and N1 are fixed. All three are confirmed; Gemini's delta review (READY) missed both P1s.
+- Two rounds are spent and both P1s are wrong-authorization classes, so the chain closes as FAIL and decision 170c/175d applies: research round (Astra, `tasks/R3_A3_A8_DESIGN_RESEARCH_ASTRA.md`), one Fable advisory, then the design below as a new attempt chain.
+
+## Attempt 8 design brief (2026-10-08, PM synthesis of the 170c research round)
+
+Sources: Astra research (C5 recommended), Fable advisory ([R3_A3_A8_ADVISORY_FABLE.md](R3_A3_A8_ADVISORY_FABLE.md), B-bracket variant of C5), note [N061](../docs/note/N061-sqlite-wal-reset-runtime.md). Proposed names are design notation until implemented.
+
+### PM decisions (pending user review; decision 175c pre-approved PM decisions, these are logged in STATUS)
+
+| # | Question (Astra open question) | Decision |
+|---|---|---|
+| D1 | Guarantee boundary (Q1) | Authority holds at **H**, the handoff commit to the internal invocation boundary. Copies already handed are not recalled. A8-11 (pause between **H** and SDK entry, then revoke) is an **allowed history**, not a finding. A claim of authority at SDK entry or socket write is out of scope (it would need an egress owner, C4). |
+| D2 | Design (Q2) | C5 in Fable's **B-bracket** form: the handoff holds one nonblocking SQLite `BEGIN IMMEDIATE` reservation **B** (private connection, `timeout=0`, ended by `ROLLBACK`), runs the existing validators (their fresh per-call connections are current because **B** excludes every committer and the store refuses non-WAL, `correction_jobs.py:2579-2608`, `:2965-2967`), then takes **L** as a leaf lock for the local recheck and commit. No read-view plumbing through validators. If implementation finds any long-lived read connection or a read transaction opened before **B**, stop and report: the read-view variant (Astra) then becomes necessary. |
+| D3 | Contention (Q3) | Handoff admission is one nonblocking attempt; busy returns a distinct `handoff_busy` refusal, counted, never retried inside the gate (the consumer's existing bounded retry passes a fresh **H**). Purge and ordinary store writes keep `correction.store.busy_timeout_ms`. A purge busy before **D** reports not-committed; an active **U** after **D** reports revoked, drain incomplete; the two never share a success-shaped result. |
+| D4 | Purge-complete meaning (Q4) | Keeps the disk and artifact-drain meaning; already-handed buffers and remote copies are outside it. Documented, not redesigned. |
+| D5 | Rollout and storage (Q5) | Store schema version bump (7 to 8) with stop-all-processes migration and the existing per-open version check; no hot rolling upgrade. Process crash is in scope; power-loss durability is a recorded residual. A SQLite build with the WAL-reset fix (3.50.7+ or 3.51.3+, N061) is a **release-qualification gate**, not a design blocker and not a runtime refusal: runs record `sqlite3.sqlite_version`; the runtime option is chosen after the N061 verification (Luna job, 2026-10-08). |
+| D6 | Clock (Q6) | Keep the injected aware clock, one sample under **L** with no work after it, and the ATK-PRO-05 residual. A monotonic cap is a separate task. |
+| D7 | FIX-F3 semantics (Q7) | Backing-terminal wins at owner resumption; a revoked token is never revived; caller cancellation still propagates. Applies to task-backed and thread-backed work (`admitted_threads.py:184-191`, `:235-245`: `expire()` consults the backing future, not only the proxy result). |
+| D8 | Lineage digest under **B** | Measure the **B** hold time with the lineage parent check (`reviewed_authorizations.py:1566-1588`). If explicit-only writes fail at the configured busy budget, hoist the immutable digest work before **B** and keep only the parent row check inside. |
+
+### Invariant (allowlist)
+
+1. A handoff commits only inside one **B** held by this thread and one **L** nested inside it; **B** ends (rollback) before any transport call; **L** is a leaf: no SQL, filesystem or network work and no other lock is acquired under it. Allowed nesting: **U -> B -> L** (handoff), **B** alone (purge marker), **U -> B** (deletion and completion). Forbidden: **L -> B**, **B -> U**, consumer lock -> **L**, any I/O under **L**, transport under **B**.
+2. Every durable predicate (purge markers, authorization index and payload, review and bundle artifact sets, lineage parent ETag, state and cancel) is read on a connection opened after **B** began and closed before **B** ends; no validator writes.
+3. Local predicates are rechecked under **L** after the durable reads: admission live and its group OPEN, dispatch scope active, lease registered, use grant registered with this dispatch owner, `now < deadline` (margin already applied).
+4. File predicates stay safe only because artifact rows are immutable (triggers `correction_jobs.py:3132-3136`), bytes are hash-checked, deletion happens after **D** under **U**, and an unreadable marker fails closed (`:1709-1712`); the brief's tests pin these four reasons.
+5. `OperationGroup` moves OPEN -> CLOSING once, under **L**; every consumer close calls `begin_close()` before drain; an admission after CLOSING is dead for automatic use (typed refusal only on automatic paths; explicit paths keep base behaviour); close never reopens. `revoke_current()` may remain for non-terminal batch cancellation only.
+6. Terminal classification reads the backing task or future, never only the proxy (D7).
+7. Purge marker commit uses ordinary SQLite writer exclusion with no process-local lock: both marker paths delegate to one idempotent store marker method, and **L** is no longer held around `add_artifact` (`correction_jobs.py:1920-1926`, `:1960-1966`). **U** is tried once, non-blocking.
+8. Exactly one internal invocation owner takes the prepared plan; no public permit, reusable result or lazy reader escapes; each application-level retry passes a new **H**.
+
+### Research required before code
+
+- Python 3.12 `sqlite3`: `isolation_level=None`, `timeout=0`, `BEGIN IMMEDIATE` busy behaviour and error class on Windows and Linux (reuse Astra's probe evidence; record the version).
+- Every store read and write reached from `require_current()` and both purge paths: confirm per-call connections and no long-lived read transaction (D2 stop condition).
+- The N061 runtime verification result (D5).
+
+### Configuration impact
+
+- No new user setting. `correction.store.busy_timeout_ms`, `correction.references.use_lease_ttl_seconds`, `expiry_safety_margin_seconds` and the transport retry settings are unchanged and still honoured.
+- Nonblocking handoff admission (`timeout=0`) is **safety-bound**: one attempt, no sleep or backoff; profile comments in `configs/dev.yaml`, `configs/linux-h200.yaml` and `configs/services/correction.example.yaml` state its difference from the ordinary store timeout.
+- Store schema version 8 and the fixed refusal codes (`handoff_busy`, not-committed, revoked-drain-incomplete) are protocol-bound.
+- SQLite runtime version: release-qualification requirement in `docs/dependencies-and-environments.md` (D5), recorded per run.
+
+### Acceptance (tracked tests; each fails on `71feac4` where it covers a reproduced defect)
+
+- The five Sol FIX-F1 registration schedules plus the async Images and Gemini variants; failed, repeated and concurrent close never reopens.
+- Two-process D/H race in both orders with barriers or pipe acknowledgements (never wall-clock ordering): `D < H` or `C < H` gives zero invocations; `H < D` gives at most one invocation and no later handoff. A8-11 asserted as an allowed history.
+- Self-BUSY detection: a validator write inside the bracket fails the test (patch `_write_transaction`); every connection opened inside the bracket is closed before it ends (patch `sqlite3.connect`).
+- Lock-order probe: another thread revokes local authority while the **B** holder is paused in store I/O.
+- Parent-job ETag or cancel change during a child handoff; both purge marker paths, generic `add_artifact`, retention and owner revoke excluded by **B**.
+- FIX-F3: `expire()` and the Images wait with task-done and future-done copy lag, exception and cancellation results; caller cancellation still propagates.
+- Explicit-input and off-mode behaviour matches `aeadc07` (12 off pins, ten off profiles, T3/T5, 6b frozen interfaces).
+- Hypothesis state machine per Astra's plan (pure model plus a bounded real two-process driver); attack list A8-01..A8-21 as a tracked table.
+- Measured **B** hold time and unrelated-job write impact (D8), reported, not inferred.
+- 3-10 targeted mutants (remove group check; unreserved read instead of `BEGIN IMMEDIATE`; end **B** before the local commit; proxy-only timeout; omit parent validation); ruff, format, flake8 and mypy once on changed files; focused suites only; Windows native run, Linux by CI at the batch push.
+
+### Sequence
+
+1. Design review: a fresh Sol and Gemini review this brief against the research doc and the Fable advisory (findings only on the design; no code).
+2. Pre-mortem: Gemini extends A8-01..A8-21 into a class-grouped attack catalogue.
+3. Implementation: Astra (high), one attempt chain, from `71feac4`; about 100-180 runtime LOC for the B-bracket plus group closing and FIX-F3, and tests.
+4. Review: fresh Sol plus Gemini (high-risk: two reviewers); Opus once on the R3 batch candidate.
