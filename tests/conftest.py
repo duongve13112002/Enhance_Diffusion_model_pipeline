@@ -9,7 +9,8 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Iterator
+import warnings
+from collections.abc import Callable, Generator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +19,8 @@ from uuid import uuid4
 import hypothesis.configuration
 import pytest
 from hypothesis import settings
+
+from tests.fixture_cleanup import OwnedFixtureDirectory
 
 # Property-based tests (user decision 130). Hypothesis storage stays under the
 # project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
@@ -187,6 +190,38 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+_CURRENT_TEST_CLEANUPS: list[list[Callable[[], None]]] = []
+
+
+@pytest.fixture(autouse=True)
+def _test_teardown_tracker() -> Generator[None, None, None]:
+    """Track active test execution to run registered fixture cleanups at teardown."""
+
+    cleanups: list[Callable[[], None]] = []
+    _CURRENT_TEST_CLEANUPS.append(cleanups)
+    try:
+        yield
+    finally:
+        for index, active in enumerate(_CURRENT_TEST_CLEANUPS):
+            if active is cleanups:
+                del _CURRENT_TEST_CLEANUPS[index]
+                break
+        for cleanup in reversed(cleanups):
+            try:
+                cleanup()
+            except Exception as exc:
+                warnings.warn(f"Fixture teardown cleanup failed: {exc}", stacklevel=2)
+
+
+def register_test_cleanup(cleanup_fn: Callable[[], None]) -> bool:
+    """Register a cleanup callback for the active test's teardown."""
+
+    if _CURRENT_TEST_CLEANUPS:
+        _CURRENT_TEST_CLEANUPS[-1].append(cleanup_fn)
+        return True
+    return False
+
+
 def _remove_project_tmp(path: Path) -> None:
     """Remove one test-owned scratch directory; tolerate an owner removing it first."""
 
@@ -195,20 +230,35 @@ def _remove_project_tmp(path: Path) -> None:
 
 
 @contextlib.contextmanager
-def _project_tmp_scope(project_root: Path, node_id: str) -> Iterator[Path]:
+def _project_tmp_scope(project_root: Path, node_id: str) -> Generator[Path, None, None]:
     """Own one per-test scratch directory and remove it when the scope ends."""
 
     node_digest = hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:12]
-    path = project_root / ".tmp" / "tests" / f"{node_digest}-{uuid4().hex[:8]}"
-    path.mkdir(parents=True, exist_ok=True)
+    owned = OwnedFixtureDirectory.create(project_root, f"{node_digest}-{uuid4().hex[:8]}")
     try:
-        yield path
+        yield owned.directory
     finally:
-        _remove_project_tmp(path)
+        owned.cleanup()
+        if owned.directory.exists():
+            # Strict teardown: OwnedFixtureDirectory reports failures as warnings, so a
+            # leaked handle would otherwise pass silently. Retry once only while the tree
+            # and its ancestors keep their recorded identity, so the OS refusal (WinError
+            # 32 for an open handle) fails the test; a replaced tree is never removed here.
+            owned_now = os.path.samestat(
+                owned.identity, os.stat(owned.directory, follow_symlinks=False)
+            ) and all(
+                os.path.samestat(expected, os.stat(path, follow_symlinks=False))
+                for path, expected in owned.ancestors
+            )
+            if not owned_now:
+                raise RuntimeError(
+                    f"Fixture directory lost its recorded ownership: {owned.directory}"
+                )
+            _remove_project_tmp(owned.directory)
 
 
 @pytest.fixture
-def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
+def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Generator[Path, None, None]:
     """Create a per-test directory below the ignored project-local temporary root."""
 
     with _project_tmp_scope(project_root, request.node.nodeid) as path:

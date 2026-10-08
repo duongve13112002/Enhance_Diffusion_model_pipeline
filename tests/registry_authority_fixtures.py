@@ -1,9 +1,12 @@
 """Test-owned durable registries for visual authority boundary tests."""
 
+import atexit
 import hashlib
 import io
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, Self
 from uuid import uuid4
 
 from PIL import Image
@@ -33,6 +36,8 @@ from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 from image_correction.support_assembly import policy_sha256
+from tests.conftest import register_test_cleanup
+from tests.fixture_cleanup import OwnedFixtureDirectory
 
 
 def review_context():
@@ -121,6 +126,48 @@ def review_bundle(plan: ReviewedPlanReplay, context=None):
     )
 
 
+class RegistryAuthorityResult(tuple):
+    """Tuple (registry, authority) that manages directory cleanup at teardown."""
+
+    def __new__(
+        cls,
+        registry: ReviewedExecutionRegistry,
+        authority: Any,
+        *,
+        directory: Path | None = None,
+        cleanup_fn: Callable[[], None] | None = None,
+    ) -> Self:
+        return super().__new__(cls, (registry, authority))
+
+    def __init__(
+        self,
+        registry: ReviewedExecutionRegistry,
+        authority: Any,
+        *,
+        directory: Path | None = None,
+        cleanup_fn: Callable[[], None] | None = None,
+    ) -> None:
+        self._directory = directory
+        self._cleanup_fn = cleanup_fn
+        self._closed = False
+
+    @property
+    def directory(self) -> Path | None:
+        return self._directory
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            if self._cleanup_fn is not None:
+                self._cleanup_fn()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        self.close()
+
+
 def review_registry(
     root: Path,
     plan: ReviewedPlanReplay,
@@ -145,46 +192,60 @@ def review_registry(
         request, frozen = request_with_references(request, review.ledger, reference_bindings)
         reference_bytes = frozen.model_dump_json().encode()
     request_bytes = request.model_dump_json().encode()
-    directory = root / ".tmp" / "tests" / f"visual-registry-{uuid4().hex}"
-    store = CorrectionJobStore(
-        root,
-        directory / "store.sqlite3",
-        directory / "artifacts",
-        CorrectionStoreLimits(
-            busy_timeout_ms=500,
-            max_transaction_records=2,
-            max_recovery_jobs=10,
-            retention_seconds=60,
-        ),
-    )
-    store.create_job(
-        "job-1",
-        actor_id="reviewer",
-        idempotency_key="submit",
-        request_sha256=request_digest(request_bytes, source_bytes, reference_bytes),
-        deadline_at=datetime.now(UTC) + timedelta(minutes=5),
-    )
-    store.add_artifact("job-1", CorrectionArtifactKind.REQUEST, "application/json", request_bytes)
-    store.add_artifact("job-1", CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source_bytes)
-    if reference_bytes:
-        store.add_artifact(
-            "job-1", CorrectionArtifactKind.REFERENCE_BUNDLE, "application/json", reference_bytes
+    owned = OwnedFixtureDirectory.create(root, f"visual-registry-{uuid4().hex}")
+    directory = owned.directory
+    try:
+        if not register_test_cleanup(owned.cleanup):
+            atexit.register(owned.cleanup)
+        store = CorrectionJobStore(
+            root,
+            directory / "store.sqlite3",
+            directory / "artifacts",
+            CorrectionStoreLimits(
+                busy_timeout_ms=500,
+                max_transaction_records=2,
+                max_recovery_jobs=10,
+                retention_seconds=60,
+            ),
         )
-    provenance = plan.provenance
-    record, _ = store.add_artifact(
-        "job-1",
-        CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
-        "application/json",
-        review.model_dump_json().encode(),
-    )
-    registry = ReviewedExecutionRegistry(store, config_sha256=provenance.config_sha256)
-    authority = registry.resolve_review_bundle(
-        "job-1",
-        actor_id="reviewer",
-        expected_bundle_sha256=record.sha256,
-        audit_context=context,
-    )
-    return registry, authority
+        store.create_job(
+            "job-1",
+            actor_id="reviewer",
+            idempotency_key="submit",
+            request_sha256=request_digest(request_bytes, source_bytes, reference_bytes),
+            deadline_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+        store.add_artifact(
+            "job-1", CorrectionArtifactKind.REQUEST, "application/json", request_bytes
+        )
+        store.add_artifact("job-1", CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source_bytes)
+        if reference_bytes:
+            store.add_artifact(
+                "job-1",
+                CorrectionArtifactKind.REFERENCE_BUNDLE,
+                "application/json",
+                reference_bytes,
+            )
+        provenance = plan.provenance
+        record, _ = store.add_artifact(
+            "job-1",
+            CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+            "application/json",
+            review.model_dump_json().encode(),
+        )
+        registry = ReviewedExecutionRegistry(store, config_sha256=provenance.config_sha256)
+        authority = registry.resolve_review_bundle(
+            "job-1",
+            actor_id="reviewer",
+            expected_bundle_sha256=record.sha256,
+            audit_context=context,
+        )
+        return RegistryAuthorityResult(
+            registry, authority, directory=directory, cleanup_fn=owned.cleanup
+        )
+    except BaseException:
+        owned.cleanup()
+        raise
 
 
 def request_with_references(request, ledger, bindings):
