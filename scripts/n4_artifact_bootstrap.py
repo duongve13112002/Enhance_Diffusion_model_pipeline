@@ -29,6 +29,7 @@ def main() -> int:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--code-root", type=Path, required=True)
     parser.add_argument("--manifest", required=True)
+    parser.add_argument("--manifest-sha256")
     parser.add_argument("--variant", choices=("small", "base", "large", "giant"), required=True)
     parser.add_argument("--lock-timeout-seconds", type=float, required=True)
     parser.add_argument("--stale-lock-seconds", type=float, required=True)
@@ -38,7 +39,7 @@ def main() -> int:
         root, code = Path(args.project_root.absolute()), Path(args.code_root.absolute())
         _guard(root, root)
         _guard(code, code)
-        manifest = approved_manifest(code, args.manifest, None, args.variant)
+        manifest = approved_manifest(code, args.manifest, args.manifest_sha256, args.variant)
         verified = ArtifactBootstrapper(
             ProjectPaths(root),
             HuggingFaceHubDownloader(),

@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -68,6 +69,563 @@ def test_import_origin() -> None:
     spec = importlib.util.find_spec("image_correction")
     assert spec is not None and spec.origin is not None
     assert Path(spec.origin).parent == ROOT / "src/image_correction"
+
+
+def isolated_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """Trusted blob/Git and verifier doubles; actual isolated child interpreter."""
+    root = tmp_path / "checkout"
+    marker = tmp_path / "project-imported"
+    files = {
+        "scripts/n4_isolated_launch.py": (ROOT / "scripts/n4_isolated_launch.py").read_bytes(),
+        "scripts/n4_gpu_comparison.py": (
+            b"import image_correction\nfrom pathlib import Path\n"
+            b"import json\nprint(json.dumps({'origin': image_correction.__file__}))\n"
+        ),
+        "scripts/n4_artifact_bootstrap.py": b"import image_correction\n",
+        "src/image_correction/n4_binding.py": (
+            b"def execution_binding(root, commit): return {}\n"
+            b"def startup_provenance(): return {'labelled_double': True}\n"
+        ),
+        "scripts/n4_gpu_release_fix2.ps1": b"# labelled launcher closure\n",
+        "src/image_correction/__init__.py": (
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('imported')\n"
+        ).encode(),
+    }
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    blobs = {name: data.hex() for name, data in files.items()}
+    blob_path = tmp_path / "trusted-blobs.json"
+    blob_path.write_text(json.dumps(blobs))
+    driver = tmp_path / "isolated-driver.py"
+    driver.write_text(
+        "import json, runpy, sys\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
+        f"module = runpy.run_path({str(root / 'scripts/n4_isolated_launch.py')!r})\n"
+        f"blobs = json.loads(Path({str(blob_path)!r}).read_text())\n"
+        "def git_double(command, **kwargs):\n"
+        "    assert command[0] == 'git' and command[-2] == 'show'\n"
+        "    return SimpleNamespace(stdout=bytes.fromhex(blobs[command[-1].split(':', 1)[1]]))\n"
+        "module['subprocess'].run = git_double\n"
+        "sys.argv = ['isolated', *sys.argv[1:]]\n"
+        "raise SystemExit(module['main']())\n"
+    )
+    return root, driver, blobs
+
+
+def isolated_child(
+    root: Path, driver: Path, *, isolated: bool = True, powershell_path: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = (root / "src").as_posix()
+    return subprocess.run(
+        [
+            sys.executable,
+            *(["-I"] if isolated else []),
+            "-B",
+            str(driver),
+            "--code-root",
+            str(root),
+            "--implementation-commit",
+            "a" * 40,
+            "--powershell-path",
+            str(powershell_path or root / "scripts/n4_gpu_release_fix2.ps1"),
+            "--entrypoint",
+            "comparison",
+        ],
+        env=environment,
+        cwd=root / "scripts",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("location", ["src", "scripts"])
+def test_n4var_isolated_child_ignores_worktree_sitecustomize(tmp_path: Path, location: str) -> None:
+    root, driver, _ = isolated_fixture(tmp_path)
+    hook_marker = tmp_path / "hook-executed"
+    (root / location / "sitecustomize.py").write_text(
+        f"from pathlib import Path\nPath({str(hook_marker)!r}).write_text('BAD')\n"
+    )
+    result = isolated_child(root, driver)
+    assert result.returncode == 0, result.stderr
+    assert not hook_marker.exists()
+    assert (tmp_path / "project-imported").exists()
+    origin = json.loads(result.stdout.splitlines()[-1])["origin"]
+    assert Path(origin) == root / "src/image_correction/__init__.py"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "scripts/n4_gpu_comparison.py",
+        "scripts/n4_artifact_bootstrap.py",
+        "src/image_correction/n4_binding.py",
+        "scripts/n4_gpu_release_fix2.ps1",
+    ],
+)
+def test_n4var_launch_hash_mismatch_before_project_import(tmp_path: Path, target: str) -> None:
+    root, driver, _ = isolated_fixture(tmp_path)
+    path = root / target
+    path.write_bytes(path.read_bytes() + b"\nraise RuntimeError('unverified executed')\n")
+    result = isolated_child(root, driver)
+    assert result.returncode == 2
+    assert "launch hash mismatch: " + target in result.stderr
+    assert "unverified executed" not in result.stderr
+    assert not (tmp_path / "project-imported").exists()
+
+
+def test_n4var_requires_isolated_flag(tmp_path: Path) -> None:
+    root, driver, _ = isolated_fixture(tmp_path)
+    result = isolated_child(root, driver, isolated=False)
+    assert result.returncode == 2 and "requires python -I" in result.stderr
+    assert not (tmp_path / "project-imported").exists()
+
+
+def test_n4var_executing_powershell_path_hash_is_checked(tmp_path: Path) -> None:
+    root, driver, _ = isolated_fixture(tmp_path)
+    executed = tmp_path / "executing.ps1"
+    executed.write_bytes((root / "scripts/n4_gpu_release_fix2.ps1").read_bytes() + b"# drift\n")
+    result = isolated_child(root, driver, powershell_path=executed)
+    assert result.returncode == 2 and "executing PowerShell hash mismatch" in result.stderr
+    assert not (tmp_path / "project-imported").exists()
+
+
+def test_n4var_bootstrap_manifest_digest_refuses_before_acquisition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "n4_bootstrap_digest_test", ROOT / "scripts/n4_artifact_bootstrap.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def forbidden(*args: Any) -> Any:
+        pytest.fail("manifest digest refusal must precede acquisition")
+
+    monkeypatch.setattr(module.ArtifactBootstrapper, "ensure", forbidden)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bootstrap",
+            "--project-root",
+            str(ROOT),
+            "--code-root",
+            str(ROOT),
+            "--manifest",
+            "configs/artifacts/dinov2-base.json",
+            "--manifest-sha256",
+            "0" * 64,
+            "--variant",
+            "base",
+            "--lock-timeout-seconds",
+            "0.4",
+            "--stale-lock-seconds",
+            "1.2",
+        ],
+    )
+    with pytest.raises(SystemExit) as caught:
+        module.main()
+    assert caught.value.code == 2
+
+
+def test_n4var_startup_provenance_is_allowlisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sysconfig, "get_path", lambda *a: str(tmp_path))
+    (tmp_path / "approved.pth").write_bytes(b"# test-only startup declaration\n")
+    monkeypatch.setenv("CUDA_MODULE_LOADING", "LAZY")
+    monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    monkeypatch.setenv("UNRELATED_TEST_VALUE", "must-not-be-recorded")
+    value = binding_module.startup_provenance()
+    assert value["venv_pth"] == [
+        {"name": "approved.pth", "sha256": sha((tmp_path / "approved.pth").read_bytes())}
+    ]
+    assert value["cuda_environment"]["CUDA_MODULE_LOADING"] == "LAZY"
+    assert value["cuda_environment"]["PYTORCH_CUDA_ALLOC_CONF"] == "expandable_segments:True"
+    assert "UNRELATED_TEST_VALUE" not in value["cuda_environment"]
+
+
+def pm_arguments(root: Path, variant: str = "giant") -> list[str]:
+    return [
+        "-ProjectRoot",
+        str(root),
+        "-ImplementationCommit",
+        "a" * 40,
+        "-Variant",
+        variant,
+        "-RunWorktree",
+        str(root / f".tmp/worktrees/run-{variant}"),
+        "-OutputLog",
+        str(root / f".tmp/calibration/{variant}.log"),
+        "-DriverTimeoutSeconds",
+        "0.7",
+        "-VisibleGpuId",
+        "3",
+        "-ArtifactLockTimeoutSeconds",
+        "0.4",
+        "-ArtifactStaleLockSeconds",
+        "1.2",
+    ]
+
+
+def run_pm(script: Path, root: Path, variant: str = "giant") -> subprocess.CompletedProcess[str]:
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return subprocess.run(
+        [str(powershell), "-NoProfile", "-File", str(script), *pm_arguments(root, variant)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PM adapter")
+def test_n4var_pm_existing_log_refused_without_overwrite(tmp_path: Path) -> None:
+    log = tmp_path / ".tmp/calibration/giant.log"
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"ORIGINAL PROCESS-EXIT EVIDENCE\n")
+    result = run_pm(ROOT / "scripts/n4_gpu_release_fix2.ps1", tmp_path)
+    assert result.returncode != 0
+    assert log.read_bytes() == b"ORIGINAL PROCESS-EXIT EVIDENCE\n"
+    assert not (tmp_path / ".tmp/worktrees/run-giant").exists()
+    assert not log.with_name(log.name + ".failure.json").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PM adapter")
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        "-OutputLog",
+        "-RunWorktree",
+        "-DriverTimeoutSeconds",
+        "-ArtifactLockTimeoutSeconds",
+        "-ArtifactStaleLockSeconds",
+    ],
+)
+def test_n4var_pm_invalid_paths_and_timeouts_refuse_before_child(
+    tmp_path: Path,
+    parameter: str,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    arguments = pm_arguments(project)
+    index = arguments.index(parameter) + 1
+    if parameter == "-OutputLog":
+        arguments[index] = str(tmp_path / "outside.log")
+    elif parameter == "-RunWorktree":
+        arguments[index] = str(project / ".tmp/worktrees/wrong-small")
+    else:
+        arguments[index] = "0"
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [
+            str(powershell),
+            "-NoProfile",
+            "-File",
+            str(ROOT / "scripts/n4_gpu_release_fix2.ps1"),
+            *arguments,
+        ],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert not (tmp_path / "outside.log").exists()
+    assert not (project / ".tmp/worktrees").exists()
+    if parameter != "-OutputLog":
+        report_path = project / ".tmp/calibration/giant.log.failure.json"
+        assert json.loads(report_path.read_bytes())["status"] == "setup_failed"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PM adapter")
+def test_n4var_pm_setup_failure_retains_worktree_and_report(tmp_path: Path) -> None:
+    script = tmp_path / "pm-double.ps1"
+    source = (ROOT / "scripts/n4_gpu_release_fix2.ps1").read_text()
+    # No Git registration: a labelled setup double creates only the test-owned directory.
+    double = """
+function git {
+    New-Item -ItemType Directory -Force $gpuWt | Out-Null
+    Write-Output 'test-owned setup failed after directory creation'
+    $global:LASTEXITCODE = 7
+}
+"""
+    source = source.replace("try {\n    Write-PmLog", double + "\ntry {\n    Write-PmLog", 1)
+    script.write_text(source)
+    result = run_pm(script, tmp_path)
+    assert result.returncode == 1, result.stderr
+    worktree = tmp_path / ".tmp/worktrees/run-giant"
+    assert worktree.is_dir()
+    log = tmp_path / ".tmp/calibration/giant.log"
+    assert "setup failed after directory creation" in log.read_text()
+    report = json.loads(log.with_name(log.name + ".failure.json").read_bytes())
+    assert report["status"] == "setup_failed" and report["stage"] == "setup"
+    assert report["worktree_retained"] is True and report["model_loaded"] is False
+    assert report["variant"] == "giant" and report["implementation_commit"] == "a" * 40
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PM adapter")
+@pytest.mark.parametrize(
+    "run_exit,smi_exit,memory", [(3, 0, ""), (0, 7, ""), (0, 0, "1, N/A"), (0, 0, "")]
+)
+def test_n4var_pm_streams_output_preserves_run_exit_and_offline_scope(
+    tmp_path: Path,
+    run_exit: int,
+    smi_exit: int,
+    memory: str,
+) -> None:
+    """Real child interpreter/stdout/stderr; Git and driver are labelled CPU doubles."""
+    source = (ROOT / "scripts/n4_gpu_release_fix2.ps1").read_text()
+    source_root = tmp_path / ".tmp/worktrees/r3-bounded-drift/.tmp/calibration"
+    source_root.mkdir(parents=True)
+    for name in ("r3p-n4-pilot-cpu-freeze-20261008.json", "r3p-n4-cpu-profile-20261008.json"):
+        (source_root / name).write_text("{}")
+    driver = tmp_path / "python-driver.py"
+    driver.write_text(
+        "import json, os, sys\nfrom pathlib import Path\n"
+        "entry = sys.argv[sys.argv.index('--entrypoint') + 1]\n"
+        "print('CHILD stdout ' + entry)\nprint('CHILD stderr ' + entry, file=sys.stderr)\n"
+        "assert sys.flags.isolated\n"
+        "online = entry == 'bootstrap'\n"
+        "assert os.environ['HF_HUB_OFFLINE'] == ('0' if online else '1')\n"
+        "assert os.environ['TRANSFORMERS_OFFLINE'] == ('0' if online else '1')\n"
+        "if 'seal' in sys.argv:\n"
+        "    Path(sys.argv[sys.argv.index('--output') + 1]).write_text('{}')\n"
+        f"raise SystemExit({run_exit} if 'run' in sys.argv else 0)\n"
+    )
+    # Override only native tool selection and the launcher file in the scratch script.
+    source = source.replace(
+        "$py = Join-Path $project '.venv/Scripts/python.exe'", f"$py = '{sys.executable}'"
+    )
+    source = source.replace(
+        "$launcher = Join-Path $gpuWt 'scripts/n4_isolated_launch.py'", f"$launcher = '{driver}'"
+    )
+    double = f"""
+function git {{
+    New-Item -ItemType Directory -Force (Join-Path $gpuWt 'configs/evaluation') | Out-Null
+    @'
+{{"model_variant":"giant",
+"model_manifest":"configs/artifacts/test.json",
+"model_manifest_sha256":"test"}}
+'@ | Set-Content (Join-Path $gpuWt 'configs/evaluation/r3-n4-gpu-giant.json')
+    $global:LASTEXITCODE = 0
+}}
+function nvidia-smi {{
+    Write-Output '{memory}'
+    $global:LASTEXITCODE = {smi_exit}
+}}
+"""
+    source = source.replace("try {\n    Write-PmLog", double + "\ntry {\n    Write-PmLog", 1)
+    script = tmp_path / "pm-double.ps1"
+    script.write_text(source)
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [
+            str(powershell),
+            "-NoProfile",
+            "-File",
+            str(script),
+            *pm_arguments(tmp_path),
+            "-AllowDownload",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    log = tmp_path / ".tmp/calibration/giant.log"
+    text = log.read_text()
+    assert "CHILD stdout bootstrap" in text and "CHILD stderr bootstrap" in text
+    assert "CHILD stdout comparison" in text and "CHILD stderr comparison" in text
+    assert f"PM Python exit code: {run_exit}" in text
+    assert f"PM post-exit nvidia-smi exit code: {smi_exit}" in text
+    assert result.returncode == (run_exit or (1 if smi_exit or memory else 0)), text
+    if not (run_exit or smi_exit or memory):
+        assert "CHILD stdout verify" in text and "PM post-exit no process memory: PASS" in text
+
+
+def test_n4var_giant_insufficient_memory_refuses_before_pilot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    library_double: Any,
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    real_admission = gpu.admit_resources
+    options = gpu_fixture(tmp_path, monkeypatch)
+    code = options["code_root"]
+    selected = metric.N4PilotSettings.model_validate_json(
+        (ROOT / "configs/evaluation/r3-n4-gpu-giant.json").read_bytes()
+    )
+    manifest = code / selected.model_manifest
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes((ROOT / selected.model_manifest).read_bytes())
+    options["profile_path"].write_text(selected.model_dump_json())
+    options["profile_sha256"] = sha(options["profile_path"].read_bytes())
+    seal = json.loads(options["freeze_path"].read_bytes())
+    seal.update(
+        model_variant="giant",
+        profile_sha256=options["profile_sha256"],
+        artifact_manifest_sha256=selected.model_manifest_sha256,
+        gpu_resources=gpu.resource_policy(code, selected),
+    )
+    options["freeze_path"].write_text(json.dumps(seal))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+    monkeypatch.setattr(gpu, "admit_resources", real_admission)
+    monkeypatch.setattr(gpu, "_torch", lambda: library_double[0])
+
+    def forbidden(**kwargs: Any) -> Any:
+        pytest.fail("resource refusal must precede pilot/model loading")
+
+    monkeypatch.setattr(gpu, "run_pilot", forbidden)
+    report = gpu.run_gpu(**options)
+    assert report["status"] == "failed"
+    assert report["resource_admission"] is None
+    assert report["error"]["type"] == "CalibrationError"
+    assert report["allocator_returned_to_baseline"] is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PM adapter")
+@pytest.mark.parametrize("variant", ["small", "base", "large", "giant", "all", "SMALL", "unknown"])
+def test_n4var_pm_variant_validation(tmp_path: Path, variant: str) -> None:
+    header = (ROOT / "scripts/n4_gpu_release_fix2.ps1").read_text().split("# Invoke only", 1)[0]
+    script = tmp_path / "parameters.ps1"
+    script.write_text(header + "\nWrite-Output $Variant\n")
+    result = run_pm(script, tmp_path, variant)
+    if variant in {"all", "unknown", "SMALL"}:
+        assert result.returncode != 0
+    else:
+        assert result.returncode == 0 and result.stdout.strip() == variant
+
+
+@pytest.mark.parametrize(
+    "change", [{"dtype": "float32"}, {"batch_size": 2}, {"global_long_side": 532}]
+)
+def test_n4var_giant_profile_refuses_incompatible_compute(change: dict[str, Any]) -> None:
+    from image_correction import n4_gpu as gpu
+
+    data = json.loads((ROOT / "configs/evaluation/r3-n4-gpu-giant.json").read_bytes())
+    data.update(change)
+    selected = metric.N4PilotSettings.model_validate_json(json.dumps(data))
+    with pytest.raises(CalibrationError, match="resource profile"):
+        gpu.resource_policy(ROOT, selected)
+
+
+@pytest.mark.parametrize("variant", ["small", "base", "large", "giant"])
+def test_n4var_resource_admission_pinned_variant_and_boundary(variant: str) -> None:
+    from image_correction import n4_gpu as gpu
+
+    selected = metric.N4PilotSettings.model_validate_json(
+        (ROOT / f"configs/evaluation/r3-n4-gpu-{variant}.json").read_bytes()
+    )
+    policy = gpu.resource_policy(ROOT, selected)
+    manifest = metric.approved_manifest(
+        ROOT, selected.model_manifest, selected.model_manifest_sha256, variant
+    )
+    weights = next(
+        item.size_bytes for item in manifest.files if item.filename == "model.safetensors"
+    )
+    assert weights is not None
+    required = weights + policy["workspace_bytes_per_batch"] * selected.batch_size
+    report = gpu.admit_resources(ROOT, selected, policy, required)
+    assert report["required_free_bytes"] == required and report["peak_fit_verified"] is False
+    with pytest.raises(CalibrationError, match="insufficient warmed free VRAM"):
+        gpu.admit_resources(ROOT, selected, policy, required - 1)
+    if variant == "giant":
+        assert required == 6693489080 and required < 8 * 1024**3
+
+
+@pytest.mark.parametrize("variant", ["small", "base", "large", "giant"])
+def test_n4var_resource_config_nondefault_overrides(tmp_path: Path, variant: str) -> None:
+    from image_correction import n4_gpu as gpu
+
+    path = tmp_path / gpu.RESOURCE_PROFILE
+    path.parent.mkdir(parents=True)
+    data = json.loads((ROOT / gpu.RESOURCE_PROFILE).read_bytes())
+    data[variant] = {
+        "dtype": "float32",
+        "max_batch_size": 3,
+        "max_input_long_side": 532,
+        "workspace_bytes_per_batch": 123456,
+    }
+    path.write_text(json.dumps(data))
+    selected = profile(
+        device="cuda", dtype="float32", model_variant=variant, batch_size=3, global_long_side=532
+    )
+    assert gpu.resource_policy(tmp_path, selected) == data[variant]
+    data[variant]["workspace_bytes_per_batch"] = 0
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValidationError):
+        gpu.resource_policy(tmp_path, selected)
+
+
+@given(st.integers(max_value=0))
+def test_n4var_resource_budget_nonpositive_refused(value: int) -> None:
+    from image_correction import n4_gpu as gpu
+
+    with pytest.raises(ValidationError):
+        gpu.GpuResourcePolicy(
+            dtype="float16",
+            max_batch_size=1,
+            max_input_long_side=518,
+            workspace_bytes_per_batch=value,
+        )
+
+
+def test_n4var_failure_path_postflight_drift_is_recorded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    events: list[str] = []
+
+    def verify(*args: Any) -> dict[str, Any]:
+        events.append("verify")
+        if len(events) == 2:
+            raise binding_module.N4BindingError("test-only postflight drift")
+        return {"labelled_double": True}
+
+    def fail() -> Any:
+        raise RuntimeError("test-only pre-model setup failure")
+
+    monkeypatch.setattr(gpu, "verify_execution", verify)
+    monkeypatch.setattr(gpu, "_torch", fail)
+    report = gpu.run_gpu(**options)
+    assert events == ["verify", "verify"]
+    assert report["status"] == "failed_release"
+    assert report["error"]["type"] == "RuntimeError"
+    assert report["cleanup_failures"] == [
+        {"owner": "execution_postflight", "type": "N4BindingError"}
+    ]
+    assert report["release_error_reason"] == "owned release/postflight operation failed"
+    assert json.loads(options["output"].read_bytes()) == report
+
+
+def test_n4var_resource_seal_mismatch_refuses_before_torch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    seal = json.loads(options["freeze_path"].read_bytes())
+    seal["gpu_resources"]["workspace_bytes_per_batch"] += 1
+    options["freeze_path"].write_text(json.dumps(seal))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+
+    def forbidden() -> Any:
+        pytest.fail("resource seal must be checked before torch/model loading")
+
+    monkeypatch.setattr(gpu, "_torch", forbidden)
+    report = gpu.run_gpu(**options)
+    assert report["status"] == "failed"
+    assert report["error"]["reason"] == "sealed GPU resource profile mismatch"
 
 
 @pytest.fixture
@@ -453,16 +1011,17 @@ def test_fix2_gpu_pilot_refuses_binding_before_prerequisites(
         pilot.run_pilot(**options, exploratory=True)
 
 
-def test_fix2_pm_script_is_small_only_with_after_exit_gate() -> None:
+def test_fix2_pm_script_is_one_variant_with_after_exit_gate() -> None:
     script = (ROOT / "scripts/n4_gpu_release_fix2.ps1").read_text()
     assert "$profile =" not in script.lower()
     assert "--detach $gpuWt $ImplementationCommit" in script
-    assert "r3-n4-gpu-small.json" in script and "r3-n4-gpu-base.json" not in script
-    assert script.index("$runExit = $LASTEXITCODE") < script.index("$processMemory = @(")
+    assert "[ValidateSet('small','base','large','giant')]" in script
+    assert "'configs/evaluation/r3-n4-gpu-' + $Variant + '.json'" in script
+    assert script.index("$runExit = $ChildExit") < script.index("$processMemory = @(")
     assert "PM post-exit no process memory: PASS" in script
     assert "throw 'Post-exit process memory remains or is unmeasurable; stop'" in script
     assert "$env:CUDA_VISIBLE_DEVICES = [string]$VisibleGpuId" in script
-    assert "--driver-timeout-seconds $DriverTimeoutSeconds" in script
+    assert "'--driver-timeout-seconds', [string]$DriverTimeoutSeconds" in script
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PM script parameter adapter")
@@ -488,6 +1047,14 @@ def test_fix2_pm_parameters_override_in_child_shell(tmp_path: Path) -> None:
             "a" * 40,
             "-RunWorktree",
             str(tmp_path / "alternate"),
+            "-Variant",
+            "large",
+            "-OutputLog",
+            str(tmp_path / ".tmp/override.log"),
+            "-ArtifactLockTimeoutSeconds",
+            "0.4",
+            "-ArtifactStaleLockSeconds",
+            "1.2",
             "-DriverTimeoutSeconds",
             "0.7",
             "-VisibleGpuId",
@@ -1562,6 +2129,10 @@ def gpu_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     from image_correction import n4_gpu as gpu
 
     options = report_fixture(tmp_path, monkeypatch)
+    resource_path = options["code_root"] / gpu.RESOURCE_PROFILE
+    resource_path.parent.mkdir(parents=True, exist_ok=True)
+    resource_path.write_bytes((ROOT / gpu.RESOURCE_PROFILE).read_bytes())
+    monkeypatch.setattr(gpu, "admit_resources", lambda *a: {"labelled_double": True})
     binding = {
         "implementation_commit": "synthetic-base",
         "files_sha256": {
@@ -1596,6 +2167,7 @@ def gpu_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
         model_revision=metric.MODEL_REVISION,
         model_repository=metric.MODEL_REPOSITORY,
         artifact_manifest_sha256=settings.model_manifest_sha256,
+        gpu_resources=gpu.resource_policy(options["code_root"], settings),
     )
     options["freeze_path"].write_text(json.dumps(seal))
     options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
@@ -1698,6 +2270,9 @@ def test_gpu_seal_definitions_and_digest_binding(
     from image_correction import n4_gpu as gpu
 
     root = tmp_path
+    resource_path = root / gpu.RESOURCE_PROFILE
+    resource_path.parent.mkdir(parents=True, exist_ok=True)
+    resource_path.write_bytes((ROOT / gpu.RESOURCE_PROFILE).read_bytes())
     monkeypatch.setattr(gpu, "execution_binding", lambda *a: {"implementation_commit": "a" * 40})
     monkeypatch.setattr(gpu, "predecessor_binding", lambda *a: {"test_only": True})
     primary = profile().model_dump(mode="json")

@@ -1,0 +1,26 @@
+{
+  "small": {
+    "dtype": "float16",
+    "max_batch_size": 2,
+    "max_input_long_side": 518,
+    "workspace_bytes_per_batch": 536870912
+  },
+  "base": {
+    "dtype": "float16",
+    "max_batch_size": 1,
+    "max_input_long_side": 518,
+    "workspace_bytes_per_batch": 805306368
+  },
+  "large": {
+    "dtype": "float16",
+    "max_batch_size": 1,
+    "max_input_long_side": 518,
+    "workspace_bytes_per_batch": 1073741824
+  },
+  "giant": {
+    "dtype": "float16",
+    "max_batch_size": 1,
+    "max_input_long_side": 518,
+    "workspace_bytes_per_batch": 2147483648
+  }
+}

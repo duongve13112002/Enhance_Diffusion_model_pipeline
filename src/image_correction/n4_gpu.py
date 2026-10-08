@@ -9,7 +9,9 @@ import math
 import platform
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from image_correction.bounded_drift_calibration import CalibrationError
 from image_correction.bounded_drift_scoring import _digest, _guard, _object, _read
@@ -17,6 +19,7 @@ from image_correction.n4_binding import (
     execution_binding,
     gpu_profile_bytes,
     predecessor_binding,
+    startup_provenance,
     verify_execution,
 )
 from image_correction.n4_pilot import ingest_archive, run_pilot
@@ -29,6 +32,63 @@ from image_correction.n4_preservation import (
     release_cuda,
     warmup_cuda,
 )
+
+# Protocol-bound path; its operational values are required in the committed config.
+RESOURCE_PROFILE = "configs/evaluation/r3-n4-gpu-resources.json"
+
+
+class GpuResourcePolicy(BaseModel):
+    """Conservative pre-load admission, not a measurement of peak model memory."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    dtype: Literal["float16", "float32"]
+    max_batch_size: int = Field(gt=0)
+    max_input_long_side: int = Field(gt=0)
+    workspace_bytes_per_batch: int = Field(gt=0)
+
+
+def resource_policy(root: Path, settings: N4PilotSettings) -> dict[str, Any]:
+    policies = TypeAdapter(dict[str, GpuResourcePolicy]).validate_json(
+        _read(root, root / RESOURCE_PROFILE)
+    )
+    if set(policies) != {"small", "base", "large", "giant"}:
+        raise CalibrationError("resource profile requires all four explicit variants")
+    policy = policies[settings.model_variant]
+    if (
+        settings.dtype != policy.dtype
+        or settings.batch_size > policy.max_batch_size
+        or max(settings.tile_px, settings.global_long_side) > policy.max_input_long_side
+    ):
+        raise CalibrationError("GPU dtype/batch/geometry exceeds configured resource profile")
+    return policy.model_dump(mode="json")
+
+
+def admit_resources(
+    root: Path, settings: N4PilotSettings, policy: dict[str, Any], free_bytes: int
+) -> dict[str, Any]:
+    manifest = approved_manifest(
+        root, settings.model_manifest, settings.model_manifest_sha256, settings.model_variant
+    )
+    weights = next(
+        item.size_bytes for item in manifest.files if item.filename == "model.safetensors"
+    )
+    if weights is None:
+        raise CalibrationError("pinned weight size required for resource admission")
+    # Use the entire on-disk byte size even for fp16, rather than assume a cheaper
+    # conversion. Workspace reserve is explicit and scales with requested batch.
+    required = weights + policy["workspace_bytes_per_batch"] * settings.batch_size
+    if free_bytes < required:
+        raise CalibrationError(
+            "insufficient warmed free VRAM for pinned weights and workspace budget"
+        )
+    return {
+        "policy": policy,
+        "pinned_weight_bytes": weights,
+        "required_free_bytes": required,
+        "observed_free_bytes": free_bytes,
+        "peak_fit_verified": False,
+    }
+
 
 # Protocol-bound: computational changes permitted without changing frozen metrics.
 COMPUTE_FIELDS = frozenset(
@@ -89,6 +149,7 @@ def seal_gpu(
     manifest = approved_manifest(
         root, settings.model_manifest, settings.model_manifest_sha256, settings.model_variant
     )
+    resources = resource_policy(root, settings)
     freeze.update(
         stage="ready_for_gpu_comparison",
         gpu_execution=binding,
@@ -104,6 +165,7 @@ def seal_gpu(
         exploratory=True,
         selected=False,
         promoted=False,
+        gpu_resources=resources,
     )
     _write(root, output, freeze)
     return freeze
@@ -185,6 +247,7 @@ def run_gpu(
             "cuda_runtime": None,
         },
         "warmup": None,
+        "resource_admission": None,
         "gpu_execution": freeze.get("gpu_execution"),
         "base_commit": freeze.get("base_commit"),
         "predecessors": freeze.get("predecessors"),
@@ -208,7 +271,11 @@ def run_gpu(
     primary: BaseException | None = None
     failures: list[tuple[str, BaseException]] = []
     try:
+        report["environment"]["startup"] = startup_provenance()
         verify_execution(root, freeze)
+        resources = resource_policy(root, settings)
+        if freeze.get("gpu_resources") != resources:
+            raise CalibrationError("sealed GPU resource profile mismatch")
         torch = _torch()
         report["environment"].update(torch=str(torch.__version__), cuda_runtime=torch.version.cuda)
         if not torch.cuda.is_available():
@@ -220,6 +287,9 @@ def run_gpu(
             report["warmup"] = warmup_cuda(torch, settings)
             before = report["warmup"]["post"]
             report["vram_before"] = before
+            report["resource_admission"] = admit_resources(
+                root, settings, resources, before["free_bytes"]
+            )
             torch.cuda.reset_peak_memory_stats()
             report["environment"]["gpu_name"] = torch.cuda.get_device_name()
             driver = subprocess.run(

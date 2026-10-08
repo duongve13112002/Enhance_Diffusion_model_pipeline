@@ -10,14 +10,35 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import stat
 import subprocess
+import sys
+import sysconfig
 from pathlib import Path
 from typing import Any
 
 # Protocol-bound: version and complete execution/configuration trees.
 BINDING_SCHEMA = "n4-gpu-execution-v2"
 TREES = ("src", "scripts", "configs")
+
+
+def startup_provenance() -> dict[str, Any]:
+    """Record installed startup declarations and CUDA tuning without loading GPU code."""
+    site = Path(sysconfig.get_path("purelib"))
+    return {
+        "python_isolated": bool(sys.flags.isolated),
+        "venv_pth": [
+            {"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            for path in sorted(site.glob("*.pth"))
+        ],
+        "cuda_environment": {
+            name: value
+            for name, value in sorted(os.environ.items())
+            if name.startswith(("CUDA_", "PYTORCH_CUDA_", "TORCH_CUDA_"))
+            or name in {"CUBLAS_WORKSPACE_CONFIG", "NVIDIA_VISIBLE_DEVICES"}
+        },
+    }
 
 
 class N4BindingError(ValueError):
@@ -210,6 +231,7 @@ def preimport(argv: list[str], root: Path) -> None:
                 "freeze_sha256": args.freeze_sha256,
                 "error": {"type": type(error).__name__, "reason": str(error)},
                 "model_loaded": False,
+                "environment": {"startup": startup_provenance()},
             }
             with output.open("x", encoding="utf-8", newline="\n") as stream:
                 stream.write(json.dumps(report, indent=2, sort_keys=True) + "\n")

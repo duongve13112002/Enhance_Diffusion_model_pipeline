@@ -2363,3 +2363,207 @@ Final Git/self-review: branch `r3-bounded-drift-20261006`, HEAD `e368bb86f1fa1b0
 Scratch cleanup: execution policy rejected the verified recursive PowerShell deletion command before execution. No alternative deletion or escalation was attempted. `.tmp/n4fix2/` remains: 180,239,831 bytes (171.89 MiB), 7,270 files, zero bytes reclaimed. A subsequent read-only no-reparse inventory verified this exact owned path; see `cleanup.json`. Only this scratch may be removed by PM later; keep all original calibration evidence and the cited small report bundle.
 
 Final format verification: `ruff format --check` on all six changed Python files reports **6 files already formatted**, retained as `format-final-check.log`.
+
+## N4 GPU variants
+
+### Task brief (copied from tasks/AGENT_TASK_TEMPLATE.md)
+
+- **Task name:** N4 GPU variants (PM decisions 174, 175a; round-2 triage).
+- **Responsible role:** Implementer, returning a reviewable delta to the PM.
+- **Task difficulty and assigned model:** GPT-6.1 Sol, high effort as requested; no independent model-setting verifier available.
+- **Reasoning effort and reason:** High; startup binding, evidence publication and GPU resource admission.
+- **Preloaded skills:** None; local source inspection, no network.
+- **Objective:** Isolated, bound Python launch; create-new PM log; retained setup-failure evidence; one variant per invocation; pinned acquisition before seal; pre-load resource refusal.
+- **Current status:** REVIEWING; CPU implementation complete, PM live acceptance pending.
+- **What was already done:** Read both round-2 reviews, Fix 2 handoff, source, profiles and manifests. PM reports small Fix 2 live release success; this task does not repeat that run.
+- **Scope and affected files:** N4 scripts/binding/GPU wrapper, a GPU resource config, tracked N4 regressions and this task file. PM-owned live files remain untouched.
+- **Expected output:** CPU-tested delta, audit, 3-5 focused mutants and four separate PM commands.
+- **Acceptance criteria:** F2/R1/M3 regressions; isolated startup/hash mismatch refusal before project imports; variant validation; strict release/predecessor/HEAD/clean-tree/post-exit gates retained.
+- **Constraints and security cautions:** No GPU, model load, downloads, provider/network calls, dependency changes, secrets inspection, commit or push. Canonical venv read-only; worktree-owned scratch only.
+- **What must not be repeated:** Old mutants/review rounds, archival evidence generation, baseline relaxation or variant loops.
+
+### Configuration impact (completed before runtime edits)
+
+The PowerShell parameter schema adds required `Variant` (small/base/large/giant), `OutputLog`, artifact lock wait/age and explicit `AllowDownload`; existing project/code roots, commit, driver deadline and visible GPU remain explicit. The PM log and setup-failure report are project-contained, create-new evidence. Run worktree names identify the selected variant; evidence names derive from that variant inside the new worktree. HF online is scoped to the optional pinned artifact bootstrap and restored offline before seal/run. All caches/temp remain project-local. `N4PilotSettings` and the four existing `configs/evaluation/r3-n4-gpu-*.json` retain their metric/dtype/batch/geometry values and pinned manifests. A separate validated `configs/evaluation/r3-n4-gpu-resources.json` supplies per-variant allowed dtype, maximum batch/long side and conservative workspace-byte budget; its exact validated content is sealed and rechecked before loading. No provider, worker pool, retries, metric, generation, seed or service lifecycle is added. Existing one-visible-device, model-free warm-up and strict release lifecycle remain unchanged. Python `-I -B`, stdlib-only bootstrap and Git-blob checks are safety-bound admission; venv .pth name/hash and CUDA environment are provenance, not sandbox guarantees.
+
+### Implementation plan (task-local; PM live plan is out of scope)
+
+1. Add an isolated stdlib launcher that verifies itself, both Python entrypoints, the verifier and executing PS1 against bound Git blobs before any project import; then insert only this worktree src, run complete binding and assert package origin.
+2. Generalize the child PS1 to one validated variant; create its log before child work, stream stdout/stderr into the owned handle, preserve run exit status, retain worktrees and create setup-failure reports.
+3. Bootstrap the selected pinned artifact closure with explicit PM download authorization, then offline seal/run and existing strict post-exit/binding/release checks.
+4. Validate and bind resource config; refuse incompatible giant dtype/batch/geometry or insufficient warmed free memory before invoking the pilot/model loader.
+5. Track regressions and sibling sweeps, run bounded CPU/static checks and 3-5 changed-path mutants, record evidence/not_run/commands, clean only owned scratch.
+
+### Completion report
+
+- **Work completed:** Generalized the existing PS1 to one required variant per invocation; isolated and bound launch for acquisition, seal, run and final verification; create-new streaming PM log; create-new failure report and retained worktree; resource admission before the pilot/model loader; tracked F2/R1/M3 and launch/configuration regressions.
+- **Result and evidence:** 308 N4/evidence-scope tests passed, plus three late cases (two new and one adjusted provenance case) and ten configuration cases (nine new cases and one strengthened case). **319 distinct tests passed across these scoped runs**, not a claimed single 319-test run. Four targeted mutants killed. Evidence: `.tmp/calibration/n4var-evidence/` (small untracked logs/JSON only). GPU live remains PM-owned.
+- **Important changes and reasons:** The launcher checks both entrypoints, itself, the verifier and the executing PS1 against Git blob SHA-256 before executing the worktree verifier or importing a project module. It then checks the complete execution binding, inserts the selected worktree src, and asserts package origin. PS1 stores its PM log with `FileMode.CreateNew` before any child work; stdout/stderr are streamed through the same open UTF-8 handle. The run code is saved before the driver query changes LASTEXITCODE and returned even when a later gate fails. Setup, bootstrap and seal failures retain their worktree and a sibling `<OutputLog>.failure.json`; run/postflight failures receive their own truthful status, with model loading unknown rather than falsely denied. Online HF is enabled only with `-AllowDownload` around the pinned bootstrap, and restored offline in `finally` before seal/run. Artifact bootstrap binds the selected profile's manifest digest and existing verification checks every file's size/SHA-256.
+- **Problems, risks and remaining work:** Same-user adversarial .pth/sitecustomize, compromised Python/dependencies/Git or pre-execution PS1 replacement remain outside accidental-drift binding. PM ruling is **PM decision pending user review**, not an approved hostile-code sandbox.
+
+### Configuration audit
+
+Tests below are in `tests/unit/test_n4_preservation.py`; names abbreviate the `test_n4var_` prefix. The resource schema is `GpuResourcePolicy` in `n4_gpu.py`, required/strict/frozen with forbidden extras and positive integer limits. Each resource field is supplied in the committed config, never a hidden source default. `resource_config_nondefault_overrides` covers all four variants with dtype float32, batch 3, long side 532 and workspace 123456, and invalid zero; these are labelled configuration tests, not supported live profiles. Existing mathematical/metric definitions, package pins, model manifests and four compute profiles are unchanged.
+
+| Changed value or behavior | Configuration path / validation | Example or profile | Override or failure test | Literal class |
+|---|---|---|---|---|
+| Variant selection | PS1 `Variant`; exact lowercase enum; selected profile identity must match | Four PM commands below | `pm_variant_validation`, four accepted plus all/uppercase/unknown refused | configurable |
+| Project root | PS1 `ProjectRoot`; normalized containment and ancestor reparse refusal | PM commands | `pm_parameters_override_in_child_shell` (Fix 2), `pm_invalid_paths_and_timeouts_refuse_before_child` | configurable |
+| Run worktree | PS1 `RunWorktree`; direct project-local worktree, selected variant suffix, new directory | Per-variant PM paths | `pm_setup_failure_retains_worktree_and_report`, invalid suffix | configurable |
+| Bound commit | PS1 `ImplementationCommit`; full lowercase 40-hex; launcher blobs plus complete HEAD/clean binding | One reviewed commit for all four | launch mismatch cases, existing Fix 2 commit/map/dirty/ignored-file cases | configurable |
+| Output log | PS1 `OutputLog`; project `.tmp`, no reparse; CreateNew before child work | Per-variant PM paths | `pm_existing_log_refused_without_overwrite`, outside path refusal, streaming cases | configurable |
+| Setup/run failure evidence | Derived `<OutputLog>.failure.json`; CreateNew, same containment; retain worktree | PS1 failure schema | `pm_setup_failure_retains_worktree_and_report`, streaming run/post-exit failures | safety-bound |
+| Driver deadline | PS1 `DriverTimeoutSeconds`; positive finite; forwarded to `run_gpu` existing finite check | 10 seconds in PM commands | Fix 2 parameter override 0.7; invalid zero and streaming cases | configurable |
+| GPU visibility | PS1 `VisibleGpuId`; nonnegative integer; existing exactly-one-visible-device gate | ID 0 in PM commands | Fix 2 parameter override 3 and existing two-device refusal | configurable |
+| Artifact lock wait | PS1 `ArtifactLockTimeoutSeconds`; positive finite, forwarded to bootstrap | 30 seconds in PM commands | Existing `bootstrap_policy_and_lock_overrides` 0.5; header/streaming 0.4; invalid zero | configurable |
+| Artifact lock age | PS1 `ArtifactStaleLockSeconds`; positive finite, forwarded to bootstrap | 7200 seconds in PM commands | Existing bootstrap override 75; header/streaming 1.2; invalid zero | configurable |
+| Download authorization | PS1 `AllowDownload`; absent refuses acquisition, explicit switch only during bootstrap | Explicit in PM commands; omit for verify-only | Existing download policy tests and `pm_streams_output_preserves_run_exit_and_offline_scope` | configurable |
+| Manifest digest | Bootstrap `--manifest-sha256`; selected GPU profile digest, strict `_read` comparison before ensure | Four unchanged GPU profiles/manifests | `bootstrap_manifest_digest_refuses_before_acquisition`, all four pinned-manifest resource cases | artifact-bound |
+| small dtype | `resources.small.dtype`; required float16/float32 enum and settings equality | float16 | Four-variant non-default override / baseline admission | configurable |
+| small max batch | `resources.small.max_batch_size`; positive int and requested batch cap | 2 | Same override; synthetic batch-2 wrapper fixture | configurable |
+| small max long side | `resources.small.max_input_long_side`; positive int and global/tile cap | 518 | Same override | configurable |
+| small workspace per batch | `resources.small.workspace_bytes_per_batch`; positive int, added to pinned file size and scaled by requested batch | 536870912 bytes | Same override, one-byte-short boundary, Hypothesis nonpositive refusal | configurable |
+| base dtype | `resources.base.dtype`; enum and equality | float16 | Four-variant non-default override / baseline admission | configurable |
+| base max batch | `resources.base.max_batch_size`; positive int and cap | 1 | Same override | configurable |
+| base max long side | `resources.base.max_input_long_side`; positive int and cap | 518 | Same override | configurable |
+| base workspace per batch | `resources.base.workspace_bytes_per_batch`; positive int and budget arithmetic | 805306368 bytes | Same override, one-byte-short boundary | configurable |
+| large dtype | `resources.large.dtype`; enum and equality | float16 | Four-variant non-default override / baseline admission | configurable |
+| large max batch | `resources.large.max_batch_size`; positive int and cap | 1 | Same override | configurable |
+| large max long side | `resources.large.max_input_long_side`; positive int and cap | 518 | Same override | configurable |
+| large workspace per batch | `resources.large.workspace_bytes_per_batch`; positive int and budget arithmetic | 1073741824 bytes | Same override, one-byte-short boundary | configurable |
+| giant dtype | `resources.giant.dtype`; enum and equality | float16 | Non-default override, `giant_profile_refuses_incompatible_compute` float32 refused by production profile | configurable |
+| giant max batch | `resources.giant.max_batch_size`; positive int and cap | 1 | Non-default override, production batch 2 refused | configurable |
+| giant max long side | `resources.giant.max_input_long_side`; positive int and cap | 518 | Non-default override, production 532 refused | configurable |
+| giant workspace per batch | `resources.giant.workspace_bytes_per_batch`; positive int and budget arithmetic | 2147483648 bytes | Non-default override, one-byte-short refusal, `giant_insufficient_memory_refuses_before_pilot` | configurable |
+| Resource seal | Selected validated resource dictionary in freeze; exact recheck before torch | `r3-n4-gpu-resources.json`, selected key | `resource_seal_mismatch_refuses_before_torch`; no fallback | protocol-bound |
+| Weight-size admission | Immutable manifest `model.safetensors.size_bytes`; entire file size conservatively reserved | Four pinned manifests | `resource_admission_pinned_variant_and_boundary`, before-pilot refusal | artifact-bound |
+| Isolated Python startup | PS1 `-I -B`; stdlib launcher refuses nonisolated, final report verifier requires recorded isolated launch | Launcher dispatch only | `requires_isolated_flag`, real isolated children and planted src/scripts startup hooks | safety-bound |
+| Admission closure / LF normalization | Five named paths; SHA-256 of Git blobs; checked files reject links/reparse | `n4_isolated_launch.py` | Four launch-byte mismatches and separate executing PS1 mismatch; existing CRLF binding test | protocol-bound |
+| venv .pth provenance | Names/hash only from canonical interpreter `sysconfig.purelib`; no hook execution by this collector | GPU and pre-import failure report startup field; PM launcher log | `startup_provenance_is_allowlisted`; real child isolated flag | protocol-bound |
+| CUDA environment provenance | CUDA_/PYTORCH_CUDA_/TORCH_CUDA_ prefixes plus CUBLAS_WORKSPACE_CONFIG/NVIDIA_VISIBLE_DEVICES; other variables excluded | Same report/log field | Same allowlist test with non-default CUDA values and unrelated value exclusion | protocol-bound |
+| HF home | PS1 derives `<run worktree>/.cache/huggingface` | Per-variant new worktree | Streaming scope test, source sweep; actual downloader scope inspected | protocol-bound |
+| HF hub cache | PS1 derives `<run worktree>/.cache/huggingface/hub` | Same | Same; actual downloader overrides download cache to project `.cache/models/<manifest digest>` | protocol-bound |
+| HF Xet cache | PS1 derives `<run worktree>/.cache/huggingface/xet` | Same | Same; actual scoped downloader inspected | protocol-bound |
+| Torch cache | PS1 derives `<run worktree>/.cache/torch` | Same | Source sweep; existing local-only loader has explicit cache_dir | protocol-bound |
+| TEMP/TMP | PS1 derives `<run worktree>/.tmp/n4var/temp`; tests own this worktree's `.tmp/n4var` | Same | Streaming child environment and project-root/containment tests | protocol-bound |
+| Freeze/report/metrics output names | Per-variant prefix in fresh worktree `.tmp/calibration`; existing create-only run/attempt protocol | PM output table below | Existing wrapper immutability/attempt cases; log duplicate refusal | protocol-bound |
+| Strict lifecycle / postflight | Model-free warm-up, unchanged zero allocator and byte-strict free check, postflight even on setup error, post-exit process query | Existing GPU profiles and wrapper | Existing warm-up/release/interrupt cases; `failure_path_postflight_drift_is_recorded`; streaming post-exit gates | safety-bound |
+
+Literal sweep: all new operational numbers live in the resource config or explicit CLI examples. Regex length 40, dispatch/admission path sets, schema/status/key names, LF normalization, failure suffix, stdout protocol and arithmetic identities are protocol-bound. Reparse mask 0x400, isolation, strict zero/no-process-memory, positive limits, no overwrite and all-owner postflight are safety-bound. Model file name and pinned weight bytes are artifact-bound. Synthetic commits/bytes, test paths, driver outputs and marker strings are test-only. No retained literal is classified `defect`; no setting is silently ignored. No change to model family/provider/format, metric geometry/steps/guidance/strength/seed, dependency versions, workers/concurrency, RAM budget or retries; this remains the existing one-model evaluator, not a new deployment service.
+
+### Research evidence, giant feasibility and residual
+
+No web/network call or import of a real model was used. Verified current canonical interpreter metadata: Python 3.12.10, pip 25.0.1, torch 2.14.0+cu130, Transformers 5.17.0, huggingface-hub 1.32.0, NumPy 2.5.3, Pillow 12.3.0, pytorch-msssim 1.0.0, Pydantic 2.13.5; tool versions and asserted package origin are in `versions.json`. Existing N063 installed-source findings were rechecked against the selected local files, not promoted to live inference evidence. Inspected `model_artifacts.py` downloader/bootstrap/verify: pinned repo/revision/file bytes, anonymous policy, size/SHA verification, project-local staging/cache and lock timing are the real implementation used. Installed `huggingface_hub/file_download.py:828-874` exposes `hf_hub_download(repo_id, filename, revision, cache_dir, token, local_files_only, ...)` and string path return for normal acquisition. No new HF API or invented parameter is introduced. Existing `LocalMetrics` uses the selected Transformers `Dinov2Model.from_pretrained`, explicit dtype, local_files_only, safetensors, eager attention and project cache; installed DINO config source confirms the architecture fields used in prior qualification. This task changes admission, not that loader API or lifecycle.
+
+The giant production profile remains float16, batch 1, global long side 518, eager attention. Admission reserves the **entire pinned on-disk weight size 4,546,005,432 bytes**, without inferring tensor dtype from file names or assuming a memory saving from conversion, plus **2,147,483,648 configured workspace bytes**, yielding **6,693,489,080 free bytes required** after model-free warm-up. That is below an 8 GiB device's total; actual warmed free bytes must independently meet the requirement. Any incompatible dtype/batch/geometry, stale resource seal or one-byte budget shortfall refuses before `run_pilot`/model loading. The reserve is conservative planning, not a proven upper bound on every runtime allocation: `peak_fit_verified:false` is recorded. Real giant peak/8 GB fit/host RAM/load behavior remain **not_run**. OOM still terminates the existing invocation without model/dtype/batch fallback.
+
+PM F1 ruling retained verbatim in substance: accidental drift in a clean Git-created detached worktree is the boundary; same-user hostile code execution is residual, **PM decision pending user review**. `-I` prevents PYTHONPATH, user site, cwd and script-dir startup precedence, but **does not disable installed venv .pth/sitecustomize** (`-S` is not used). Those hooks execute before this stdlib bootstrap and could tamper with it/Git/subprocess results; recording their names/hashes is provenance, not authority. The PS1 and launcher also begin executing before they hash their own checkout bytes. A same-user replacement of those files, interpreter, dependencies or Git, or concurrent swap, is not resisted by a separately trusted launcher. We did not build or claim that redesign. Ordinary edited verifier/entrypoint/PS1 bytes are refused before worktree verifier/project import, and planted src/script-dir startup hooks never execute in the isolated child. Direct manual `python -B scripts/n4_gpu_comparison.py` is not this supported PM launch boundary.
+
+### Sweeps and checks
+
+Reused the round-2 attack catalogues and PM triage; no third review round or new agent delegation. Swept both Python entrypoints, executing and checked-out PS1, verifier, complete src/scripts/configs binding, ignored/untracked additions, Git HEAD/map, CRLF, archival predecessor byte checks, all four variants, optional downloads, project paths, zero timeouts, stdout/stderr, run/driver exit codes, N/A process-memory output, setup/failure retention, strict allocator/free baselines and first-interrupt cleanup. Existing tests remain active; the new wrapper failure test reaches postflight despite a pre-model `_torch` failure. API/type/configuration/security/failure/documentation/cleanup self-review completed in this scope. PM live files, existing reports, models and credentials were not edited/read/copied by this task; model **manifests/configs** were read normally.
+
+Evidence logs are create-new under `.tmp/calibration/n4var-evidence/`. Actual commands use canonical Python; `.tmp/n4var/run_checks.py` asserts interpreter/source origin/no-user-site/bytecode flags and supplies project-local TEMP/TMP/Hypothesis/CUDA-disabled settings to children. The helper is owned scratch; cleanup was attempted and rejected by automatic command review as recorded below. No package installation.
+
+```powershell
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src'
+$env:MYPYPATH = $env:PYTHONPATH
+$env:TEMP = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/n4var/temp'
+$env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/n4var/hypothesis'
+# Complete N4 and affected scope run, retained as tests.log:
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B .tmp/n4var/run_checks.py tests -m pytest tests/unit/test_n4_preservation.py tests/unit/test_evidence_hash_scopes.py -n 2 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src --basetemp=.tmp/n4var/pytest-complete -p no:cacheprovider
+# Two new launch/acquisition cases plus corrected provenance fixture, late-tests.log:
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B .tmp/n4var/run_checks.py late-tests -m pytest tests/unit/test_n4_preservation.py -k 'executing_powershell_path_hash_is_checked or bootstrap_manifest_digest_refuses_before_acquisition or startup_provenance_is_allowlisted' -n 2 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src --basetemp=.tmp/n4var/pytest-late -p no:cacheprovider
+# Strengthened audit coverage only, test-config-final.log:
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B .tmp/n4var/run_checks.py test-config-final -m pytest tests/unit/test_n4_preservation.py -k 'pm_invalid_paths_and_timeouts or resource_config_nondefault_overrides or resource_seal_mismatch' -n 2 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src --basetemp=.tmp/n4var/pytest-config-final -p no:cacheprovider
+```
+
+| Check | Result / evidence |
+|---|---|
+| Focused new regressions | 32 passed before complete run. Initial 26/27: fixture copied resources to temp parent instead of its `code_root`; corrected fixture, no runtime workaround. |
+| Complete N4 + evidence scopes | 308 passed in 75.98 s, `tests.log`; final additive cases: 3 passed in 2.40 s and 10 passed in 3.37 s, `late-tests.log`, `test-config-final.log`. 319 distinct cases. |
+| Ruff | One five-file sweep initially caught formatting/nested-if/bytes-literal issues, corrected; `ruff-correction.log` passed. Later added tests only: `ruff-test-final.log` passed. |
+| Format | Five-file formatting sweep, then only newly added test-file correction; final `format-check-final.log`: 5 files already formatted. |
+| flake8 | Five-file sweep passed, `flake8.log`; added test file final check passed, `flake8-test-final.log`. |
+| mypy | `--config-file pyproject.toml --cache-dir .tmp/n4var/mypy` on all five changed Python files. Initial test error: non-exported imported sysconfig symbol; fixed by importing stdlib sysconfig in test. `mypy-correction.log` and final added-test `mypy-test-final.log` pass; the four runtime files passed the original scope. |
+| Native PS parser | Zero AST errors; real child PS tests exercise parameter/log/setup/streaming/post-exit control flow with CPU doubles. No real GPU/download/worktree run. |
+| Configuration/binding/property checks | All four pinned manifest digests, non-default resource fields, positive strict schema, one-byte memory boundary, drift/failure paths and planted startup hooks covered. Hypothesis default `ci` nonpositive budget property passed. |
+
+Static command scope: `src/image_correction/n4_binding.py src/image_correction/n4_gpu.py scripts/n4_artifact_bootstrap.py scripts/n4_isolated_launch.py tests/unit/test_n4_preservation.py`, invoked via the recorded helper as `ruff -m ruff check --cache-dir .tmp/n4var/ruff`, `format -m ruff format --cache-dir .tmp/n4var/ruff`, `flake8 -m flake8`, and `mypy -m mypy --config-file pyproject.toml --cache-dir .tmp/n4var/mypy`. Corrections/additive tests justified narrower repeats; no unrelated full-project static sweep. Full argument arrays are recorded in each log.
+
+### Targeted mutants
+
+Only four changed-path/finding targets were mutated. Each copied src/scripts/configs tree asserts its package origin; PYTHONPATH and `-o pythonpath` name that copy with forward slashes. Each focused test uses **one worker**, with TEMP/basetemp under this worktree `.tmp/n4var`. Actual per-mutant command arrays are in `M1-postflight.log` through `M4-free-budget.log`; runner: canonical Python `-B .tmp/n4var/run_mutants.py`. Copies are owned scratch, not evidence/release worktrees.
+
+| Mutant | Exact changed behavior | Focused test / observed kill |
+|---|---|---|
+| M1-postflight | Remove `cleanup_step(...execution_postflight...)` in `run_gpu` | `failure_path_postflight_drift_is_recorded`: expected two verification calls, observed one; failed assertion. Kills Claude M3. |
+| M2-launch-hash | Disable checkout SHA/Git-blob comparison in launcher admission | `launch_hash_mismatch_before_project_import`: modified entrypoint/verifier bytes execute or fail without the required mismatch refusal; four failed assertions. |
+| M3-log-create | Change log `FileMode.CreateNew` to `FileMode.Create` | `pm_existing_log_refused_without_overwrite`: original process-exit bytes replaced; failed assertion. |
+| M4-free-budget | Replace `free_bytes < required` with `free_bytes < 0` | `resource_admission_pinned_variant_and_boundary`: four `Failed: DID NOT RAISE CalibrationError` failures, one per variant. |
+
+**4/4 killed**. `mutants-reviewed.json` is the authoritative classification (standard JSON list; the earlier PowerShell-derived `mutants-final.json` wraps its array and is retained only as intermediate provenance). The first runner accepted only the spelling AssertionError and incorrectly labelled M4 false; its original retained log proves all four expected DID NOT RAISE failures. Classification corrected from that log, **no mutant rerun**. `mutants.json` retains the initial harness result transparently. Old unchanged mutants, broad replays and third-party review mutants are `not_run`.
+
+### not_run and limitations
+
+GPU/CUDA, model load/inference, downloads, provider/network calls, real artifact acquisition, PM PS1 against an actual detached GPU worktree, real nvidia-smi/post-exit release, giant/base/large 8 GB peak/host memory/dtype quality/latency, all visual/held-out/threshold/quality/performance qualification, Linux/CI, full repository tests/mypy, dependency installs, new independent reviews, commit and push: **not_run** (explicit task boundaries or PM-owned gates). CPU doubles are not live inference. PM's successful small Fix 2 evidence is supplied context, not independently re-opened or reproduced here. WDDM may return an empty compute-process list without proving absence of all GPU residency; this inherited external query limitation is preserved alongside the stronger unchanged in-process strict free-memory check. Existing canonical predecessor paths must remain available through sealing; do not remove/archive them before this run.
+
+### Exact PM command per variant (one invocation, no loop)
+
+These commands **supersede the historical Fix 2 Tee-Object command above**. Do not run at current HEAD `0fb36af28573d5e5622b13c1edcc03e392592b28`, which does not contain this delta. PM first reviews and commits exactly the eight paths below into **one commit**, verifies the configured user Git identity, and checks that source HEAD is that reviewed commit. The explicit HEAD expression supplies that one full commit to each invocation; the worktree, log and output paths are variant-specific and must be unused. `-AllowDownload` authorizes pinned acquisition only in the PM invocation; omit it for verification of already complete artifacts. This agent executes none of these commands. No surrounding output-redirection command opens or truncates the PM log.
+
+```powershell
+powershell.exe -NoProfile -File D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/scripts/n4_gpu_release_fix2.ps1 -ProjectRoot D:/Project_github/Enhance_Diffusion_model_pipeline -ImplementationCommit (git -C D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift rev-parse HEAD) -Variant small -RunWorktree D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-n4-gpu-variants-small -OutputLog D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/calibration/r3p-n4-gpu-small-variants-pm-20261008.log -DriverTimeoutSeconds 10 -VisibleGpuId 0 -ArtifactLockTimeoutSeconds 30 -ArtifactStaleLockSeconds 7200 -AllowDownload
+```
+
+```powershell
+powershell.exe -NoProfile -File D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/scripts/n4_gpu_release_fix2.ps1 -ProjectRoot D:/Project_github/Enhance_Diffusion_model_pipeline -ImplementationCommit (git -C D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift rev-parse HEAD) -Variant base -RunWorktree D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-n4-gpu-variants-base -OutputLog D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/calibration/r3p-n4-gpu-base-variants-pm-20261008.log -DriverTimeoutSeconds 10 -VisibleGpuId 0 -ArtifactLockTimeoutSeconds 30 -ArtifactStaleLockSeconds 7200 -AllowDownload
+```
+
+```powershell
+powershell.exe -NoProfile -File D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/scripts/n4_gpu_release_fix2.ps1 -ProjectRoot D:/Project_github/Enhance_Diffusion_model_pipeline -ImplementationCommit (git -C D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift rev-parse HEAD) -Variant large -RunWorktree D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-n4-gpu-variants-large -OutputLog D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/calibration/r3p-n4-gpu-large-variants-pm-20261008.log -DriverTimeoutSeconds 10 -VisibleGpuId 0 -ArtifactLockTimeoutSeconds 30 -ArtifactStaleLockSeconds 7200 -AllowDownload
+```
+
+```powershell
+powershell.exe -NoProfile -File D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/scripts/n4_gpu_release_fix2.ps1 -ProjectRoot D:/Project_github/Enhance_Diffusion_model_pipeline -ImplementationCommit (git -C D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift rev-parse HEAD) -Variant giant -RunWorktree D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-n4-gpu-variants-giant -OutputLog D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/calibration/r3p-n4-gpu-giant-variants-pm-20261008.log -DriverTimeoutSeconds 10 -VisibleGpuId 0 -ArtifactLockTimeoutSeconds 30 -ArtifactStaleLockSeconds 7200 -AllowDownload
+```
+
+| Variant | New detached run worktree under project `.tmp/worktrees/` | Run-owned evidence under its `.tmp/calibration/` |
+|---|---|---|
+| small | `r3-n4-gpu-variants-small` | `r3p-n4-gpu-small-variants-freeze.json`, `r3p-n4-gpu-small-variants-report.json`, `r3p-n4-gpu-small-variants-report.metrics.json` |
+| base | `r3-n4-gpu-variants-base` | `r3p-n4-gpu-base-variants-freeze.json`, `r3p-n4-gpu-base-variants-report.json`, `r3p-n4-gpu-base-variants-report.metrics.json` |
+| large | `r3-n4-gpu-variants-large` | `r3p-n4-gpu-large-variants-freeze.json`, `r3p-n4-gpu-large-variants-report.json`, `r3p-n4-gpu-large-variants-report.metrics.json` |
+| giant | `r3-n4-gpu-variants-giant` | `r3p-n4-gpu-giant-variants-freeze.json`, `r3p-n4-gpu-giant-variants-report.json`, `r3p-n4-gpu-giant-variants-report.metrics.json` |
+
+Digest-named GPU/pilot attempt files and immutable CPU freeze/profile copies also remain run-owned. Setup failure report is beside the exact PM log as `<log>.failure.json`, outside the run worktree and retained even when setup stops early. PM reviews omissions, temperature, isolated/startup provenance, exact execution maps/predecessors, resource admission, warm-up pre/post, strict allocator/free measurements and post-exit output before proceeding to another separately invoked variant. Failure/unmeasurable memory stops and retains evidence; never retry by overwriting an existing worktree/log.
+
+### Exact paths for one commit (PM only)
+
+```text
+configs/evaluation/r3-n4-gpu-resources.json
+scripts/n4_artifact_bootstrap.py
+scripts/n4_gpu_release_fix2.ps1
+scripts/n4_isolated_launch.py
+src/image_correction/n4_binding.py
+src/image_correction/n4_gpu.py
+tasks/R3_BOUNDED_DRIFT_TASK.md
+tests/unit/test_n4_preservation.py
+```
+
+No PM-owned live file, original artifact/compute profile, model, secret or generated evidence is included. Branch `r3-bounded-drift-20261006`, HEAD `0fb36af28573d5e5622b13c1edcc03e392592b28` remains unchanged; no commit/push or staging by this task. AGENTS/CLAUDE rules remain unchanged.
+
+### Handoff
+
+- **Current status:** REVIEWING; implementation/CPU/static/mutation evidence complete, PM live acceptance pending. No commit/push.
+- **What was already done:** F2/R1/M3 and cheap F1 hardening implemented; four variants/pinned bootstrap/pre-load resource policy added; 319 distinct CPU tests and 4 killed mutants; audit and separate commands supplied. PM-reported small Fix 2 live success remains separate historical evidence.
+- **What the next agent must do:** PM reviews this concrete delta/residual, commits the eight intended paths together with configured user identity, then invokes each chosen variant separately at that commit and checks strict binding/predecessor/warm-up/release/process-exit evidence. Actual giant fit and peak/quality/performance remain unqualified until measured.
+- **What must not be repeated:** No third review round in the old Fix 2 chain, unchanged mutant replays, model/dtype fallback, baseline relaxation, source overlays, output/worktree reuse, archival evidence rewrite/deletion, secrets inspection, variant loop or claim that -I/.pth hashes prove a hostile-code sandbox. PM live files were deliberately left untouched.
+
+### Final Git and scratch cleanup
+
+Final Git inspection: exactly the eight listed paths changed/new, no staged changes, branch `r3-bounded-drift-20261006`, HEAD `0fb36af28573d5e5622b13c1edcc03e392592b28`. `git diff --check` passes; AGENTS.md and CLAUDE.md byte comparison is true. No PM-owned live file, original compute/artifact profile or archival evidence was changed. All test/static/mutant child commands finished before cleanup.
+
+Owned scratch target verified as exactly `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/n4var`, contained in the current workspace. A no-follow inventory checked every directory/file for reparse points before the deletion attempt: **170,811,793 bytes (162.90 MiB), 3,009 files, 1,199 directories, zero reparse points** (`cleanup-inventory.json`). Automatic command review rejected the native PowerShell `Remove-Item -LiteralPath <exact verified target> -Recurse -Force` before execution with **blocked by policy**. No workaround, alternate deleter or escalation was attempted. **Zero bytes reclaimed**; only this owned scratch remains for PM cleanup. Older `.tmp/n4fix2`, other agents' scratch, calibration evidence, live/run worktrees, models, venv, ledgers and credentials were not deletion targets. The small cited evidence bundle remains intentionally under `.tmp/calibration/n4var-evidence/`.
