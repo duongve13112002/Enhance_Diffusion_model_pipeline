@@ -348,3 +348,5 @@ An `openai_images_edit` durable-correction route (R2 WP7) is selected by configu
 The loopback mocks under `tests/support/` are test doubles only. No profile may point at them.
 
 `correction.service.job_timeout_seconds` and `CorrectionApiLimits.max_deadline_seconds` share a safety-bound maximum of 86,400 seconds; values must be positive and finite. Profiles above this ceiling refuse at load. The API default remains 3,600 seconds; correction-serve uses the explicitly configured job deadline (for example 4,800 in linux-h200.yaml). This retains tracked profile semantics and avoids an unrelated profile-budget reduction.
+
+SQLite store/ledger owners require explicit driver, minimum version and accepted-risk reason (or null). Shipped profiles select pysqlite3 / 3.51.3 / null. See [policy and part-2 gate](../docs/note/sqlite-driver-part1.md).

@@ -69,6 +69,7 @@ from image_correction.gemini_editor import (
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.secrets import LoadedSecret
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 DUMMY_KEY = "unit-test-key-never-sent"
 _LEDGER_PATH: ContextVar[Path] = ContextVar("gemini_test_ledger_path")
@@ -359,7 +360,9 @@ def adapter(
     settings: GeminiEditorSettings | None = None,
 ) -> tuple[GeminiEditorAdapter, FakeClientFactory, FakeSecretLoader, GeminiCallLedger]:
     actual_loader = loader or FakeSecretLoader()
-    actual_ledger = ledger or GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    actual_ledger = ledger or GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     factory = FakeClientFactory(interactions_client)
     instance = GeminiEditorAdapter(
         settings or GeminiEditorSettings(),
@@ -378,7 +381,9 @@ async def test_settlement_failure_cannot_return_a_successful_candidate_or_retry(
 
     request = edit_request()
     transport = FakeInteractions(interaction())
-    ledger = FailingSettlementLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = FailingSettlementLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, _, _, _ = adapter(transport, ledger=ledger)
 
     with pytest.raises(RuntimeError, match="settlement failure"):
@@ -403,7 +408,9 @@ async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_s
 
     request = edit_request()
     transport = FakeInteractions(interaction())
-    ledger = ExpiringLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = ExpiringLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, factory, _, _ = adapter(transport, ledger=ledger)
 
     def validate_rights() -> None:
@@ -442,7 +449,11 @@ async def test_preflight_reports_local_refusals_without_key_ledger_or_dispatch()
     # A non-default byte ceiling is refused with the same reason that `edit` reports.
     tiny, _, tiny_loader, tiny_ledger = adapter(
         transport,
-        ledger=GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get().with_name("tiny.sqlite3")),
+        ledger=GeminiCallLedger(
+            _LEDGER_ROOT.get(),
+            _LEDGER_PATH.get().with_name("tiny.sqlite3"),
+            sqlite_policy=TEST_SQLITE_POLICY,
+        ),
         settings=GeminiEditorSettings(max_input_image_bytes=1),
     )
     assert tiny.preflight(request, instruction) == "gemini_input_image_too_large"
@@ -481,7 +492,9 @@ async def test_any_unverified_sdk_transport_close_retains_raw_but_fails_candidat
             if sync_close_fails:
                 raise RuntimeError("test-owned sync close failure")
 
-    ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance = GeminiEditorAdapter(
         GeminiEditorSettings(),
         FakeSecretLoader(),  # type: ignore[arg-type]
@@ -522,7 +535,9 @@ async def test_cancellation_during_sdk_close_attempts_both_and_keeps_charge() ->
         def close(self) -> None:
             sync_closed.append(True)
 
-    ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance = GeminiEditorAdapter(
         GeminiEditorSettings(),
         FakeSecretLoader(),  # type: ignore[arg-type]
@@ -557,7 +572,9 @@ async def test_cancellation_waits_for_ledger_settlement_without_second_send() ->
 
     request = edit_request()
     transport = FakeInteractions(interaction())
-    ledger = SlowSettlementLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = SlowSettlementLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, _, _, _ = adapter(transport, ledger=ledger)
     task = asyncio.create_task(instance.edit(request, compile_gemini_instruction(request)))
     await asyncio.wait_for(ledger.started.wait(), timeout=1)
@@ -601,6 +618,7 @@ def test_installed_interactions_api_and_retry_controls_match_adapter_contract() 
             _LEDGER_ROOT.get(),
             _LEDGER_PATH.get(),
             image_edit_limit=GEMINI_IMAGE_EDIT_CALL_LIMIT + 1,
+            sqlite_policy=TEST_SQLITE_POLICY,
         )
 
 
@@ -976,7 +994,9 @@ async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> Non
         for index in range(3)
     )
     interactions_client = FakeInteractions(interaction(), overlap_barrier_size=2)
-    shared_ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get(), image_edit_limit=2)
+    shared_ledger = GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), image_edit_limit=2, sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, factory, _, _ = adapter(interactions_client, ledger=shared_ledger)
 
     results = await asyncio.gather(

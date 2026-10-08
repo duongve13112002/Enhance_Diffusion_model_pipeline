@@ -8,7 +8,6 @@ import json
 import math
 import os
 import re
-import sqlite3
 import stat
 import threading
 import time
@@ -42,6 +41,12 @@ from image_correction.references import (
     evaluate_reference_binding,
 )
 from image_correction.requirement_ledger import LedgerRequirement
+from image_correction.sqlite_driver import (
+    SqliteConnection,
+    SqliteDriver,
+    SqliteIdentity,
+    SqlitePolicy,
+)
 
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _SQLITE_PROGRESS_OPCODES = 1_000
@@ -61,6 +66,7 @@ class HybridRetrievalSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
+    sqlite_policy: SqlitePolicy
     project_root: Path
     snapshot_path: Path
     embedding_model: str
@@ -224,6 +230,7 @@ def build_retrieval_snapshot(
 ) -> RetrievalSnapshot:
     """Create and atomically publish a complete bounded SQLite FTS5 snapshot."""
 
+    driver = SqliteDriver(settings.sqlite_policy)
     if not records:
         raise HybridRetrievalError("a retrieval snapshot requires at least one record")
     record_ids = [record.record_id for record in records]
@@ -235,9 +242,9 @@ def build_retrieval_snapshot(
     destination = settings.snapshot_path.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
-    connection: sqlite3.Connection | None = None
+    connection: SqliteConnection | None = None
     try:
-        connection = sqlite3.connect(temporary, timeout=settings.sqlite_timeout_seconds)
+        connection = driver.connect(temporary, timeout=settings.sqlite_timeout_seconds)
         connection.execute("PRAGMA journal_mode=DELETE")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute(
@@ -312,10 +319,15 @@ class HybridReferenceRetriever:
         settings: HybridRetrievalSettings,
         candidate_evaluator: RequirementCandidateEvaluator | None = None,
     ) -> None:
+        self._sqlite = SqliteDriver(settings.sqlite_policy)
         self._settings = settings
         self._candidate_evaluator = candidate_evaluator
         self._lock = threading.Lock()
         self._snapshot: RetrievalSnapshot | None = None
+
+    @property
+    def sqlite_identity(self) -> SqliteIdentity:
+        return self._sqlite.identity
 
     def activate(self, snapshot: RetrievalSnapshot) -> None:
         descriptor = snapshot.descriptor
@@ -633,9 +645,9 @@ class HybridReferenceRetriever:
             )
             database_path = temporary_database
         database_uri = database_path.resolve().as_uri()
-        connection: sqlite3.Connection | None = None
+        connection: SqliteConnection | None = None
         try:
-            connection = sqlite3.connect(
+            connection = self._sqlite.connect(
                 f"{database_uri}?mode=ro&immutable=1",
                 uri=True,
                 timeout=self._settings.sqlite_timeout_seconds,
@@ -660,7 +672,7 @@ class HybridReferenceRetriever:
                 "ORDER BY bm25(search_index), record_id LIMIT ?",
                 (expression, self._settings.candidate_limit),
             ).fetchall()
-        except sqlite3.Error:
+        except self._sqlite.Error:
             if cancellation.is_set():
                 raise HybridRetrievalError("retrieval was cancelled") from None
             if time.monotonic() >= deadline_monotonic:

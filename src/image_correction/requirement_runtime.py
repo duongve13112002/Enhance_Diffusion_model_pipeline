@@ -150,6 +150,7 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
     return GeminiCallLedger(
         resolved.project_paths.root,
         planner.gemini_call_ledger_path,
+        sqlite_policy=planner.sqlite_policy,
         image_edit_limit=image_edit_limit,
         planner_limit=planner.gemini_planner_logical_call_limit,
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,

@@ -71,6 +71,7 @@ from image_correction.vlm_diagnostic import (
     verification_stage,
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
+from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_requirement_planner import invocation
 from tests.unit.test_requirement_planner import valid_payload as incomplete_coverage_payload
 
@@ -211,6 +212,7 @@ def make_client(
         tmp_path,
         tmp_path / ".tmp" / "diagnostic.sqlite3",
         diagnostic_limit=diagnostic.max_paid_calls,
+        sqlite_policy=TEST_SQLITE_POLICY,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id=run_id)
     client = GeminiDiagnosticStageClient(
@@ -230,19 +232,26 @@ def read_record(path: Path | None) -> dict[str, Any]:
 
 
 async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: Path) -> None:
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "plain.sqlite3")
+    ledger = GeminiCallLedger(
+        tmp_path, tmp_path / ".tmp" / "plain.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "call")
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         ledger.limit_for(GeminiCallRole.DIAGNOSTIC)
     for value in (0, GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM + 1, True):
         with pytest.raises(ValueError, match="diagnostic limit"):
-            GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "bad.sqlite3", diagnostic_limit=value)
+            GeminiCallLedger(
+                tmp_path,
+                tmp_path / ".tmp" / "bad.sqlite3",
+                diagnostic_limit=value,
+                sqlite_policy=TEST_SQLITE_POLICY,
+            )
 
 
 async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path: Path) -> None:
     path = tmp_path / ".tmp" / "cap.sqlite3"
-    ledger = GeminiCallLedger(tmp_path, path, diagnostic_limit=5)
+    ledger = GeminiCallLedger(tmp_path, path, diagnostic_limit=5, sqlite_policy=TEST_SQLITE_POLICY)
     call_ids = [
         diagnostic_logical_call_id("run1", f"case{index // 3}", stage)
         for index, stage in enumerate(["planner", "audit", "verification"] * 3)
@@ -263,8 +272,10 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
     assert await ledger.used(GeminiCallRole.PLANNER) == 0
     # A process reopening the file with a lower cap fails closed instead of resetting.
     with pytest.raises(GeminiCallLedgerError, match="exceeds configured limit"):
-        GeminiCallLedger(tmp_path, path, diagnostic_limit=4)
-    reopened = GeminiCallLedger(tmp_path, path, diagnostic_limit=5)
+        GeminiCallLedger(tmp_path, path, diagnostic_limit=4, sqlite_policy=TEST_SQLITE_POLICY)
+    reopened = GeminiCallLedger(
+        tmp_path, path, diagnostic_limit=5, sqlite_policy=TEST_SQLITE_POLICY
+    )
     with pytest.raises(GeminiBudgetExhaustedError):
         await reopened.reserve(GeminiCallRole.DIAGNOSTIC, "another-call")
 
@@ -842,7 +853,12 @@ async def test_routing_is_explicit_per_stage(tmp_path: Path) -> None:
 
 
 def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path) -> None:
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "l.sqlite3", diagnostic_limit=2)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "l.sqlite3",
+        diagnostic_limit=2,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id="run1")
     disabled = settings(
         enabled=False,
@@ -863,7 +879,9 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
             secret_loader=FakeSecretLoader(),
             evidence=writer,
         )
-    plain = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "p.sqlite3")
+    plain = GeminiCallLedger(
+        tmp_path, tmp_path / ".tmp" / "p.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     with pytest.raises(VlmDiagnosticError, match="no diagnostic role"):
         GeminiDiagnosticStageClient(
             settings(), ledger=plain, secret_loader=FakeSecretLoader(), evidence=writer
@@ -964,7 +982,12 @@ async def test_cancellation_settles_the_reservation(tmp_path: Path) -> None:
 
     hanging = Hanging()
     diagnostic = settings()
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "c.sqlite3", diagnostic_limit=3)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "c.sqlite3",
+        diagnostic_limit=3,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     client = GeminiDiagnosticStageClient(
         diagnostic,
         ledger=ledger,
@@ -1431,7 +1454,12 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
 
     monkeypatch.setattr(diagnostic_module.asyncio, "wait_for", wait_for)
     diagnostic = settings(request_timeout_seconds=45.0, max_output_tokens=2048)
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "w.sqlite3", diagnostic_limit=3)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "w.sqlite3",
+        diagnostic_limit=3,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     client = GeminiDiagnosticStageClient(
         diagnostic,
         ledger=ledger,
@@ -1496,7 +1524,12 @@ async def test_dispatch_flag_is_false_when_nothing_reached_the_network(tmp_path:
     def broken_factory(**_: Any) -> Any:
         raise RuntimeError("client construction failed")
 
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "d.sqlite3", diagnostic_limit=3)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "d.sqlite3",
+        diagnostic_limit=3,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     client = GeminiDiagnosticStageClient(
         settings(),
         ledger=ledger,

@@ -37,6 +37,7 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
+from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_requirement_planner import valid_payload
 from tests.unit.test_vlm_diagnostic import (
     FakeSecretLoader,
@@ -395,7 +396,9 @@ def test_live_run_refuses_label_mismatch_reused_label_and_spent_ledger(
     assert wp9.main(run_args(profile, *live), root=project) == 2
     assert "use a new label" in capsys.readouterr().err
     manifest.unlink()
-    ledger = GeminiCallLedger(project, project / LEDGER, diagnostic_limit=CAP)
+    ledger = GeminiCallLedger(
+        project, project / LEDGER, diagnostic_limit=CAP, sqlite_policy=TEST_SQLITE_POLICY
+    )
     for index in range(CAP - 2):
         asyncio.run(ledger.reserve(GeminiCallRole.DIAGNOSTIC, f"earlier-{index}"))
     assert wp9.main(run_args(profile, *live), root=project) == 2
@@ -509,7 +512,11 @@ def test_live_run_with_test_doubles_writes_a_complete_manifest(
     assert capsys.readouterr().out.strip().endswith("runs/wp9/unit/wp9-manifest.json")
     manifest = json.loads(manifest_path.read_text("utf-8"))
     assert manifest["status"] == "completed" and manifest["mode"] == "live"
-    assert manifest["ledger"] == {"path": LEDGER, "used_before": 0, "used_after": 3}
+    assert {
+        key: value for key, value in manifest["ledger"].items() if key != "sqlite_identity"
+    } == {"path": LEDGER, "used_before": 0, "used_after": 3}
+    assert manifest["ledger"]["sqlite_identity"]["driver"] == "pysqlite3"
+    assert manifest["ledger"]["sqlite_identity"]["wal_reset_fixed"] is True
     assert manifest["evidence_class"] == {"gemini_diagnostic": "cloud_live", "qwen": "gpu_live"}
     (case,) = manifest["results"]
     assert case["audit_ledger_source"] == ledger_source
@@ -905,7 +912,13 @@ def test_ledger_busy_timeout_reaches_the_ledger_and_open_failure_is_refused(
         wp9.main(run_args(profile, "--confirm-live", "--confirm-paid-calls", "3"), root=project)
         == 2
     )
-    assert seen == {"diagnostic_limit": 25, "busy_timeout_ms": 2_500}
+    assert seen == {
+        "diagnostic_limit": 25,
+        "busy_timeout_ms": 2_500,
+        "sqlite_policy": diagnostic_module.VlmDiagnosticSettings.model_validate(
+            yaml.safe_load((project / profile).read_text("utf-8"))["vlm_diagnostic"]
+        ).sqlite_policy,
+    }
     assert "could not be read" in capsys.readouterr().err
     assert not (project / "runs" / "wp9" / "unit" / "wp9-manifest.json").exists()
 
@@ -1021,7 +1034,9 @@ def test_unspent_calls_are_counted_from_this_run_after_a_canary(
     used_after: int,
 ) -> None:
     profile = make_profile(project)
-    canary = GeminiCallLedger(project, project / LEDGER, diagnostic_limit=CAP)
+    canary = GeminiCallLedger(
+        project, project / LEDGER, diagnostic_limit=CAP, sqlite_policy=TEST_SQLITE_POLICY
+    )
     asyncio.run(canary.reserve(GeminiCallRole.DIAGNOSTIC, "vlm-diagnostic:canary:fox:planner"))
     mock = MockGemini(respond)
     use_doubles(monkeypatch, mock)

@@ -82,3 +82,19 @@ Record the environment path, interpreter identity, dependency command, effective
 - **Parallelism:** the suite runs on two `pytest-xdist` workers (`pytest-xdist==3.8.0` in `requirements-dev.txt`) and prints the 30 slowest tests.
 - **Coverage:** the 85% gate is measured on Ubuntu only. The Windows leg runs the same tests without coverage tracing.
 - **Local runs:** local full suites on the development laptop stay serial unless the PM chooses at most two workers, to limit heat.
+## R3 SQLite driver wheels (decisions 176b/177)
+
+The base runtime `requirements.txt` pins `pysqlite3==0.6.1` for CPython 3.12 on Windows AMD64 and Linux x86_64. Other platforms receive no guessed wheel or fallback: a profile selecting an unavailable driver fails setup. `requirements-dev.txt` includes the base requirements; Ubuntu/Windows CPU CI therefore installs pysqlite3 and the parametrized driver tests exercise both it and stdlib.
+
+Approved project-local `wheelhouse/pysqlite3/` artifacts:
+
+| Wheel platform | SHA-256 | Measured SQLite |
+|---|---|---|
+| Windows cp312 win_amd64 | 03fad0784c151480c2c489af4832221a4685f21f229ce94723e7e5bfb4d94340 | 3.53.4 (Windows CPU live) |
+| Linux cp312 manylinux_2_28_x86_64 | 0665dae735a06b78ef608d316c0f1664bb89b607270c716e2f91b3b0a40bf29f | 3.53.4 (user artifact decision; wheel hash verified, Linux execution not_run) |
+
+For an authorized setup, verify the selected wheel's hash against the table, set TEMP/TMP/PIP_CACHE_DIR below the project, and use the canonical project interpreter:
+`python -m pip install --no-index --only-binary=:all: --no-deps --find-links=wheelhouse/pysqlite3 pysqlite3==0.6.1`.
+The user already installed the Windows wheel; this task installs nothing. The wheelhouse is ignored and must not be committed. CI fetches the selected pinned wheel into its project wheelhouse, checks the approved platform hash, and installs it before the normal requirements. The live adapter checks SQLite version/source ID separately; a Python patch version or package name does not prove the fixed engine ran.
+
+Policy owners, accepted risk, part-2 limits and bounded mixed-WAL conclusion: [SQLite driver part 1](note/sqlite-driver-part1.md).

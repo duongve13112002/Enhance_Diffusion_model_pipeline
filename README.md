@@ -259,3 +259,5 @@ D3 CPU/source candidate (2026-10-01): managed Klein 4B distilled and Qwen-Image-
 ## D5 Attempt 2 lifecycle boundary
 
 Failed launches retain ownership and cannot restore adapter health without done/reaped proof and guardian exit zero. Initial TERM/KILL escalation uses the configured absolute cleanup window. After unverified reporting the guardian stays alive and continues SIGKILL/adoption/reaping until ECHILD. Linux live execution remains not_run locally. Other Linux paths still use process groups: base FLUX qualification (`flux2_smoke`), `editor_smoke`, `sam3_process` and Qwen acquisition (`qwen21_acquisition`). D5 does not claim containment proof for those paths.
+
+R3 SQLite driver selection requires the approved project-local pysqlite3 0.6.1 wheel and explicit policies; [setup and qualification limits](docs/note/sqlite-driver-part1.md). Correction-job wiring remains part 2.

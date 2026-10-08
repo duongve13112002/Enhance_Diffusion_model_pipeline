@@ -1095,6 +1095,7 @@ class GeminiDiagnosticStageClient:
             "request_timeout_seconds": settings.request_timeout_seconds,
             "transport_retries": settings.transport_retries,
             "max_attempts_per_call": settings.max_attempts_per_call,
+            "sqlite_identity": self._ledger.sqlite_identity.as_dict(),
             "runtime_revision": VLM_DIAGNOSTIC_RUNTIME_REVISION,
         }
 

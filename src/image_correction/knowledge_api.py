@@ -800,9 +800,9 @@ def create_knowledge_app(
             raise KnowledgeApiError(422, "invalid_request", "Request validation failed.") from None
 
     @app.get("/health", response_model=None)
-    async def health() -> dict[str, str] | JSONResponse:
-        # Public liveness only (R2 WP12-A1); no store, index or identity detail. An owned
-        # in-process embedding whose failed unload stranded a GPU lease, or whose backend
+    async def health() -> dict[str, object] | JSONResponse:
+        # Public liveness plus SQLite engine provenance; database-instance details stay private.
+        # An owned embedding whose failed unload stranded a GPU lease, or whose backend
         # close failed, needs a restart, so liveness fails as on ``embed-serve``.
         reason = health_reason()
         if reason is not None:
@@ -815,7 +815,23 @@ def create_knowledge_app(
                     "reason": reason,
                 },
             )
-        return {"status": "alive", "service": "knowledge-curator", "protocol_version": "v1"}
+        try:
+            identity = await _run_owned_thread(lambda: store.sqlite_identity.as_dict())
+        except RuntimeError:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "service": "knowledge-curator",
+                    "reason": "sqlite_runtime_unavailable",
+                },
+            )
+        return {
+            "status": "degraded" if identity["accepted_risk"] is not None else "alive",
+            "service": "knowledge-curator",
+            "protocol_version": "v1",
+            "sqlite": identity,
+        }
 
     @app.get("/runtime-config.json")
     async def runtime_config() -> dict[str, object]:

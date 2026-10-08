@@ -1,0 +1,303 @@
+# R3 SQLite driver selection, part 1
+
+Created from AGENT_TASK_TEMPLATE.md before runtime edits. Decisions 176b/177; base `4d3bee180c3962479133532db94880be4d2ab9cb`; branch `r3-sqlite-driver-20261008`.
+
+## Task brief
+
+- **Task name:** R3 SQLite driver selection part 1.
+- **Responsible role:** Developer / storage implementation.
+- **Task difficulty and assigned model:** High-risk storage/provenance; user assigned GPT-6.1 Sol on Codex. No model override or delegated agent was launched.
+- **Reasoning effort and reason:** Assigned high; distinct native DB-API types, evidence identity, startup qualification and cross-process WAL behavior.
+- **Preloaded skills:** Repository [config-audit](../.claude/skills/config-audit/SKILL.md) and [handoff-report](../.claude/skills/handoff-report/SKILL.md) applied.
+- **Objective:** Explicit, fail-closed driver policy across the four assigned modules, with real engine evidence.
+- **Current status:** REVIEWING; part-1 delta validated locally, independent reviews pending.
+- **What was already done:** Canonical pysqlite3 installation was user-owned and unchanged. Supplied Gemini pre-mortem retained verbatim. N061 read with the assigned git-show command.
+- **Scope and affected files:** Exact one-commit manifest below.
+- **Expected output:** Adapter, required policies/profiles, caller wiring, health/run provenance, pinned dependency/CI setup, regressions and handoff.
+- **Acceptance criteria:** No fallback/aliases; selected exceptions/constants; numeric fix/minimum gate before file creation; both-driver CPU probes; hash closure; configuration audit; targeted mutants.
+- **Constraints and security cautions:** Canonical .venv read-only; no installs/GPU/models/provider/network calls, secrets inspection, commits/pushes, correction_jobs.py or PM-owned edits. AGENTS/CLAUDE unchanged and byte-identical. Parent AGENTS differs only in dispatch decisions 171/172; this explicit implementation assignment takes precedence.
+- **What must not be repeated:** Reinstalling wheels, copying N061, full-suite worktree runs, archived mutant replays or treating compatibility probes as release qualification.
+
+### Research required before code
+
+- Resolve N061 fix/backport findings; inspect configuration/callers/manifests/CI and installed DB-API source.
+- Verify the two doubtful hypotheses before acting: Windows import ordering and explicit BEGIN/in_transaction under isolation_level=None.
+- Verify selected APIs/types with bounded native experiments, without changing the canonical environment.
+
+### Configuration impact
+
+- Required triples in **knowledge.store**, **correction.store**, **requirement_planner**, **vlm_diagnostic**: sqlite_driver, sqlite_minimum_version, sqlite_accepted_risk. Every non-null owner in 24 shipped profiles declares pysqlite3 / 3.51.3 / null. No source default.
+- Separate ledger owners are necessary because planner/diagnostic entry points can run without correction jobs. Knowledge store policy also drives retrieval. Correction store fields are reserved for the expressly excluded part 2; they do not change CorrectionJobStore yet.
+- Policies propagate into KnowledgeStoreLimits, HybridRetrievalSettings and mandatory GeminiCallLedger sqlite_policy, including all source/script callers. Test fixtures explicitly select a labelled legacy-risk policy.
+- Paths, busy budgets, scheduling limits, journals, transaction/schema/commit semantics and cleanup remain existing settings. Model/family/task/artifact/device/dtype/GPU/RAM/VRAM/inference settings: no impact; SQLite is CPU storage, not inference.
+- New identity/report fields and evidence inventories; requirements.txt platform pins and approved wheel verification in CI (index availability and hosted execution unverified; fail closed if unavailable). No installation occurred.
+
+## Completion report
+
+- **Work completed:** Lazy stdlib-only adapter; selected native exception classes/constants/Row/Connection/Cursor; real connection engine/source queries; pre-file and per-connection qualification; exact-origin checks; scoped wiring and caller migration; health/provenance; 24 profiles; dependency/docs/CI; 65 new cases and four killed mutants.
+- **Result and evidence:** Checks below. Reports under `.tmp/sqlite1/reports/`. Windows CPython 3.12.10: stdlib DB-API 2.6.0 / SQLite 3.49.1; pysqlite3 distribution 0.6.1 / DB-API 2.6.0 / SQLite 3.53.4.
+- **Important changes and reasons:** Module and distribution versions remain distinct from the measured engine. Import failures are precise SqliteSetupError results. No sys.modules aliases or exception wrappers. A lowered configured minimum never disables the independent fix check. Backports require an explicitly lowered minimum; a nonblank risk reason is the only bypass, and is recorded.
+- **Problems, risks and remaining work:** R3 release is not ready: correction jobs still use stdlib; Linux/hosted CI and all-writer qualification remain pending. One inherited timing fixture fails unchanged at base (below). No quality/inference/performance qualification is claimed.
+
+### Research evidence
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| WAL-reset fixed engines | `git show r3-a3-20261007:docs/note/N061-sqlite-wal-reset-runtime.md`; linked SQLite WAL and 3.51.3 release documentation | Raw note | >=3.51.3; backports >=3.44.6 within 3.44 and >=3.50.7 within 3.50; other intermediate branches remain unqualified | documented via existing research |
+| Installed DB-API surface | Canonical .venv pysqlite3/dbapi2.py 0.6.1; CPython 3.12.10; test_sqlite_driver.py | Raw source + native calls | connect(database, timeout, isolation_level, uri), execute/fetchone/fetchall, commit/rollback/context behavior and selected exceptions supported by both | source-verified / experiment |
+| Type identity and result codes | Installed drivers; exception, busy, row, authorizer and backup probes | Native calls | Error/OperationalError/IntegrityError/Connection/Row are separate types. Primary busy code is the low byte. Selected constants work; cross-driver backup rejects with TypeError; same-driver backup passes | experiment |
+| Progress/cancellation | Native set_progress_handler(callback, opcodes); store binding, retrieval and smoke probes | Native calls | Interrupted OperationalError maps through the selected driver's handlers; handles close; retained failure behavior is fail-closed | experiment |
+| Hypotheses 1.3 / 2.4 | Before-code Windows probe; runtime-identity.json (includes compile options) | Native calls | stdlib-first loading preserves separate engines; explicit BEGIN sets in_transaction true, rollback clears it in both. No workaround implemented; Linux ordering execution pending | experiment |
+| Engine/source identity | SELECT sqlite_version(), sqlite_source_id() on private and file connections | Native calls | 3.49.1 source 873d4e...; 3.53.4 source bf7c7f...; full IDs in runtime-identity.json. Static sqlite_version mutation cannot replace SQL evidence | experiment |
+| FTS5 / RETURNING | Both native drivers; snapshot/commit regression paths | Native calls | FTS5 creation/search works; store commit generations retain Python int results and existing transactions | experiment |
+| Wheel identity | Approved wheelhouse/pysqlite3 artifacts; wheels.json | Binary hashes | Both platform hashes match decisions 176b/177; installed Windows native binary also matches its approved wheel. Linux execution not_run | experiment / user decision |
+| CI closure | requirements.txt, requirements-dev.txt, cpu-ci.yml | Raw | Dev includes base pin; CI downloads/verifies the approved wheel before installation; normal suite contains both-driver tests. Existing Ubuntu automatic / Windows manual schedule preserved | source-verified |
+| Shared-file interoperability / GIL | Two spawned processes plus two-thread contention tests | Native calls | 60 writes/checkpoints survive, integrity_check ok; both selected drivers let the lock holder finish during busy waiting. These bounded probes do not prove absence of rare corruption | experiment |
+
+### Configuration audit
+
+Each triple is required and validated through SqliteSettings/SqlitePolicy; profile inventory is the exact YAML list in the manifest.
+
+| Operational value | Configuration path | Validation | Example/profile | Override/failure test | Literal class |
+|---|---|---|---|---|---|
+| Knowledge driver / retrieval | knowledge.store.sqlite_driver | closed Literal; package/origin/setup gate | dev, linux-h200, knowledge/embedding service profiles | test_profile_policy_and_override; test_wired_owner_dbapi_failures | configurable |
+| Knowledge minimum | knowledge.store.sqlite_minimum_version | ASCII numeric triplet; live minimum plus fix gate | same | test_minimum_gate_precedes_store_file_creation; test_lowering_minimum_does_not_disable_fix_gate | configurable |
+| Knowledge risk reason | knowledge.store.sqlite_accepted_risk | null or nonblank bounded string; evidence/degraded health | same | test_configuration_rejects_ambiguous_policy; test_health_reports_measured_store_engine | configurable |
+| Shared Gemini ledger driver | requirement_planner.sqlite_driver | same; mandatory ledger policy | all non-null planner profiles | test_smoke_sql_helpers_translate_selected_exceptions; canonical ledger profile test | configurable |
+| Shared Gemini ledger minimum | requirement_planner.sqlite_minimum_version | same numeric/live gate | same | test_fixed_version_boundaries; minimum/pre-file failure test | configurable |
+| Shared Gemini ledger risk | requirement_planner.sqlite_accepted_risk | same reason validation; required evidence field | same | test_profile_policy_and_override; test_runtime_evidence_is_complete_and_consistent | configurable |
+| Diagnostic ledger driver | vlm_diagnostic.sqlite_driver | same; diagnostic factory passes policy | dev | diagnostic script manifest and open-failure tests | configurable |
+| Diagnostic ledger minimum | vlm_diagnostic.sqlite_minimum_version | same numeric/live gate | dev | test_configuration_requires_each_value; runtime evidence validator | configurable |
+| Diagnostic ledger risk | vlm_diagnostic.sqlite_accepted_risk | same reason validation/serialization | dev | configuration rejection/override tests; diagnostic metadata tests | configurable |
+| Correction jobs driver (reserved) | correction.store.sqlite_driver | required schema; execution migration explicitly part 2 | dev, linux-h200, correction service and route profiles | test_profile_policy_and_override; field/schema profile tests | configurable; part-2 gate |
+| Correction jobs minimum (reserved) | correction.store.sqlite_minimum_version | required schema; no runtime enforcement until part 2 | same | numeric/missing-field and profile tests | configurable; part-2 gate |
+| Correction jobs risk (reserved) | correction.store.sqlite_accepted_risk | required nullable reason; runtime reporting part 2 | same | rejection/override and profile tests | configurable; part-2 gate |
+| Fix floors | adapter WAL_RESET_FIXED_VERSION / WAL_RESET_BACKPORTS | numeric branch-aware allowlist independent of configured minimum | not user settings | boundary + Hypothesis invariant tests; M1 | safety-bound |
+| Version/reason/evidence parser limits | regex 1..3 ASCII digits/component; 1024 reason; 64 version labels; 256 source ID | bounded syntax/schema; no deployment default | SqliteSettings / SqliteRuntimeIdentity | ambiguous/missing/extra/inconsistent evidence tests | protocol-bound |
+| DB-API names, primary-code mask, private :memory: probe, origin containment | adapter | selected native module/classes; low byte; close-on-error; project environment checks | no user choices | native exception/busy/Row/authorizer/backup tests; M2/M3 | protocol-bound (API/code); safety-bound (private probe/origin) |
+| Report fields / health statuses / SQL identity queries | knowledge health; Gemini reports; diagnostic metadata/manifest | strict SqliteRuntimeIdentity; live queries; reference evidence engine comparison | existing evidence producers | health success/503 and evidence tests; M4 | protocol-bound |
+| Dependency/platform and approved hashes | requirements.txt / cpu-ci.yml | CPython 3.12 Windows AMD64 or Linux x86_64; exact wheel SHA-256; binary-only install | wheelhouse instructions | requirement pin tests; wheels.json; CI execution pending | artifact-bound |
+| Existing storage behavior | existing paths, timeouts, bounds, journals, schema/commit/lifecycle fields | existing validators unchanged; actual busy handling retained | existing profiles | touched store suites, two-thread/two-process probes | configurable (settings), protocol-bound (schema/units) |
+| Test policy/data | tests/sqlite_support.py and new probes | explicit labelled CPU legacy risk; tiny synthetic records | tests only | both-driver fixtures; source-origin assertions | test-only |
+
+Literal inventory: new driver/profile values are configurable; import/DB-API names, SQL functions, error/status identifiers and parser limits are protocol-bound; upstream fix floors/private pre-file probe/origin containment are safety-bound; dependency versions/platform hashes are artifact-bound; all fixture limits/data/reasons are test-only. No new runtime defect literal is accepted. Correction store execution is deliberately incomplete under the user's part-2 exclusion.
+
+### Pre-mortem disposition
+
+Hypotheses are not promoted to findings without evidence. The original catalogue remains verbatim.
+
+| Item | Disposition and evidence |
+|---|---|
+| 1.1 | Fixed scoped bypasses; AST linter traverses the package, with only the named correction_jobs.py temporary exception. |
+| 1.2 | Fixed: real SQL engine/source identity in health and run evidence; M4 kills static metadata substitution. |
+| 1.3 | Rejected for this Windows build by pre-code import ordering and native measurements; Linux not_run; gate still measures actual engine. |
+| 1.4 | Rejected approach: no alias writes; sys.modules stdlib object remains unchanged. |
+| 2.1 | Verified distinct types; correction rollback suppress site deferred to part 2, not claimed fixed. |
+| 2.2 | Fixed selected integrity catches; real constraint/token failures map correctly; M3; part-2 job catch remains. |
+| 2.3 | Verified real primary error codes; fixed selected busy predicate; non-busy errors refused; M2. |
+| 2.4 | Rejected before code: in_transaction tracks explicit BEGIN correctly in both; real inserted rows disappear on rollback. |
+| 2.5 | Fixed selected Error catches; native progress interruption translated in binding, retrieval and smoke paths. |
+| 2.6 | Verified separate Row types; selected Row/Connection exposed. No custom adapter/converter registrations exist in the wired paths. |
+| 2.7 | Verified cross-driver backup TypeError; same-driver backup works. No production backup call exists in the four wired modules. |
+| 2.8 | Numeric action/return codes are protocol constants, not differing driver semantics; selected authorizer constants exercised. Job authorizer additions must be refreshed after A3. |
+| 3.1 | Verified as a release hazard via N061, not reproduced corruption. Mixed-WAL 60-write probe passes but cannot qualify an unfixed writer. |
+| 3.2 | Rejected for bounded Windows native execution: two-thread busy wait lets holder commit and waiter finish with both drivers. No performance/stress claim. |
+| 3.3 | No native handle leak in selected store/probe paths; mixed test checkpoints/closes and fixture files delete. Existing test-only connection contexts were fixed to explicitly close handles. |
+| 3.4 | Rejected for tested APIs: preserve isolation_level=None; BEGIN/commit/rollback and ledger paths pass both drivers. |
+| 4.1 | Old N061 artifact uncertainty superseded: approved Windows/Linux hashes verified; installed Windows binary matches. No source builds/install attempted. |
+| 4.2 | Fixed: environment/distribution/native-module origin checks; worktree and child/copy import assertions; user-site disabled. |
+| 4.3 | Rejected for the installed Windows wheel by real FTS5 snapshot/search probes; Linux feature execution pending CI. |
+| 4.4 | Schedule preserved per project rule; both-driver tests and approved-wheel verification added to the common CI path; hosted execution not_run. |
+| 5.1 | Fixed: selected import failure is precise setup error, no fallback; tracked unavailable-driver regression. |
+| 5.2 | Fixed: exact driver Literal rejects spelling/case/whitespace/unknown values; no normalization fallback. |
+| 5.3 | Fixed scoped profiles: pysqlite3 / minimum / null risk explicit; correction execution is part-2 release blocker. |
+| 5.4 | Fixed mandatory policy propagation in all current source/script constructors; spawn probe passes explicit driver and asserts origin; job workers deferred. |
+| 6.1 | No store schema change; correction_jobs.py not edited. Existing scoped migration/reservation tests pass; A3 job migration qualification remains PM/part 2. |
+| 6.2 | Rejected by native store commit/RETURNING paths, retaining Python int checks; no coercion of generation values. |
+| 6.3 | Bounded interoperability/legacy migration succeeds; not a production recovery/all-filesystem qualification. |
+| 7.1 | Fixed numeric parsing and branch-aware backports; Hypothesis/boundary tests; independent minimum preserved. |
+| 7.2 | Fixed scoped constructors: qualify private real connection before file/directory creation; M1. |
+| 7.3 | Fixed: nonblank explicit reason, required provenance, degraded health; no omitted/default override. |
+| 7.4 | Selected driver unavailable fails before app/store construction; an existing health engine failure returns structured 503. No fake running service is produced. |
+
+### Checks and exact commands
+
+Common environment used for test/static runs:
+
+```powershell
+$env:PYTHONNOUSERSITE='1'; $env:PYTHONDONTWRITEBYTECODE='1'
+$env:PYTHONPATH=(Get-Location).Path.Replace('\','/')+'/src'
+New-Item -ItemType Directory -Force .tmp/sqlite1/temp | Out-Null
+$env:TEMP=(Resolve-Path .tmp/sqlite1/temp).Path; $env:TMP=$env:TEMP
+$env:MYPY_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite1/mypy'
+$env:RUFF_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite1/ruff'
+# Interpreter in every command:
+# D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe
+```
+
+Pytest commands used `-q -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-sqlite-driver/src` and `--basetemp=.tmp/sqlite1/<run>`; `-n 2` only for the grouped runs below, otherwise serial.
+
+| Run / selected files or nodes | Outcome / class |
+|---|---|
+| pytest-stores: test_knowledge_store, test_gemini_call_ledger, test_reference_retrieval, test_gemini_reference_smoke, test_config, test_config_r1_edges, test_config_preservation, test_vlm_diagnostic_config, test_knowledge_runtime, test_knowledge_api, test_evidence_hash_scopes | Initial 928 pass / 3 fail / 4 skip / 13 teardown errors; all three delta failures and native-handle teardown leaks corrected. unit / mock_contract / CPU live |
+| pytest-fixes: test_gemini_call_ledger, new driver file, two smoke alias-probe nodes | 100 pass / 1 symlink skip / 2 new-test timing failures; raised only the test bootstrap budget, kept real contention wait short. Existing ledger/smoke failures fixed. |
+| pytest-evidence: new driver, test_gemini_reference_smoke, test_gemini_smoke, test_vlm_diagnostic, test_wp9_diagnostic_script, test_knowledge_server | 491 pass / 3 expected-dictionary failures; updated policy/provenance assertions, then those three pass in caller run. |
+| pytest-callers: corrected WP9 nodes; test_gemini_editor, test_gemini_flash_lite_planner, test_gemini_requirement_provider, test_requirement_planner, test_correction_runtime, test_knowledge_index, test_editor_route_profiles, test_embedding_gemma2_config, test_wp12_service_profiles, test_wp12_a2_profiles, test_images_edit_mock_isolation | 534 pass / 20 skip / 4 fail; three subclass constructors fixed and pass below; fourth is proven inherited timing fixture. |
+| pytest-final-delta: new driver file + three affected test_gemini_editor subclass nodes | 62 pass (59 driver cases + 3 subclass cases); final-delta.txt |
+| pytest-binding-progress / pytest-linter-final / pytest-threaded | 4 pass; later linter + binding delta 5 pass; two-thread driver delta 2 pass. All 65 driver cases pass across these selections. |
+| pytest-evidence-final: test_evidence_hash_scopes.py test_requirement_pins.py test_knowledge_digest_v2.py test_config.py | 348 pass; evidence-final.txt |
+| python -m mypy (project configuration) | Initial four typing findings fixed; final success on 184 source modules. mypy-final.txt |
+| python -m ruff format <33 changed/new Python files>; python -m ruff check --fix src tests scripts; python -m ruff format --check src tests scripts; python -m flake8 src tests | Author pass once: format 23 changed / 10 unchanged; Ruff 27 automatic fixes / 4 remaining corrected; format check 494 files; one Flake8 name finding fixed. Focused checks only on subsequently fixed/extended test files pass. No unjustified full rerun. |
+| git diff --check; scoped exclusion diff; AGENTS/CLAUDE byte comparison | Pass; excluded/PM-owned files unchanged, no commits/pushes. |
+| Source-origin asserts | Pass in live tests, spawned workers, every copied-source mutant and archived-base reproduction. |
+
+A compile/import check is not represented as native-store or inference qualification. Symlink skips are Windows privilege limitations; 18 profile skips have no editor section.
+
+### Reproduction commands
+
+The tables above identify actual runs. Set the common environment, then:
+
+```powershell
+$sqlitePython='D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$sqliteSource='D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-sqlite-driver/src'
+& $sqlitePython -m pytest -q -n 2 -o "pythonpath=$sqliteSource" --basetemp=.tmp/sqlite1/pytest-stores tests/unit/test_knowledge_store.py tests/unit/test_gemini_call_ledger.py tests/unit/test_reference_retrieval.py tests/unit/test_gemini_reference_smoke.py tests/unit/test_config.py tests/unit/test_config_r1_edges.py tests/unit/test_config_preservation.py tests/unit/test_vlm_diagnostic_config.py tests/unit/test_knowledge_runtime.py tests/unit/test_knowledge_api.py tests/unit/test_evidence_hash_scopes.py
+& $sqlitePython -m pytest -q -n 2 -o "pythonpath=$sqliteSource" --basetemp=.tmp/sqlite1/pytest-evidence tests/unit/test_sqlite_driver.py tests/unit/test_gemini_reference_smoke.py tests/unit/test_gemini_smoke.py tests/unit/test_vlm_diagnostic.py tests/unit/test_wp9_diagnostic_script.py tests/unit/test_knowledge_server.py
+& $sqlitePython -m pytest -q -n 2 -o "pythonpath=$sqliteSource" --basetemp=.tmp/sqlite1/pytest-callers tests/unit/test_wp9_diagnostic_script.py::test_live_run_with_test_doubles_writes_a_complete_manifest tests/unit/test_wp9_diagnostic_script.py::test_ledger_busy_timeout_reaches_the_ledger_and_open_failure_is_refused tests/unit/test_gemini_editor.py tests/unit/test_gemini_flash_lite_planner.py tests/unit/test_gemini_requirement_provider.py tests/unit/test_requirement_planner.py tests/unit/test_correction_runtime.py tests/unit/test_knowledge_index.py tests/unit/test_editor_route_profiles.py tests/unit/test_embedding_gemma2_config.py tests/unit/test_wp12_service_profiles.py tests/unit/test_wp12_a2_profiles.py tests/unit/test_images_edit_mock_isolation.py
+& $sqlitePython -m pytest -q -o "pythonpath=$sqliteSource" --basetemp=.tmp/sqlite1/pytest-final-delta tests/unit/test_gemini_editor.py::test_settlement_failure_cannot_return_a_successful_candidate_or_retry tests/unit/test_gemini_editor.py::test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_send tests/unit/test_gemini_editor.py::test_cancellation_waits_for_ledger_settlement_without_second_send tests/unit/test_sqlite_driver.py
+& $sqlitePython -m pytest -q -n 2 -o "pythonpath=$sqliteSource" --basetemp=.tmp/sqlite1/pytest-evidence-final tests/unit/test_evidence_hash_scopes.py tests/unit/test_requirement_pins.py tests/unit/test_knowledge_digest_v2.py tests/unit/test_config.py
+& $sqlitePython -m mypy
+& $sqlitePython -m ruff check --fix src tests scripts
+& $sqlitePython -m ruff format --check src tests scripts
+& $sqlitePython -m flake8 src tests
+```
+
+Additional focused runs use test_sqlite_driver.py with -k store_binding_progress, -k 'import_chokepoint or store_binding_progress', and -k threaded_busy under their named basetemps. The fixes selection was test_gemini_call_ledger.py + test_sqlite_driver.py + the two smoke nodes test_canonical_ledger_limits_and_busy_timeout_follow_profile and test_snapshot_never_creates_or_writes_a_ledger. Mutation subprocess commands are verbatim in reports/mutants.json; only their target source expression differs from the copied src. Reproduction commands are documentation, not an instruction to rerun checks on unchanged bytes.
+
+### Mutants
+
+Copy only src into .tmp/sqlite1/mutants/<label>; set PYTHONPATH and pytest pythonpath to that candidate src; child asserts actual import origin before pytest. Canonical interpreter, user-site/bytecode disabled, task-local TEMP/basetemp; serial focused tests. Exact subprocess commands/replacements are retained in reports/mutants.json. The unmutated focused selections pass in final-delta.
+
+| Label | Changed expression | Focused regression | Result |
+|---|---|---|---|
+| M1 | Minimum/fix guard -> false | test_minimum_gate_precedes_store_file_creation | killed: DID NOT RAISE |
+| M2 | Ledger busy predicate -> false | test_real_busy_codes_and_integrity_mapping | killed: busy assertion, both drivers |
+| M3 | Knowledge integrity catch -> OperationalError | test_knowledge_constraint_conflict_rolls_back | killed: raw integrity error, both drivers |
+| M4 | Parse static module version instead of live SQL row | test_live_identity_gate_and_cleanup | killed: wrong setup refusal for pysqlite3 (stdlib risk case passes) |
+
+No mutant survived; no archived mutant or full-suite replay.
+
+### Self-review / residuals / not_run
+
+| Dimension | Coverage / result |
+|---|---|
+| Correctness / API / type identity | All scoped connects/catches routed; native DB-API probes, store/caller regressions, real generation and integrity paths. |
+| Configuration / literal audit | Required triples, all owning profiles, override/refusal tests and classifications above; correction execution explicitly deferred. |
+| Security / provenance / secrets | Origins, exact native binary/wheel hashes, SQL engine/source identity, strict evidence, no alias/fallback; no credential inspection. |
+| Lifecycle / concurrency / failure paths | Closing on setup failure, rollback/progress translation, bounded busy waits, owned thread/process completion, mixed WAL limits. |
+| Evidence / docs / setup | Import-closure tests pass; producer identity fields and wheelhouse/CI docs updated; prior hashed evidence stale. |
+| Git / scope | Only manifest files intended; no commit/push/install; correction jobs and PM files unmodified. |
+| Quality / performance | No image/quality or throughput claim; extra live-identity query cost not benchmarked. |
+
+Inherited residual: **test_correction_runtime.py::test_configuration_factories_consume_non_default_operational_values**, current and archived base 4d3bee1 both reject its 1120-second candidate-stage fixture before any SQLite work: candidate budget must cover support + editor worker startup + request deadline + cleanup. `git archive HEAD src configs tests` into .tmp/sqlite1/baseline, canonical child with candidate import-origin assert, then that single pytest node reproduces **1 failed** with the identical validation message. Evidence: reports/baseline-failure.txt. Not repaired outside this assignment's storage delta.
+
+`not_run`: Linux native execution/import ordering; hosted Ubuntu/Windows CI; clean-environment installation (explicit no-install rule); full suite (worktree prohibition); GPU/cloud/model/quality/performance; paid/provider/network calls; correction-job/A3 contention/authority/recovery qualification; independent dual high-risk reviews (PM dispatch); two modified protocol-probe test files (constructor-only migration; avoid socket/provider scope).
+
+Lessons for PM: Windows PowerShell strips embedded quotes from a direct python -c program; encode scripts and assert/compile writes. AST insertion at a closing parenthesis is unsafe around trailing comments/UTF-8 offsets; insert after the last syntactic argument. A connection transaction context does not close SQLite native handles; explicitly close test-owned connections. PM-owned LESSONS_LEARNED.md was not edited.
+
+### Part 2: correction_jobs.py inventory at base 4d3bee1
+
+Refresh after A3 attempt 9 merges; the file is unchanged here.
+
+| Kind | Exact lines / call sites |
+|---|---|
+| Direct import | 14: import sqlite3 |
+| Physical connect | 2005: sqlite3.connect in _connection |
+| Open exception | 2010: except (OSError, sqlite3.Error) |
+| Binding/read exception | 2056: except sqlite3.Error |
+| Commit integrity exception | 2134: except sqlite3.IntegrityError |
+| Rollback suppression | 3019: with suppress(sqlite3.OperationalError) in _rollback |
+| Connection annotations | 818, 850, 860, 883, 949, 983, 1397, 1416, 1992, 2025, 2119, 2368, 2378, 2707, 2736, 2763, 3018 |
+| Row factory / isinstance SQLite types / authorizer / progress / backup | No such raw call sites at this base; refresh A3 additions rather than guessing them. |
+
+Part 2 must propagate correction.store.sqlite_policy through limits/factories/workers, gate before database preparation, select rollback suppression correctly, publish actual job-engine health/evidence, remove the named linter exception and qualify A3 concurrency/migration/recovery on both platforms.
+
+## Handoff
+
+- **Current status:** REVIEWING; part 1 ready for independent review, R3 release gated.
+- **What was already done:** Scoped implementation/audit, 65 driver regressions, store/config/caller/evidence checks, four killed mutants, approved hashes plus installed Windows binary verified.
+- **What the next agent must do:** Two fresh high-risk reviews; triage inherited timing fixture; merge A3/N061, implement part 2, then execute actual Ubuntu/Windows and all-writer qualification. Patch ignored local profiles with required triples before a live run.
+- **What must not be repeated:** Installation/provider/GPU calls, copying N061, whole-suite worktree runs, old mutant replays or upgrading bounded interoperability to corruption/quality qualification.
+- **Cleanup:** 569.88 MiB removed; reports retained. Protected fixture runs/models/.secrets/link trees were not entered/deleted; exact retained paths in reports/cleanup.json. Remaining synthetic run evidence is deliberately retained under the no-delete rule. All owned test processes finished; no service was started for this implementation.
+
+### Exact paths for one future commit
+
+No staging, commit or push performed. Include the supplied untracked pre-mortem; exclude all .tmp reports/fixtures and wheelhouse artifacts.
+
+```text
+.github/workflows/cpu-ci.yml
+README.md
+configs/README.md
+configs/dev.yaml
+configs/external-editor.example.yaml
+configs/external-knowledge.example.yaml
+configs/external-qwen.example.yaml
+configs/external-sam3.example.yaml
+configs/external-sglang-qwen-image-2-1.example.yaml
+configs/external-vllm-omni-flux2-klein-9b.example.yaml
+configs/external-vllm-omni-flux2-klein.example.yaml
+configs/flux2-klein-native-mask.example.yaml
+configs/linux-h200.yaml
+configs/qwen-image-2-1.example.yaml
+configs/r1-c06-three-route-evaluation.example.yaml
+configs/r1-gemini-planner-e2e.example.yaml
+configs/r1-private-flux-evaluation.example.yaml
+configs/r1-white-mug-e2e.example.yaml
+configs/services/correction.example.yaml
+configs/services/embedding-b3-single-gpu.example.yaml
+configs/services/embedding-b3.example.yaml
+configs/services/embedding-gemma2.example.yaml
+configs/services/embedding.example.yaml
+configs/services/knowledge.example.yaml
+configs/vlm-llamacpp.example.yaml
+configs/vlm-sglang.example.yaml
+configs/vlm-vllm.example.yaml
+docs/dependencies-and-environments.md
+docs/note/README.md
+docs/note/sqlite-driver-part1.md
+requirements.txt
+scripts/wp9_gemini_diagnostic.py
+src/image_correction/config.py
+src/image_correction/flux2_private_http.py
+src/image_correction/gemini_call_ledger.py
+src/image_correction/gemini_reference_smoke.py
+src/image_correction/gemini_smoke.py
+src/image_correction/images_edit_served_evidence.py
+src/image_correction/knowledge_api.py
+src/image_correction/knowledge_runtime.py
+src/image_correction/knowledge_store.py
+src/image_correction/qwen21_qualification.py
+src/image_correction/reference_retrieval.py
+src/image_correction/requirement_runtime.py
+src/image_correction/sqlite_driver.py
+src/image_correction/vlm_diagnostic.py
+tasks/R3_SQLITE_DRIVER_PREMORTEM_GEMINI.md
+tasks/R3_SQLITE_DRIVER_TASK.md
+tests/sqlite_support.py
+tests/unit/test_correction_runtime.py
+tests/unit/test_gemini_call_ledger.py
+tests/unit/test_gemini_editor.py
+tests/unit/test_gemini_flash_lite_planner.py
+tests/unit/test_gemini_multimodal_protocol_probe.py
+tests/unit/test_gemini_planner_protocol_probe.py
+tests/unit/test_gemini_reference_smoke.py
+tests/unit/test_gemini_requirement_provider.py
+tests/unit/test_gemini_smoke.py
+tests/unit/test_knowledge_api.py
+tests/unit/test_knowledge_index.py
+tests/unit/test_knowledge_store.py
+tests/unit/test_reference_retrieval.py
+tests/unit/test_requirement_planner.py
+tests/unit/test_sqlite_driver.py
+tests/unit/test_vlm_diagnostic.py
+tests/unit/test_wp9_diagnostic_script.py
+```

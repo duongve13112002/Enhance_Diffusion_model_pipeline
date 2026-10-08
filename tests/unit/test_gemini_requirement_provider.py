@@ -21,6 +21,7 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     render_requirement_planner_prompt,
 )
+from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 
@@ -29,7 +30,9 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
     project_tmp: Path,
     monkeypatch,
 ) -> None:
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-wrapper-cancel.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-wrapper-cancel.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     original_settle = ledger._settle_sync
     settlement_started = threading.Event()
     release_settlement = threading.Event()
@@ -78,7 +81,9 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
 async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
     project_tmp: Path,
 ) -> None:
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-shared.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-shared.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(provider=delegate, call_ledger=ledger)
     work = invocation("budgeted-planner")
@@ -114,7 +119,9 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
 async def test_gemini_planner_failure_is_settled_without_a_second_transport(
     project_tmp: Path,
 ) -> None:
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-failure.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-failure.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)],
@@ -143,7 +150,9 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
 async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
     project_tmp: Path,
 ) -> None:
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-safe-planner.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-safe-planner.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [
@@ -187,7 +196,9 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
 async def test_gemini_planner_does_not_retry_ambiguous_deadline(
     project_tmp: Path,
 ) -> None:
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-ambiguous-planner.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-ambiguous-planner.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [
@@ -230,7 +241,9 @@ async def test_gemini_planner_does_not_retry_ambiguous_deadline(
 async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
     project_tmp: Path,
 ) -> None:
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-provider-failure.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-provider-failure.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI_FLASH_LITE,
         [
@@ -274,7 +287,9 @@ async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
 async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
     project_tmp: Path,
 ) -> None:
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-invalid.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-invalid.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
         provider=delegate,
@@ -304,7 +319,9 @@ def test_gemini_accounting_adapter_rejects_wrong_provider_kind(project_tmp: Path
     with pytest.raises(ValueError, match="Flash-Lite"):
         GeminiLedgerPlannerProvider(
             provider=wrong,
-            call_ledger=GeminiCallLedger(project_tmp, ".tmp/gemini-wrong.sqlite3"),
+            call_ledger=GeminiCallLedger(
+                project_tmp, ".tmp/gemini-wrong.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+            ),
         )
 
 

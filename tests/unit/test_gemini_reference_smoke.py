@@ -67,6 +67,7 @@ from image_correction.gemini_reference_smoke import (
     run_reference_qualification,
 )
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 C06 = "configs/r1-c06-three-route-evaluation.example.yaml"
 TEST_NONCE = "0123456789abcdef0123456789abcdef"
@@ -154,6 +155,7 @@ def r2_ledger(resolved: ResolvedRuntimeSettings) -> GeminiCallLedger:
         planner_limit=planner.gemini_planner_logical_call_limit,
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
+        sqlite_policy=TEST_SQLITE_POLICY,
     )
 
 
@@ -466,7 +468,10 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
     project_root: Path, project_tmp: Path
 ) -> None:
     ledger = GeminiCallLedger(
-        project_root, project_tmp / "ledger.sqlite3", reference_evidence_limit=6
+        project_root,
+        project_tmp / "ledger.sqlite3",
+        reference_evidence_limit=6,
+        sqlite_policy=TEST_SQLITE_POLICY,
     )
     for index in range(6):
         reservation = await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, f"probe-{index}")
@@ -477,8 +482,15 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
     assert await ledger.used(GeminiCallRole.REFERENCE_EVIDENCE) == 6
     assert ledger.limit_for(GeminiCallRole.IMAGE_EDIT) == 5
     with pytest.raises(ValueError):
-        GeminiCallLedger(project_root, project_tmp / "too-many.sqlite3", reference_evidence_limit=7)
-    inactive = GeminiCallLedger(project_root, project_tmp / "inactive.sqlite3")
+        GeminiCallLedger(
+            project_root,
+            project_tmp / "too-many.sqlite3",
+            reference_evidence_limit=7,
+            sqlite_policy=TEST_SQLITE_POLICY,
+        )
+    inactive = GeminiCallLedger(
+        project_root, project_tmp / "inactive.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         inactive.limit_for(GeminiCallRole.REFERENCE_EVIDENCE)
 
@@ -653,7 +665,10 @@ async def test_transport_failure_stops_without_retry_and_does_not_qualify(
     names = sorted(item.name for item in module._binding_directory(resolved).iterdir())
     assert names == ["binding.json", "call-1.json"]
     ledger = GeminiCallLedger(
-        project_root, project_tmp / "retry.sqlite3", reference_evidence_limit=6
+        project_root,
+        project_tmp / "retry.sqlite3",
+        reference_evidence_limit=6,
+        sqlite_policy=TEST_SQLITE_POLICY,
     )
     with pytest.raises(ValueError, match="prohibits transport retries"):
         GeminiEditorAdapter(
@@ -1074,13 +1089,18 @@ async def test_restart_refuses_switched_deleted_replaced_or_reset_ledger(
             ),
         )
         GeminiCallLedger(
-            project_root, module._canonical_ledger_path(resolved), reference_evidence_limit=6
+            project_root,
+            module._canonical_ledger_path(resolved),
+            reference_evidence_limit=6,
+            sqlite_policy=TEST_SQLITE_POLICY,
         )
     elif damage == "delete":
         ledger_path.unlink()
     elif damage == "replace":
         ledger_path.unlink()
-        GeminiCallLedger(project_root, ledger_path, reference_evidence_limit=6)
+        GeminiCallLedger(
+            project_root, ledger_path, reference_evidence_limit=6, sqlite_policy=TEST_SQLITE_POLICY
+        )
     else:
         with closing(sqlite3.connect(ledger_path)) as connection, connection:
             connection.execute(
@@ -1404,14 +1424,14 @@ def test_canonical_ledger_limits_and_busy_timeout_follow_profile(
         payload["editor"]["gemini"]["max_calls_per_run"] = 3
 
     updated = variant(resolved, project_root, mutate)
-    real_connect = sqlite3.connect
+    real_connect = module.SqliteDriver.connect
     observed = []
 
-    def capture_connect(*args: object, **kwargs: object):
+    def capture_connect(driver, *args: object, **kwargs: object):
         observed.append(kwargs["timeout"])
-        return real_connect(*args, **kwargs)
+        return real_connect(driver, *args, **kwargs)
 
-    monkeypatch.setattr(module.sqlite3, "connect", capture_connect)
+    monkeypatch.setattr(module.SqliteDriver, "connect", capture_connect)
     ledger = module._new_ledger(updated)
     assert ledger.path == updated.component_paths["gemini_call_ledger"]
     assert ledger.limit_for(GeminiCallRole.IMAGE_EDIT) == 3
@@ -1493,15 +1513,15 @@ def test_snapshot_never_creates_or_writes_a_ledger(
 ) -> None:
     resolved = reference_profile(project_root)
     ledger_path = module._canonical_ledger_path(resolved)
-    real_connect = sqlite3.connect
+    real_connect = module.SqliteDriver.connect
 
-    def racing_connect(*args: object, **kwargs: object):
+    def racing_connect(driver, *args: object, **kwargs: object):
         # The ledger disappears between the identity check and the open.
         for suffix in ("", "-wal", "-shm"):
             Path(str(ledger_path) + suffix).unlink(missing_ok=True)
-        return real_connect(*args, **kwargs)
+        return real_connect(driver, *args, **kwargs)
 
-    monkeypatch.setattr(module.sqlite3, "connect", racing_connect)
+    monkeypatch.setattr(module.SqliteDriver, "connect", racing_connect)
     with pytest.raises(GeminiReferenceError, match="missing or invalid"):
         module._ledger_snapshot(resolved)
     assert not ledger_path.exists()
@@ -1666,7 +1686,9 @@ async def forge_same_instance_ledger(
     ledger_path = module._canonical_ledger_path(target)
     for suffix in ("", "-wal", "-shm"):
         Path(str(ledger_path) + suffix).unlink(missing_ok=True)
-    GeminiCallLedger(root, ledger_path, reference_evidence_limit=6)
+    GeminiCallLedger(
+        root, ledger_path, reference_evidence_limit=6, sqlite_policy=TEST_SQLITE_POLICY
+    )
     edit_ledger(target, "UPDATE gemini_call_ledger_meta SET store_instance_id = ?", (instance,))
     forged = GeminiCallLedger(
         root,
@@ -1674,6 +1696,7 @@ async def forge_same_instance_ledger(
         reference_evidence_limit=6,
         require_existing=True,
         expected_instance_id=instance,
+        sqlite_policy=TEST_SQLITE_POLICY,
     )
     for logical in logical_ids:
         reservation = await forged.reserve(GeminiCallRole.REFERENCE_EVIDENCE, logical)

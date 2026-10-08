@@ -59,6 +59,7 @@ from image_correction.references import (
     RightsDecision,
     RightsPolicy,
 )
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 NOW = datetime(2026, 9, 19, 10, 0, tzinfo=UTC)
 
@@ -182,6 +183,7 @@ def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
             max_read_connections=3,
             max_write_connections=2,
             failed_import_blob_policy="retain_content_addressed",
+            sqlite_policy=TEST_SQLITE_POLICY,
         ),
     )
 

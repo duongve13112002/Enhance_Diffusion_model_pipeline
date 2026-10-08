@@ -21,6 +21,7 @@ from image_correction.gemini_call_ledger import (
 )
 from image_correction.gemini_planner_protocol_probe import run_probe
 from image_correction.secrets import LoadedSecret
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 _DUMMY_KEY = "unit-test-secret-must-not-appear"
 
@@ -50,7 +51,12 @@ def _fixture(
         }
     )
     resolved = replace(resolved, settings=settings)
-    ledger = GeminiCallLedger(project_root, project_tmp / "probe-ledger.sqlite3", planner_limit=9)
+    ledger = GeminiCallLedger(
+        project_root,
+        project_tmp / "probe-ledger.sqlite3",
+        planner_limit=9,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     return resolved, ledger, _FakeSecretLoader()
 
 

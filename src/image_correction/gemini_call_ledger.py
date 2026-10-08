@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-import sqlite3
 import stat
 import time
 from collections.abc import Iterator
@@ -25,6 +24,12 @@ from image_correction.commit_identity import (
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.sqlite_driver import (
+    SqliteConnection,
+    SqliteDriver,
+    SqliteIdentity,
+    SqlitePolicy,
+)
 
 GEMINI_IMAGE_EDIT_CALL_LIMIT = 5
 GEMINI_PLANNER_CALL_LIMIT = 6
@@ -96,6 +101,7 @@ class GeminiCallLedger:
         project_root: str | Path,
         path: str | Path,
         *,
+        sqlite_policy: SqlitePolicy,
         image_edit_limit: int = GEMINI_IMAGE_EDIT_CALL_LIMIT,
         planner_limit: int = GEMINI_PLANNER_CALL_LIMIT,
         allow_inactive_planner_history: bool = False,
@@ -105,6 +111,7 @@ class GeminiCallLedger:
         require_existing: bool = False,
         expected_instance_id: str | None = None,
     ) -> None:
+        self._sqlite = SqliteDriver(sqlite_policy)
         if type(require_existing) is not bool:
             raise ValueError("Existing-ledger mode must be a boolean")
         self._require_existing = require_existing
@@ -177,6 +184,11 @@ class GeminiCallLedger:
         if not stat.S_ISREG(database_stat.st_mode):
             raise GeminiCallLedgerError("Gemini call ledger must be a regular file")
         self._database_identity = (database_stat.st_dev, database_stat.st_ino)
+
+    @property
+    def sqlite_identity(self) -> SqliteIdentity:
+        with self._connection() as connection:
+            return self._sqlite.connection_identity(connection)
 
     @property
     def instance_id(self) -> str:
@@ -301,7 +313,7 @@ class GeminiCallLedger:
             raise GeminiCallLedgerError(f"Gemini {role.value} role has no configured limit")
         return role
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self) -> SqliteConnection:
         try:
             current = resolve_project_path(
                 self._project_root,
@@ -333,13 +345,17 @@ class GeminiCallLedger:
             if not stat.S_ISREG(pre_connect.st_mode):
                 raise GeminiCallLedgerError("Gemini call ledger must be a regular file")
         try:
-            connection = sqlite3.connect(
+            connection = self._sqlite.connect(
                 current.as_uri() + "?mode=rw" if self._require_existing else current,
                 uri=self._require_existing,
                 timeout=self._busy_timeout_ms / 1_000,
                 isolation_level=None,
             )
-        except (OSError, sqlite3.Error) as error:
+        except (OSError, self._sqlite.Error) as error:
+            if self._sqlite.is_busy(error):
+                raise GeminiCallLedgerError(
+                    "Gemini call ledger connection or WAL bootstrap is busy"
+                ) from error
             raise GeminiCallLedgerError("Gemini call ledger could not be opened safely") from error
         try:
             if self._expected_instance_id is not None:
@@ -356,7 +372,7 @@ class GeminiCallLedger:
             raise
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self) -> Iterator[SqliteConnection]:
         connection = self._connect()
         try:
             yield connection
@@ -366,7 +382,7 @@ class GeminiCallLedger:
 
     def _validate_open_database(
         self,
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         *,
         pre_connect: os.stat_result | None,
     ) -> None:
@@ -397,7 +413,7 @@ class GeminiCallLedger:
                 "FROM gemini_call_ledger_meta AS meta",
                 (-1 if floor is None else floor.generation,),
             ).fetchone()
-        except sqlite3.Error as error:
+        except self._sqlite.Error as error:
             raise GeminiCallLedgerError("Gemini call ledger identity is invalid") from error
         if (
             row is None
@@ -460,7 +476,7 @@ class GeminiCallLedger:
         if check is CommitCheck.TOKEN_INVALID:
             raise _missing_commit_token(generation)
 
-    def _commit_write(self, connection: sqlite3.Connection) -> None:
+    def _commit_write(self, connection: SqliteConnection) -> None:
         generation_row = connection.execute(
             "UPDATE gemini_call_ledger_meta "
             "SET commit_generation = commit_generation + 1 "
@@ -475,7 +491,7 @@ class GeminiCallLedger:
                 f"INSERT INTO {self._COMMIT_TOKEN_TABLE} (generation, token) VALUES (?, ?)",
                 (generation, token),
             )
-        except sqlite3.IntegrityError as error:
+        except self._sqlite.IntegrityError as error:
             # Token rows are immutable, so an existing row means the counter went back.
             raise GeminiCallLedgerError(
                 f"Gemini call ledger commit generation was reused (generation {generation})"
@@ -495,7 +511,7 @@ class GeminiCallLedger:
             connection.execute(f"PRAGMA busy_timeout = {min(remaining_ms, self._busy_timeout_ms)}")
             try:
                 connection.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as error:
+            except self._sqlite.OperationalError as error:
                 if self._is_sqlite_busy(error):
                     raise GeminiCallLedgerError("Gemini call ledger bootstrap is busy") from error
                 raise
@@ -656,20 +672,18 @@ class GeminiCallLedger:
                 raise
         return instance_id
 
-    @staticmethod
-    def _is_sqlite_busy(error: sqlite3.OperationalError) -> bool:
-        code = getattr(error, "sqlite_errorcode", None)
-        return type(code) is int and code & 0xFF == sqlite3.SQLITE_BUSY
+    def _is_sqlite_busy(self, error: BaseException) -> bool:
+        return self._sqlite.is_busy(error)
 
     def _enable_wal_before_deadline(
         self,
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         deadline: float,
     ) -> None:
         while True:
             try:
                 row = connection.execute("PRAGMA journal_mode = WAL").fetchone()
-            except sqlite3.OperationalError as error:
+            except self._sqlite.OperationalError as error:
                 if not self._is_sqlite_busy(error):
                     raise
                 remaining = deadline - time.monotonic()
@@ -783,7 +797,7 @@ class GeminiCallLedger:
                     ),
                 ).rowcount
                 self._commit_write(connection)
-                return changed == 1
+                return bool(changed == 1)
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise
@@ -805,7 +819,7 @@ class GeminiCallLedger:
                     (reservation.role.value, reservation.logical_call_sha256),
                 ).rowcount
                 self._commit_write(connection)
-                return changed == 1
+                return bool(changed == 1)
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise

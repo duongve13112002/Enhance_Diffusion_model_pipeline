@@ -27,6 +27,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.config import SqliteRuntimeIdentity
 from image_correction.editor_contracts import (
     CapabilityEvidenceBinding,
     ConcurrencyEvidence,
@@ -145,6 +146,7 @@ class GeminiLiveDiagnosticReport(_EvidenceModel):
     backend_id: Literal["gemini-interactions"]
     model_id: Literal["gemini-3.1-flash-lite-image"]
     model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    sqlite_identity: SqliteRuntimeIdentity
     sdk_version: Literal["2.23.0"]
     runtime_revision: Literal["google-genai-2.23.0"]
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -189,6 +191,7 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     backend_id: Literal["gemini-interactions"]
     model_id: Literal["gemini-3.1-flash-lite-image"]
     model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    sqlite_identity: SqliteRuntimeIdentity
     sdk_version: Literal["2.23.0"]
     runtime_revision: Literal["google-genai-2.23.0"]
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -429,6 +432,7 @@ async def run_gemini_live_diagnostic(
         backend_id=GEMINI_BACKEND_ID,
         model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
         model_revision=GEMINI_MODEL_REVISION,
+        sqlite_identity=SqliteRuntimeIdentity.model_validate(call_ledger.sqlite_identity.as_dict()),
         sdk_version="2.23.0",
         runtime_revision=GEMINI_RUNTIME_REVISION,
         implementation_sha256=_implementation_sha256(),
@@ -554,6 +558,7 @@ async def run_gemini_live_qualification(
         backend_id=GEMINI_BACKEND_ID,
         model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
         model_revision=GEMINI_MODEL_REVISION,
+        sqlite_identity=SqliteRuntimeIdentity.model_validate(call_ledger.sqlite_identity.as_dict()),
         sdk_version="2.23.0",
         runtime_revision=GEMINI_RUNTIME_REVISION,
         implementation_sha256=_implementation_sha256(),
@@ -807,6 +812,9 @@ def _implementation_sha256() -> str:
         "editor_contracts.py",
         "gemini_editor.py",
         "gemini_smoke.py",
+        "sqlite_driver.py",
+        "config.py",
+        "gemini_call_ledger.py",
         "json_depth.py",
         "reference_prompt_compiler.py",
     )

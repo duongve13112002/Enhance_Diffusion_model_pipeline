@@ -99,6 +99,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     build_structured_requirement_ledger,
 )
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 NOW = datetime(2026, 9, 19, 12, tzinfo=UTC)
 SHA = "a" * 64
@@ -303,6 +304,7 @@ def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
             max_read_connections=3,
             max_write_connections=2,
             failed_import_blob_policy="retain_content_addressed",
+            sqlite_policy=TEST_SQLITE_POLICY,
         ),
     )
 
@@ -332,6 +334,7 @@ def _settings(project_tmp: Path) -> HybridRetrievalSettings:
         per_requirement_limit=3,
         max_query_characters=512,
         sqlite_timeout_seconds=0.75,
+        sqlite_policy=TEST_SQLITE_POLICY,
     )
 
 

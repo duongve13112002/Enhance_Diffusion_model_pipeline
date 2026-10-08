@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import stat
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -50,6 +49,12 @@ from image_correction.safe_artifact_io import (
     ProjectArtifactSizeError,
     read_bounded_project_file,
     require_safe_project_artifact_path,
+)
+from image_correction.sqlite_driver import (
+    SqliteConnection,
+    SqliteDriver,
+    SqliteIdentity,
+    SqlitePolicy,
 )
 
 _SAFE_OPERATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -111,6 +116,7 @@ class KnowledgeStoreLimits(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
+    sqlite_policy: SqlitePolicy
     busy_timeout_ms: StrictInt = Field(gt=0)
     max_records_per_transaction: StrictInt = Field(gt=0)
     max_read_records: StrictInt = Field(gt=0)
@@ -133,7 +139,7 @@ class KnowledgeSnapshot:
 
     def __init__(
         self,
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         max_read_records: int,
         validate_connection: Callable[[], None],
     ) -> None:
@@ -209,6 +215,7 @@ class KnowledgeStore:
         blob_root: str | Path,
         limits: KnowledgeStoreLimits,
     ) -> None:
+        self._sqlite = SqliteDriver(limits.sqlite_policy)
         self._project_root = resolve_project_root(project_root)
         self._limits = limits
         supplied_database_path = Path(database_path).expanduser()
@@ -280,6 +287,11 @@ class KnowledgeStore:
         self._prepare_database_file()
         self._prepare_blob_root()
         self._initialize()
+
+    @property
+    def sqlite_identity(self) -> SqliteIdentity:
+        with self._connection() as connection:
+            return self._sqlite.connection_identity(connection)
 
     @property
     def database_path(self) -> Path:
@@ -521,7 +533,7 @@ class KnowledgeStore:
                     audit_event_ids=tuple(event_ids),
                     created=True,
                 )
-            except (sqlite3.IntegrityError, KnowledgeContractError) as error:
+            except (self._sqlite.IntegrityError, KnowledgeContractError) as error:
                 _rollback(connection)
                 raise KnowledgeConflictError(
                     "knowledge revision transaction was rejected"
@@ -625,7 +637,7 @@ class KnowledgeStore:
             semaphore.release()
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self) -> Iterator[SqliteConnection]:
         connection = self._connect()
         try:
             yield connection
@@ -637,17 +649,17 @@ class KnowledgeStore:
                     self._connection_generations.pop(id(connection), None)
                 connection.close()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self) -> SqliteConnection:
         self._validate_database_path_identity()
         uri = f"{self._database_path.as_uri()}?mode=rw&nofollow=1"
         try:
-            connection = sqlite3.connect(
+            connection = self._sqlite.connect(
                 uri,
                 timeout=self._limits.busy_timeout_ms / 1000.0,
                 isolation_level=None,
                 uri=True,
             )
-        except sqlite3.Error:
+        except self._sqlite.Error:
             self._poison_database_identity("knowledge database could not be opened safely")
         try:
             connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
@@ -817,7 +829,7 @@ class KnowledgeStore:
 
     def _validate_database_binding(
         self,
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         *,
         opening: bool = False,
     ) -> None:
@@ -855,7 +867,7 @@ class KnowledgeStore:
                     "FROM knowledge_store_identity AS identity WHERE identity.singleton = 1",
                     (-1 if reference is None else reference.generation,),
                 ).fetchall()
-            except sqlite3.Error:
+            except self._sqlite.Error:
                 self._poison_database_identity(
                     "knowledge database persistent identity is unavailable"
                 )
@@ -891,26 +903,26 @@ class KnowledgeStore:
                 self._poison_database_identity(_reused_generation_message(generation))
         self._validate_database_path_identity()
 
-    def _insert_initial_commit_token(self, connection: sqlite3.Connection, generation: int) -> None:
+    def _insert_initial_commit_token(self, connection: SqliteConnection, generation: int) -> None:
         try:
             connection.execute(
                 f"INSERT INTO {self._COMMIT_TOKEN_TABLE} (generation, token) VALUES (?, ?)",
                 (generation, new_commit_token()),
             )
-        except sqlite3.IntegrityError as error:
+        except self._sqlite.IntegrityError as error:
             # A pre-token schema that already holds a token row was edited by hand or by
             # a newer build; it is never rewritten silently.
             raise KnowledgeStoreError(
                 "knowledge database commit tokens conflict with its schema version"
             ) from error
 
-    def _insert_commit_token(self, connection: sqlite3.Connection, generation: int) -> None:
+    def _insert_commit_token(self, connection: SqliteConnection, generation: int) -> None:
         try:
             connection.execute(
                 f"INSERT INTO {self._COMMIT_TOKEN_TABLE} (generation, token) VALUES (?, ?)",
                 (generation, new_commit_token()),
             )
-        except sqlite3.IntegrityError:
+        except self._sqlite.IntegrityError:
             # Token rows are immutable, so an existing row means the counter went back.
             # Raised as a store error so the write is not reported as a revision conflict.
             self._poison_database_identity(_reused_generation_message(generation))
@@ -922,7 +934,7 @@ class KnowledgeStore:
             failure = self._identity_failure
         raise KnowledgeStoreError(failure)
 
-    def _schema_version(self, connection: sqlite3.Connection) -> int | None:
+    def _schema_version(self, connection: SqliteConnection) -> int | None:
         """Return the stored schema version, ``None`` for an empty meta table, or fail."""
 
         rows = connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall()
@@ -1103,7 +1115,7 @@ class KnowledgeStore:
 
     @staticmethod
     def _load_current(
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         record_id: str,
     ) -> KnowledgeRecord | None:
         row = connection.execute(
@@ -1132,7 +1144,7 @@ class KnowledgeStore:
 
     def _validate_graph_after_write(
         self,
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         chains: Mapping[str, tuple[KnowledgeRecord, ...]],
     ) -> None:
         rows = connection.execute(
@@ -1205,7 +1217,7 @@ class KnowledgeStore:
 
     @staticmethod
     def _insert_audit(
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         event: KnowledgeAuditEvent,
     ) -> None:
         connection.execute(
@@ -1215,7 +1227,7 @@ class KnowledgeStore:
 
     def _load_idempotent_result(
         self,
-        connection: sqlite3.Connection,
+        connection: SqliteConnection,
         idempotency_key: str,
         operation_sha256: str,
     ) -> KnowledgeWriteResult | None:
@@ -1521,7 +1533,7 @@ def _active_graph_valid(records: Sequence[KnowledgeRecord]) -> bool:
     return True
 
 
-def _rollback(connection: sqlite3.Connection) -> None:
+def _rollback(connection: SqliteConnection) -> None:
     if connection.in_transaction:
         connection.execute("ROLLBACK")
 

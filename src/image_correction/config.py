@@ -60,6 +60,7 @@ from .qwen_prompt_contract import (
 )
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
+from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
     MAX_RETENTION_SECONDS,
@@ -3431,7 +3432,51 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
         return value
 
 
-class RequirementPlannerSettings(FrozenConfigModel):
+class SqliteSettings(FrozenConfigModel):
+    """Required per-store runtime policy; operational defaults live in profiles."""
+
+    sqlite_driver: Literal["stdlib", "pysqlite3"]
+    sqlite_minimum_version: str
+    sqlite_accepted_risk: str | None = Field(max_length=1024)
+
+    @model_validator(mode="after")
+    def validate_sqlite_policy(self) -> SqliteSettings:
+        SqlitePolicy(self.sqlite_driver, self.sqlite_minimum_version, self.sqlite_accepted_risk)
+        return self
+
+    @property
+    def sqlite_policy(self) -> SqlitePolicy:
+        return SqlitePolicy(
+            self.sqlite_driver, self.sqlite_minimum_version, self.sqlite_accepted_risk
+        )
+
+
+class SqliteRuntimeIdentity(FrozenConfigModel):
+    """Strict portable evidence of the engine measured by the selected adapter."""
+
+    driver: Literal["stdlib", "pysqlite3"]
+    module_version: str = Field(min_length=1, max_length=64)
+    distribution_version: str = Field(min_length=1, max_length=64)
+    sqlite_version: str
+    sqlite_source_id: str = Field(min_length=1, max_length=256)
+    minimum_version: str
+    wal_reset_fixed: StrictBool
+    accepted_risk: str | None = Field(max_length=1024)
+
+    @model_validator(mode="after")
+    def validate_engine_policy(self) -> SqliteRuntimeIdentity:
+        SqlitePolicy(self.driver, self.minimum_version, self.accepted_risk)
+        version = sqlite_version_tuple(self.sqlite_version)
+        if self.wal_reset_fixed != wal_reset_fixed(version):
+            raise ValueError("SQLite evidence fix status differs from its engine version")
+        if (
+            version < sqlite_version_tuple(self.minimum_version) or not self.wal_reset_fixed
+        ) and self.accepted_risk is None:
+            raise ValueError("SQLite evidence requires an explicit accepted-risk reason")
+        return self
+
+
+class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
     enabled: Literal[True] = True
@@ -3512,7 +3557,7 @@ class VlmDiagnosticStageProviders(FrozenConfigModel):
         return cast(VlmDiagnosticStageProvider, getattr(self, stage))
 
 
-class VlmDiagnosticSettings(FrozenConfigModel):
+class VlmDiagnosticSettings(SqliteSettings):
     """Evaluation-only Gemini diagnostic arm for the Qwen VLM stages (R2 WP9).
 
     It sends the Qwen stage prompts, images and schemas to a third-party provider
@@ -3605,7 +3650,7 @@ class KnowledgeImportSettings(FrozenConfigModel):
         return value
 
 
-class KnowledgeStoreSettings(FrozenConfigModel):
+class KnowledgeStoreSettings(SqliteSettings):
     database_path: str
     blob_root: str
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
@@ -4512,7 +4557,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
         return self
 
 
-class CorrectionStoreSettings(FrozenConfigModel):
+class CorrectionStoreSettings(SqliteSettings):
     database_path: str
     artifact_root: str
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)

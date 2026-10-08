@@ -36,6 +36,7 @@ from image_correction.gemini_smoke import (
     run_gemini_live_diagnostic,
     run_gemini_live_qualification,
 )
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 
 def _request(
@@ -92,7 +93,9 @@ def _output(project_tmp: Path, name: str) -> Path:
 
 
 def _ledger(project_root: Path, project_tmp: Path) -> GeminiCallLedger:
-    return GeminiCallLedger(project_root, project_tmp / "gemini-call-ledger.sqlite3")
+    return GeminiCallLedger(
+        project_root, project_tmp / "gemini-call-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
 
 
 @pytest.fixture(autouse=True)
