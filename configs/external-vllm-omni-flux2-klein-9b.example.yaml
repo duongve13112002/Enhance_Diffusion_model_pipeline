@@ -661,3 +661,26 @@ vlm_diagnostic: null
 # C2: added-object placement is not configured here; null routes every object a
 # requirement adds to review (placement_not_configured).
 placement_planning: null
+
+retrieval:
+  backend: local_semantic_index
+  device: cpu
+  knowledge_path: ./data/knowledge.jsonl
+  embedding_model_path: null
+  external_protocol: null
+  protocol_revision: null
+  endpoint_route: null
+  base_url: null
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  tls_ca_bundle_file: null
+  embedding_model: null
+  embedding_dimensions: null
+  encoding_format: null
+  max_batch_size: null
+  max_concurrent_requests: null
+  request_timeout_seconds: null
+  max_input_characters: null
+  max_response_bytes: null
+  transport_retries: null
+  backend_extension_policy: null
