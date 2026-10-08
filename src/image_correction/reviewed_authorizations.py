@@ -621,7 +621,15 @@ class ReviewedExecutionRegistry:
             return admission
 
     def revoke_destination_dispatch(self, authorization_id: str) -> None:
-        """Permanently refuse new and prepared dispatches for this authorization."""
+        """Permanently refuse future admissions in this registry (decision 176a).
+
+        Revocation observed at final synchronous admission refuses dispatch.
+        Consumed authority is already handed off and is not recalled: revocation
+        completing on another thread after admission may precede that one SDK
+        invocation. The route also refuses cancellation/deadlines observed by its
+        final guard; store-only cancellation from another process is read during
+        preparation. This method adds no durable cross-process revocation.
+        """
 
         with self._dispatch_lock:
             self._revoked_dispatch_authorizations.add(authorization_id)

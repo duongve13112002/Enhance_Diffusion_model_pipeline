@@ -989,6 +989,235 @@ def test_randomized_route_preparation_interleavings(project_tmp, monkeypatch):
             _assert_resume_gap_refusal(child, context, mode, rng.randrange(5))
 
 
+def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
+    """Real registry/route/editor/ledger; labelled store/composer/SDK doubles."""
+    import inspect
+    import sys
+
+    import test_gemini_editor as ed
+    from test_reviewed_authorizations import _stored_review_probe
+
+    from image_correction.contracts import CorrectionRequest
+    from image_correction.gemini_call_ledger import GeminiCallLedger
+    from image_correction.gemini_editor import GeminiEditorAdapter
+    from image_correction.reference_pipeline import bind_schema_05_request
+    from image_correction.reference_prompt_compiler import compile_gemini_instruction
+    from image_correction.reviewed_authorizations import ReviewedAuthorizationError
+    from image_correction.sqlite_driver import SqlitePolicy
+    from image_correction.support_assembly import policy_sha256
+
+    # Test-only hang bounds, not measured latency or production deadlines.
+    hang_timeout = 30
+    executor, context, route_registry, capabilities = _executor(monkeypatch)
+    support = route_registry.for_job_route("job-1", "gemini-c06").support_request
+
+    support = replace(
+        support, evidence=replace(support.evidence, policy_sha256=policy_sha256(support.policy))
+    )
+    store, registry, authorization, _ = _stored_review_probe(support)
+    authorization = store.bind(
+        replace(authorization, service_id="gemini-c06"), store.payloads["review"]
+    )
+    executor._registry = registry
+    executor._ledger = GeminiCallLedger(
+        project_tmp,
+        ".tmp/post-admission.sqlite3",
+        sqlite_policy=SqlitePolicy("stdlib", "3.51.3", "CPU boundary test"),
+    )
+    durable_request = CorrectionRequest.model_validate_json(store.payloads["request"])
+    assets = SimpleNamespace(
+        request=durable_request,
+        source_bytes=SOURCE,
+        references=bind_schema_05_request(durable_request),
+    )
+    executor._runtime_loader = lambda: SimpleNamespace(load_request_assets=lambda *a, **k: assets)
+    now = time.monotonic()
+    cancel_flag = threading.Event()
+    context = replace(
+        context,
+        authorization_id=authorization.authorization_id,
+        support_deadline_monotonic=now + hang_timeout,
+        deadline_monotonic=now + hang_timeout,
+        dispatch_cancel_requested=cancel_flag.is_set,
+    )
+    request = _source_bound_request(capabilities)
+    order = []
+    results = []
+    real_clock = time.monotonic
+    expired = False
+
+    def clock():
+        if expired:
+            return (
+                context.support_deadline_monotonic
+                if mode == "support_deadline"
+                else context.deadline_monotonic
+            )
+        return real_clock()
+
+    monkeypatch.setattr(route_module, "time", SimpleNamespace(monotonic=clock))
+    original_admit = registry.admit_destination_dispatch
+
+    def admit(token, selected):
+        nonlocal expired
+        original_admit(token, selected)
+        order.append("admit")
+        if mode == "owned_cancel":
+            executor._calls[context.job_id].cancelled.set()
+        elif mode == "cancel_flag":
+            cancel_flag.set()
+        elif mode in ("deadline", "support_deadline"):
+            expired = True
+
+    monkeypatch.setattr(registry, "admit_destination_dispatch", admit)
+    preempted = threading.Event()
+    revoked = threading.Event()
+    errors = []
+
+    def revoke_after_admission():
+        try:
+            assert preempted.wait(hang_timeout), "final admission was not reached"
+            registry.revoke_destination_dispatch(authorization.authorization_id)
+            order.append("revoked")
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            revoked.set()
+
+    post_line = None
+    if mode == "revoked":
+        # Locate the real source line after token consumption, without a frozen line number.
+        source, first_line = inspect.getsourcelines(GeminiCorrectionRouteExecutor.execute)
+        admission_lines = [
+            index
+            for index, line in enumerate(source)
+            if "self._registry.admit_destination_dispatch(admission, authorization)" in line
+        ]
+        assert len(admission_lines) == 1
+        post_line = next(
+            first_line + index
+            for index in range(admission_lines[0] + 1, len(source))
+            if source[index].lstrip().startswith("if owned.cancelled.is_set()")
+        )
+    traced_lines = []
+
+    def trace(frame, event, arg):
+        if (
+            event == "line"
+            and frame.f_code.co_filename == route_module.__file__
+            and frame.f_code.co_name == "validate_dispatch"
+            and frame.f_lineno == post_line
+        ):
+            traced_lines.append(frame.f_lineno)
+            preempted.set()
+            assert revoked.wait(hang_timeout), "revocation thread did not settle"
+            assert not errors, errors
+        return trace
+
+    class Transport(ed.FakeInteractions):
+        async def create(self, **kwargs):
+            if mode == "revoked":
+                assert revoked.is_set() and not errors
+                assert authorization.authorization_id in registry._revoked_dispatch_authorizations
+            order.append("dispatch")
+            return await super().create(**kwargs)
+
+    transport = Transport(ed.interaction())
+    factory = ed.FakeClientFactory(transport)
+
+    class Adapter(GeminiEditorAdapter):
+        def __init__(self, settings, loader, ledger):
+            super().__init__(settings, loader, ledger, client_factory=factory)
+
+        async def edit(self, *args, **kwargs):
+            previous_trace = sys.gettrace()
+            if mode == "revoked":
+                sys.settrace(trace)
+            try:
+                return await super().edit(*args, **kwargs)
+            finally:
+                if mode == "revoked":
+                    sys.settrace(previous_trace)
+
+    class Work:
+        edit_request = request
+        diagnostic_support_mask_png = b"test-owned-mask"
+
+        def model_copy(self, *, update):
+            result = Work()
+            result.edit_request = update.get("edit_request", self.edit_request)
+            return result
+
+    class Composer:
+        def __init__(self, *, route_resolver, **kwargs):
+            self.resolver = route_resolver
+
+        def compose(self, *args, **kwargs):
+            route = self.resolver(capabilities)
+
+            def run(work):
+                results.append(
+                    route.editor(work.edit_request, compile_gemini_instruction(work.edit_request))
+                )
+                return passed_result("job-1")
+
+            return SimpleNamespace(work=Work(), runner=run)
+
+    monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
+
+    class Visual:
+        def __call__(self, *args):
+            return None
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(
+        route_module, "visual_pipeline_verifier_from_settings", lambda *a, **k: Visual()
+    )
+    monkeypatch.setattr(route_module, "SecretLoader", lambda _: ed.FakeSecretLoader())
+    worker = threading.Thread(target=revoke_after_admission) if mode == "revoked" else None
+    if worker is not None:
+        worker.start()
+    try:
+        executor.execute(context)
+    finally:
+        if worker is not None:
+            preempted.set()
+            worker.join(hang_timeout)
+            assert not worker.is_alive()
+    assert not errors, errors
+    assert executor._calls == {}
+    assert factory.clients and all(c.closed and c.aio.closed for c in factory.clients)
+    if mode == "revoked":
+        assert traced_lines == [post_line]
+        assert order == ["admit", "revoked", "dispatch"]
+        assert len(transport.calls) == 1
+        assert results[0].status is EditorResultStatus.COMPLETED
+        assert authorization.authorization_id in registry._revoked_dispatch_authorizations
+        with pytest.raises(ReviewedAuthorizationError, match="revoked"):
+            registry.prepare_destination_dispatch(
+                authorization, destination_references=assets.references
+            )
+    else:
+        assert order == ["admit"]
+        assert not transport.calls
+        assert results[0].reason_codes == ("gemini_destination_revalidation_failed",)
+
+
+@pytest.mark.parametrize("mode", ["owned_cancel", "cancel_flag", "deadline", "support_deadline"])
+def test_post_admission_live_controls_refuse_dispatch(project_tmp, monkeypatch, mode):
+    _assert_post_admission_boundary(project_tmp, monkeypatch, mode)
+
+
+def test_real_registry_thread_revocation_after_admission_allows_one_invocation(
+    project_tmp, monkeypatch
+):
+    """Decision 176a: post-handoff revocation is recorded, without recalling work."""
+    _assert_post_admission_boundary(project_tmp, monkeypatch, "revoked")
+
+
 def test_missing_synchronous_cancellation_admission_refuses(monkeypatch):
     executor, context, _, _ = _executor(monkeypatch)
     context = replace(context, dispatch_cancel_requested=None)

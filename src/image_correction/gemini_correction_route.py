@@ -345,6 +345,15 @@ class GeminiCorrectionRouteExecutor:
                     )
 
                 def validate_dispatch() -> None:
+                    """Commit the synchronous SDK handoff (decision 176a).
+
+                    Revocation observed at token admission, or cancellation/deadline
+                    observed by this final guard, refuses dispatch. Already-admitted
+                    work is not recalled: another thread may complete revocation
+                    after token admission and before that one SDK invocation.
+                    A cancel written only to the store by another process is checked
+                    during preparation, not here. This is not an egress-owner gate.
+                    """
                     if owned.cancelled.is_set() or dispatch_cancel_requested():
                         raise GeminiCorrectionRouteError("Gemini candidate was cancelled")
                     if (

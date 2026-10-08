@@ -691,3 +691,116 @@ Frozen current file hashes: [candidate-files.json](../.tmp/sqlite-a2/reports/can
 - **What was already done:** Sol F1/F2 and Claude N1/N2 fixed as classes; confirmed fixes retained. Required scoped suite (1647 passed/24 skipped), final affected delta (421 passed), isolated final schedules/retry (6 passed), static checks, archived candidate replay and six killed mutants; row-by-row audit and permitted cleanup complete.
 - **What the next agent must do:** PM arranges fresh independent delta reviews and decides integration using the 17-path manifest/current hashes. Retain N4/N5 and part-2/platform/CI/all-writer gates; record the lesson in PM-owned files at acceptance.
 - **What must not be repeated:** Broad checks or unchanged mutants on identical bytes; full-suite worktree runs; installs/network/provider/GPU/model calls; secrets/PM-owned/config changes; protected-evidence cleanup; publishing this branch; or treating synthetic cloud-shaped reports as live qualification.
+
+## Attempt 2 P3 follow-up
+
+### Task brief
+
+- **Task name / responsible role:** R3 SQLite part 1 A2 P3; implementer.
+- **Task difficulty and assigned model / effort:** User assignment GPT-6.1 Sol, high effort; P3 documentation/test follow-up; no subagent assignment.
+- **Preloaded skills:** None; task template and project checklists read directly.
+- **Objective / expected output:** Document decision 176a and track expiry equality, post-admission controls and real-registry thread preemption without changing production behaviour.
+- **Current status:** REVIEWING; checks complete, fresh reviewer pending.
+- **What was already done:** Read both A2 reviews, route/editor/registry callers, fixtures, configuration and existing research. Verified branch r3-sqlite-driver-20261008, HEAD 17ba5666d34914dbdb59cb86e7f38f4f233c59c1.
+- **Scope and affected files:** Route/registry docstrings, docs/architecture.md, tests/unit/test_gemini_correction_route.py, tests/unit/test_reviewed_authorizations.py, this task.
+- **Acceptance criteria:** Three requested test classes, two substantive mutant kills, touched tests plus evidence-hash scopes, Ruff check/format, Flake8, configured mypy, scoped handoff/cleanup.
+- **Constraints and security cautions:** No behaviour changes, installs, provider/network/model/GPU calls, secrets access, PM live-file edits, staging, commit or push. Scratch only .tmp/sqlite-p3; read-only canonical venv; at most two pytest workers.
+- **What must not be repeated:** Prior broad suites/mutants, full suite, or an egress-owner redesign of the triaged Sol F1 residual.
+
+### Research required before code
+
+Confirm admission/recheck/SDK ordering, expiry comparison and preemption schedule from project source and A2 evidence. No new external integration; reuse installed-version research. Network research is forbidden.
+
+### Configuration impact
+
+None: production edits are docstrings only; no schema, profile, operational value, default or lifecycle implementation changes. Existing expiry, cancellation and deadline invariants gain tests. Synchronization bounds and fixtures are test-only.
+
+### Research evidence
+
+| Question | Source/version | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| Admission/SDK ordering | 17ba566 route validate_dispatch, registry admit_destination_dispatch, editor edit | Raw | Token consumed under lock, controls rechecked, SDK entered without asyncio yield; lock does not span SDK entry | source-verified |
+| Boundary/F1 disposition | User follow-up, decision 176a; both A2 reviews | Raw | Authority at handoff commit; later revocation may precede one invocation; durable-only cancellation read during preparation | documented / recorded experiment |
+| Installed async/SDK lifecycle | A2 research tables and docs/note/sqlite-driver-part1.md (CPython 3.12.10, google-genai 2.23.0) | Recorded raw-source evidence | Reuse prior inspection; SDK egress is beyond invocation boundary | source-verified, reused |
+
+### Completion report
+
+- **Work completed / result:** Documented decision 176a in the final route guard, registry revoke docstring and architecture security section. Added three expiry cases, four post-admission control cases and the real-registry thread-preemption schedule. Production ASTs match HEAD after stripping docstrings.
+- **Important changes and reasons:** Expiry equality kills Claude MB; post-admission cancellation/deadline tests kill Claude MC. Sol's schedule pins admit -> completed revocation -> exactly one SDK invocation, confirms recorded revocation and refuses a future token. Store/composer/SDK doubles are labelled; registry, route, editor and SQLite ledger are real.
+- **Problems, risks and remaining work:** Sol F1 remains a decision-176a residual under PM triage pending user review. Store-only cross-process cancellation is preparation-only. No egress/recall guarantee or live-provider qualification. Initial harness checks failed on stale policy-evidence binding, a non-callable visual double and the wrong exception class; corrected only fixtures (initial: 3 passed/5 failed; subsequent: 5 failed, then 4 passed/1 failed).
+
+### Checks and exact commands
+
+Canonical interpreter: D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe, CPython 3.12.10; pip 25.0.1 confirmed without installation. Environment for every run:
+
+~~~powershell
+$env:PYTHONNOUSERSITE='1'; $env:PYTHONDONTWRITEBYTECODE='1'
+$env:PYTHONPATH='D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-sqlite-driver/src'
+$env:TEMP=(Get-Location).Path+'/.tmp/sqlite-p3/temp'; $env:TMP=$env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY=(Get-Location).Path+'/.tmp/sqlite-p3/hypothesis'
+$env:MYPY_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite-p3/mypy'
+$env:RUFF_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite-p3/ruff'
+$sqlitePython='D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+~~~
+
+The parent asserted Path(image_correction.__file__).resolve().parent == Path.cwd()/'src'/'image_correction'. Copied-source children independently assert their exact origin; PYTHONPATH and -o pythonpath point at each copy using forward slashes; TEMP/TMP and basetemp stay in the owned mutant tree.
+
+| Command after the environment above | Result / report |
+|---|---|
+| & $sqlitePython -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-sqlite-driver/src --basetemp=.tmp/sqlite-p3/touched tests/unit/test_gemini_correction_route.py tests/unit/test_reviewed_authorizations.py tests/unit/test_evidence_hash_scopes.py | **205 passed**, 93.42 s; [touched.txt](../.tmp/sqlite-p3/reports/touched.txt) |
+| After limiting trace discovery to the revocation case: & $sqlitePython -m pytest -q -p no:cacheprovider -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-sqlite-driver/src --basetemp=.tmp/sqlite-p3/final-delta tests/unit/test_gemini_correction_route.py -k 'post_admission_live_controls or thread_revocation_after_admission' | **5 passed**, 2.99 s; [final-delta.txt](../.tmp/sqlite-p3/reports/final-delta.txt). Prevents trace discovery becoming a false mutant kill. No production byte changed after the 205-test run. |
+| & $sqlitePython -m ruff check src tests scripts | Exit 0: **All checks passed!**; [ruff.txt](../.tmp/sqlite-p3/reports/ruff.txt) |
+| & $sqlitePython -m ruff format --check src tests scripts | Exit 0, exact output: **494 files already formatted**; [format.txt](../.tmp/sqlite-p3/reports/format.txt) |
+| & $sqlitePython -m flake8 src tests | Exit 0, no output; [flake8.txt](../.tmp/sqlite-p3/reports/flake8.txt) |
+| & $sqlitePython -m mypy --config-file pyproject.toml | Exit 0: **Success: no issues found in 184 source files**; [mypy.txt](../.tmp/sqlite-p3/reports/mypy.txt) |
+| Final test delta: Ruff check, Ruff format --check, Flake8 on tests/unit/test_gemini_correction_route.py | All exit 0; exact format output **1 file already formatted**; ruff-delta.txt, format-delta.txt, flake8-delta.txt under the same reports directory |
+| Runtime AST comparison against git show HEAD:<path>, LF check, instruction comparison, git diff --check | Runtime edits are docstrings only; six files LF-only; AGENTS/CLAUDE byte-identical and unchanged; diff clean; [behavior-scope.txt](../.tmp/sqlite-p3/reports/behavior-scope.txt) |
+
+### Two targeted mutants
+
+Command: & $sqlitePython .tmp/sqlite-p3/reports/mutants_p3.py. Exact substitutions, child arguments, origin assertions and results: [runner](../.tmp/sqlite-p3/reports/mutants_p3.py), [mutants.json](../.tmp/sqlite-p3/reports/mutants.json). Unmutated selections passed above. Copies: .tmp/sqlite-p3/M1-expiry-equality/src and .tmp/sqlite-p3/M2-post-admission-recheck/src; no worktree production byte mutated.
+
+| Mutant | Focused tracked test | Substantive result |
+|---|---|---|
+| M1: final registry expiry >= becomes > (one substitution) | test_prepared_dispatch_expiry_boundary_at_final_admission[0] | **Killed, 1 failed**: DID NOT RAISE ReviewedAuthorizationError; [M1 log](../.tmp/sqlite-p3/reports/M1-expiry-equality.txt) |
+| M2: delete route post-admission cancellation and candidate/support deadline recheck (one block) | test_post_admission_live_controls_refuse_dispatch, 4 modes | **Killed, 4 failed**: observed ['admit', 'dispatch'], expected ['admit']; [M2 log](../.tmp/sqlite-p3/reports/M2-post-admission-recheck.txt) |
+
+### Configuration audit
+
+No new/changed deployment settings or production executable literals. Existing behaviour and new test literals are classified below; model/provider/device/resource/inference/path/profile changes are inapplicable because executable production ASTs and configuration files are unchanged.
+
+| Operational value or behaviour | Configuration path | Validation | Example/profile | Override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Token expiry equality / one-use consumption | Registry authorization expires_at | Final live >=; consumed on refusal | Existing authorization protocol; no default added | New before/equal/after-expiry cases; M1 | safety-bound, existing |
+| Candidate/support deadlines | Existing CandidateExecutionContext from correction.candidate_policy | Live >= recheck after consumption | Existing Gemini profiles unchanged | New candidate/support equality cases; M2 | configurable, existing |
+| Owned cancellation / synchronous signal | Owned event / dispatch_cancel_requested | Both rechecked after admission | Internal contract | New owned_cancel/cancel_flag cases; M2 | safety-bound, existing |
+| Local revocation / handoff boundary | Registry-local revoked IDs; decision 176a | Lock-guarded consumption; handed work not recalled | Architecture boundary paragraph | Real thread, exactly one invocation, recorded revocation, future token refused | protocol-bound, existing |
+| Clock offsets, 30-second hang bound, fixture IDs/payloads, legacy-driver policy and test ledger path | Tests only | Event synchronization, joined thread, restored trace; explicit test-owned SQLite policy | Labelled fixtures | New tests; substantive mutant failures; owned cleanup | test-only |
+
+### Self-review, cleanup and exact paths
+
+Self-review covered correctness/failure paths, authority/evidence binding, expiry/deadline/cancellation siblings, thread schedule, thread/trace/client cleanup, configuration/literals, APIs, platform limits, docs and Git scope. CPython 3.12.10 test APIs (inspect.getsourcelines, sys.settrace/gettrace, threading.Event.wait, Thread/join/is_alive) were checked against installed signatures/source/docstrings; [test-api-source.txt](../.tmp/sqlite-p3/reports/test-api-source.txt). No unrun external/live evidence inferred.
+
+Evidence: Windows CPU unit/native SQLite and mock contract only. **not_run:** full suite (worktree rule), unchanged old mutants/broad repeats, Linux/CI, GPU/model/provider/network calls, live quality/performance, part 2/A3 all-writer work, fresh independent P3 review (PM next step).
+
+Cleanup removed **194,088,639 bytes (185.10 MiB), 397 owned files**: copies, basetemps, tool caches and disposable scripts. No protected ledger/link entries retained or service/thread/process sessions remain. Only cited reports remain at .tmp/sqlite-p3/reports/; [cleanup.json](../.tmp/sqlite-p3/reports/cleanup.json). No parent scratch or PM-owned file edited/deleted. The patch tool failed to write; scoped script replacements asserted exact counts and wrote LF without permission changes.
+
+Exactly six changed tracked paths:
+
+~~~text
+docs/architecture.md
+src/image_correction/gemini_correction_route.py
+src/image_correction/reviewed_authorizations.py
+tasks/R3_SQLITE_DRIVER_TASK.md
+tests/unit/test_gemini_correction_route.py
+tests/unit/test_reviewed_authorizations.py
+~~~
+
+Branch r3-sqlite-driver-20261008, HEAD 17ba5666d34914dbdb59cb86e7f38f4f233c59c1; no staging, commit or push.
+
+### Handoff
+
+- **Current status:** REVIEWING; **READY for the fresh P3 reviewer**, not an R3 release verdict.
+- **What was already done:** Scoped boundary documentation and three tracked test classes; 205 touched/evidence tests plus 5 final-delta tests passed; requested static checks passed; both mutants killed; audit and owned cleanup complete.
+- **What the next agent must do:** Review the six-path P3 delta and new tests/mutant reports; retain Sol F1 under the user-specified decision 176a boundary and return disposition to the PM.
+- **What must not be repeated:** Same-byte broad checks/old mutants, worktree full suite, production redesign, installs/network/provider/GPU/model calls, secrets or PM live-file edits, protected cleanup, staging/commit/push.

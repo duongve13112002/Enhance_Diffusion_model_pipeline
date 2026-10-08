@@ -970,6 +970,29 @@ def test_prepared_dispatch_admission_is_live_and_exact(monkeypatch, failure):
         target.admit_destination_dispatch(token, selected)
 
 
+@pytest.mark.parametrize("seconds_after_expiry", [-1, 0, 1])
+def test_prepared_dispatch_expiry_boundary_at_final_admission(monkeypatch, seconds_after_expiry):
+    """Preparation succeeds before expiry; equality at final admission refuses."""
+    store, registry, authorization, _ = _stored_review_probe()
+    expiry = authorization.created_at + timedelta(minutes=1)
+    authorization = store.bind(replace(authorization, expires_at=expiry), store.payloads["review"])
+    request = CorrectionRequest.model_validate_json(store.payloads["request"])
+    references = replace(bind_schema_05_request(request), expires_at=expiry)
+    monkeypatch.setattr(registry, "_now", lambda: expiry - timedelta(seconds=1))
+    token = registry.prepare_destination_dispatch(authorization, destination_references=references)
+    monkeypatch.setattr(registry, "_now", lambda: expiry + timedelta(seconds=seconds_after_expiry))
+    monkeypatch.setattr(
+        registry, "validate_destination_now", lambda *a, **k: pytest.fail("late durable read")
+    )
+    monkeypatch.setattr(store, "get_job", lambda *a: pytest.fail("late store read"))
+    if seconds_after_expiry < 0:
+        registry.admit_destination_dispatch(token, authorization)
+    else:
+        with pytest.raises(ReviewedAuthorizationError, match="admission refused"):
+            registry.admit_destination_dispatch(token, authorization)
+    assert token not in registry._dispatch_admissions
+
+
 def test_revocation_during_preparation_refuses_new_token(monkeypatch):
     _, registry, authorization, _ = _stored_review_probe()
     original = registry.validate_destination_now
