@@ -875,3 +875,76 @@ identity. Do not infer production authority from a locally constructed plan toke
 - **not_run / cleanup:** final static/tests, native Linux/CI, independent review,
   GPU/model/provider/network and cleanup. Shared `.tmp/a3merge2` is actively used by
   another writer; zero bytes reclaimed. This writer's owned test sessions have ended.
+
+## Merge round 2
+
+### Task brief
+
+- **Task name / role:** R3-INTEGRATION merge round 2 / integration developer.
+- **Assignment:** Codex Sol, high effort as requested; no delegation or additional skills.
+- **Objective / output:** four ordered local merge commits; no push.
+- **Scope:** GEN-QI21, SAM-declare, SQLite P2 and E2E-label accepted tips below; exclude precision and DINO service.
+- **Acceptance criteria:** preserve both parents, attribute profile pins using isolated archived source/configuration exports, retain gate baseline `6eb159b`, pass requested per-merge and final focused/static checks.
+- **Constraints:** canonical read-only venv, no installs/network/provider/model/GPU calls, no evidence edits, no PM-owned live-file edits, no permission workarounds; direct sequential pytest only under the Codex limiter exception.
+- **What was already done:** verified clean scoped paths, branch, HEAD, all four accepted tips and configured user identity; read the integration pin procedure, incoming GEN-QI21 task and current Claude task.
+- **Current status:** BLOCKED before the first merge; no runtime or test edits.
+- **What must not be repeated:** the failed Git metadata operation or any permissions bypass.
+
+### Research required before code / Configuration impact
+
+No new external research, as assigned: accepted branch task/review evidence owns behavior. Planned configuration union is `configs/dev.yaml`, `configs/linux-h200.yaml` and `src/image_correction/config.py`: Claude block and `verification.independence_scope`, GEN-QI21 client/listener blocks, SAM segmentation/retrieval declarations. No additional keys authorized. No configuration change occurred in this session.
+
+### Research evidence
+
+| Question | Source / version | Read | Finding | Class |
+|---|---|---|---|---|
+| Pin computation | This task's A3 parent-identity/reconciliation sections | raw | Archive `src configs`, assert each child import origin, compare full projected identity, attribute every changed pin; preserve gate pins | source-verified |
+| GEN-QI21 profile change | `git show r3-gen-qi21-20261008:tasks/R3_GEN_QI21_TASK.md` at `f698dec` | raw selected sections | Base `415b9b7` reproduced old pins; branch records changed dev/H200 identities. Incoming values cannot replace combined Claude/GEN identities without fresh computation | source-verified |
+| Claude profile identity | `tasks/R3_CLAUDE_PROVIDER_TASK.md` at `f9b2441` | raw selected sections | Decision 194a adds required independence scope; subsequent decisions supersede trust-policy history | source-verified |
+| SQLite F2 follow-up | Incoming `tasks/R3_SQLITE_P2_REVIEW2_CLAUDE.md` at `32d68ad` | raw selected sections | Stale-scope claim must also name reviewed-placement whole-package digest and WP8 implementation closure | source-verified |
+
+### Merge outcomes and blocker
+
+Verified starting branch `r3-integration-20261008`, HEAD `f9b2441232d2fedc4c5d35229df3cc5aa0be4475`. Configured Git identity: `duongve13112002`, `71595470+duongve13112002@users.noreply.github.com`; no commit was created.
+
+| Order / branch | Verified tip | Outcome / conflict resolution |
+|---|---|---|
+| 1 / `r3-gen-qi21-20261008` | `f698dec728d0b0438cf3dfa72d889b2e4e6a70c1` | Merge blocked before conflicts were materialized; resolution not performed |
+| 2 / `r3-sam-declare-20261008` | `b41b1eea35f392be92b26b901454d01262e2e48a` | not_run: preceding merge blocked |
+| 3 / `r3-sqlite-p2-20261008` | `32d68ad6d23777418a8caa51c10b597e0b9a7db1` | not_run: preceding merges blocked |
+| 4 / `r3-e2e-label-20261008` | `9d1021b49e4b845ae283f63760c04e87a5608d12` | not_run: preceding merges blocked |
+
+Actual command: `git merge --no-ff --no-commit r3-gen-qi21-20261008` (exit 1).
+
+```text
+fatal: update_ref failed for ref 'ORIG_HEAD': cannot lock ref 'ORIG_HEAD': Unable to create 'D:/Project_github/Enhance_Diffusion_model_pipeline/.git/worktrees/r3-integration/ORIG_HEAD.lock': Permission denied
+```
+
+The session filesystem profile makes Git metadata read-only and disallows approval escalation. Explicit local-commit authorization does not grant filesystem access. No retry, metadata relocation, alternate checkout or synthetic merge was attempted. Subsequent read-only `git rev-parse HEAD` remained `f9b2441232d2fedc4c5d35229df3cc5aa0be4475`; scoped status was clean before this report edit.
+
+### Pin table and Configuration audit
+
+| Pin family | Old / new | Attribution / computation |
+|---|---|---|
+| Runtime profile digests | unchanged / no replacement computed | not_run: no merge result exists; isolated base-versus-result computation must follow the actual merge |
+| Gate-fixture digests | unchanged | No fixture or test edit; required `6eb159b` baseline retained |
+| Evidence scopes / parser inventory | unchanged | No manifest edit; legitimate added-module attribution pending actual merges |
+
+| Operational value or behavior | Configuration path | Validation | Profile | Override / refusal test | Literal class |
+|---|---|---|---|---|---|
+| None changed | No runtime/schema/profile edit | No combined candidate exists | Existing profiles untouched | not_run; per-key parent/result audit remains required after merges | No runtime literal added; report commit IDs are artifact-bound provenance |
+
+### Checks, residuals and cleanup
+
+- Read-only checks: branch/tip/HEAD verification and scoped status; no test counts claimed.
+- **not_run:** all four merge commits, conflict resolution, archived pin computations, per-merge Ruff check/format, final mypy, requested conflicted-module/branch selections and final golden/hash-scope/config/Claude/GEN/correction/SAM tests. Reason: first Git merge blocked before a candidate exists. There is no `ruff format --check` output to quote because it was not run.
+- **not_run:** full suite (prohibited), mutants (no changed code), live/provider/network/GPU/model/quality/performance/Linux/CI checks (outside authorization).
+- SQLite F2 stale-scope list and note wording remain an integration residual: incoming `tasks/R3_SQLITE_P2_FIX1_TASK.md` and `docs/note/sqlite-driver-part1.md` are touched by the planned SQLite merge, so reconcile there when that merge runs. Name reviewed-placement and WP8 whole-package scopes; preserve evidence-class and qualification limits. No wording fix claimed here.
+- No scratch, servers, workers, background sessions or test processes were created; cleanup reclaimed 0 bytes. Only this handoff changed; PM-owned files and recorded evidence untouched.
+
+### Handoff
+
+- **Current status:** BLOCKED on Git metadata write access; zero of four merges committed.
+- **What was already done:** verified exact starting state/tips and identity, read pin/research prerequisites, attempted the first authorized merge once, recorded its exact failure and all not_run work.
+- **What the next agent must do:** PM or a Git-write-capable session performs the four merges in order with the specified messages; preserves separate Claude/generation after validators, computes and attributes each pin from archived parent/result imports, fixes touched SQLite F2 wording, runs scoped checks and completes the per-key audit.
+- **What must not be repeated:** Git-write retries within this read-only sandbox; uncomputed pin replacement, gate re-pinning, evidence modification, assertion weakening, excluded-branch merges, worktree full suite or push.
