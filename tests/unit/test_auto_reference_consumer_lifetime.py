@@ -28,6 +28,7 @@ from image_correction.qwen_client import AsyncQwenClient, QwenClient, _build_inl
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.visual_composition import QwenVisualVerifierTransport
 from image_correction.visual_verifier import VisualVerifierCall, _attachment
+from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit import test_auto_reference_reader_inventory as inventory
 from tests.unit import test_gemini_editor as gemini
 from tests.unit import test_openai_images_editor as images
@@ -88,7 +89,9 @@ def test_real_images_adapter_transports_automatic_input(tmp_path, sync):
     stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
     request = with_reference(images.edit_request(), image)
-    settings = images.config()
+    # Real durable preparation now yields to the transport timer; use the hang guard
+    # rather than the transport-double fixture's half-second budget.
+    settings = images.config(request_timeout_seconds=WAIT)
     observed = []
 
     def observe(kwargs):
@@ -439,7 +442,9 @@ def test_gemini_encoding_exists_only_during_real_invocation(tmp_path, outcome):
     request = with_reference(gemini.edit_request(), image)
     adapter, factory, _, _ = gemini.adapter(
         Transport(gemini.interaction()),
-        ledger=GeminiCallLedger(tmp_path, tmp_path / ".tmp/ledger.sqlite3"),
+        ledger=GeminiCallLedger(
+            tmp_path, tmp_path / ".tmp/ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        ),
     )
 
     def invoke():
@@ -493,7 +498,10 @@ def test_gemini_sdk_body_debug_refuses_automatic_references(tmp_path, monkeypatc
 
     transport = gemini.FakeInteractions(gemini.interaction())
     adapter, factory, loader, _ = gemini.adapter(
-        transport, ledger=Ledger(tmp_path, tmp_path / ".tmp/debug-ledger.sqlite3")
+        transport,
+        ledger=Ledger(
+            tmp_path, tmp_path / ".tmp/debug-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        ),
     )
     if phase == "admission":
         monkeypatch.setenv("GOOGLE_GENAI_DEBUG", "1")

@@ -24,14 +24,18 @@ import os
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex
 from weakref import WeakSet
 
-from image_correction.admitted_threads import AUTHORITY_LOCK, current_admission
+from image_correction.admitted_threads import (
+    AUTHORITY_LOCK,
+    current_admission,
+    submit_ephemeral_cpu_work,
+)
 from image_correction.correction_jobs import (
     _AUTO_REFERENCE_DISPATCH,
     AutoReferenceHandoffBusyError,
@@ -472,10 +476,16 @@ def release_to_transport[ResultT](plan: Any, invoke: Callable[[Any], ResultT]) -
 
 
 async def release_to_transport_async[ResultT](
-    plan: Any, invoke: Callable[[Any], Awaitable[ResultT]]
+    plan: Any,
+    invoke: Callable[[Any], Awaitable[ResultT]],
+    *,
+    final_admission_in_callback: bool = False,
 ) -> ResultT:
     """Release ``plan`` to an asynchronous transport invocation through the single gate."""
+    if _contains_wire_values(plan):
+        return await _release_in_worker(plan, invoke, final_admission_in_callback)
     release = _Release(plan)
+    token = _TRANSPORT_RELEASE.set(None)
     try:
         for delay in release.retry_delays():
             if delay:
@@ -487,7 +497,93 @@ async def release_to_transport_async[ResultT](
             return await invoke(resolved)
         raise AutoReferenceHandoffBusyError("handoff_busy")
     finally:
+        _TRANSPORT_RELEASE.reset(token)
         release.clear()
+
+
+_TRANSPORT_RELEASE: ContextVar[_Release | None] = ContextVar(
+    "automatic_reference_transport_release", default=None
+)
+
+
+async def _release_in_worker[ResultT](
+    plan: Any,
+    invoke: Callable[[Any], Awaitable[ResultT]],
+    final_admission_in_callback: bool,
+) -> ResultT:
+    """Prepare H off-loop once, preserving its reservation and retry ordering."""
+    release: _Release | None = None
+
+    def prepare() -> Any:
+        nonlocal release
+        admission = current_admission()
+        if admission is None or not admission.live():
+            raise AutoReferenceRevokedError("automatic reference worker admission refused")
+        release = _Release(plan)
+        for delay in release.retry_delays():
+            if not admission.live() or (delay and admission.wait_revoked(delay)):
+                raise AutoReferenceRevokedError("automatic reference worker admission refused")
+            # Revocation can win after the wait expires and before the next H.
+            if not admission.live():
+                raise AutoReferenceRevokedError("automatic reference worker admission refused")
+            try:
+                return release.hand_off()
+            except AutoReferenceHandoffBusyError:
+                continue
+        raise AutoReferenceHandoffBusyError("handoff_busy")
+
+    work = submit_ephemeral_cpu_work(prepare)
+    try:
+        try:
+            resolved = await work
+        except asyncio.CancelledError:
+            # Task.cancel revokes the admitted waiter synchronously. Drain the
+            # worker before clearing any containers it might still be filling.
+            while not work.done():
+                try:
+                    await work.wait(None)
+                except asyncio.CancelledError:
+                    continue
+            with suppress(BaseException):
+                work.result()
+            raise
+        token = _TRANSPORT_RELEASE.set(release)
+        try:
+            if not final_admission_in_callback:
+                validate_transport_release()
+            return await invoke(resolved)
+        finally:
+            _TRANSPORT_RELEASE.reset(token)
+    finally:
+        if release is not None:
+            release.clear()
+
+
+def validate_transport_release(validate_destination: Callable[[], None] | None = None) -> None:
+    """Final local union admission after preparation, with no durable reads.
+
+    This does not reserve B or release bytes again. H remains the durable boundary
+    under decision 176a; only live local authority and clocks are rechecked here.
+    """
+    # Preserve the registry's lock order: its guard/clock runs before A3's L.
+    if validate_destination is not None:
+        validate_destination()
+    task = asyncio.current_task()
+    if task is None or task.cancelling():
+        raise asyncio.CancelledError()
+    with AUTHORITY_LOCK:
+        release = _TRANSPORT_RELEASE.get()
+        if release is not None:
+            if not release.handed or release._scope is None:
+                raise AutoReferenceRevokedError("automatic reference transport was not prepared")
+            _check_release(release._scope, release._retry_deadline, release._request_deadline)
+        else:
+            admission = current_admission()
+            if admission is None or not admission._live_locked(os.getpid()):
+                raise AutoReferenceRevokedError("transport operation admission refused")
+        # Injected clocks/destination callbacks may request cancellation synchronously.
+        if task.cancelling():
+            raise asyncio.CancelledError()
 
 
 def _transform(

@@ -181,11 +181,16 @@ def test_global_sixty_success_and_twenty_api_error_ceilings(tmp_path: Path) -> N
         reserve(errors, "twenty-one")
 
 
-def test_child_exit_after_dispatch_claim_is_durably_charged(tmp_path: Path) -> None:
+def test_child_exit_after_dispatch_claim_is_durably_charged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import json
+    import os
     import subprocess
     import sys
 
+    # The child must bind this test's source even when inherited configuration is wrong.
+    monkeypatch.setenv("PYTHONPATH", (tmp_path / "unrelated-source").as_posix())
     store = ledger(tmp_path, limit=1)
     configured = settings().ledger.model_dump()
     configured.update(
@@ -208,8 +213,27 @@ slot = store.reserve('child-crash', hashlib.sha256(b'child-crash').hexdigest(), 
 store.dispatch(slot)
 os._exit(7)
 """
+    environment = os.environ.copy()
+    environment.pop("ANTHROPIC_BASE_URL", None)
+    environment.update(
+        PYTHONPATH=(Path(__file__).resolve().parents[2] / "src").as_posix(),
+        PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONFAULTHANDLER="1",
+    )
     result = subprocess.run(
-        [sys.executable, "-X", "faulthandler", "-c", script, str(tmp_path), json.dumps(configured)],
+        [
+            sys.executable,
+            "-s",
+            "-B",
+            "-X",
+            "faulthandler",
+            "-c",
+            script,
+            str(tmp_path),
+            json.dumps(configured),
+        ],
+        env=environment,
         capture_output=True,
         text=True,
         timeout=30,

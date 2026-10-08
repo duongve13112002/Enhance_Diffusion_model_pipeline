@@ -529,11 +529,72 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
             and not origins <= {"getattr", "builtins.getattr", "functools.partial"}
         )
 
-    def safe_module_name(argument: ast.expr) -> bool:
-        if not (isinstance(argument, ast.Constant) and isinstance(argument.value, str)):
+    def safe_constant(value: ast.expr) -> bool:
+        # A string constant, or a conditional whose every branch is one.
+        if isinstance(value, ast.IfExp):
+            return safe_constant(value.body) and safe_constant(value.orelse)
+        if not (isinstance(value, ast.Constant) and isinstance(value.value, str)):
             return False
-        parts = argument.value.split(".")
+        parts = value.value.split(".")
         return not any(part in PARSER_ROOTS or part.startswith("json") for part in parts)
+
+    def safe_module_name(argument: ast.expr) -> bool:
+        if not isinstance(argument, ast.Name):
+            return safe_constant(argument)
+        # A local name is proven only when its enclosing function binds it solely by plain
+        # assignments of safe constants; any other binding form (parameter, loop, with,
+        # walrus, augmented, global or nonlocal) leaves the module unproven.
+        scope: ast.AST | None = None
+        current: ast.AST = argument
+        while current in parents:
+            current = parents[current]
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                scope = current
+                break
+        if scope is None:
+            return False
+        name = argument.id
+        values: list[ast.expr] = []
+        # Walk only this function's own scope: nested functions, lambdas and classes
+        # have their own namespaces, but their names bind here.
+        stack: list[ast.AST] = list(ast.iter_child_nodes(scope))
+        while stack:
+            child = stack.pop()
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if child.name == name:
+                    return False
+                continue
+            if isinstance(child, ast.Lambda):
+                continue
+            stack.extend(ast.iter_child_nodes(child))
+            # Binding forms that store the target as a string, not an ast.Name node.
+            if (
+                (isinstance(child, ast.arg) and child.arg == name)
+                or (isinstance(child, (ast.Global, ast.Nonlocal)) and name in child.names)
+                or (
+                    isinstance(child, ast.alias)
+                    and (child.asname or child.name.split(".")[0]) == name
+                )
+                or (
+                    isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar))
+                    and child.name == name
+                )
+                or (isinstance(child, ast.MatchMapping) and child.rest == name)
+            ):
+                return False
+            if isinstance(child, ast.Name) and child.id == name and child is not argument:
+                parent = parents.get(child)
+                if isinstance(child.ctx, ast.Load):
+                    continue
+                value: ast.expr | None = None
+                if (isinstance(parent, ast.Assign) and child in parent.targets) or (
+                    isinstance(parent, ast.AnnAssign) and parent.target is child
+                ):
+                    value = parent.value
+                if value is None:
+                    return False
+                values.append(value)
+        return bool(values) and all(safe_constant(value) for value in values)
 
     def dynamic_escape(node: ast.Call) -> bool:
         """Dynamic imports, evaluated code and namespace dictionaries reach any parser."""

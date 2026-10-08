@@ -128,6 +128,7 @@ def assemble_knowledge_runtime_settings(
         knowledge.import_limits.model_dump(mode="python")
     )
     store_limits = KnowledgeStoreLimits(
+        sqlite_policy=knowledge.store.sqlite_policy,
         busy_timeout_ms=knowledge.store.busy_timeout_ms,
         max_records_per_transaction=knowledge.store.max_records_per_transaction,
         max_read_records=knowledge.store.max_read_records,
@@ -279,6 +280,7 @@ def assemble_knowledge_runtime_settings(
         retrieval_revision = external.backend_revision
 
     retrieval = HybridRetrievalSettings(
+        sqlite_policy=knowledge.store.sqlite_policy,
         project_root=resolved.project_paths.root,
         snapshot_path=components["knowledge_index"],
         embedding_model=embedding.model,

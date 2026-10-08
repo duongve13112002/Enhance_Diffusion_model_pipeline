@@ -1,0 +1,75 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+___________ test_child_exit_after_dispatch_claim_is_durably_charged ___________
+
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/pytest-M3-child-origin/test_child_exit_after_dispatch0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001DC2F9BEFC0>
+
+    def test_child_exit_after_dispatch_claim_is_durably_charged(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+        import os
+        import subprocess
+        import sys
+    
+        # The child must bind this test's source even when inherited configuration is wrong.
+        monkeypatch.setenv("PYTHONPATH", (tmp_path / "unrelated-source").as_posix())
+        store = ledger(tmp_path, limit=1)
+        configured = settings().ledger.model_dump()
+        configured.update(
+            max_successful_calls=1, role_limits={"planner": 1, "audit": 1, "verification": 1}
+        )
+        script = """
+    import faulthandler, hashlib, json, os, sys
+    from pathlib import Path
+    import image_correction
+    from image_correction.claude_call_ledger import ClaudeCallLedger
+    from image_correction.claude_settings import ClaudeLedgerSettings
+    from image_correction.paths import ProjectPaths
+    faulthandler.enable()
+    assert (Path(image_correction.__file__).resolve().parent.parent
+            == Path(os.environ['PYTHONPATH']).resolve())
+    store = ClaudeCallLedger(
+        ProjectPaths(Path(sys.argv[1])),
+        ClaudeLedgerSettings.model_validate(json.loads(sys.argv[2])))
+    slot = store.reserve('child-crash', hashlib.sha256(b'child-crash').hexdigest(), 'planner')
+    store.dispatch(slot)
+    os._exit(7)
+    """
+        environment = os.environ.copy()
+        environment.pop("ANTHROPIC_BASE_URL", None)
+        environment.update(
+            PYTHONNOUSERSITE="1",
+            PYTHONDONTWRITEBYTECODE="1",
+            PYTHONFAULTHANDLER="1",
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-s",
+                "-B",
+                "-X",
+                "faulthandler",
+                "-c",
+                script,
+                str(tmp_path),
+                json.dumps(configured),
+            ],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+>       assert result.returncode == 7, result.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "<string>", line 5, in <module>
+E         ModuleNotFoundError: No module named 'image_correction.claude_call_ledger'
+E         
+E       assert 1 == 7
+E        +  where 1 = CompletedProcess(args=['D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe', '-s', '-B',... File "<string>", line 5, in <module>\nModuleNotFoundError: No module named \'image_correction.claude_call_ledger\'\n').returncode
+
+tests\unit\test_claude_call_ledger.py:240: AssertionError
+=========================== short test summary info ===========================
+FAILED tests\unit\test_claude_call_ledger.py::test_child_exit_after_dispatch_claim_is_durably_charged
+1 failed in 1.11s

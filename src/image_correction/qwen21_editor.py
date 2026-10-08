@@ -15,7 +15,6 @@ import importlib
 import importlib.metadata
 import inspect
 import io
-import json
 import math
 import os
 import threading
@@ -29,11 +28,12 @@ from typing import Any, Protocol
 
 from PIL import Image
 
-from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 from .config import (
     EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     EDITOR_SOURCE_MAX_SIDE_LIMIT,
+    MAX_CONFIG_BYTES,
     QWEN21_MAX_REFERENCE_IMAGES,
     QWEN21_REVISION,
     QWEN21_ROPE_POSITION_LIMIT,
@@ -230,7 +230,11 @@ class Qwen21BackendConfig:
                 self.dtype == "float32"
                 and (
                     self.generation_settings_json is None
-                    or json.loads(self.generation_settings_json)["mode"] == "disabled"
+                    or loads_bounded(
+                        _generation_policy_json(self.generation_settings_json),
+                        max_depth=MAX_STORED_JSON_DEPTH,
+                    )["mode"]
+                    == "disabled"
                 )
             )
         ):
@@ -466,7 +470,11 @@ class Qwen21ReferenceEditBackend:
 
         if self.config.generation_settings_json is None:
             raise GenerationError("generation_disabled", 503)
-        return GenerationSettings.model_validate_json(self.config.generation_settings_json)
+        return validate_json_bounded(
+            GenerationSettings,
+            _generation_policy_json(self.config.generation_settings_json),
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
 
     def validate_generation(self, request: Any) -> None:
         from .image_generation import GenerationError, validate_normalized
@@ -1219,11 +1227,22 @@ def _load_pinned_tokenizer(config: Qwen21BackendConfig) -> tuple[Any, int]:
     return tokenizer, drop
 
 
+def _generation_policy_json(value: str) -> str:
+    """Apply the configuration-family byte ceiling before any stored policy parse."""
+    if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_CONFIG_BYTES:
+        raise ValueError("generation settings exceed the configuration byte limit")
+    return value
+
+
 @contextmanager
 def _generation_precision_scope(config: Qwen21BackendConfig, torch: Any) -> Any:
     enabled = (
         config.generation_settings_json is not None
-        and json.loads(config.generation_settings_json)["mode"] != "disabled"
+        and loads_bounded(
+            _generation_policy_json(config.generation_settings_json),
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )["mode"]
+        != "disabled"
     )
     # The selected runtime resolves dtype using the current CUDA device.
     with torch.cuda.device(config.gpu_id) if enabled else nullcontext():

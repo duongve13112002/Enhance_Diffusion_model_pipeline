@@ -62,6 +62,7 @@ IMPLEMENTATION_SOURCES = (
     "src/image_correction/vlm_diagnostic.py",
     "src/image_correction/config.py",
     "src/image_correction/gemini_call_ledger.py",
+    "src/image_correction/sqlite_driver.py",
     "src/image_correction/qwen_client.py",
     "src/image_correction/vlm_runtime.py",
     "src/image_correction/requirement_planner.py",
@@ -543,6 +544,7 @@ def _run_live(
         ledger = GeminiCallLedger(
             root,
             components["vlm_diagnostic_call_ledger"],
+            sqlite_policy=diagnostic.sqlite_policy,
             diagnostic_limit=diagnostic.max_paid_calls,
             busy_timeout_ms=diagnostic.ledger_busy_timeout_ms,
         )
@@ -564,6 +566,7 @@ def _run_live(
         "evidence_class": {"gemini_diagnostic": "cloud_live", "qwen": "gpu_live"},
         "ledger": {
             "path": components["vlm_diagnostic_call_ledger"].relative_to(root).as_posix(),
+            "sqlite_identity": ledger.sqlite_identity.as_dict(),
             "used_before": used_before,
         },
         "environment": {

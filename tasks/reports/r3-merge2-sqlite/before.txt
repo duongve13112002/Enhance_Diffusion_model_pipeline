@@ -1,0 +1,312 @@
+bringing up nodes...
+bringing up nodes...
+
+FFFFFFFF.                                                                [100%]
+================================== FAILURES ===================================
+____________ test_worker_request_depth_refuses_before_model_parser ____________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2CD8C7E30>
+
+    def test_worker_request_depth_refuses_before_model_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+        from image_correction.editor_worker_protocol import envelope
+    
+        monkeypatch.setattr(
+            GenerationRequest,
+            "model_validate_json",
+            lambda *_a, **_k: pytest.fail("unguarded request parser"),
+        )
+        with pytest.raises(JsonDepthError):
+>           parse_generation_requests(
+                envelope(1, "run_generation", requests=[nested()]),
+                1,
+            )
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:42: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+.tmp\r3-merge2-sqlite-20261009\before\src\image_correction\image_generation.py:649: in parse_generation_requests
+    requests = tuple(
+.tmp\r3-merge2-sqlite-20261009\before\src\image_correction\image_generation.py:650: in <genexpr>
+    GenerationRequest.model_validate_json(json.dumps(row, allow_nan=False)) for row in raw
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+_a = ('[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]',)
+_k = {}
+
+>       lambda *_a, **_k: pytest.fail("unguarded request parser"),
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+E   Failed: unguarded request parser
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:39: Failed
+__________ test_policy_parse_is_bounded_at_every_entry[depth-config] __________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+stage = 'config', failure = 'depth'
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/.tmp/tests/8eea549362a5-38accfac')
+
+    @pytest.mark.parametrize("stage", ["config", "backend", "precision"])
+    @pytest.mark.parametrize("failure", ["depth", "bytes"])
+    def test_policy_parse_is_bounded_at_every_entry(stage: str, failure: str, project_tmp) -> None:
+        policy = settings().model_dump(mode="json")
+        if failure == "depth":
+            policy["surplus"] = nested()
+            raw = json.dumps(policy)
+            expected: type[ValueError] = JsonDepthError
+            match = "nesting"
+        else:
+            raw = json.dumps(policy) + " " * MAX_CONFIG_BYTES
+            expected = ValueError
+            match = "configuration byte limit"
+>       with pytest.raises(expected, match=match):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE JsonDepthError
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:78: Failed
+____________ test_worker_result_depth_refuses_before_model_parser _____________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2CD8E1F70>
+
+    def test_worker_result_depth_refuses_before_model_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+        from image_correction.editor_worker_protocol import envelope
+    
+        monkeypatch.setattr(
+            GenerationResult,
+            "model_validate_json",
+            lambda *_a, **_k: pytest.fail("unguarded result parser"),
+        )
+        adapter = object.__new__(EditorProcessAdapter)
+        adapter._generation = 1
+        request = normalize_generation({"prompt": "p"}, settings())
+        with pytest.raises(JsonDepthError):
+>           adapter._decode_generation_result(
+                envelope(1, "result", generation_results=[nested()]), (request,)
+            )
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:60: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+.tmp\r3-merge2-sqlite-20261009\before\src\image_correction\editor_process.py:641: in _decode_generation_result
+    generated = tuple(
+.tmp\r3-merge2-sqlite-20261009\before\src\image_correction\editor_process.py:642: in <genexpr>
+    GenerationResult.model_validate_json(json.dumps(value)) for value in raw
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+_a = ('[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]',)
+_k = {}
+
+>       lambda *_a, **_k: pytest.fail("unguarded result parser"),
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+E   Failed: unguarded result parser
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:54: Failed
+_________ test_policy_parse_is_bounded_at_every_entry[depth-backend] __________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+stage = 'backend', failure = 'depth'
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/.tmp/tests/3bf7184e61b2-23c53a75')
+
+    @pytest.mark.parametrize("stage", ["config", "backend", "precision"])
+    @pytest.mark.parametrize("failure", ["depth", "bytes"])
+    def test_policy_parse_is_bounded_at_every_entry(stage: str, failure: str, project_tmp) -> None:
+        policy = settings().model_dump(mode="json")
+        if failure == "depth":
+            policy["surplus"] = nested()
+            raw = json.dumps(policy)
+            expected: type[ValueError] = JsonDepthError
+            match = "nesting"
+        else:
+            raw = json.dumps(policy) + " " * MAX_CONFIG_BYTES
+            expected = ValueError
+            match = "configuration byte limit"
+        with pytest.raises(expected, match=match):
+            if stage == "config":
+                replace(qwen_config(project_tmp), dtype="float32", generation_settings_json=raw)
+            elif stage == "backend":
+                backend = object.__new__(Qwen21ReferenceEditBackend)
+                backend.config = SimpleNamespace(generation_settings_json=raw)
+>               backend.generation_settings()
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:84: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <[AttributeError("'Qwen21ReferenceEditBackend' object has no attribute 'backend_id'") raised in repr()] Qwen21ReferenceEditBackend object at 0x185c4565700>
+
+    def generation_settings(self) -> Any:
+        from .image_generation import GenerationError, GenerationSettings
+    
+        if self.config.generation_settings_json is None:
+            raise GenerationError("generation_disabled", 503)
+>       return GenerationSettings.model_validate_json(self.config.generation_settings_json)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for GenerationSettings
+E       surplus
+E         Extra inputs are not permitted [type=extra_forbidden]
+E           For further information visit https://errors.pydantic.dev/2.13/v/extra_forbidden
+
+.tmp\r3-merge2-sqlite-20261009\before\src\image_correction\qwen21_editor.py:469: ValidationError
+__________ test_policy_parse_is_bounded_at_every_entry[bytes-config] __________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+stage = 'config', failure = 'bytes'
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/.tmp/tests/36583dbcac9e-8a8ef7e0')
+
+    @pytest.mark.parametrize("stage", ["config", "backend", "precision"])
+    @pytest.mark.parametrize("failure", ["depth", "bytes"])
+    def test_policy_parse_is_bounded_at_every_entry(stage: str, failure: str, project_tmp) -> None:
+        policy = settings().model_dump(mode="json")
+        if failure == "depth":
+            policy["surplus"] = nested()
+            raw = json.dumps(policy)
+            expected: type[ValueError] = JsonDepthError
+            match = "nesting"
+        else:
+            raw = json.dumps(policy) + " " * MAX_CONFIG_BYTES
+            expected = ValueError
+            match = "configuration byte limit"
+>       with pytest.raises(expected, match=match):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE ValueError
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:78: Failed
+________ test_policy_parse_is_bounded_at_every_entry[depth-precision] _________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+stage = 'precision', failure = 'depth'
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/.tmp/tests/3dc42c0cfd00-279d40f5')
+
+    @pytest.mark.parametrize("stage", ["config", "backend", "precision"])
+    @pytest.mark.parametrize("failure", ["depth", "bytes"])
+    def test_policy_parse_is_bounded_at_every_entry(stage: str, failure: str, project_tmp) -> None:
+        policy = settings().model_dump(mode="json")
+        if failure == "depth":
+            policy["surplus"] = nested()
+            raw = json.dumps(policy)
+            expected: type[ValueError] = JsonDepthError
+            match = "nesting"
+        else:
+            raw = json.dumps(policy) + " " * MAX_CONFIG_BYTES
+            expected = ValueError
+            match = "configuration byte limit"
+        with pytest.raises(expected, match=match):
+            if stage == "config":
+                replace(qwen_config(project_tmp), dtype="float32", generation_settings_json=raw)
+            elif stage == "backend":
+                backend = object.__new__(Qwen21ReferenceEditBackend)
+                backend.config = SimpleNamespace(generation_settings_json=raw)
+                backend.generation_settings()
+            else:
+>               with _generation_precision_scope(SimpleNamespace(generation_settings_json=raw), None):
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:86: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:137: in __enter__
+    return next(self.gen)
+           ^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+config = namespace(generation_settings_json='{"mode": "qualification", "size": "32x32", "num_inference_steps": 3, "true_cfg_sca...[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}')
+torch = None
+
+    @contextmanager
+    def _generation_precision_scope(config: Qwen21BackendConfig, torch: Any) -> Any:
+        enabled = (
+            config.generation_settings_json is not None
+            and json.loads(config.generation_settings_json)["mode"] != "disabled"
+        )
+        # The selected runtime resolves dtype using the current CUDA device.
+>       with torch.cuda.device(config.gpu_id) if enabled else nullcontext():
+             ^^^^^^^^^^
+E       AttributeError: 'NoneType' object has no attribute 'cuda'
+
+.tmp\r3-merge2-sqlite-20261009\before\src\image_correction\qwen21_editor.py:1229: AttributeError
+_________ test_policy_parse_is_bounded_at_every_entry[bytes-backend] __________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+stage = 'backend', failure = 'bytes'
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/.tmp/tests/978a969c1e06-7b0cfee2')
+
+    @pytest.mark.parametrize("stage", ["config", "backend", "precision"])
+    @pytest.mark.parametrize("failure", ["depth", "bytes"])
+    def test_policy_parse_is_bounded_at_every_entry(stage: str, failure: str, project_tmp) -> None:
+        policy = settings().model_dump(mode="json")
+        if failure == "depth":
+            policy["surplus"] = nested()
+            raw = json.dumps(policy)
+            expected: type[ValueError] = JsonDepthError
+            match = "nesting"
+        else:
+            raw = json.dumps(policy) + " " * MAX_CONFIG_BYTES
+            expected = ValueError
+            match = "configuration byte limit"
+>       with pytest.raises(expected, match=match):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE ValueError
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:78: Failed
+________ test_policy_parse_is_bounded_at_every_entry[bytes-precision] _________
+[gw1] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+stage = 'precision', failure = 'bytes'
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/.tmp/tests/d56cc57223be-fe253858')
+
+    @pytest.mark.parametrize("stage", ["config", "backend", "precision"])
+    @pytest.mark.parametrize("failure", ["depth", "bytes"])
+    def test_policy_parse_is_bounded_at_every_entry(stage: str, failure: str, project_tmp) -> None:
+        policy = settings().model_dump(mode="json")
+        if failure == "depth":
+            policy["surplus"] = nested()
+            raw = json.dumps(policy)
+            expected: type[ValueError] = JsonDepthError
+            match = "nesting"
+        else:
+            raw = json.dumps(policy) + " " * MAX_CONFIG_BYTES
+            expected = ValueError
+            match = "configuration byte limit"
+        with pytest.raises(expected, match=match):
+            if stage == "config":
+                replace(qwen_config(project_tmp), dtype="float32", generation_settings_json=raw)
+            elif stage == "backend":
+                backend = object.__new__(Qwen21ReferenceEditBackend)
+                backend.config = SimpleNamespace(generation_settings_json=raw)
+                backend.generation_settings()
+            else:
+>               with _generation_precision_scope(SimpleNamespace(generation_settings_json=raw), None):
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.tmp\r3-merge2-sqlite-20261009\before\tests\unit\test_r3_sqlite_generation_json.py:86: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\contextlib.py:137: in __enter__
+    return next(self.gen)
+           ^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+config = namespace(generation_settings_json='{"mode": "qualification", "size": "32x32", "num_inference_steps": 3, "true_cfg_sca...                                                                                                                     ')
+torch = None
+
+    @contextmanager
+    def _generation_precision_scope(config: Qwen21BackendConfig, torch: Any) -> Any:
+        enabled = (
+            config.generation_settings_json is not None
+            and json.loads(config.generation_settings_json)["mode"] != "disabled"
+        )
+        # The selected runtime resolves dtype using the current CUDA device.
+>       with torch.cuda.device(config.gpu_id) if enabled else nullcontext():
+             ^^^^^^^^^^
+E       AttributeError: 'NoneType' object has no attribute 'cuda'
+
+.tmp\r3-merge2-sqlite-20261009\before\src\image_correction\qwen21_editor.py:1229: AttributeError
+=========================== short test summary info ===========================
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_worker_request_depth_refuses_before_model_parser
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_policy_parse_is_bounded_at_every_entry[depth-config]
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_worker_result_depth_refuses_before_model_parser
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_policy_parse_is_bounded_at_every_entry[depth-backend]
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_policy_parse_is_bounded_at_every_entry[bytes-config]
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_policy_parse_is_bounded_at_every_entry[depth-precision]
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_policy_parse_is_bounded_at_every_entry[bytes-backend]
+FAILED .tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py::test_policy_parse_is_bounded_at_every_entry[bytes-precision]
+8 failed, 1 passed in 5.75s

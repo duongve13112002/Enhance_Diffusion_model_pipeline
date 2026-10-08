@@ -1,0 +1,16 @@
+{
+  "label": "mypy",
+  "args": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "mypy",
+    "--config-file",
+    "pyproject.toml",
+    "src"
+  ],
+  "exit_code": 0,
+  "seconds": 64.8589999997057
+}

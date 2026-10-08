@@ -68,6 +68,7 @@ from image_correction.requirement_planner import (
 )
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 
 def png_bytes() -> bytes:
@@ -244,8 +245,7 @@ def composed_runtime(
         planner=planner,
         auditor=active_auditor,  # type: ignore[arg-type]
         gemini_call_ledger=GeminiCallLedger(
-            project_tmp.parents[2],
-            project_tmp / "gemini.sqlite3",
+            project_tmp.parents[2], project_tmp / "gemini.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
         ),
     )
 
@@ -1016,7 +1016,7 @@ def test_configuration_factories_consume_non_default_operational_values(
     # The candidate stage must still cover support + the slowest editor route + cleanup.
     payload["correction"]["service"]["candidate_timeout_seconds"] = 1440.0
     # ...and the job must cover planning plus one candidate stage per ordered route.
-    payload["correction"]["service"]["job_timeout_seconds"] = 4560.0
+    payload["correction"]["service"]["job_timeout_seconds"] = 4600.0
     payload["correction"]["service"]["request_timeout_seconds"] = 111.0
     payload["correction"]["service"]["reference_timeout_seconds"] = 77.0
     payload["correction"]["technical_verification"]["sdxl-images-edit"][
@@ -1049,7 +1049,7 @@ def test_configuration_factories_consume_non_default_operational_values(
     assert candidate.max_queue_jobs == 3
     assert candidate.support_timeout_seconds == 320.0
     assert candidate.candidate_timeout_seconds == 1440.0
-    assert runtime.job_timeout_seconds == 4560.0
+    assert runtime.job_timeout_seconds == 4600.0
     assert api.request_timeout_seconds == 111.0
     assert runtime.reference_timeout_seconds == 77.0
     assert candidate.max_edit_rounds == resolved.settings.execution.max_edit_rounds

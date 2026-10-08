@@ -434,6 +434,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "sqlite_driver.py",
     "knowledge_unicode.py",
     "llama_build.py",
     "managed_embeddings.py",

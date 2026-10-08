@@ -30,8 +30,13 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    loads_bounded,
+    validate_json_bounded,
+)
+
 from .image_headers import require_single_frame_image
-from .json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from .paths import resolve_project_path
 
 GENERATIONS_PATH = "/v1/images/generations"
@@ -647,7 +652,10 @@ def parse_generation_requests(
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_BATCH_ITEMS:
         raise GenerationError("invalid_generation_batch")
     requests = tuple(
-        GenerationRequest.model_validate_json(json.dumps(row, allow_nan=False)) for row in raw
+        validate_json_bounded(
+            GenerationRequest, json.dumps(row, allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH
+        )
+        for row in raw
     )
     if len({r.request_id for r in requests}) != len(requests):
         raise GenerationError("invalid_generation_batch")

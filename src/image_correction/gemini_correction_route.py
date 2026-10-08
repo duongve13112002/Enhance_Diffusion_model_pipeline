@@ -47,6 +47,7 @@ from image_correction.gemini_editor import (
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.requirement_runtime import gemini_call_ledger_from_runtime
 from image_correction.reviewed_authorizations import (
+    DestinationDispatchAdmission,
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
 )
@@ -251,6 +252,9 @@ class GeminiCorrectionRouteExecutor:
         return assets.source_bytes
 
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        dispatch_cancel_requested = context.dispatch_cancel_requested
+        if dispatch_cancel_requested is None:
+            raise GeminiCorrectionRouteError("Gemini synchronous cancellation admission missing")
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
         execution = self._resolved.settings.execution
         if (
@@ -328,12 +332,58 @@ class GeminiCorrectionRouteExecutor:
                     update={"timeout_seconds": float(bounded)}
                 )
 
-                def validate_dispatch() -> None:
-                    if owned.cancelled.is_set() or context.cancel_requested():
+                admission: DestinationDispatchAdmission | None = None
+
+                def prepare_dispatch() -> None:
+                    nonlocal admission
+                    if context.cancel_requested():
                         raise GeminiCorrectionRouteError("Gemini candidate was cancelled")
-                    if time.monotonic() >= context.deadline_monotonic:
+                    assets = self._runtime_loader().load_request_assets(
+                        authorization.job_id,
+                        cloud_editor=True,
+                        evaluated_at=datetime.now(UTC),
+                    )
+                    if (
+                        not assets.request.policy.allow_cloud
+                        or hashlib.sha256(assets.source_bytes).hexdigest() != source_sha256
+                        or authorization.support_request.policy != assets.request.policy
+                        or authorization.support_request.capabilities != self._capabilities
+                    ):
+                        raise GeminiCorrectionRouteError(
+                            "Gemini source, policy or capability changed"
+                        )
+                    admission = self._registry.prepare_destination_dispatch(
+                        authorization, destination_references=assets.references
+                    )
+
+                def validate_dispatch() -> None:
+                    """Commit the synchronous SDK handoff (decision 176a).
+
+                    Revocation observed at token admission, or cancellation/deadline
+                    observed by this final guard, refuses dispatch. Already-admitted
+                    work is not recalled: another thread may complete revocation
+                    after token admission and before that one SDK invocation.
+                    A cancel written only to the store by another process is checked
+                    during preparation, not here. This is not an egress-owner gate.
+                    """
+                    if owned.cancelled.is_set() or dispatch_cancel_requested():
+                        raise GeminiCorrectionRouteError("Gemini candidate was cancelled")
+                    if (
+                        time.monotonic() >= context.deadline_monotonic
+                        or time.monotonic() >= context.support_deadline_monotonic
+                    ):
                         raise GeminiCorrectionRouteError("Gemini candidate deadline expired")
-                    self._revalidate(authorization, source_sha256=source_sha256)
+                    if admission is None:
+                        raise GeminiCorrectionRouteError("Gemini dispatch preparation missing")
+                    self._registry.admit_destination_dispatch(admission, authorization)
+                    # Recheck live controls after authority admission, still without a yield.
+                    if owned.cancelled.is_set() or dispatch_cancel_requested():
+                        raise GeminiCorrectionRouteError("Gemini candidate was cancelled")
+                    if (
+                        time.monotonic() >= context.deadline_monotonic
+                        or time.monotonic() >= context.support_deadline_monotonic
+                    ):
+                        raise GeminiCorrectionRouteError("Gemini candidate deadline expired")
 
                 async def run_call() -> EditorResult:
                     adapter = GeminiEditorAdapter(
@@ -347,6 +397,7 @@ class GeminiCorrectionRouteExecutor:
                             request,
                             instruction,
                             pre_dispatch_validate=validate_dispatch,
+                            pre_dispatch_prepare=prepare_dispatch,
                         )
                     )
                     owned.register(loop, task)

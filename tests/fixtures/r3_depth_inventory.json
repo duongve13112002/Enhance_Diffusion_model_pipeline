@@ -444,6 +444,18 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "editor_process.py",
+    "function": "_decode_generation_result",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(GenerationResult, json.dumps(value), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored generation JSON is guarded at depth 64 before recursive parsing; byte-bound ownership is explicit.",
+    "upstream": "GEN-QI21 merged into SQLite-P2 integration; no new parser allowance",
+    "byte_cap": "configured EditorProcessConfig.max_frame_bytes; read_frame bounds bytes and stored depth before materializing frame"
+  },
+  {
     "file": "editor_safetensors.py",
     "function": "validate_backend_package_paths",
     "parser": "validate_json_bounded",
@@ -813,6 +825,42 @@
     "bounded": false,
     "class": "YAML-separate",
     "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+  },
+  {
+    "file": "image_generation.py",
+    "function": "strict_generation_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored generation JSON is guarded at depth 64 before recursive parsing; byte-bound ownership is explicit.",
+    "upstream": "GEN-QI21 merged into SQLite-P2 integration; no new parser allowance",
+    "byte_cap": "ingress callers bound request max_bytes, client max_response_bytes, or evidence 1048576 before this parse"
+  },
+  {
+    "file": "image_generation.py",
+    "function": "parse_generation_requests",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(GenerationRequest, json.dumps(row, allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored generation JSON is guarded at depth 64 before recursive parsing; byte-bound ownership is explicit.",
+    "upstream": "GEN-QI21 merged into SQLite-P2 integration; no new parser allowance",
+    "byte_cap": "configured worker max_frame_bytes via read_frame before batch decoding; at most MAX_BATCH_ITEMS (8)"
+  },
+  {
+    "file": "image_generation_client.py",
+    "function": "generate",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(GenerationResult, json.dumps({**receipt, 'images': [row['b64_json'] for row in decoded['data']]}), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored generation JSON is guarded at depth 64 before recursive parsing; byte-bound ownership is explicit.",
+    "upstream": "GEN-QI21 merged into SQLite-P2 integration; no new parser allowance",
+    "byte_cap": "configured max_response_bytes before strict_generation_json; receipt is derived from that same bounded tree"
   },
   {
     "file": "images_edit_qualification.py",
@@ -1311,6 +1359,30 @@
   },
   {
     "file": "qwen21_editor.py",
+    "function": "__post_init__",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_generation_policy_json(self.generation_settings_json), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored generation JSON is guarded at depth 64 before recursive parsing; byte-bound ownership is explicit.",
+    "upstream": "GEN-QI21 merged into SQLite-P2 integration; no new parser allowance",
+    "byte_cap": "MAX_CONFIG_BYTES=262144 enforced by _generation_policy_json before parse"
+  },
+  {
+    "file": "qwen21_editor.py",
+    "function": "generation_settings",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(GenerationSettings, _generation_policy_json(self.config.generation_settings_json), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored generation JSON is guarded at depth 64 before recursive parsing; byte-bound ownership is explicit.",
+    "upstream": "GEN-QI21 merged into SQLite-P2 integration; no new parser allowance",
+    "byte_cap": "MAX_CONFIG_BYTES=262144 enforced by _generation_policy_json before parse"
+  },
+  {
+    "file": "qwen21_editor.py",
     "function": "_runtime_identity",
     "parser": "validate_json_bounded",
     "ordinal": 1,
@@ -1318,6 +1390,18 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen21_editor.py",
+    "function": "_generation_precision_scope",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_generation_policy_json(config.generation_settings_json), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored generation JSON is guarded at depth 64 before recursive parsing; byte-bound ownership is explicit.",
+    "upstream": "GEN-QI21 merged into SQLite-P2 integration; no new parser allowance",
+    "byte_cap": "MAX_CONFIG_BYTES=262144 enforced by _generation_policy_json before parse"
   },
   {
     "file": "qwen21_qualification.py",

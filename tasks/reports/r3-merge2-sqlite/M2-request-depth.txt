@@ -1,0 +1,43 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+____________ test_worker_request_depth_refuses_before_model_parser ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001935339DF40>
+
+    def test_worker_request_depth_refuses_before_model_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+        from image_correction.editor_worker_protocol import envelope
+    
+        monkeypatch.setattr(
+            GenerationRequest,
+            "model_validate_json",
+            lambda *_a, **_k: pytest.fail("unguarded request parser"),
+        )
+        with pytest.raises(JsonDepthError):
+>           parse_generation_requests(
+                envelope(1, "run_generation", requests=[nested()]),
+                1,
+            )
+
+tests\unit\test_r3_sqlite_generation_json.py:42: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\image_generation.py:654: in parse_generation_requests
+    requests = tuple(
+src\image_correction\image_generation.py:655: in <genexpr>
+    validate_json_bounded(
+src\image_correction\json_depth.py:98: in validate_json_bounded
+    return cast(T, cast(Any, model).model_validate_json(data, **kwargs))
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+_a = ('[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]',)
+_k = {}
+
+>       lambda *_a, **_k: pytest.fail("unguarded request parser"),
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+E   Failed: unguarded request parser
+
+tests\unit\test_r3_sqlite_generation_json.py:39: Failed
+=========================== short test summary info ===========================
+FAILED tests\unit\test_r3_sqlite_generation_json.py::test_worker_request_depth_refuses_before_model_parser
+1 failed in 4.42s

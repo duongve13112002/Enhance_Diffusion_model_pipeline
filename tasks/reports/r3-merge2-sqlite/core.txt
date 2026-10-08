@@ -1,0 +1,61 @@
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [  3%]
+........................................................................ [  7%]
+........................................................................ [ 11%]
+........................................................................ [ 15%]
+........................................................................ [ 19%]
+........................................................................ [ 23%]
+........................................................................ [ 27%]
+........................................................................ [ 31%]
+........................................................................ [ 35%]
+........................................................................ [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 47%]
+........................................................................ [ 51%]
+........................................................................ [ 55%]
+........................................................................ [ 58%]
+........................................................................ [ 62%]
+........................................................................ [ 66%]
+........................................................................ [ 70%]
+....s................................................................... [ 74%]
+........................................................................ [ 78%]
+........................................................................ [ 82%]
+........................................................................ [ 86%]
+........................................................................ [ 90%]
+........................................................................ [ 94%]
+..........F............................................................. [ 98%]
+................................                                         [100%]
+================================== FAILURES ===================================
+________________________ test_driver_import_chokepoint ________________________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+    def test_driver_import_chokepoint():
+        exceptions = {
+            "src/image_correction/sqlite_driver.py",
+            "src/image_correction/correction_jobs.py",
+        }  # Temporary part-2 exception.
+        found = set()
+        for directory in (ROOT / "src", ROOT / "scripts"):
+            for path in directory.rglob("*.py"):
+                lines = sqlite_imports(path.read_text(encoding="utf-8"))
+                if lines:
+                    module_path = path.relative_to(ROOT).as_posix()
+                    found.add(module_path)
+>                   assert module_path in exceptions, (module_path, lines)
+E                   AssertionError: ('src/image_correction/claude_call_ledger.py', [8])
+E                   assert 'src/image_correction/claude_call_ledger.py' in {'src/image_correction/correction_jobs.py', 'src/image_correction/sqlite_driver.py'}
+
+tests\unit\test_sqlite_driver.py:157: AssertionError
+============================== warnings summary ===============================
+tests/unit/test_json_depth.py::test_jsonl_units_are_guarded_independently
+tests/unit/test_sqlite_driver.py::test_health_reports_measured_store_engine[stdlib]
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [1] tests\unit\test_gemini_call_ledger.py:866: directory symlinks are unavailable on this test host
+FAILED tests/unit/test_sqlite_driver.py::test_driver_import_chokepoint - Asse...
+1 failed, 1830 passed, 1 skipped, 2 warnings in 233.60s (0:03:53)

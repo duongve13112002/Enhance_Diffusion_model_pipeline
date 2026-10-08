@@ -1,0 +1,15 @@
+{
+  "parent": "e497e86c00d1005aaa225d4d8c62d104b291c0b1",
+  "fields": [
+    {
+      "path": "support_request.reviewed_plan.provenance.planner_provider_id",
+      "expected": "qwen-local",
+      "actual": "qwen-requirement-planner"
+    },
+    {
+      "path": "visual_context.planner_provider_id",
+      "expected": "qwen-local",
+      "actual": "qwen-requirement-planner"
+    }
+  ]
+}

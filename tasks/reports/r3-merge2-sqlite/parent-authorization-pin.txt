@@ -1,0 +1,24 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+____ test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields _____
+
+    def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields() -> None:
+        """The pre-A3 v2 wire stays exact even though both runtime fields now exist."""
+        _, _, authorization, _ = _stored_review_probe()
+        authorization = replace(authorization, created_at=datetime(2028, 1, 1, tzinfo=UTC))
+        support = replace(authorization.support_request, auto_references=None, auto_reference_use=None)
+        expected = (
+            (Path(__file__).parents[1] / "fixtures/reviewed-authorization-v2-a3-pin.json")
+            .read_bytes()
+            .removesuffix(b"\n")
+        )
+>       assert encode_reviewed_execution_authorization(authorization) == expected
+E       assert b'{"actor_id"...d1640651a5"}}' == b'{"actor_id"...d1640651a5"}}'
+E         
+E         At index 4906 diff: b'r' != b'l'
+E         Use -v to get more diff
+
+tests\unit\test_reviewed_authorizations.py:215: AssertionError
+=========================== short test summary info ===========================
+FAILED tests\unit\test_reviewed_authorizations.py::test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields
+1 failed in 3.82s

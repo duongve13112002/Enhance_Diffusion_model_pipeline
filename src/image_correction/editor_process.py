@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+
 from .auto_reference_access import AutomaticReferenceImage
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .editor_contracts import EditorResult, EditRequest, reference_input_manifest
@@ -639,7 +641,10 @@ class EditorProcessAdapter:
                 "runtime_revision": QWEN21_RUNTIME_REVISION,
             }
             generated = tuple(
-                GenerationResult.model_validate_json(json.dumps(value)) for value in raw
+                validate_json_bounded(
+                    GenerationResult, json.dumps(value), max_depth=MAX_STORED_JSON_DEPTH
+                )
+                for value in raw
             )
             for request, result in zip(requests, generated, strict=True):
                 result.validate_for(

@@ -119,14 +119,17 @@ PRODUCER_EXPECTED = Counter(
         ("auto_reference_access.py", "_resolve", "_encode"): 1,
         ("auto_reference_access.py", "_read", "_transform"): 1,
         ("auto_reference_access.py", "transformed_reference", "_transform"): 1,
-        # The scope's release registry annotation and the two gate constructors.
-        ("auto_reference_access.py", "<module>", "_Release"): 1,
+        # Scope/active-release annotations and owned gate constructors.
+        ("auto_reference_access.py", "<module>", "_Release"): 2,
         ("auto_reference_access.py", "release_to_transport", "_Release"): 1,
         ("auto_reference_access.py", "release_to_transport_async", "_Release"): 1,
         ("auto_reference_access.py", "__init__", "_resolve"): 1,
         ("auto_reference_access.py", "_resolve", "_resolve"): 2,
         ("auto_reference_access.py", "release_to_transport", "hand_off"): 1,
         ("auto_reference_access.py", "release_to_transport_async", "hand_off"): 1,
+        ("auto_reference_access.py", "_release_in_worker", "_Release"): 1,
+        ("auto_reference_access.py", "prepare", "_Release"): 1,
+        ("auto_reference_access.py", "prepare", "hand_off"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}

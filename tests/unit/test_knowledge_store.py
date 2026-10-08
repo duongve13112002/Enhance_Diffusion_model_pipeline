@@ -59,6 +59,7 @@ from image_correction.references import (
     RightsPolicy,
     TransferPolicy,
 )
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 NOW = datetime(2026, 9, 19, 10, 0, tzinfo=UTC)
 PNG = b"\x89PNG\r\n\x1a\nstore-test"
@@ -66,6 +67,7 @@ PNG = b"\x89PNG\r\n\x1a\nstore-test"
 
 def store_limits(**overrides: int) -> KnowledgeStoreLimits:
     values = {
+        "sqlite_policy": TEST_SQLITE_POLICY,
         "busy_timeout_ms": 2_321,
         "max_records_per_transaction": 7,
         "max_read_records": 31,
@@ -717,7 +719,7 @@ def test_opening_read_older_than_a_concurrent_commit_does_not_poison_store(
             return connection
         return _IdentityReadPausingConnection(connection, pause_first_reader_identity_read)
 
-    monkeypatch.setattr(knowledge_store_module.sqlite3, "connect", connect)
+    monkeypatch.setattr(sqlite3, "connect", connect)
     generation_before = store._max_seen_generation
     outcome: list[object] = []
 

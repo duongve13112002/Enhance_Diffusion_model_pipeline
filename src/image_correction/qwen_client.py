@@ -16,6 +16,7 @@ from contextlib import (
     AbstractContextManager,
     asynccontextmanager,
     contextmanager,
+    suppress,
 )
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -1489,13 +1490,31 @@ class AsyncManagedQwenClientPool:
 
     def _track_cleanup(self, task: asyncio.Task[None]) -> None:
         self._cleanup_tasks.add(task)
-        task.add_done_callback(self._cleanup_tasks.discard)
+
+        def finished(cleanup: asyncio.Task[None]) -> None:
+            self._cleanup_tasks.discard(cleanup)
+            if not cleanup.cancelled():
+                cleanup.exception()
+
+        task.add_done_callback(finished)
 
     async def _release(
         self,
         context: AbstractContextManager[QwenServerSupervisor],
     ) -> None:
         await asyncio.to_thread(context.__exit__, None, None, None)
+
+    async def _finish_cancelled_startup(
+        self,
+        enter_task: asyncio.Task[QwenServerSupervisor],
+        context: AbstractContextManager[QwenServerSupervisor],
+    ) -> None:
+        try:
+            await enter_task
+        except BaseException:
+            # A failed enter owns its rollback; observe its terminal exception.
+            return
+        await self._release(context)
 
     @asynccontextmanager
     async def lease(
@@ -1532,16 +1551,13 @@ class AsyncManagedQwenClientPool:
             supervisor = await asyncio.shield(enter_task)
         except asyncio.CancelledError:
             cancel_event.set()
-            try:
-                await asyncio.shield(enter_task)
-            except BaseException:
-                pass
-            else:
-                release_task = asyncio.create_task(self._release(context))
-                try:
-                    await asyncio.shield(release_task)
-                except asyncio.CancelledError:
-                    self._track_cleanup(release_task)
+            # Transfer ownership before the next await. Repeated cancellation can
+            # interrupt this waiter, but drain_cleanup still owns startup and exit.
+            cleanup = asyncio.create_task(self._finish_cancelled_startup(enter_task, context))
+            self._track_cleanup(cleanup)
+            # Preserve the acquisition's original cancellation outcome.
+            with suppress(BaseException):
+                await asyncio.shield(cleanup)
             raise
         config = qwen_client_config_from_settings(
             self._resolved,
@@ -1592,7 +1608,11 @@ class AsyncManagedQwenClientPool:
         """Wait for cancellation-triggered lease release before final pool stop."""
 
         while self._cleanup_tasks:
-            await asyncio.gather(*tuple(self._cleanup_tasks), return_exceptions=True)
+            # A cancelled drain waiter must not cancel the cleanup owners.
+            await asyncio.gather(
+                *(asyncio.shield(task) for task in tuple(self._cleanup_tasks)),
+                return_exceptions=True,
+            )
 
 
 def managed_qwen_client_pool_from_settings(

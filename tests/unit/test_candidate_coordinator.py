@@ -2661,3 +2661,32 @@ async def test_automatic_composite_self_verification_obeys_scope(project_tmp, sc
     assert summary["visual_report"]["provenance"]["relation"] == "same_model"
     assert summary["visual_report"]["provenance"]["independence_scope"] == scope
     assert summary["final_decision"]["independent_visual_evidence"] is False
+
+
+@pytest.mark.asyncio
+async def test_dispatch_cancel_signal_reads_no_store_and_tracks_cancel(project_tmp, monkeypatch):
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "dispatch-cancel-job")
+    observed = []
+
+    def execute(context):
+        signal = context.dispatch_cancel_requested
+        assert signal is not None
+        with monkeypatch.context() as scope:
+            scope.setattr(
+                store, "get_job", lambda *a: pytest.fail("late durable cancellation read")
+            )
+            assert signal() is False
+            coordinator._cancel_events[context.job_id].set()
+            assert signal() is True
+        observed.append(context.job_id)
+        return cancelled_result(context.job_id)
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("sdxl", execute, lambda: None),),
+        settings=settings("sdxl", support_timeout_seconds=4.0, candidate_timeout_seconds=10.0),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert observed == [job.job_id]
+    assert outcome.state is CorrectionJobState.CANCELLED

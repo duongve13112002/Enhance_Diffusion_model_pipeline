@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from pathlib import Path
 from typing import Any, Literal, Self
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
 from .image_generation import (
     EXTENSION_FIELDS,
@@ -310,7 +313,7 @@ class AsyncImageGenerationClient:
                         data = (
                             response
                             if isinstance(response, bytes)
-                            else __import__("json").dumps(response, allow_nan=False).encode()
+                            else json.dumps(response, allow_nan=False).encode()
                         )
                     else:
                         chunks = bytearray()
@@ -352,10 +355,12 @@ class AsyncImageGenerationClient:
                         server_request = request.model_copy(
                             update={"request_id": receipt.get("request_id")}
                         )
-                        result = GenerationResult.model_validate_json(
-                            __import__("json").dumps(
+                        result = validate_json_bounded(
+                            GenerationResult,
+                            json.dumps(
                                 {**receipt, "images": [row["b64_json"] for row in decoded["data"]]}
-                            )
+                            ),
+                            max_depth=MAX_STORED_JSON_DEPTH,
                         )
                         result.validate_for(
                             server_request,

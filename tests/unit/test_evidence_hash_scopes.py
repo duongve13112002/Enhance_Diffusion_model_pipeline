@@ -24,6 +24,7 @@ from image_correction import (
     flux2_private_http,
     flux2_service_concurrency_smoke,
     gemini_reference_smoke,
+    gemini_smoke,
     images_edit_capacity_one_qualification,
     images_edit_qualification,
     images_edit_served_evidence,
@@ -33,6 +34,66 @@ from image_correction import (
 
 SOURCE = Path(image_correction.__file__).parent
 MODULES = frozenset(path.stem for path in SOURCE.glob("*.py"))
+
+
+def _gemini_module_imports(filename: str, *, module_level: bool) -> set[str]:
+    tree = ast.parse((SOURCE / filename).read_text(encoding="utf-8"))
+    nodes = tree.body if module_level else list(ast.walk(tree))
+    found: set[str] = set()
+    for node in nodes:
+        # Every spelling: from image_correction.x, from image_correction import x,
+        # relative from .x / from . import x, and import image_correction.x.
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level and not module:
+                found.update(alias.name for alias in node.names)
+            elif node.level:
+                found.add(module.split(".")[0])
+            elif module == "image_correction":
+                found.update(alias.name for alias in node.names)
+            elif module.startswith("image_correction."):
+                found.add(module.split(".")[1])
+        elif isinstance(node, ast.Import):
+            found.update(
+                alias.name.split(".")[1]
+                for alias in node.names
+                if alias.name.startswith("image_correction.")
+            )
+    return {stem + ".py" for stem in found}
+
+
+GEMINI_SCOPE_FILES = ("gemini_editor.py", "gemini_smoke.py")
+GEMINI_DIRECT_SCOPE = sorted(
+    set().union(*(_gemini_module_imports(name, module_level=True) for name in GEMINI_SCOPE_FILES))
+    | set(GEMINI_SCOPE_FILES)
+)
+# Reviewed function-level imports outside the base inventory: cli supplies only the smoke
+# result type; gemini_reference_smoke runs only on reference routes, whose report hash is
+# bound separately into the capability evidence suffix.
+GEMINI_REVIEWED_LAZY_IMPORTS = {"cli.py", "gemini_reference_smoke.py"}
+
+
+def test_gemini_lazy_imports_are_reviewed() -> None:
+    lazy = set().union(
+        *(_gemini_module_imports(name, module_level=False) for name in GEMINI_SCOPE_FILES)
+    ) - set(GEMINI_DIRECT_SCOPE)
+    assert lazy == GEMINI_REVIEWED_LAZY_IMPORTS
+
+
+@pytest.mark.parametrize("filename", GEMINI_DIRECT_SCOPE)
+def test_gemini_smoke_hash_binds_every_call_admission(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    copied = project_tmp / "gemini-scope"
+    copied.mkdir()
+    for source in SOURCE.glob("*.py"):
+        shutil.copyfile(source, copied / source.name)
+    expected = gemini_smoke._implementation_sha256()
+    monkeypatch.setattr(gemini_smoke, "__file__", str(copied / "gemini_smoke.py"))
+    assert gemini_smoke._implementation_sha256() == expected
+    target = copied / filename
+    target.write_bytes(target.read_bytes() + b"\n# test-only evidence invalidation\n")
+    assert gemini_smoke._implementation_sha256() != expected
 
 
 def test_shared_json_guard_is_scoped_with_every_static_caller() -> None:

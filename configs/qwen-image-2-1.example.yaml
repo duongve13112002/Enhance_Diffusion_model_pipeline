@@ -140,6 +140,9 @@ model_setup:
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
 requirement_planner:
+  sqlite_driver: pysqlite3
+  sqlite_minimum_version: 3.51.3
+  sqlite_accepted_risk: null
   enabled: true
   qwen_provider: configured_vision
   max_concurrent_requests: 2

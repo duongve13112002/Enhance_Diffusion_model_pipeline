@@ -1,0 +1,23 @@
+{
+  "label": "before",
+  "args": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "-n",
+    "2",
+    "-p",
+    "no:cacheprovider",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/src",
+    "--basetemp=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-sqlite-20261009\\pytest-before",
+    "--junitxml=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-merge2-sqlite\\before.xml",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-sqlite-20261009/before/tests/unit/test_r3_sqlite_generation_json.py"
+  ],
+  "exit_code": 1,
+  "seconds": 7.155999999959022
+}

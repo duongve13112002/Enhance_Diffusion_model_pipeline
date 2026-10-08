@@ -433,6 +433,52 @@ def test_inventory_recognizes_capabilities_and_aliases(snippet: str) -> None:
     assert rows and all(not row["bounded"] for row in rows)
 
 
+DYNAMIC_IMPORT_PREFIX = "import importlib\ndef load(flag, given):\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "proven"),
+    [
+        ("    name = 'sqlite3' if flag else 'pysqlite3.dbapi2'\n", True),
+        ("    name: str = 'sqlite3'\n", True),
+        ("    name = 'json' if flag else 'sqlite3'\n", False),
+        ("    name = given\n", False),
+        ("    name = 'sqlite3'\n    name += given\n", False),
+        ("    name = 'sqlite3'\n    for name in given: pass\n", False),
+        ("    (name := given)\n", False),
+        ("    name, other = 'sqlite3', 'x'\n", False),
+        ("    global name\n    name = 'sqlite3'\n", False),
+        ("", False),
+        # Bindings stored as strings rather than ast.Name nodes, and nested scopes.
+        ("    name = 'sqlite3'\n    match given:\n        case name: pass\n", False),
+        ("    name = 'sqlite3'\n    match given:\n        case [*name]: pass\n", False),
+        ("    name = 'sqlite3'\n    match given:\n        case {**name}: pass\n", False),
+        ("    name = 'sqlite3'\n    from os import sep as name\n", False),
+        ("    name = 'sqlite3'\n    import name\n", False),
+        ("    name = 'sqlite3'\n    import name.sub\n", False),
+        ("    name = 'sqlite3'\n    try: pass\n    except Exception as name: pass\n", False),
+        ("    def inner():\n        name = 'sqlite3'\n", False),
+        ("    class Holder:\n        name = 'sqlite3'\n", False),
+        ("    name = 'sqlite3'\n    def name(): pass\n", False),
+        ("    name = 'sqlite3'\n    class name: pass\n", False),
+        ("    name = 'sqlite3'\n    def inner():\n        name = given\n", True),
+    ],
+)
+def test_dynamic_import_name_is_proven_only_by_safe_constant_bindings(
+    body: str, proven: bool
+) -> None:
+    source = DYNAMIC_IMPORT_PREFIX + body + "    return importlib.import_module(name)\n"
+    rows = tree_inventory("unknown.py", ast.parse(source), set())
+    unknown = [row for row in rows if row["parser"] == "UNKNOWN-PARSER-CAPABILITY"]
+    assert (not unknown) is proven, rows
+
+
+def test_dynamic_import_parameter_name_stays_unproven() -> None:
+    source = "import importlib\ndef load(name):\n    return importlib.import_module(name)\n"
+    rows = tree_inventory("unknown.py", ast.parse(source), set())
+    assert [row["call"] for row in rows] == ["importlib.import_module(name)"]
+
+
 def test_request_limit_leaves_room_for_measured_wrapping(project_tmp: Path) -> None:
     from datetime import UTC, datetime
 

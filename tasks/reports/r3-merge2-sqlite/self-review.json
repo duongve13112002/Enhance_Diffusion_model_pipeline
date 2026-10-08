@@ -1,0 +1,34 @@
+{
+  "frozen_source_profile_matches": 265,
+  "gate_pins": {
+    "BASE_EDIT_BUNDLE": "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820",
+    "BASE_EDIT_OUTCOME": "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812",
+    "BASE_NO_OP_OUTCOME": "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+  },
+  "tests": {
+    "before": {
+      "passed": 1,
+      "failed": 8,
+      "errors": 0,
+      "skipped": 0
+    },
+    "regression": {
+      "passed": 10,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "core": {
+      "passed": 1830,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 1
+    },
+    "supplement": {
+      "passed": 1332,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 8
+    }
+  }
+}

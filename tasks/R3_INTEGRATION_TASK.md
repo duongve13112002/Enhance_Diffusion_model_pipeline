@@ -878,6 +878,22 @@ identity. Do not infer production authority from a locally constructed plan toke
 
 ## Merge round 2
 
+### SQLite-P2 resolution session (PM update 2, 2026-10-09)
+
+Task-template brief: integration developer; assigned Codex Sol/high effort; resolve the six PM-started conflicts only, bound/classify the nine GEN parser sites, correct SQLite F2/N3 claims, repair Claude child source identity, run focused CPU checks plus source mypy, leave all Git writes to PM. Parent `e497e86c00d1005aaa225d4d8c62d104b291c0b1`, incoming `32d68ad6d23777418a8caa51c10b597e0b9a7db1`. GEN resolution is PM commit `b5fc9ff`; SAM is PM commit `e497e86`. No delegation or external research needed; existing accepted parser/lifecycle contracts and source are authoritative.
+
+**Configuration impact before runtime edit:** retain incoming required SQLite driver/minimum/risk policies, accepted Claude/trust/GEN/SAM declarations and both runtime validators. Recompute all nine profile identities against archived parent/incoming and the frozen uncommitted result; no unexplained pin change or gate change authorized. Parser fixes use existing stored-depth 64 and existing config/IPC/request/response byte bounds; no new deployment setting or material default. The stored generation-policy JSON uses existing `MAX_CONFIG_BYTES` (262144) as the same configuration-family safety limit.
+
+**Plan:** additive documentation/tests unions; preserve the required selected SQLite policy in test constructors and current profile route-order assertions. Trace all nine sites before changing; replace raw JSON model decodes with bounded validation or validation of a tree already bounded at ingress, remove dynamic serialization imports without changing the inventory allowlist, and pin exact new parser rows with real bounds. Prove regressions on copied pre-fix source, then run bounded touched-file checks and at most three targeted copied-source mutants. Fix the child process environment explicitly and retain its source-origin assertion. Correct the stale whole-package scope list and precise review wording. Clean owned scratch after checks.
+
+| Research question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| JSON guards/inventory | current `json_depth.py`, `tests/support/json_parser_inventory.py`, GEN parser delta receipt | raw | Stored depth is 64; bounded validator scans before Pydantic; inventory still forbids unknown parser capabilities, no widening authorized | source-verified |
+| Byte-bound owners | `config.py::MAX_CONFIG_BYTES`, editor frame reader/config, generation request/response/evidence readers | raw | Configuration 262144; IPC uses configured frame bound; HTTP uses configured request/response limits; generation evidence read is capped at 1 MiB | source-verified |
+| Conflict behavior | six conflicted files, both accepted tasks | raw | Preserve Claude trust regression and SQLite dispatch-cancel regression independently; constructors require explicit TEST_SQLITE_POLICY; route-order assertion follows current profile | source-verified |
+| Child source binding | sole subprocess site in `test_claude_*.py`, CLAUDE section 4 | raw | Child already asserts source equality but inherits PYTHONPATH; explicitly bind it to worktree src, disable user site/bytecode and enable faulthandler | source-verified |
+| SQLite claims | F2/N3 in accepted `R3_SQLITE_P2_REVIEW2_CLAUDE.md`; current handoff/note | raw | Include reviewed-placement/WP8 whole-package scopes; Sonnet PASS was P3 follow-up only, not entire attempt 2 | source-verified |
+
 ### GEN-QI21 resolution session (PM-started merge, 2026-10-09)
 
 The PM update supersedes the blocked-session disposition below: the PM owns all Git writes. Actual merge parent is `0ccac190d124de9526ba6b079c5c674b2bd99d95` (the blocker-note commit atop `f9b2441`); incoming tip is `f698dec728d0b0438cf3dfa72d889b2e4e6a70c1`. Resolve only its seven conflicts, preserve both after validators and disabled provider/generation blocks, recompute attributed pins, run focused checks, leave files unstaged for the PM.
@@ -1035,3 +1051,95 @@ The initial inline import-origin command hit PowerShell quote handling (`NameErr
 - **What must not be repeated:** current passing tests/static checks on unchanged bytes, accepted branch mutants/broad/full-suite replays, Git metadata writes from Codex, gate re-pins, evidence edits, parser-refusal weakening, unavailable-child/network/model/provider workarounds or excluded-branch merges.
 
 Owned scratch cleanup reclaimed **43,704,185 bytes**, removing 1,815 files and 1,511 directories; the owned root no longer exists. Preflight rejected links/reparse points and verified containment before deletion. [Cleanup receipt](reports/r3-merge2-gen/cleanup.json). Only small scripts, audit/command/hash receipts, test logs/XML and selections are retained in `tasks/reports/r3-merge2-gen/`; both test/check sessions and static-inspection commands exited, with no detached process or service started.
+
+### SQLite-P2 completion report (PM update 2)
+
+**Result:** six conflicts resolved; all four requested repair items completed in the working tree. Focused candidate totals: **3172 passed, 9 skipped, 2 failed**. The two residuals below prevent an all-green verdict. No Git metadata writes, staging, merge, commit or push; parent remains `e497e86`, incoming `32d68ad`. PM's prior commits `b5fc9ff` and `e497e86` are not this session's work.
+
+| Item / files | Resolution / evidence |
+|---|---|
+| `configs/README.md`, `docs/dependencies-and-environments.md` | Additive Claude/GEN documentation plus SQLite policy/wheel setup; no install |
+| `test_candidate_coordinator.py` | Keep truthful three-scope Claude/self-verification regression and SQLite byte-free dispatch-cancel regression as separate decorated tests |
+| `test_correction_runtime.py` | Keep incoming non-default 4600 s fixture/expectation, existing 1440 s candidate fixture and current-profile ordered-route/resource-domain assertions; production budgets unchanged |
+| `test_gemini_call_ledger.py` | Both conflicted constructors use required `TEST_SQLITE_POLICY`; preserve surrounding migration/newer-schema refusals |
+| `test_auto_reference_off_golden.py` | Keep `EXPECTED_PROFILE_DIGESTS` public consumer contract; update only nine independently attributed profile pins; gate constants unchanged |
+| Four generation runtime modules, `tests/fixtures/r3_depth_inventory.json`, new `test_r3_sqlite_generation_json.py` | Bound previously raw decodes, explicitly guard policy bytes, remove dynamic serializer imports; add seven proven bounded rows, no allowance/resolver widening |
+| `test_claude_call_ledger.py` | Child gets explicit forward-slash worktree src, disabled user site/bytecode and faulthandler; exact import-origin assertion retained; deliberately wrong inherited PYTHONPATH proves override |
+| `R3_SQLITE_P2_FIX1_TASK.md`, SQLite note and note index | F2 whole-package stale scopes added; N3 distinguishes Sonnet's P3-only review from full attempt-2 dispositions |
+
+#### Parser classification, regression proof and sibling sweep
+
+All nine former sites are accounted for under the **unchanged** inventory rules. [Exact parser rows and bounds](reports/r3-merge2-sqlite/parser-classification.json).
+
+| Former site | Final classification / actual bound |
+|---|---|
+| `editor_process._decode_generation_result` | `BOUNDED`: `validate_json_bounded`, stored depth 64; upstream configured `max_frame_bytes` enforced by `read_frame` |
+| `image_generation.strict_generation_json` | Existing guarded parse, now statically recognized via absolute guard import; `BOUNDED`, depth 64. Callers enforce configured request/response bytes or the existing 1 MiB evidence read cap |
+| `image_generation.parse_generation_requests` | `BOUNDED`: depth 64 before model parse; worker input originates in configured frame cap, batch at most existing MAX_BATCH_ITEMS=8 |
+| First client `__import__('json').dumps` | Static `json.dumps` serialization, no parser capability or exemption. Response is checked against configured `max_response_bytes`, then strict depth-64 parsing before use |
+| Client managed receipt model decode | `BOUNDED`: explicit depth 64; same byte-bounded response tree and configured candidate-byte validation retained |
+| Second client `__import__('json').dumps` | Static serialization before that bounded receipt model decode; no capability allowlist change |
+| Qwen config dtype check | `BOUNDED`: byte guard MAX_CONFIG_BYTES=262144, then depth-64 loads before mode lookup |
+| Qwen backend generation settings | `BOUNDED`: same byte guard, depth-64 typed JSON validation |
+| Qwen precision scope mode lookup | `BOUNDED`: same byte guard and depth-64 loads before CUDA context entry |
+
+The policy cap reuses the existing configuration-family ceiling; no new deployment default. Valid byte-exact boundary still passes. New tests prove depth rejection precedes recursive model parsing and cover config/backend/precision entry points for both excessive nesting and oversized policy bytes. Sibling sweep found no remaining generation-policy `json.loads`, raw generation JSON model decode or dynamic JSON import among these paths; other Qwen package parsing was already bounded and retained.
+
+Copied merged pre-fix source: **8 failed, 1 passed**, 5.75 s ([before](reports/r3-merge2-sqlite/before.txt)); fixed regressions plus real fault-child test: **10 passed**, 4.14 s ([regression](reports/r3-merge2-sqlite/regression.txt)). The child uses an intentional `os._exit(7)` fault, not a worker crash. Sweep of all seven `test_claude_*.py` modules found exactly one process launch site; no other sibling required editing.
+
+Three copied-source mutants, sequential direct pytest, all killed: relax policy byte bound (3 failures), relax request depth bound (1 failure at parser sentinel), remove explicit child source (1 failure at child-origin/import contract). Copied unmutated control **10 passed**. [Exact targets, argv and results](reports/r3-merge2-sqlite/mutants.json). No source mutation in place, survivor, collection/setup kill, worker access violation or orphan process.
+
+#### Pins and Configuration audit
+
+All nine parent pins reproduce on isolated archive `e497e86`; all nine incoming pins reproduce on isolated archive `32d68ad`. The candidate is still uncommitted: overlay tracked resolved src/configs onto parent archive, assert isolated import origins, compute complete identities, and attribute every field. Each parent-to-candidate difference is one of the incoming `sqlite_driver=pysqlite3`, `sqlite_minimum_version=3.51.3`, `sqlite_accepted_risk=null` fields. No generation-parser implementation detail changes profile identity. [Nine-row old/new pin table with owner paths](reports/r3-merge2-sqlite/pin-table.md), [complete field/value attribution](reports/r3-merge2-sqlite/pin-attribution.json), [exact archive/import commands](reports/r3-merge2-sqlite/commands.json). The reused helper also exported incoming again as `base`; that redundant control contributes no additional evidence and must not be repeated.
+
+Final [self-review](reports/r3-merge2-sqlite/self-review.json) matches all **265** frozen source/config files and all three unchanged `6eb159b` gate constants. Golden/A9 assertions pass. PM must archive the committed result and verify the same source/config bytes; the frozen snapshot is not falsely labelled a committed-result archive. Recorded `runs/` evidence and authorization fixture bytes were not edited.
+
+[Row-by-row profile audit](reports/r3-merge2-sqlite/configuration-audit.md), [values versus both parents](reports/r3-merge2-sqlite/configuration-audit.json): **1101** differing YAML leaf rows, including **132** incoming SQLite policy leaves. Existing Claude/GEN/SAM and complete-example rows retain their accepted validating profiles/tests. No profile key was invented or default hidden. Operational behavior audit for the repair itself:
+
+| Changed value / behavior | Validation / profile | Override or failure test | Literal class |
+|---|---|---|---|
+| Selected SQLite driver/minimum/risk fields | Existing required SqliteSettings/SqlitePolicy; incoming explicit profiles | configuration_rejects_ambiguous_policy, configuration_requires_each_value, profile_policy_and_override; native owner tests | configurable |
+| Stored generation nesting 64 | Existing MAX_STORED_JSON_DEPTH; bounded helpers at listed sites | two model-parser sentinels; three-entry depth table; existing JSON properties/inventory | protocol-bound |
+| Policy JSON byte ceiling 262144 | Existing MAX_CONFIG_BYTES, UTF-8 byte length before parsing; no profile setting | three-entry byte refusal table and exact-boundary acceptance | safety-bound |
+| Serializer import/typed JSON roundtrip | Static standard json.dumps; preserve JSON-mode validation/coercion and receipt/image binding | full three-module GEN selection and unchanged evidence-scope closure checks | protocol-bound |
+| Child executable/source/temp/caches/site/bytecode/fault code | Canonical interpreter, explicit worktree src, inherited task-local temp, existing origin assertion | real fault-child with poisoned inherited PYTHONPATH; M3 | test-only |
+| 1440/4600 s runtime fixture and profile-driven route order | Existing budget validators and route mapping; no production value edit | test_configuration_factories_consume_non_default_operational_values | test-only |
+| Parser inventory rows | Bound-proven calls/byte owners; unknown capabilities still forbidden | test_closed_capability_inventory and indirection tests pass | test-only |
+| Retained Claude ledger driver binding | Direct stdlib import; no selected-driver configuration in this accepted ledger; PM policy scope unresolved | test_driver_import_chokepoint fails (R1) | defect: unresolved integration scope/configuration audit row |
+| Schema/constants/snapshots, retained settings, refusal invariants | Owning accepted task audits; no new choice | config/Claude/GEN/SQLite selections | protocol-bound / artifact-bound / configurable / safety-bound respectively; no new defect literal |
+
+#### Exact checks, coverage and residuals
+
+Canonical Python 3.12.10 / pip 25.0.1, disabled user site/bytecode, faulthandler enabled without repeating timer, exact forward-slash worktree/copy PYTHONPATH and pytest override, task-local temp/cache/basetemp, direct Codex limiter exception, test commands serial with at most two workers. ANTHROPIC_BASE_URL removed by name. [Environment](reports/r3-merge2-sqlite/environment.json).
+
+| Check | Actual result / exact command receipt |
+|---|---|
+| Ruff, all 60 changed Python files including new regression | `All checks passed!` / [argv](reports/r3-merge2-sqlite/ruff-command.json) |
+| Ruff format --check | **`60 files already formatted`** / [argv](reports/r3-merge2-sqlite/format-command.json) |
+| Source mypy, once | **`Success: no issues found in 208 source files`** / [argv](reports/r3-merge2-sqlite/mypy-command.json) |
+| Core required/GEN/SQLite selection | **1830 passed, 1 skipped, 1 failed**, 233.60 s / [selection](reports/r3-merge2-sqlite/core-selection.txt), [argv](reports/r3-merge2-sqlite/core-command.json), [output](reports/r3-merge2-sqlite/core.txt) |
+| Remaining touched-file consumers, Qwen backend/worker | **1332 passed, 8 skipped, 1 failed**, 520.92 s / [selection](reports/r3-merge2-sqlite/supplement-selection.txt), [argv](reports/r3-merge2-sqlite/supplement-command.json), [output](reports/r3-merge2-sqlite/supplement.txt) |
+| Dedicated fixed regressions | **10 passed**; omitted from core repetition where already run |
+| Candidate aggregate | **3172 passed, 9 skipped, 2 failed**; CPU unit/contract/native SQLite and labelled doubles; no live inference claim |
+| Negative controls / mutants | Before 8 failures/1 pass, parent fixture 1 failure, copied control 10 passes, three killed mutants; separate from candidate aggregate |
+| Conflict markers / whitespace / frozen bytes / gates | Pass; no marker in resolved files/src/tests/configs; scoped git diff --check passed |
+
+Self-review covered both-parent conflict behavior, schema/config/literals, parser API and bounds/byte ownership, helper lifecycle and error behavior, child source/cancellation/fault cleanup, immutable pins/evidence, complete touched-file coverage, notes and scope; Ruff preparation found two import-order and two long-line issues, formatter corrected them before final checks.
+
+**Residual R1:** `test_sqlite_driver.py::test_driver_import_chokepoint` fails at line 157: retained `claude_call_ledger.py:8` directly imports stdlib sqlite3, outside the incoming allowed adapter/correction-job modules. This is a concrete cross-branch scope conflict; the ledger retains its accepted behavior. No allowance added and no unapproved backend/schema migration. PM must decide the Claude ledger's driver-policy scope and assign any required change.
+
+**Residual R2 / protected fixture:** `test_reviewed_authorizations.py::test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields` fails at line 219 (parent line 215). The isolated archived **parent e497e86 fails identically**, first byte mismatch 4906. [Parent command/output](reports/r3-merge2-sqlite/parent-authorization-pin-command.json), [field-level proof](reports/r3-merge2-sqlite/authorization-pin-drift.json): only support_request reviewed-plan provenance and visual_context planner_provider_id differ, expected `qwen-local`, actual `qwen-requirement-planner`. This predates SQLite and cannot justify a new SQLite pin; fixture and assertion remain unchanged per pin rule. PM disposition required; no baseline/identity guess or claim that SQLite caused it.
+
+**not_run:** nine skipped paths (five Windows symlink-privilege cases, four absent pinned processor-artifact cases); full suite, broad historical replay and unrelated old mutants; real GPU/model/provider/network/quality/performance, Linux/CI; full editor-child matrix requiring absent worktree venv (focused changed decoder/thread paths covered by doubles/new tests); committed-result archive and next E2E merge (PM writes). A scoped WMI process-diagnostic read returned Access denied; no escalation/workaround, no process-state claim derived from it. All owned test/check/diagnostic commands completed with no native crash or hang observed.
+
+F2/N3 resolved in their owning files; not a remaining residual. Current source changes invalidate implementation-scoped evidence wherever these modules are bound, including known HTTP/served/reference and reviewed-placement/WP8 whole-package scopes. No historical reports were rebound. Cleanup receipt follows; retained reports contain small commands/scripts, audit/hash tables and focused logs/XML only.
+
+#### SQLite-P2 handoff
+
+- **Current status:** six file conflicts resolved; parser/child/docs repairs CPU/static validated; **NOT READY for an all-green integration verdict**, R1/R2 require PM disposition. Unmerged index entries remain for PM staging.
+- **What was already done:** all four requested items, nine attributed SQLite profile pins, unchanged gates, seven bound-proven parser rows, negative controls and three killed mutants, row audits, scoped tests and single src mypy.
+- **What the next agent must do:** PM reviews/stages/commits when residuals are dispositioned, verifies committed archive against frozen bytes, then starts E2E-label merge; assign the Claude SQLite scope decision and inherited authorization-fixture correction separately.
+- **What must not be repeated:** passing same-byte checks/old mutants/full suite; duplicate incoming export; protected fixture or gate re-pin without attributed authority; driver/parser allowance widening; PM Git/live-file writes from this sandbox; real credentials/network/GPU/model calls or unavailable-worktree-venv workarounds.
+
+Owned scratch cleanup reclaimed **583,705,526 bytes**, removing 24,775 files and 6,217 directories; the owned root is absent. Containment and no-link/reparse preflight passed before deletion. [Cleanup](reports/r3-merge2-sqlite/cleanup.json). No detached server/process started; all test workers and intentionally faulted children finished before cleanup. Only small cited reports/scripts remain.

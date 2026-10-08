@@ -1,0 +1,2 @@
+tests/unit/test_r3_sqlite_generation_json.py
+tests/unit/test_claude_call_ledger.py::test_child_exit_after_dispatch_claim_is_durably_charged

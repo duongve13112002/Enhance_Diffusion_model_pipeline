@@ -13,7 +13,7 @@ from dataclasses import MISSING, dataclass, fields, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, get_type_hints
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, Self, get_type_hints
 from weakref import WeakKeyDictionary
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
@@ -115,6 +115,15 @@ from image_correction.visual_composition import ReviewedVisualContext, _ParsedVi
 
 _BYTES_MARKER = "$correction_bytes_v1"
 _SUPPORT_ADAPTER = TypeAdapter(SupportAssemblyRequest)
+
+
+class DestinationDispatchAdmission:
+    """Opaque single-use registry witness; never durable or serializable authority."""
+
+    __slots__ = ("__weakref__",)
+
+    def __reduce__(self) -> Never:
+        raise TypeError("dispatch admission cannot be serialized")
 
 
 class ReviewedAuthorizationError(RuntimeError):
@@ -371,6 +380,11 @@ class ReviewedExecutionRegistry:
         self._auto_reference_uses: WeakKeyDictionary[AutoReferenceUse, _AutoReferenceGrant] = (
             WeakKeyDictionary()
         )
+        self._dispatch_lock = threading.Lock()
+        self._dispatch_admissions: WeakKeyDictionary[
+            DestinationDispatchAdmission, ReviewedExecutionAuthorization
+        ] = WeakKeyDictionary()
+        self._revoked_dispatch_authorizations: set[str] = set()
 
     @property
     def store(self) -> CorrectionJobStore:
@@ -1015,6 +1029,57 @@ class ReviewedExecutionRegistry:
             ):
                 raise ReviewedAuthorizationError("placement dispatch claim is not current")
         self._validate(authorization, destination_references=destination_references)
+
+    def prepare_destination_dispatch(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        *,
+        destination_references: BoundReferenceContext,
+    ) -> DestinationDispatchAdmission:
+        """Perform blocking durable checks before minting one dispatch witness."""
+
+        self.validate_destination_now(authorization, destination_references=destination_references)
+        with self._dispatch_lock:
+            if authorization.authorization_id in self._revoked_dispatch_authorizations:
+                raise ReviewedAuthorizationError("destination dispatch authorization revoked")
+            admission = DestinationDispatchAdmission()
+            self._dispatch_admissions[admission] = authorization
+            return admission
+
+    def revoke_destination_dispatch(self, authorization_id: str) -> None:
+        """Permanently refuse future admissions in this registry (decision 176a).
+
+        Revocation observed at final synchronous admission refuses dispatch.
+        Consumed authority is already handed off and is not recalled: revocation
+        completing on another thread after admission may precede that one SDK
+        invocation. The route also refuses cancellation/deadlines observed by its
+        final guard; store-only cancellation from another process is read during
+        preparation. This method adds no durable cross-process revocation.
+        """
+
+        with self._dispatch_lock:
+            self._revoked_dispatch_authorizations.add(authorization_id)
+
+    def admit_destination_dispatch(
+        self,
+        admission: DestinationDispatchAdmission,
+        authorization: ReviewedExecutionAuthorization,
+    ) -> None:
+        """Consume exact registry authority with live checks and no durable I/O."""
+
+        with self._dispatch_lock:
+            if type(admission) is not DestinationDispatchAdmission:
+                raise ReviewedAuthorizationError("destination dispatch admission invalid")
+            stored = self._dispatch_admissions.pop(admission, None)
+            if (
+                stored is not authorization
+                or authorization.config_sha256 != self._config_sha256
+                or authorization.authorization_id in self._revoked_dispatch_authorizations
+                or (
+                    authorization.expires_at is not None and self._now() >= authorization.expires_at
+                )
+            ):
+                raise ReviewedAuthorizationError("destination dispatch admission refused")
 
     def _load(self, record: CorrectionAuthorizationRecord) -> ReviewedExecutionAuthorization:
         try:

@@ -24,6 +24,7 @@ from image_correction.auto_reference_access import (
     ReferenceWireValue,
     is_release_refusal,
     release_to_transport_async,
+    validate_transport_release,
 )
 from image_correction.config import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
@@ -59,7 +60,7 @@ from image_correction.gemini_call_ledger import (
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
-from image_correction.resources import wait_non_abandonable_task
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 
 GEMINI_FLASH_LITE_IMAGE_MODEL: Literal["gemini-3.1-flash-lite-image"] = (
@@ -332,6 +333,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         instruction: CompiledEditorInstruction,
         *,
         pre_dispatch_validate: Callable[[], None] | None = None,
+        pre_dispatch_prepare: Callable[[], None] | None = None,
     ) -> EditorResult:
         """Send ordered inline image blocks and retain exactly one raw image output."""
 
@@ -341,18 +343,23 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             return _failed(request, EditorResultStatus.FAILED, "gemini_instruction_invalid")
         if pre_dispatch_validate is not None and not callable(pre_dispatch_validate):
             raise TypeError("Gemini pre-dispatch validator must be callable")
+        if pre_dispatch_prepare is not None and not callable(pre_dispatch_prepare):
+            raise TypeError("Gemini pre-dispatch preparation must be callable")
         admission = self._admission_rejection(request, instruction)
         if admission is not None:
             return _failed(request, *admission)
         # One admission covers the whole operation, every attempt included.
         with self._operations.operation():
-            return await self._admitted_edit(request, instruction, pre_dispatch_validate)
+            return await self._admitted_edit(
+                request, instruction, pre_dispatch_validate, pre_dispatch_prepare
+            )
 
     async def _admitted_edit(
         self,
         request: EditRequest,
         instruction: CompiledEditorInstruction,
         pre_dispatch_validate: Callable[[], None] | None,
+        pre_dispatch_prepare: Callable[[], None] | None,
     ) -> EditorResult:
         async with self._semaphore:
             reservation: GeminiCallReservation | None = None
@@ -399,11 +406,11 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 )
                                 return None
                             client = self._new_client(loaded.value)
-                            if pre_dispatch_validate is not None:
-                                try:
-                                    pre_dispatch_validate()
-                                except Exception as error:
-                                    raise GeminiPreDispatchRejectedError() from error
+                            try:
+                                if pre_dispatch_prepare is not None:
+                                    await run_non_abandonable_thread(pre_dispatch_prepare)
+                            except Exception as error:
+                                raise GeminiPreDispatchRejectedError() from error
                             if _unsafe_reference_logging(request):
                                 result = _failed(
                                     request,
@@ -411,9 +418,40 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                     "gemini_reference_logging_unsafe",
                                 )
                                 return None
-                            return await self._interaction_call(client)(blocks)
+                            call = self._interaction_call(client)
+                            task = asyncio.current_task()
+                            if task is None or task.cancelling():
+                                raise asyncio.CancelledError()
 
-                        response = await release_to_transport_async(input_blocks, invoke)
+                            def validate_destination() -> None:
+                                nonlocal result
+                                if pre_dispatch_validate is not None:
+                                    pre_dispatch_validate()
+                                if _unsafe_reference_logging(request):
+                                    result = _failed(
+                                        request,
+                                        EditorResultStatus.FAILED,
+                                        "gemini_reference_logging_unsafe",
+                                    )
+                                    raise GeminiPreDispatchRejectedError()
+
+                            try:
+                                validate_transport_release(validate_destination)
+                            except Exception as error:
+                                if result is not None:
+                                    return None
+                                if is_release_refusal(error):
+                                    raise
+                                raise GeminiPreDispatchRejectedError() from error
+                            # One final local union guard; H's durable reservation is
+                            # already released. No SQLite, await or hop before invocation.
+                            if task.cancelling():
+                                raise asyncio.CancelledError()
+                            return await call(blocks)
+
+                        response = await release_to_transport_async(
+                            input_blocks, invoke, final_admission_in_callback=True
+                        )
                         if result is not None:
                             return result
                         if not transport_claimed:

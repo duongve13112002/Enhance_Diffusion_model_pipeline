@@ -167,6 +167,8 @@ class CandidateExecutionContext:
     gpu_ids: tuple[int, ...]
     max_gpu_workers: int
     cancel_requested: Callable[[], bool]
+    # Safety-bound: unknown admission signal refuses cloud dispatch.
+    dispatch_cancel_requested: Callable[[], bool] | None = None
 
 
 CandidateExecutor = Callable[[CandidateExecutionContext], CorrectionPipelineResult]
@@ -525,6 +527,12 @@ class CandidateCoordinator:
                     or self._cancelled_in_store(job_id)
                 )
 
+            def dispatch_cancellation_requested(
+                deadline_event: threading.Event = deadline_reached,
+            ) -> bool:
+                # Final transport admission cannot read the durable job store.
+                return cancel_event.is_set() or deadline_event.is_set()
+
             context = CandidateExecutionContext(
                 job_id=job_id,
                 ordinal=ordinal,
@@ -539,6 +547,7 @@ class CandidateCoordinator:
                 gpu_ids=self._settings.gpu_ids,
                 max_gpu_workers=self._settings.max_gpu_workers,
                 cancel_requested=cancellation_requested,
+                dispatch_cancel_requested=dispatch_cancellation_requested,
             )
             result: CorrectionPipelineResult | None = None
             execution_error = False

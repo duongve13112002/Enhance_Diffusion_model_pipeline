@@ -1084,7 +1084,11 @@ class GeminiDiagnosticStageClient:
             f"GeminiDiagnosticStageClient(model={self._settings.model!r}, secret_loader=<redacted>)"
         )
 
-    def _request_settings(self) -> dict[str, Any]:
+    async def _request_settings(self) -> dict[str, Any]:
+        try:
+            identity = await self._ledger.read_sqlite_identity()
+        except GeminiCallLedgerError as error:
+            raise VlmDiagnosticError("the diagnostic call ledger failed closed") from error
         settings = self._settings
         return {
             "thinking_level": settings.thinking_level,
@@ -1095,6 +1099,7 @@ class GeminiDiagnosticStageClient:
             "request_timeout_seconds": settings.request_timeout_seconds,
             "transport_retries": settings.transport_retries,
             "max_attempts_per_call": settings.max_attempts_per_call,
+            "sqlite_identity": identity.as_dict(),
             "runtime_revision": VLM_DIAGNOSTIC_RUNTIME_REVISION,
         }
 
@@ -1112,7 +1117,7 @@ class GeminiDiagnosticStageClient:
         path = self._evidence.write(request=request, result=result, labels=self._labels())
         return _with_evidence(result, path)
 
-    def _local_failure(
+    async def _local_failure(
         self,
         request: VlmStageRequest,
         case_id: str,
@@ -1137,7 +1142,7 @@ class GeminiDiagnosticStageClient:
             latency_seconds=None,
             usage=_NO_USAGE,
             paid_call_dispatched=False,
-            request_settings=self._request_settings(),
+            request_settings=await self._request_settings(),
             provider_schema=projected,
         )
 
@@ -1170,7 +1175,7 @@ class GeminiDiagnosticStageClient:
             except DiagnosticSchemaError:
                 return self._record(
                     request,
-                    self._local_failure(
+                    await self._local_failure(
                         request,
                         case_id,
                         DiagnosticOutcome.REQUEST_REJECTED_LOCALLY,
@@ -1181,7 +1186,7 @@ class GeminiDiagnosticStageClient:
         if request.image_bytes > self._settings.max_total_image_bytes:
             return self._record(
                 request,
-                self._local_failure(
+                await self._local_failure(
                     request,
                     case_id,
                     DiagnosticOutcome.REQUEST_REJECTED_LOCALLY,
@@ -1192,7 +1197,7 @@ class GeminiDiagnosticStageClient:
         if estimated_inline_request_bytes(request, projected) > GEMINI_INLINE_REQUEST_BYTE_LIMIT:
             return self._record(
                 request,
-                self._local_failure(
+                await self._local_failure(
                     request,
                     case_id,
                     DiagnosticOutcome.REQUEST_REJECTED_LOCALLY,
@@ -1205,7 +1210,7 @@ class GeminiDiagnosticStageClient:
         except Exception:
             return self._record(
                 request,
-                self._local_failure(
+                await self._local_failure(
                     request,
                     case_id,
                     DiagnosticOutcome.CREDENTIAL_FAILURE,
@@ -1218,7 +1223,7 @@ class GeminiDiagnosticStageClient:
         except GeminiBudgetExhaustedError:
             return self._record(
                 request,
-                self._local_failure(
+                await self._local_failure(
                     request, case_id, DiagnosticOutcome.BUDGET_EXHAUSTED, "cap_reached", projected
                 ),
             )
@@ -1326,7 +1331,7 @@ class GeminiDiagnosticStageClient:
             "paid_call_dispatched": dispatched,
             "ledger_sequence": reservation.sequence_number,
             "logical_call_sha256": reservation.logical_call_sha256,
-            "request_settings": self._request_settings(),
+            "request_settings": await self._request_settings(),
             "provider_schema": projected,
         }
         if failure is not None or response is None:

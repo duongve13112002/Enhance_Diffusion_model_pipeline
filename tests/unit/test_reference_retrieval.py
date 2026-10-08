@@ -33,12 +33,14 @@ from image_correction.references import (
     TransferPolicy,
 )
 from image_correction.requirement_ledger import build_structured_requirement_ledger
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 SHA = "a" * 64
 
 
 def retrieval_settings(root: Path, **overrides: object) -> HybridRetrievalSettings:
     data: dict[str, object] = {
+        "sqlite_policy": TEST_SQLITE_POLICY,
         "project_root": root,
         "snapshot_path": root / ".cache/retrieval/snapshot.sqlite3",
         "embedding_model": QWEN3_EMBEDDING_MODEL,
