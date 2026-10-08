@@ -2967,3 +2967,11 @@ R3 implementation attempt 3 (Claude Opus 5.5, a redesign to invariants I1-I3 aft
 - **Count truth.** The final count and the final ACCEPT re-resolve the decision-bound SOURCE attestation and lineage, and the job store re-checks both read-only in its own transaction before COMPLETED, so a direct store transition cannot bypass them; stopping states stay exempt. A read-only display command renders the clause text beside the count fields with the scope rule (count what the clause names; PM decision pending user review).
 - **Absent guard** means no placement call at all.
 - Evidence is CPU unit and contract tests with labelled doubles, explore-profile passes and targeted mutants (attempt 2: 8 killed; attempt 3: see the brief); no live, GPU, quality or human-review evidence. The WP13 holdout test is an autonomous-stop regression only.
+
+## 2026-10-08 R3-PREC attempt 1 (decision 179)
+
+Candidate: explicit compute dtype, independently pinned SDXL file variant and restoring
+TF32 execution policy. BF16/F32 source support is separate from GPU qualification;
+WeeLLM hardware dtype substitution is refused. Embedding defaults stay unchanged.
+Audit, attacks, checks, stale scopes and PM handoff: [R3-PREC](tasks/R3_PREC_TASK.md);
+primary-source findings and boundaries: [N065](docs/note/N065-explicit-model-precision.md).

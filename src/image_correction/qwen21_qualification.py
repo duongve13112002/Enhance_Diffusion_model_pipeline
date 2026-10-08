@@ -2445,7 +2445,9 @@ def _backend_config(
         bundle = (
             qwen21_bundle_from_settings(paths, local)
             if local.safetensors_package is None
-            else preflight_safetensors_package(root, local.safetensors_package, "qwen_image_2_1")
+            else preflight_safetensors_package(
+                root, local.safetensors_package, "qwen_image_2_1", cast(str, local.dtype)
+            )
         )
         return qwen21_backend_config_from_settings(
             root,

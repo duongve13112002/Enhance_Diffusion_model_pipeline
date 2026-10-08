@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from threading import RLock
+from typing import Any
 
 LifecycleCallback = Callable[[], Awaitable[None] | None]
 
@@ -372,3 +374,107 @@ class AsyncResourceManager:
 
     async def __aexit__(self, *_: object) -> None:
         await self.aclose()
+
+
+# Process-global Torch flags are leased only across actual load/compute operations.
+# Same-policy work may overlap; conflicting policies refuse rather than change live math.
+_TF32_LOCK = RLock()
+_TF32_USERS = 0
+_TF32_POLICY: bool | None = None
+_TF32_TORCH: Any = None
+_TF32_BASELINE: tuple[bool, bool] | None = None
+
+
+def read_tf32(torch: Any) -> tuple[bool, bool]:
+    values = (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32)
+    if any(type(value) is not bool for value in values):
+        raise RuntimeError("Torch TF32 readback must contain booleans")
+    return values
+
+
+@contextmanager
+def torch_tf32_scope(torch: Any, allow_tf32: bool) -> Iterator[dict[str, bool]]:
+    """Apply/read back both flags and restore even on failure or cancellation.
+
+    This scope is for synchronous model loading/compute, never across an await.
+    Process workers and shared library callers use the same restoring contract.
+    """
+    global _TF32_USERS, _TF32_POLICY, _TF32_TORCH, _TF32_BASELINE
+    if type(allow_tf32) is not bool:
+        raise ValueError("allow_tf32 must be a strict boolean")
+    with _TF32_LOCK:
+        if _TF32_USERS:
+            if _TF32_POLICY is not allow_tf32 or _TF32_TORCH is not torch:
+                raise RuntimeError("Concurrent Torch services require the same TF32 policy")
+        else:
+            baseline = read_tf32(torch)
+            try:
+                torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+                torch.backends.cudnn.allow_tf32 = allow_tf32
+                if read_tf32(torch) != (allow_tf32, allow_tf32):
+                    raise RuntimeError("Torch did not apply the requested TF32 policy")
+            except BaseException:
+                try:
+                    torch.backends.cuda.matmul.allow_tf32 = baseline[0]
+                finally:
+                    torch.backends.cudnn.allow_tf32 = baseline[1]
+                raise
+            _TF32_BASELINE = baseline
+            _TF32_POLICY = allow_tf32
+            _TF32_TORCH = torch
+        if read_tf32(torch) != (allow_tf32, allow_tf32):
+            raise RuntimeError("Torch TF32 policy changed during active execution")
+        _TF32_USERS += 1
+        evidence = {
+            "requested_allow_tf32": allow_tf32,
+            "cuda_matmul_allow_tf32": torch.backends.cuda.matmul.allow_tf32,
+            "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
+        }
+    try:
+        logging.getLogger(__name__).info("Torch precision applied", extra={"tf32": evidence})
+        yield evidence
+        if read_tf32(torch) != (allow_tf32, allow_tf32):
+            raise RuntimeError("Torch TF32 policy changed during active execution")
+    finally:
+        with _TF32_LOCK:
+            _TF32_USERS -= 1
+            if not _TF32_USERS:
+                assert _TF32_BASELINE is not None
+                baseline = _TF32_BASELINE
+                _TF32_BASELINE = None
+                _TF32_POLICY = None
+                _TF32_TORCH = None
+                try:
+                    torch.backends.cuda.matmul.allow_tf32 = baseline[0]
+                finally:
+                    torch.backends.cudnn.allow_tf32 = baseline[1]
+                if read_tf32(torch) != baseline:
+                    raise RuntimeError("Torch did not restore the prior TF32 policy")
+
+
+def editor_compute_bytes(dtype: str) -> int:
+    """Source-qualified FLUX/Qwen allowlist; no aliases or implicit substitution."""
+    if dtype == "bfloat16":
+        return 2
+    if dtype == "float32":
+        return 4
+    raise ValueError(
+        "FLUX.2/Qwen-Image-2.1 compute dtype must be bfloat16 or float32; "
+        "float16 is not source-qualified"
+    )
+
+
+def exact_weellm_dtype(base: Any, device: str, requested: Any, torch: Any) -> Any:
+    """Refuse the pinned builder's automatic dtype substitution before weight load."""
+    resolver = getattr(base, "_resolve_dtype", None)
+    if not callable(resolver):
+        raise RuntimeError("Pinned WeeLLM dtype resolver is unavailable")
+    # Torch device context restores the caller device and makes the support probe
+    # examine the selected GPU rather than the process default GPU.
+    with torch.cuda.device(device):
+        resolved = resolver(device, requested)
+    if resolved is not requested:
+        raise RuntimeError(
+            "Requested compute dtype is unsupported on this hardware; substitution is refused"
+        )
+    return requested

@@ -67,6 +67,14 @@ class FakeTokenizer:
         return self.PAD
 
 
+def fake_precision_backends() -> SimpleNamespace:
+    """Labelled Torch global-state double for CPU loader/inference tests."""
+    return SimpleNamespace(
+        cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+        cudnn=SimpleNamespace(allow_tf32=True),
+    )
+
+
 def _tokenizer_loader(_config: Qwen21BackendConfig) -> tuple[Any, int]:
     tokenizer = FakeTokenizer()
     return tokenizer, len(tokenizer(_SYSTEM)["input_ids"])
@@ -103,6 +111,7 @@ class FakeGenerator:
 
 def fake_torch() -> SimpleNamespace:
     return SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFinite(tensor.finite),

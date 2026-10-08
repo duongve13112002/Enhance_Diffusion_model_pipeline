@@ -232,11 +232,13 @@ def _run_fake_gate(
         output_name="base-qualification",
     )
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(base_smoke, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        base_smoke, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
     monkeypatch.setattr(
         concurrency_smoke,
         "verify_sdxl_inpaint_snapshot",
-        lambda _paths: snapshot,
+        lambda _paths, **_precision: snapshot,
     )
     output = project_tmp / "runs" / "service-qualification"
 

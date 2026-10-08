@@ -723,6 +723,24 @@ class ReferenceInputProvenance(EditorContractModel):
     sha256: Sha256Digest
 
 
+class TorchExecutionPrecision(EditorContractModel):
+    """Requested compute precision and observed TF32; stored weights stay independent."""
+
+    compute_dtype: Literal["float16", "bfloat16", "float32"]
+    weights_variant: Literal["fp16", "none"] | None = None
+    weight_quantization: str | None = None
+    weights_cast: StrictBool = False
+    tf32: dict[str, StrictBool]
+
+    @model_validator(mode="after")
+    def validate_flags(self) -> Self:
+        if set(self.tf32) != {"requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"}:
+            raise ValueError("TF32 evidence requires requested and both observed flags")
+        if len(set(self.tf32.values())) != 1:
+            raise ValueError("TF32 evidence differs from the requested policy")
+        return self
+
+
 class RawCandidateProvenance(EditorContractModel):
     """Evidence that the retained bytes are the unmodified backend candidate."""
 
@@ -737,10 +755,13 @@ class RawCandidateProvenance(EditorContractModel):
     client_postprocessing: Literal["none"] = "none"
     qwen_geometry: QwenGeometryObservation | None = None
     source_sha256: Sha256Digest | None = None
+    execution_precision: TorchExecutionPrecision | None = None
 
     @model_serializer(mode="wrap")
     def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         payload: dict[str, Any] = handler(self)
+        if self.execution_precision is None:
+            payload.pop("execution_precision", None)
         if self.qwen_geometry is None:
             payload.pop("qwen_geometry", None)
         if self.source_sha256 is None:

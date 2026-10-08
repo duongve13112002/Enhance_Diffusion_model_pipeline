@@ -209,7 +209,9 @@ def test_managed_service_passes_the_negative_prompt_to_the_worker_launch(
         project_paths=ProjectPaths(project_tmp),
         settings=SimpleNamespace(editor=SimpleNamespace(local=settings)),
     )
-    monkeypatch.setattr(service_module, "verify_sdxl_inpaint_snapshot", lambda _: snapshot)
+    monkeypatch.setattr(
+        service_module, "verify_sdxl_inpaint_snapshot", lambda _, **_precision: snapshot
+    )
     envelope = service_module.editor_resource_envelope_from_settings(
         resolved, resource_inventory_probe=_ample_resource_probe
     )
@@ -289,8 +291,24 @@ class _Pipeline:
         return SimpleNamespace(images=[Image.new("RGB", (8, 6), (9, 8, 7)) for _ in prompts])
 
 
+@pytest.fixture(autouse=True)
+def injected_precision_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prompt-only loader doubles use test-owned, already-selected snapshot paths."""
+    from image_correction import editor_artifacts
+
+    monkeypatch.setattr(
+        editor_artifacts,
+        "verify_sdxl_inpaint_snapshot",
+        lambda _paths, *, snapshot_path, **_precision: snapshot_path,
+    )
+
+
 def _torch() -> Any:
     return SimpleNamespace(
+        backends=SimpleNamespace(
+            cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+            cudnn=SimpleNamespace(allow_tf32=True),
+        ),
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),

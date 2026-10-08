@@ -310,6 +310,10 @@ async def test_close_releases_model_before_clearing_cuda_cache(project_tmp: Path
     events: list[str] = []
     libraries = QwenEmbeddingLibraries(
         torch=SimpleNamespace(  # type: ignore[arg-type]
+            backends=SimpleNamespace(
+                cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+                cudnn=SimpleNamespace(allow_tf32=True),
+            ),
             cuda=_ObservedCuda(events),
             _C=_ObservedCore(events),
         ),
@@ -351,6 +355,10 @@ async def test_failed_model_evaluation_releases_partial_runtime_allocations(
 
     libraries = QwenEmbeddingLibraries(
         torch=SimpleNamespace(  # type: ignore[arg-type]
+            backends=SimpleNamespace(
+                cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+                cudnn=SimpleNamespace(allow_tf32=True),
+            ),
             cuda=_ObservedCuda(events),
             _C=_ObservedCore(events),
             float16=object(),

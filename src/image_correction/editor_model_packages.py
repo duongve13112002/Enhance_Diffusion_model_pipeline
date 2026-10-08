@@ -78,6 +78,7 @@ class Quantization(StrEnum):
     NONE = "none"
     BFLOAT16 = "bfloat16"
     FLOAT16 = "float16"
+    FLOAT32 = "float32"
     Q4_K_M = "q4_k_m"
     Q5_K_M = "q5_k_m"
 

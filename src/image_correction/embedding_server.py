@@ -691,6 +691,7 @@ def qwen3_embedding_identity(settings: ManagedEmbeddingSettings) -> EmbeddingPro
     return qwen3_prompt_identity(
         instruction=settings.instruction,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         max_length_tokens=settings.max_length_tokens,
         dimensions=settings.dimensions,
     )
@@ -714,6 +715,7 @@ def embeddinggemma2_identity(
         query_prompt=prompts.query,
         document_prompt=prompts.document,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         max_length_tokens=settings.max_length_tokens,
         dimensions=settings.dimensions,
         modalities=settings.modalities,

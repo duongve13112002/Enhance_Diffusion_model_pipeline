@@ -94,6 +94,7 @@ knowledge:
     - CUDA0
     # bfloat16 or float32 only: the model card rules out float16 (activation overflow).
     dtype: bfloat16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1

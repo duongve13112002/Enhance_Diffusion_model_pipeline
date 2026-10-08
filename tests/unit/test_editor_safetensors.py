@@ -297,6 +297,7 @@ def test_loader_consumes_selected_layout(
         vram_reserve_gb=1.0,
         gpu_id=3,
         dtype="bfloat16",
+        allow_tf32=False,
         enable_vae_tiling=True,
         enable_vae_slicing=False,
     )
@@ -509,6 +510,8 @@ def test_materialized_budget_refuses_before_loader(
     backend = "flux2_klein_native_mask"
     selection = _package(tmp_path, backend, "complete_diffusers_snapshot", monkeypatch)
     config = SimpleNamespace(
+        dtype="bfloat16",
+        allow_tf32=False,
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
         ram_budget_gb=0.000000001,
@@ -1168,6 +1171,8 @@ def test_tied_alias_budget_boundary(
 
     def config(budget_bytes: int) -> SimpleNamespace:
         return SimpleNamespace(
+            dtype="bfloat16",
+            allow_tf32=False,
             project_root=tmp_path,
             safetensors_package_json=selection.model_dump_json(),
             # Dyadic ratios are exact, so the budget boundary is exact in GiB floats.
@@ -1270,6 +1275,8 @@ def test_independent_materialized_budgets_before_loader_or_device(
         lambda *_: replace(proof, materialized_weight_bytes=5 << 30),
     )
     config = SimpleNamespace(
+        dtype="bfloat16",
+        allow_tf32=False,
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
         ram_budget_gb=settings.weellm_ram_budget_gb,

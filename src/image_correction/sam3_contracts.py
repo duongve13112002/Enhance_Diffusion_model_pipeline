@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     field_validator,
@@ -197,6 +198,18 @@ class SamProvenance(SamContractModel):
     transformers_version: Literal["5.17.0"]
     device: Literal["cpu", "cuda"]
     dtype: Literal["float32", "float16", "bfloat16"]
+    tf32: dict[str, StrictBool] | None = None
+
+    @model_validator(mode="after")
+    def validate_precision_flags(self) -> SamProvenance:
+        if self.tf32 is not None and (
+            set(self.tf32) != {"requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"}
+            or len(set(self.tf32.values())) != 1
+        ):
+            raise ValueError(
+                "SAM TF32 provenance must contain matching requested and observed flags"
+            )
+        return self
 
 
 class SamResponse(SamContractModel):

@@ -36,6 +36,7 @@ from pydantic import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .config import (
+    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     SDXL_INPAINT_REVISION,
@@ -70,17 +71,15 @@ from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess, establish_l
 
 
 def _verify_configured_snapshot(paths: ProjectPaths, local: object) -> Path:
-    configured = getattr(local, "model_snapshot_path", None)
-    if getattr(local, "backend", None) != "sdxl_inpainting" or configured in (
-        None,
-        SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
-    ):
-        return verify_sdxl_inpaint_snapshot(paths)
-    if not isinstance(configured, (str, Path)):
-        raise EditorLiveSmokeError("SDXL snapshot path is invalid")
+    configured = getattr(local, "model_snapshot_path", SDXL_INPAINT_MODEL_SNAPSHOT_PATH)
     return verify_sdxl_inpaint_snapshot(
         paths,
         snapshot_path=configured,
+        weights_variant=getattr(local, "weights_variant", "fp16"),
+        manifest_path=getattr(local, "artifact_manifest_path", SDXL_INPAINT_ARTIFACT_MANIFEST_PATH),
+        manifest_sha256=getattr(
+            local, "artifact_manifest_sha256", SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
+        ),
     )
 
 
@@ -250,9 +249,7 @@ class SdxlQualificationReport(_SmokeModel):
     model_repository: Literal["diffusers/stable-diffusion-xl-1.0-inpainting-0.1"]
     model_revision: Literal["115134f363124c53c7d878647567d04daf26e41e"]
     runtime_revision: Literal["diffusers-0.41.0.dev0-e0118ade2f60"]
-    artifact_manifest_sha256: Literal[
-        "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
-    ]
+    artifact_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     input_source_file: Literal["input-source.bin"]
@@ -604,6 +601,7 @@ def run_sdxl_editor_live_smoke(
             width=width,
             height=height,
             config_sha256=_config_sha256(backend),
+            artifact_manifest_sha256=backend.artifact_manifest_sha256,
         )
     except Exception as error:
         _write_new_json(
@@ -669,7 +667,10 @@ def load_sdxl_editor_capabilities(
         else _read_bounded(path)
     )
     report = _validate_json(raw, SdxlQualificationReport)
-    if report.config_sha256 != _config_sha256(backend):
+    if (
+        report.config_sha256 != _config_sha256(backend)
+        or report.artifact_manifest_sha256 != backend.artifact_manifest_sha256
+    ):
         raise EditorLiveSmokeError("SDXL capability evidence is stale for this configuration")
     if not _base_implementation_is_current(report.implementation_sha256):
         raise EditorLiveSmokeError("SDXL capability evidence is stale for this implementation")
@@ -806,6 +807,10 @@ def _backend_config(root: Path, snapshot: Path, settings: Any) -> SdxlBackendCon
         snapshot_path=snapshot,
         device=settings.device,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
+        weights_variant=settings.weights_variant,
+        artifact_manifest_path=settings.artifact_manifest_path,
+        artifact_manifest_sha256=settings.artifact_manifest_sha256,
         gpu_id=gpu_id,
         source_min_side=settings.source_min_side,
         source_max_side=settings.source_max_side,
@@ -1181,6 +1186,7 @@ def _build_report(
     width: int,
     height: int,
     config_sha256: str,
+    artifact_manifest_sha256: str = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
 ) -> SdxlQualificationReport:
     if (
         not execution.process_reaped
@@ -1209,9 +1215,7 @@ def _build_report(
         model_repository="diffusers/stable-diffusion-xl-1.0-inpainting-0.1",
         model_revision="115134f363124c53c7d878647567d04daf26e41e",
         runtime_revision="diffusers-0.41.0.dev0-e0118ade2f60",
-        artifact_manifest_sha256=(
-            "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
-        ),
+        artifact_manifest_sha256=artifact_manifest_sha256,
         implementation_sha256=_implementation_sha256(),
         config_sha256=config_sha256,
         input_source_file="input-source.bin",
@@ -1270,7 +1274,6 @@ def _config_sha256(config: SdxlBackendConfig) -> str:
         payload.pop("negative_prompt", None)
     payload["project_root"] = "."
     payload["snapshot_path"] = config.snapshot_path.relative_to(config.project_root).as_posix()
-    payload["artifact_manifest_sha256"] = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return _sha256(encoded)
 

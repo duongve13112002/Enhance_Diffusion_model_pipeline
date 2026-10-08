@@ -84,6 +84,7 @@ knowledge:
     allow_download: null
     device_ids: null
     dtype: null
+    allow_tf32: false
     attention_implementation: null
     max_length_tokens: null
     worker_count: null

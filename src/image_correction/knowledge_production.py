@@ -222,6 +222,7 @@ class _ManagedEmbeddingRuntime:
             qwen3_prompt_identity(
                 instruction=settings.instruction,
                 dtype=settings.dtype,
+                allow_tf32=settings.allow_tf32,
                 max_length_tokens=settings.max_length_tokens,
                 dimensions=settings.dimensions,
             ).as_dict()

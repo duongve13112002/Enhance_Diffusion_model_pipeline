@@ -70,6 +70,7 @@ def _fixture_manifest() -> tuple[ArtifactManifest, dict[str, bytes]]:
     payloads = {filename: f"fixture:{filename}".encode() for _role, filename in entries}
     manifest = ArtifactManifest(
         source=ArtifactSource.HUGGING_FACE,
+        weights_variant="fp16",
         repository=SDXL_INPAINT_REPOSITORY,
         revision=SDXL_INPAINT_REVISION,
         destination=SDXL_INPAINT_MODEL_SNAPSHOT_PATH.removeprefix("./"),
@@ -262,9 +263,9 @@ def test_manifest_rejects_full_precision_or_changed_file_selection(
     changed = replace(manifest, files=(*manifest.files, full_precision))
     _patch_manifest(monkeypatch, changed)
 
-    with pytest.raises(ArtifactManifestError, match="minimal FP16"):
+    with pytest.raises(ArtifactManifestError, match="selected complete"):
         editor_artifacts._validate_manifest(changed)
-    with pytest.raises(ArtifactManifestError, match="minimal FP16"):
+    with pytest.raises(ArtifactManifestError, match="selected complete"):
         bootstrap_sdxl_inpaint_snapshot(ProjectPaths(root), allow_download=False)
 
 
@@ -315,7 +316,7 @@ def test_manifest_destination_and_snapshot_links_cannot_escape_project(
     manifest, _payloads = _fixture_manifest()
     changed = replace(manifest, destination="models/editor/unapproved")
     _patch_manifest(monkeypatch, changed)
-    with pytest.raises(ArtifactManifestError, match="minimal FP16"):
+    with pytest.raises(ArtifactManifestError, match="selected complete"):
         bootstrap_sdxl_inpaint_snapshot(ProjectPaths(root), allow_download=False)
 
     _patch_manifest(monkeypatch, manifest)
@@ -355,6 +356,7 @@ def test_checked_in_manifest_json_has_no_unexpected_root_fields(project_root: Pa
     data = json.loads(path.read_text(encoding="utf-8"))
 
     assert set(data) == {
+        "weights_variant",
         "schema_version",
         "source",
         "repository",

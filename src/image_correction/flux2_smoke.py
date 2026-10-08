@@ -784,7 +784,9 @@ def _verified_package(paths: Any, local: Any) -> Flux2ArtifactBundle | Safetenso
             text_encoder_gguf_path=local.text_encoder_gguf_path,
         )
     try:
-        return preflight_safetensors_package(paths.root, selection, "flux2_klein_native_mask")
+        return preflight_safetensors_package(
+            paths.root, selection, "flux2_klein_native_mask", local.dtype
+        )
     except EditorModelPackageError as error:
         raise Flux2QualificationError("FLUX safetensors package is unavailable") from error
 
@@ -851,6 +853,7 @@ def _backend_config(
         text_encoder_gguf_path=text_encoder,
         device=cast(str, values["device"]),
         dtype=cast(str, values["dtype"]),
+        allow_tf32=cast(Any, settings).allow_tf32,
         gpu_id=cast(tuple[int, ...], values["gpu_ids"])[0],
         source_min_side=cast(int, values["source_min_side"]),
         source_max_side=cast(int, values["source_max_side"]),

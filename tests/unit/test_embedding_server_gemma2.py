@@ -725,6 +725,7 @@ def test_the_app_derives_the_served_identity_and_takes_no_supplied_one(
             assert direct.get("/v1/service-info").json()["identity"] == expected
             assert composed.get("/v1/service-info").json()["identity"] == expected
         assert set(expected) == {
+            "allow_tf32",
             "family",
             "model",
             "revision",

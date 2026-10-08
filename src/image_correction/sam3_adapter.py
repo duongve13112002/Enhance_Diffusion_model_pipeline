@@ -16,6 +16,7 @@ from typing import Any, Literal, Protocol
 from PIL import Image, ImageOps
 
 from .masking import encode_binary_mask, normalized_box_to_pixels, validate_mask_png
+from .resources import torch_tf32_scope
 from .sam3_contracts import (
     PixelBox,
     SamCandidate,
@@ -55,6 +56,7 @@ class Sam3AdapterConfig:
     device: str
     dtype: str
     attention_backend: str
+    allow_tf32: bool = False
     instance_threshold: float = 0.5
     mask_threshold: float = 0.5
     reuse_vision_features: bool = True
@@ -66,6 +68,8 @@ class Sam3AdapterConfig:
     max_response_bytes: int = 128 * 1024 * 1024
 
     def __post_init__(self) -> None:
+        if type(self.allow_tf32) is not bool:
+            raise ValueError("SAM allow_tf32 must be a strict boolean")
         snapshot = self.snapshot_path.resolve(strict=False)
         object.__setattr__(self, "snapshot_path", snapshot)
         if self.device != "cpu" and not self.device.startswith("cuda:"):
@@ -135,17 +139,18 @@ class TransformersSam3RuntimeLoader:
         }
         processor_factory: Any = processor_class
         model_factory: Any = model_class
-        processor = processor_factory.from_pretrained(config.snapshot_path, **common)
-        model = model_factory.from_pretrained(
-            config.snapshot_path,
-            **common,
-            use_safetensors=True,
-            dtype=dtype,
-            attn_implementation=config.attention_backend,
-        )
-        model.eval()
-        model.to(config.device)
-        return processor, model, torch_module
+        with torch_tf32_scope(torch_module, config.allow_tf32):
+            processor = processor_factory.from_pretrained(config.snapshot_path, **common)
+            model = model_factory.from_pretrained(
+                config.snapshot_path,
+                **common,
+                use_safetensors=True,
+                dtype=dtype,
+                attn_implementation=config.attention_backend,
+            )
+            model.eval()
+            model.to(config.device)
+            return processor, model, torch_module
 
 
 class Sam3Adapter:
@@ -268,7 +273,10 @@ class Sam3Adapter:
             self.config.device,
             getattr(torch_module, self.config.dtype),
         )
-        with torch_module.inference_mode():
+        with (
+            torch_module.inference_mode(),
+            torch_tf32_scope(torch_module, self.config.allow_tf32) as tf32,
+        ):
             flat_queries: list[SamQuery] = []
             image_indices: list[int] = []
             target_sizes: list[tuple[int, int]] = []
@@ -310,6 +318,7 @@ class Sam3Adapter:
                 "transformers_version": self.config.transformers_version,
                 "device": "cuda" if self.config.device.startswith("cuda:") else "cpu",
                 "dtype": self.config.dtype,
+                "tf32": tf32,
             }
         )
         responses = [
@@ -543,6 +552,7 @@ def sam3_adapter_config_from_settings(resolved: Any, *, worker_index: int = 0) -
         snapshot_path=resolved.component_paths["segmentation_snapshot"],
         device=device,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         attention_backend=settings.attention_backend,
         instance_threshold=settings.instance_threshold,
         mask_threshold=settings.mask_threshold,

@@ -64,6 +64,14 @@ from image_correction.runtime_pins import (
 )
 
 
+def fake_precision_backends() -> SimpleNamespace:
+    """Labelled Torch global-state double for CPU loader/inference tests."""
+    return SimpleNamespace(
+        cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+        cudnn=SimpleNamespace(allow_tf32=True),
+    )
+
+
 def test_installed_diffusers_source_exposes_exact_native_inpaint_api() -> None:
     try:
         distribution = importlib.metadata.distribution("diffusers")
@@ -855,6 +863,7 @@ def backend_config(root: Path) -> Flux2BackendConfig:
 def test_native_pipeline_receives_exact_mask_strength_and_batch(project_tmp: Path) -> None:
     pipeline = NativePipeline()
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -892,6 +901,7 @@ def test_native_pipeline_receives_exact_mask_strength_and_batch(project_tmp: Pat
 def test_backend_rejects_second_call_before_reusing_weellm_pipeline(project_tmp: Path) -> None:
     pipeline = NativePipeline()
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -920,6 +930,7 @@ def test_backend_rejects_second_call_before_reusing_weellm_pipeline(project_tmp:
 
 def _flux_torch() -> SimpleNamespace:
     return SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -1040,6 +1051,7 @@ def test_prompt_limit_boundary_matches_the_pinned_flux_tokenizer() -> None:
 def test_non_finite_prompt_is_rejected_with_redacted_stage_code(project_tmp: Path) -> None:
     pipeline = NonFinitePromptPipeline()
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -1068,6 +1080,7 @@ def test_non_finite_mask_blend_is_rejected_before_image_postprocessing(
     pipeline = NativePipeline()
     pipeline.mask_blend_finite = False
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -1119,6 +1132,7 @@ def test_non_finite_compute_stage_is_reported_before_mask_blend(
     pipeline = NativePipeline()
     setattr(getattr(pipeline, component), finite_attribute, False)
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -1143,7 +1157,11 @@ def test_non_finite_compute_stage_is_reported_before_mask_blend(
 
 def test_missing_strength_is_rejected_before_compute(project_tmp: Path) -> None:
     pipeline = MissingStrengthPipeline()
-    torch = SimpleNamespace(Generator=FakeGenerator, cuda=SimpleNamespace(empty_cache=lambda: None))
+    torch = SimpleNamespace(
+        backends=fake_precision_backends(),
+        Generator=FakeGenerator,
+        cuda=SimpleNamespace(empty_cache=lambda: None),
+    )
     backend = Flux2KleinNativeMaskBackend(
         backend_config(project_tmp), pipeline_loader=lambda _config: (pipeline, torch)
     )
@@ -1163,7 +1181,11 @@ def test_missing_strength_is_rejected_before_compute(project_tmp: Path) -> None:
 
 def test_nonbinary_mask_and_implicit_resize_geometry_fail_closed(project_tmp: Path) -> None:
     pipeline = NativePipeline()
-    torch = SimpleNamespace(Generator=FakeGenerator, cuda=SimpleNamespace(empty_cache=lambda: None))
+    torch = SimpleNamespace(
+        backends=fake_precision_backends(),
+        Generator=FakeGenerator,
+        cuda=SimpleNamespace(empty_cache=lambda: None),
+    )
     backend = Flux2KleinNativeMaskBackend(
         backend_config(project_tmp), pipeline_loader=lambda _config: (pipeline, torch)
     )
@@ -1275,7 +1297,7 @@ def test_unload_closes_weellm_prefetch_state_and_releases_cached_blocks(
     ("field_name", "value", "message"),
     [
         ("device", "cpu", "device or dtype"),
-        ("dtype", "float16", "device or dtype"),
+        ("dtype", "float16", "compute dtype"),
         ("gpu_id", -1, "GPU ID"),
         ("inference_steps", 0, "integer settings"),
         ("source_size_multiple", 8, "geometry"),
@@ -1398,6 +1420,7 @@ def test_pipeline_runtime_failures_are_redacted(
     pipeline = NativePipeline()
     pipeline.raise_error = failure
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -1437,6 +1460,7 @@ def test_pipeline_output_batch_and_geometry_are_validated(
     pipeline = NativePipeline()
     pipeline.result_images = images
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
@@ -1518,6 +1542,7 @@ def test_native_signature_and_finite_instrumentation_missing_hooks_fail_closed()
 
 def test_finite_validation_and_hook_cleanup_handle_invalid_optional_objects() -> None:
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         Tensor=FakeTensor,
         isfinite=lambda _tensor: (_ for _ in ()).throw(TypeError("private")),
     )

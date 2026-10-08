@@ -50,6 +50,7 @@ from .editor_contracts import (
     MaskTransport,
     RawCandidateProvenance,
     ReferenceSupport,
+    TorchExecutionPrecision,
     reference_input_manifest,
 )
 from .editor_progress import pipeline_step_total, report_denoise_step
@@ -94,6 +95,7 @@ from .qwen_prompt_tokens import (
     reserved_tokens as _shared_reserved_tokens,
 )
 from .references import EDITOR_INPUT_ROLES
+from .resources import editor_compute_bytes, exact_weellm_dtype, torch_tf32_scope
 from .runtime_pins import RuntimePinError, module_is_from_distribution, verify_pinned_diffusers
 
 QWEN21_BACKEND_ID = "qwen_image_2_1"
@@ -186,6 +188,7 @@ class Qwen21BackendConfig:
     max_total_reference_pixels: int
 
     safetensors_package_json: str | None = None
+    allow_tf32: bool = False
     condition_size_policy: ConditionSizePolicy = "runtime_default"
 
     def __post_init__(self) -> None:
@@ -221,7 +224,10 @@ class Qwen21BackendConfig:
             from .editor_safetensors import validate_backend_package_paths
 
             validate_backend_package_paths(self, "qwen_image_2_1")
-        if self.device != "cuda" or self.dtype != "bfloat16":
+        if type(self.allow_tf32) is not bool:
+            raise ValueError("Qwen allow_tf32 must be a strict boolean")
+        editor_compute_bytes(self.dtype)
+        if self.device != "cuda":
             raise ValueError("Qwen device or dtype is invalid")
         if type(self.gpu_id) is not int or self.gpu_id < 0:
             raise ValueError("CUDA Qwen requires a non-negative GPU ID")
@@ -382,6 +388,7 @@ class Qwen21ReferenceEditBackend:
     backend_id: str = field(default=QWEN21_BACKEND_ID, init=False)
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
+    _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
     _tokenizer: Any | None = field(default=None, init=False, repr=False)
     _drop_tokens: int = field(default=0, init=False, repr=False)
     _tokenizer_lock: threading.Lock = field(
@@ -523,7 +530,8 @@ class Qwen21ReferenceEditBackend:
                 if plan.condition_size_policy != "runtime_default"
                 else nullcontext({})
             )
-            with context as observed:
+            with context as observed, torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
+                self._precision = dict(tf32)
                 output = pipeline(**kwargs)
         except QwenSizingError as error:
             raise LocalEditorError(error.code, "Qwen condition observation failed.") from error
@@ -841,6 +849,19 @@ class Qwen21ReferenceEditBackend:
                 data=data,
             ),
             provenance=RawCandidateProvenance(
+                execution_precision=TorchExecutionPrecision.model_validate(
+                    {
+                        "compute_dtype": self.config.dtype,
+                        "weights_variant": None,
+                        "weight_quantization": (
+                            "bfloat16"
+                            if self.config.safetensors_package_json is not None
+                            else "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32"
+                        ),
+                        "weights_cast": self.config.dtype == "float32",
+                        "tf32": self._precision,
+                    }
+                ),
                 provenance_id=f"provenance-{suffix}",
                 request_id=request.request_id,
                 capability_id=request.capabilities.capability_id,
@@ -1090,6 +1111,9 @@ def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, Modu
     # The pinned WeeLLM Qwen3-VL streamer reads the text-encoder config with
     # ``trust_remote_code=True``; this policy check keeps any code out of the snapshot.
     _verify_local_component_policy(config.official_snapshot_path)
+    from .editor_safetensors import admit_float32_streaming
+
+    admit_float32_streaming(config, "qwen_image_2_1")
     try:
         distribution = importlib.metadata.distribution("weellm")
         weellm = importlib.import_module("weellm")
@@ -1123,6 +1147,13 @@ def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, Modu
         raise LocalEditorError("unsupported_runtime", "WeeLLM text-encoder loader is unavailable.")
 
     class QwenImage21Builder(base):  # type: ignore[misc, valid-type]
+        @staticmethod
+        def _resolve_dtype(device: str, torch_dtype: Any) -> Any:
+            try:
+                return exact_weellm_dtype(base, device, torch_dtype, torch)
+            except RuntimeError as error:
+                raise LocalEditorError("unsupported_runtime", str(error)) from error
+
         _is_edit_model = True
 
         @classmethod
@@ -1149,34 +1180,37 @@ def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, Modu
             return streamers
 
     device = f"cuda:{config.gpu_id}"
-    wrapper = QwenImage21Builder.from_pretrained(
-        config.official_snapshot_path,
-        device=device,
-        torch_dtype=getattr(torch, config.dtype),
-        prefetch=config.prefetch,
-        cache_to_ram=config.cache_to_ram,
-        transformer_path=config.transformer_gguf_path,
-        text_encoder_path=config.text_encoder_path,
-        vae_path=config.vae_path,
-        vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
-        ram_budget_gb=config.ram_budget_gb,
-    )
-    pipeline = getattr(wrapper, "_pipeline", None)
-    if pipeline is None or pipeline.__class__.__name__ != _PIPELINE_CLASS:
-        raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct Qwen-Image-2.1.")
-    verify_qwen21_runtime_components(pipeline, config)
-    text_encoder = pipeline.text_encoder
-    text_encoder.lm_head = _DiscardedLogits.build(torch)
-    vae = pipeline.vae
-    for enabled, enable_name, disable_name in (
-        (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
-        (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
-    ):
-        method = getattr(vae, enable_name if enabled else disable_name, None)
-        if not callable(method):
-            raise LocalEditorError("unsupported_runtime", "Qwen VAE controls are unavailable.")
-        method()
-    return pipeline, torch
+    with torch_tf32_scope(torch, config.allow_tf32):
+        wrapper = QwenImage21Builder.from_pretrained(
+            config.official_snapshot_path,
+            device=device,
+            torch_dtype=getattr(torch, config.dtype),
+            prefetch=config.prefetch,
+            cache_to_ram=config.cache_to_ram,
+            transformer_path=config.transformer_gguf_path,
+            text_encoder_path=config.text_encoder_path,
+            vae_path=config.vae_path,
+            vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
+            ram_budget_gb=config.ram_budget_gb,
+        )
+        pipeline = getattr(wrapper, "_pipeline", None)
+        if pipeline is None or pipeline.__class__.__name__ != _PIPELINE_CLASS:
+            raise LocalEditorError(
+                "unsupported_runtime", "WeeLLM did not construct Qwen-Image-2.1."
+            )
+        verify_qwen21_runtime_components(pipeline, config)
+        text_encoder = pipeline.text_encoder
+        text_encoder.lm_head = _DiscardedLogits.build(torch)
+        vae = pipeline.vae
+        for enabled, enable_name, disable_name in (
+            (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+            (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+        ):
+            method = getattr(vae, enable_name if enabled else disable_name, None)
+            if not callable(method):
+                raise LocalEditorError("unsupported_runtime", "Qwen VAE controls are unavailable.")
+            method()
+        return pipeline, torch
 
 
 def verify_qwen21_runtime_components(pipeline: Any, config: Qwen21BackendConfig) -> None:

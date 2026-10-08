@@ -39,6 +39,7 @@ segmentation:
   offline_only_startup: true
   device: cuda
   dtype: bfloat16
+  allow_tf32: false
   attention_backend: sdpa
   instance_threshold: 0.5
   mask_threshold: 0.5

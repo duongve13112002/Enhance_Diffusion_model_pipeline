@@ -50,6 +50,16 @@ from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
 
+
+@pytest.fixture(autouse=True)
+def shared_torch_precision_double(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All mocked workers in a process share the same Torch backend globals."""
+    runtime = fake_torch()
+    monkeypatch.setattr(
+        __import__(__name__, fromlist=["fake_torch"]), "fake_torch", lambda: runtime
+    )
+
+
 GIB = 1 << 30
 QWEN_IDENTITY = gguf_package_identity("qwen_image_2_1")
 

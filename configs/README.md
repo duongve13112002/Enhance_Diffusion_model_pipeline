@@ -348,3 +348,27 @@ An `openai_images_edit` durable-correction route (R2 WP7) is selected by configu
 The loopback mocks under `tests/support/` are test doubles only. No profile may point at them.
 
 `correction.service.job_timeout_seconds` and `CorrectionApiLimits.max_deadline_seconds` share a safety-bound maximum of 86,400 seconds; values must be positive and finite. Profiles above this ceiling refuse at load. The API default remains 3,600 seconds; correction-serve uses the explicitly configured job deadline (for example 4,800 in linux-h200.yaml). This retains tracked profile semantics and avoids an unrelated profile-budget reduction.
+
+## Explicit Torch precision (decision 179)
+
+| Configuration | Declared profile default | Validation / behavior |
+|---|---|---|
+| editor.local.dtype and editor.local_services.<id>.dtype | Existing profile values; FLUX/Qwen bfloat16 | SDXL float16/bfloat16/float32; FLUX/Qwen bfloat16/float32, float16 refused as not source-qualified. CPU SDXL requires float32. No automatic dtype substitution. |
+| editor.local.weights_variant and editor.local_services.<id>.weights_variant | fp16 for SDXL; null for other backends | SDXL fp16 or none, required explicitly. none means no filename variant. It must equal manifest weights_variant; no mapping from dtype, inference from a filename, fallback or checkpoint substitution. |
+| editor.local.artifact_manifest_sha256 and editor.local_services.<id>.artifact_manifest_sha256 | Reviewed SDXL variant-metadata manifest digest; null for others | Lowercase SHA-256 binds the configured manifest (artifact_manifest_path); complete exact file closure, casing, sizes and hashes verified before load. The existing fp16 file hashes remain unchanged. A none selection requires its own complete pinned local manifest/files. |
+| segmentation.allow_tf32 | false | Strict boolean; both CUDA matmul and cuDNN are applied/read back before load and compute, then restored. External segmentation cannot select a local true policy. |
+| editor.local.allow_tf32 and editor.local_services.<id>.allow_tf32 | false | Same semantics; external bindings cannot select local true. Candidate provenance contains observed flags. |
+| knowledge.embedding.allow_tf32 | false | Same semantics for managed Qwen/Gemma. Other providers cannot select local true. Embedding dtype defaults remain unchanged; Gemma float16 still refuses. |
+
+Changing precision or artifact selection invalidates bound qualification configuration hashes.
+F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
+floating parameter, GGUF F32 conservatively counts the expanded full component closure
+plus the configured reserve. Concurrent services in one process may overlap under the
+same TF32 policy; conflicting active policies fail clearly. SDXL retains Diffusers'
+documented VAE force_upcast behavior, without replacing its VAE or modifying settings.
+See [N065](../docs/note/N065-explicit-model-precision.md) for source evidence and limits.
+
+Managed Images Edit responses disclose the observed policy and compute/cast metadata in
+`x_torch_execution_precision`. Managed embedding run identities require `allow_tf32`
+even when false; older missing-field identities are unqualified. Both false and true
+identity digests need fresh threshold and role evidence.

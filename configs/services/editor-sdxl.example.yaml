@@ -90,6 +90,9 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: float16
+    allow_tf32: false
+    weights_variant: fp16
+    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
     source_min_side: 64
     source_max_side: 1536
     source_max_pixels: 1572864
@@ -216,6 +219,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: float16
+      allow_tf32: false
+      weights_variant: fp16
+      artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
       source_min_side: 64
       source_max_side: 1536
       source_max_pixels: 1572864
