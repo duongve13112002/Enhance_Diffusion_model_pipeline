@@ -68,6 +68,7 @@ from image_correction.requirement_planner import (
 )
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 
 def png_bytes() -> bytes:
@@ -244,8 +245,7 @@ def composed_runtime(
         planner=planner,
         auditor=active_auditor,  # type: ignore[arg-type]
         gemini_call_ledger=GeminiCallLedger(
-            project_tmp.parents[2],
-            project_tmp / "gemini.sqlite3",
+            project_tmp.parents[2], project_tmp / "gemini.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
         ),
     )
 

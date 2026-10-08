@@ -1153,6 +1153,9 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
 requirement_planner:
+  sqlite_driver: pysqlite3
+  sqlite_minimum_version: 3.51.3
+  sqlite_accepted_risk: null
   enabled: true
   qwen_provider: configured_vision
   max_concurrent_requests: 2
@@ -1228,6 +1231,9 @@ placement_semantic_guard:
 # Disabled here; only an ignored configs/evaluation/*.local.yaml may enable it
 # (scripts/wp9_gemini_diagnostic.py profile). Never a production fallback.
 vlm_diagnostic:
+  sqlite_driver: pysqlite3
+  sqlite_minimum_version: 3.51.3
+  sqlite_accepted_risk: null
   enabled: false
   purpose: evaluation_only
   data_boundary: third_party
@@ -1254,6 +1260,9 @@ vlm_diagnostic:
 knowledge:
   enabled: true
   store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     database_path: ./data/knowledge/knowledge.sqlite3
     blob_root: ./data/knowledge/blobs
     busy_timeout_ms: 5000
@@ -1520,6 +1529,9 @@ correction:
     candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
   store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     database_path: ./data/correction/jobs.sqlite3
     artifact_root: ./runs/corrections
     # Ordinary SQL writes wait here; handoff attempts each use timeout zero.

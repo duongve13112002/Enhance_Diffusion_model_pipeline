@@ -43,6 +43,7 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt,
 )
 from image_correction.secrets import LoadedSecret
+from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 DUMMY_KEY = "unit-test-planner-key-never-sent"
@@ -904,7 +905,9 @@ async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
     raw, factory, loader = provider(FakeModels(response()))
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-planner.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-planner.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     wrapped = GeminiLedgerPlannerProvider(
         provider=raw,
         call_ledger=ledger,
@@ -944,7 +947,9 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         FakeModels(response(bad_content)),
         settings=GeminiFlashLitePlannerSettings(response_format_mode="prompt_only"),
     )
-    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-prompt-only-review.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp, ".tmp/gemini-prompt-only-review.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     service = RequirementPlannerService(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,

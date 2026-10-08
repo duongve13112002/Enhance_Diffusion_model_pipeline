@@ -651,6 +651,7 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
     from image_correction.gemini_editor import GeminiEditorAdapter, GeminiEditorSettings
     from image_correction.reference_prompt_compiler import compile_gemini_instruction
+    from tests.sqlite_support import TEST_SQLITE_POLICY
     from tests.unit import test_gemini_editor as gemini
     from tests.unit.test_auto_reference_consumer_lifetime import with_reference
 
@@ -660,7 +661,10 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
     transport = gemini.FakeInteractions(gemini.interaction())
     factory = gemini.FakeClientFactory(transport)
     ledger = GeminiCallLedger(
-        tmp_path, tmp_path / ".tmp/ledger.sqlite3", reference_evidence_limit=1
+        tmp_path,
+        tmp_path / ".tmp/ledger.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+        reference_evidence_limit=1,
     )
     role = GeminiCallRole.REFERENCE_EVIDENCE
     adapter = GeminiEditorAdapter(

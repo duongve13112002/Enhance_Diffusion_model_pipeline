@@ -69,6 +69,7 @@ from image_correction.gemini_editor import (
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.secrets import LoadedSecret
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 DUMMY_KEY = "unit-test-key-never-sent"
 _LEDGER_PATH: ContextVar[Path] = ContextVar("gemini_test_ledger_path")
@@ -359,7 +360,9 @@ def adapter(
     settings: GeminiEditorSettings | None = None,
 ) -> tuple[GeminiEditorAdapter, FakeClientFactory, FakeSecretLoader, GeminiCallLedger]:
     actual_loader = loader or FakeSecretLoader()
-    actual_ledger = ledger or GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    actual_ledger = ledger or GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     factory = FakeClientFactory(interactions_client)
     instance = GeminiEditorAdapter(
         settings or GeminiEditorSettings(),
@@ -378,7 +381,9 @@ async def test_settlement_failure_cannot_return_a_successful_candidate_or_retry(
 
     request = edit_request()
     transport = FakeInteractions(interaction())
-    ledger = FailingSettlementLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = FailingSettlementLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, _, _, _ = adapter(transport, ledger=ledger)
 
     with pytest.raises(RuntimeError, match="settlement failure"):
@@ -403,7 +408,9 @@ async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_s
 
     request = edit_request()
     transport = FakeInteractions(interaction())
-    ledger = ExpiringLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = ExpiringLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, factory, _, _ = adapter(transport, ledger=ledger)
 
     def validate_rights() -> None:
@@ -442,7 +449,11 @@ async def test_preflight_reports_local_refusals_without_key_ledger_or_dispatch()
     # A non-default byte ceiling is refused with the same reason that `edit` reports.
     tiny, _, tiny_loader, tiny_ledger = adapter(
         transport,
-        ledger=GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get().with_name("tiny.sqlite3")),
+        ledger=GeminiCallLedger(
+            _LEDGER_ROOT.get(),
+            _LEDGER_PATH.get().with_name("tiny.sqlite3"),
+            sqlite_policy=TEST_SQLITE_POLICY,
+        ),
         settings=GeminiEditorSettings(max_input_image_bytes=1),
     )
     assert tiny.preflight(request, instruction) == "gemini_input_image_too_large"
@@ -481,7 +492,9 @@ async def test_any_unverified_sdk_transport_close_retains_raw_but_fails_candidat
             if sync_close_fails:
                 raise RuntimeError("test-owned sync close failure")
 
-    ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance = GeminiEditorAdapter(
         GeminiEditorSettings(),
         FakeSecretLoader(),  # type: ignore[arg-type]
@@ -522,7 +535,9 @@ async def test_cancellation_during_sdk_close_attempts_both_and_keeps_charge() ->
         def close(self) -> None:
             sync_closed.append(True)
 
-    ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance = GeminiEditorAdapter(
         GeminiEditorSettings(),
         FakeSecretLoader(),  # type: ignore[arg-type]
@@ -557,7 +572,9 @@ async def test_cancellation_waits_for_ledger_settlement_without_second_send() ->
 
     request = edit_request()
     transport = FakeInteractions(interaction())
-    ledger = SlowSettlementLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    ledger = SlowSettlementLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, _, _, _ = adapter(transport, ledger=ledger)
     task = asyncio.create_task(instance.edit(request, compile_gemini_instruction(request)))
     await asyncio.wait_for(ledger.started.wait(), timeout=1)
@@ -601,6 +618,7 @@ def test_installed_interactions_api_and_retry_controls_match_adapter_contract() 
             _LEDGER_ROOT.get(),
             _LEDGER_PATH.get(),
             image_edit_limit=GEMINI_IMAGE_EDIT_CALL_LIMIT + 1,
+            sqlite_policy=TEST_SQLITE_POLICY,
         )
 
 
@@ -976,7 +994,9 @@ async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> Non
         for index in range(3)
     )
     interactions_client = FakeInteractions(interaction(), overlap_barrier_size=2)
-    shared_ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get(), image_edit_limit=2)
+    shared_ledger = GeminiCallLedger(
+        _LEDGER_ROOT.get(), _LEDGER_PATH.get(), image_edit_limit=2, sqlite_policy=TEST_SQLITE_POLICY
+    )
     instance, factory, _, _ = adapter(interactions_client, ledger=shared_ledger)
 
     results = await asyncio.gather(
@@ -1263,3 +1283,205 @@ async def test_provider_mask_and_pixel_exact_mismatches_stop_before_paid_work() 
         assert result.status is EditorResultStatus.UNSUPPORTED
     assert not interactions_client.calls and loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["revoked", "cancel_flag", "deadline", "operation_token"])
+async def test_final_dispatch_admission_refuses_after_preparation(project_tmp, mode):
+    import threading
+
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    valid = True
+    order = []
+    instance, factory, _, ledger = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+
+    def invalidate():
+        nonlocal valid
+        valid = False
+        order.append(mode)
+
+    def prepare():
+        assert threading.get_ident() != loop_thread
+        order.append("prepared")
+        loop.call_soon_threadsafe(invalidate)
+
+    def admit():
+        assert threading.get_ident() == loop_thread
+        order.append("admit")
+        if not valid:
+            raise ValueError("test-owned invalid authority")
+
+    result = await instance.edit(
+        request,
+        compile_gemini_instruction(request),
+        pre_dispatch_prepare=prepare,
+        pre_dispatch_validate=admit,
+    )
+    assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+    assert order == ["prepared", mode, "admit"]
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+@pytest.mark.asyncio
+async def test_final_admission_checks_pending_task_cancel():
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+    task = asyncio.current_task()
+    assert task is not None
+
+    def cancel():
+        task.cancel()
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await instance.edit(
+                request, compile_gemini_instruction(request), pre_dispatch_validate=cancel
+            )
+    finally:
+        task.uncancel()
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_final_admission_and_dispatch_have_no_loop_gap():
+    import threading
+
+    loop = asyncio.get_running_loop()
+    thread = threading.get_ident()
+    order = []
+
+    class Transport(FakeInteractions):
+        async def create(self, **kwargs):
+            assert threading.get_ident() == thread
+            order.append("dispatch")
+            return await super().create(**kwargs)
+
+    instance, _, _, _ = adapter(Transport(interaction()))
+    request = edit_request()
+
+    def admit():
+        assert threading.get_ident() == thread
+        order.append("admit")
+        loop.call_soon(order.append, "scheduled")
+
+    result = await instance.edit(
+        request, compile_gemini_instruction(request), pre_dispatch_validate=admit
+    )
+    assert result.status is EditorResultStatus.COMPLETED
+    assert order == ["admit", "dispatch", "scheduled"]
+
+
+@pytest.mark.asyncio
+async def test_preparation_failure_refuses_and_closes():
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+
+    def prepare():
+        raise ValueError("test-owned failed ledger witness")
+
+    result = await instance.edit(
+        request, compile_gemini_instruction(request), pre_dispatch_prepare=prepare
+    )
+    assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_final_admission_pending_cancel_without_callback():
+    request = edit_request()
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    original_factory = instance._client_factory
+    task = asyncio.current_task()
+    assert task is not None
+
+    def cancelling_factory(**kwargs):
+        client = original_factory(**kwargs)
+        task.cancel()
+        return client
+
+    instance._client_factory = cancelling_factory
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await instance.edit(request, compile_gemini_instruction(request))
+    finally:
+        task.uncancel()
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_preparation_drains_without_dispatch():
+    import threading
+
+    entered = threading.Event()
+    released = threading.Event()
+    drained = threading.Event()
+    instance, factory, _, _ = adapter(FakeInteractions(interaction()))
+    request = edit_request()
+
+    def prepare():
+        entered.set()
+        assert released.wait(30)
+        drained.set()
+
+    task = asyncio.create_task(
+        instance.edit(request, compile_gemini_instruction(request), pre_dispatch_prepare=prepare)
+    )
+    async with asyncio.timeout(30):
+        while not entered.is_set():
+            await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert drained.is_set()
+    assert not factory.clients[0].aio.interactions.calls
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_safe_retry_repeats_preparation_and_final_admission():
+    import threading
+
+    failure = genai_errors.APIError(429, {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY})
+    transport = ScriptedInteractions([failure, interaction()])
+    instance, factory, _, ledger = adapter(
+        transport, settings=GeminiEditorSettings(max_safe_transport_attempts=3)
+    )
+    request = edit_request()
+    thread = threading.get_ident()
+    prepared = 0
+    admitted = 0
+
+    def prepare():
+        nonlocal prepared
+        assert threading.get_ident() != thread
+        prepared += 1
+
+    def admit():
+        nonlocal admitted
+        assert threading.get_ident() == thread
+        admitted += 1
+        if admitted == 2:
+            raise ValueError("test-owned revocation before retry")
+
+    result = await instance.edit(
+        request,
+        compile_gemini_instruction(request),
+        pre_dispatch_prepare=prepare,
+        pre_dispatch_validate=admit,
+    )
+    assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+    assert prepared == admitted == 2
+    assert len(transport.calls) == 1
+    assert len(factory.clients) == 2
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1

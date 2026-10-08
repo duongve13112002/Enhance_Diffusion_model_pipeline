@@ -19,3 +19,7 @@ python-multipart==0.0.32
 PyYAML==6.0.3
 tokenizers==0.23.2
 uvicorn==0.52.4
+
+# R3 decisions 176b/177: approved fixed SQLite wheels; see dependencies-and-environments.md.
+pysqlite3==0.6.1; implementation_name == "cpython" and python_version == "3.12" and sys_platform == "win32" and platform_machine == "AMD64"
+pysqlite3==0.6.1; implementation_name == "cpython" and python_version == "3.12" and sys_platform == "linux" and platform_machine == "x86_64"

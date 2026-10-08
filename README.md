@@ -45,6 +45,8 @@ descendant reaping proof. Windows keeps Job ownership. Linux CPU process tests a
 GPU live qualification remain `not_run` locally; see [the task](tasks/R2_D5_LINUX_CONTAINMENT_TASK.md)
 and [design evidence](docs/note/N050-linux-editor-subreaper-ownership.md).
 
+R3 SQLite driver selection requires the approved project-local pysqlite3 0.6.1 wheel and explicit policies; [setup and qualification limits](docs/note/sqlite-driver-part1.md). Correction-job wiring remains part 2.
+
 ## Repository map
 
 ```text

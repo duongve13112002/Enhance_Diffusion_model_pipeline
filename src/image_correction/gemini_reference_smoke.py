@@ -26,7 +26,6 @@ import json
 import math
 import os
 import shutil
-import sqlite3
 import stat
 import sys
 import uuid
@@ -50,7 +49,11 @@ from pydantic import (
 )
 
 from image_correction.auto_reference_access import explicit_bytes
-from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
+from image_correction.config import (
+    ResolvedRuntimeSettings,
+    SqliteRuntimeIdentity,
+    load_runtime_settings,
+)
 from image_correction.contracts import ImageSize
 from image_correction.editor_contracts import (
     CanvasMode,
@@ -101,8 +104,12 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, l
 from image_correction.paths import resolve_project_path
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
-from image_correction.resources import wait_non_abandonable_task
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
+from image_correction.sqlite_driver import (
+    SqliteDriver,
+    SqliteSetupError,
+)
 
 # Artifact-bound synthetic fixture and metric revision, not deployment defaults.
 FIXTURE_REVISION: Literal["gemini-reference-slot-interventions-v4"] = (
@@ -260,6 +267,7 @@ IMPLEMENTATION_FILES = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "sqlite_driver.py",
     "knowledge_unicode.py",
     "linux_process_ownership.py",
     "llama_build.py",
@@ -623,6 +631,7 @@ class GeminiReferenceExperimentReport(_StrictModel):
     model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
     runtime_revision: Literal["google-genai-2.23.0"]
     sdk_version: Literal["2.23.0"]
+    sqlite_identity: SqliteRuntimeIdentity
     image_codecs: ImageCodecIdentity
     implementation_sha256: str = Field(pattern=_SHA256)
     config_sha256: str = Field(pattern=_SHA256)
@@ -704,6 +713,7 @@ class GeminiReferenceReport(_StrictModel):
     model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
     runtime_revision: Literal["google-genai-2.23.0"]
     sdk_version: Literal["2.23.0"]
+    sqlite_identity: SqliteRuntimeIdentity
     image_codecs: ImageCodecIdentity
     implementation_sha256: str = Field(pattern=_SHA256)
     config_sha256: str = Field(pattern=_SHA256)
@@ -1187,6 +1197,9 @@ def _ledger_rows(
     (logical-call digest, state, attempt count) and the host file identity.
     """
 
+    planner = resolved.settings.requirement_planner
+    assert planner is not None
+    driver = SqliteDriver(planner.sqlite_policy)
     path = _canonical_ledger_path(resolved)
     planner = resolved.settings.requirement_planner
     assert planner is not None
@@ -1195,7 +1208,7 @@ def _ledger_rows(
         if not stat.S_ISREG(before.st_mode) or path.is_symlink() or path.is_junction():
             raise GeminiReferenceError("reference ledger must be an existing regular file")
         with closing(
-            sqlite3.connect(
+            driver.connect(
                 path.as_uri() + "?mode=ro",
                 uri=True,
                 timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
@@ -1218,7 +1231,7 @@ def _ledger_rows(
             raise GeminiReferenceError("reference ledger changed during inspection")
         rows = {int(row[0]): (str(row[1]), str(row[2]), int(row[3])) for row in reserved}
         return meta[0][1], rows, (after.st_dev, after.st_ino)
-    except (OSError, sqlite3.Error, TypeError, ValueError) as error:
+    except (OSError, driver.Error, TypeError, ValueError) as error:
         raise GeminiReferenceError(
             "reference ledger is missing or invalid; do not reset it"
         ) from error
@@ -1248,12 +1261,15 @@ def _experiment_grant(resolved: ResolvedRuntimeSettings, binding: dict[str, obje
     The table name and key are safety-bound accounting protocol constants.
     """
 
+    planner = resolved.settings.requirement_planner
+    assert planner is not None
+    driver = SqliteDriver(planner.sqlite_policy)
     path = _canonical_ledger_path(resolved)
     planner = resolved.settings.requirement_planner
     assert planner is not None
     try:
         with closing(
-            sqlite3.connect(
+            driver.connect(
                 path.as_uri() + ("?mode=rw" if binding is not None else "?mode=ro"),
                 uri=True,
                 timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
@@ -1277,7 +1293,7 @@ def _experiment_grant(resolved: ResolvedRuntimeSettings, binding: dict[str, obje
         if row is None:
             raise GeminiReferenceError("experiment ledger grant is missing; do not reprovision")
         return str(row[0])
-    except sqlite3.Error as error:
+    except driver.Error as error:
         raise GeminiReferenceError(
             "experiment ledger grant invalid or already exists; do not reset"
         ) from error
@@ -1354,6 +1370,7 @@ def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiC
     return GeminiCallLedger(
         resolved.project_paths.root,
         _canonical_ledger_path(resolved),
+        sqlite_policy=planner.sqlite_policy,
         image_edit_limit=gemini.max_calls_per_run,
         planner_limit=planner.gemini_planner_logical_call_limit,
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,
@@ -1604,7 +1621,9 @@ async def _run_reference_qualification(
     # mode=ro may create WAL/SHM sidecars. Opening GeminiCallLedger commits a generation
     # token, so it waits until every zero-cost local check below has passed.
     instance_id, used_before = (
-        _binding(resolved, options.experiment) if options.experiment else _binding(resolved)
+        await run_non_abandonable_thread(_binding, resolved, options.experiment)
+        if options.experiment
+        else await run_non_abandonable_thread(_binding, resolved)
     )
     if options.experiment:
         with (directory / "binding.json").open("rb") as stream:
@@ -1725,7 +1744,7 @@ async def _run_reference_qualification(
         ) from None
     # Every zero-cost local check has passed. Only now is the ledger opened, which commits
     # a generation token; nothing is reserved until the first call.
-    ledger = _open_ledger(resolved, instance_id)
+    ledger = await run_non_abandonable_thread(_open_ledger, resolved, instance_id)
     adapter = GeminiEditorAdapter(
         settings,
         loader,
@@ -1773,15 +1792,15 @@ async def _run_reference_qualification(
 
             token = _ACTIVE_CASE.set(case_id)
             try:
-                # The immutable witness is written by the adapter's pre-dispatch hook:
-                # after the reservation and transport claim, immediately before dispatch.
+                # Blocking accounting/witness work finishes in an owned worker.
+                # The adapter checks live cancellation on-loop at the SDK handoff.
                 result = await adapter.edit(
-                    request, instruction, pre_dispatch_validate=write_witness
+                    request, instruction, pre_dispatch_prepare=write_witness
                 )
             finally:
                 _ACTIVE_CASE.reset(token)
             trace = tracking.traces.get(case_id)
-            row = _ledger_rows(resolved)[1].get(sequence)
+            row = (await run_non_abandonable_thread(_ledger_rows, resolved))[1].get(sequence)
             if (
                 trace is None
                 or row is None
@@ -1867,6 +1886,7 @@ async def _run_reference_qualification(
             "model_revision": GEMINI_MODEL_REVISION,
             "runtime_revision": GEMINI_RUNTIME_REVISION,
             "sdk_version": "2.23.0",
+            "sqlite_identity": (await ledger.read_sqlite_identity()).as_dict(),
             "image_codecs": codecs,
             "implementation_sha256": implementation_sha256,
             "config_sha256": config_sha256,
@@ -2061,8 +2081,16 @@ def load_gemini_reference_evidence(
         )
     except (ValueError, TypeError) as error:
         raise GeminiReferenceError("Gemini reference report schema is invalid") from error
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        raise GeminiReferenceError("SQLite ledger policy is unavailable")
+    try:
+        current_sqlite = SqliteDriver(planner.sqlite_policy).identity.as_dict()
+    except SqliteSetupError as error:
+        raise GeminiReferenceError("Gemini reference SQLite runtime is unavailable") from error
     if (
-        not report.passed
+        report.sqlite_identity.model_dump(mode="json") != current_sqlite
+        or not report.passed
         or report.options.diagnostic_only
         or report.evidence_type != "cloud_live"
         or report.sdk_version != genai.__version__

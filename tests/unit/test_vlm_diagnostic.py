@@ -71,6 +71,7 @@ from image_correction.vlm_diagnostic import (
     verification_stage,
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
+from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_requirement_planner import invocation
 from tests.unit.test_requirement_planner import valid_payload as incomplete_coverage_payload
 
@@ -211,6 +212,7 @@ def make_client(
         tmp_path,
         tmp_path / ".tmp" / "diagnostic.sqlite3",
         diagnostic_limit=diagnostic.max_paid_calls,
+        sqlite_policy=TEST_SQLITE_POLICY,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id=run_id)
     client = GeminiDiagnosticStageClient(
@@ -230,19 +232,26 @@ def read_record(path: Path | None) -> dict[str, Any]:
 
 
 async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: Path) -> None:
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "plain.sqlite3")
+    ledger = GeminiCallLedger(
+        tmp_path, tmp_path / ".tmp" / "plain.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "call")
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         ledger.limit_for(GeminiCallRole.DIAGNOSTIC)
     for value in (0, GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM + 1, True):
         with pytest.raises(ValueError, match="diagnostic limit"):
-            GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "bad.sqlite3", diagnostic_limit=value)
+            GeminiCallLedger(
+                tmp_path,
+                tmp_path / ".tmp" / "bad.sqlite3",
+                diagnostic_limit=value,
+                sqlite_policy=TEST_SQLITE_POLICY,
+            )
 
 
 async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path: Path) -> None:
     path = tmp_path / ".tmp" / "cap.sqlite3"
-    ledger = GeminiCallLedger(tmp_path, path, diagnostic_limit=5)
+    ledger = GeminiCallLedger(tmp_path, path, diagnostic_limit=5, sqlite_policy=TEST_SQLITE_POLICY)
     call_ids = [
         diagnostic_logical_call_id("run1", f"case{index // 3}", stage)
         for index, stage in enumerate(["planner", "audit", "verification"] * 3)
@@ -263,8 +272,10 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
     assert await ledger.used(GeminiCallRole.PLANNER) == 0
     # A process reopening the file with a lower cap fails closed instead of resetting.
     with pytest.raises(GeminiCallLedgerError, match="exceeds configured limit"):
-        GeminiCallLedger(tmp_path, path, diagnostic_limit=4)
-    reopened = GeminiCallLedger(tmp_path, path, diagnostic_limit=5)
+        GeminiCallLedger(tmp_path, path, diagnostic_limit=4, sqlite_policy=TEST_SQLITE_POLICY)
+    reopened = GeminiCallLedger(
+        tmp_path, path, diagnostic_limit=5, sqlite_policy=TEST_SQLITE_POLICY
+    )
     with pytest.raises(GeminiBudgetExhaustedError):
         await reopened.reserve(GeminiCallRole.DIAGNOSTIC, "another-call")
 
@@ -842,7 +853,12 @@ async def test_routing_is_explicit_per_stage(tmp_path: Path) -> None:
 
 
 def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path) -> None:
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "l.sqlite3", diagnostic_limit=2)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "l.sqlite3",
+        diagnostic_limit=2,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id="run1")
     disabled = settings(
         enabled=False,
@@ -863,7 +879,9 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
             secret_loader=FakeSecretLoader(),
             evidence=writer,
         )
-    plain = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "p.sqlite3")
+    plain = GeminiCallLedger(
+        tmp_path, tmp_path / ".tmp" / "p.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
     with pytest.raises(VlmDiagnosticError, match="no diagnostic role"):
         GeminiDiagnosticStageClient(
             settings(), ledger=plain, secret_loader=FakeSecretLoader(), evidence=writer
@@ -964,7 +982,12 @@ async def test_cancellation_settles_the_reservation(tmp_path: Path) -> None:
 
     hanging = Hanging()
     diagnostic = settings()
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "c.sqlite3", diagnostic_limit=3)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "c.sqlite3",
+        diagnostic_limit=3,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     client = GeminiDiagnosticStageClient(
         diagnostic,
         ledger=ledger,
@@ -1431,7 +1454,12 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
 
     monkeypatch.setattr(diagnostic_module.asyncio, "wait_for", wait_for)
     diagnostic = settings(request_timeout_seconds=45.0, max_output_tokens=2048)
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "w.sqlite3", diagnostic_limit=3)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "w.sqlite3",
+        diagnostic_limit=3,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     client = GeminiDiagnosticStageClient(
         diagnostic,
         ledger=ledger,
@@ -1496,7 +1524,12 @@ async def test_dispatch_flag_is_false_when_nothing_reached_the_network(tmp_path:
     def broken_factory(**_: Any) -> Any:
         raise RuntimeError("client construction failed")
 
-    ledger = GeminiCallLedger(tmp_path, tmp_path / ".tmp" / "d.sqlite3", diagnostic_limit=3)
+    ledger = GeminiCallLedger(
+        tmp_path,
+        tmp_path / ".tmp" / "d.sqlite3",
+        diagnostic_limit=3,
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     client = GeminiDiagnosticStageClient(
         settings(),
         ledger=ledger,
@@ -1544,3 +1577,185 @@ def test_deployed_diagnostic_coverage_requires_all_source_units() -> None:
     with pytest.raises(ObservationAuditError):
         observation_schema(omitted)
     observation_schema(covered)
+
+
+@pytest.mark.parametrize("driver_name", ["stdlib", "pysqlite3"])
+@pytest.mark.parametrize("after_paid", [False, True])
+async def test_sqlite_provenance_contention_leaves_loop_available(
+    project_tmp,
+    monkeypatch,
+    driver_name,
+    after_paid,
+):
+    """Replay SOL-1 with an exclusive native lock and a heartbeat releasing it."""
+    import threading
+    from contextlib import closing
+
+    from tests.unit.test_sqlite_driver import policy
+
+    diagnostic = settings()
+    ledger = GeminiCallLedger(
+        project_tmp,
+        ".tmp/heartbeat.sqlite3",
+        sqlite_policy=policy(driver_name),
+        diagnostic_limit=diagnostic.max_paid_calls,
+        busy_timeout_ms=1000,
+    )
+    with closing(ledger._sqlite.connect(str(ledger.path), isolation_level=None)) as conn:
+        conn.execute("pragma journal_mode=delete")
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    client = GeminiDiagnosticStageClient(
+        diagnostic,
+        ledger=ledger,
+        secret_loader=FakeSecretLoader(fail=not after_paid),
+        evidence=DiagnosticEvidenceWriter(project_tmp, "runs/probe", run_id="heartbeat"),
+        client_factory=mock.factory,
+    )
+    monkeypatch.setattr(client, "_record", lambda _request, result: result)
+    held = threading.Event()
+    heartbeat = threading.Event()
+    observed = []
+    failures = []
+
+    def holder():
+        try:
+            with closing(ledger._sqlite.connect(str(ledger.path), isolation_level=None)) as conn:
+                conn.execute("begin exclusive")
+                held.set()
+                observed.append(heartbeat.wait(0.35))
+                conn.execute("rollback")
+        except BaseException as error:
+            failures.append(error)
+            held.set()
+
+    thread = threading.Thread(target=holder)
+
+    async def begin_lock():
+        thread.start()
+        assert await asyncio.to_thread(held.wait, 2)
+        assert not failures
+
+    original_settle = ledger.settle
+    settlements = []
+
+    async def settle(reservation, state):
+        settlements.append(state)
+        await original_settle(reservation, state)
+        await begin_lock()
+
+    if after_paid:
+        monkeypatch.setattr(ledger, "settle", settle)
+    else:
+        await begin_lock()
+
+    async def pulse():
+        if after_paid:
+            while not held.is_set():
+                await asyncio.sleep(0.001)
+        await asyncio.sleep(0.02)
+        heartbeat.set()
+
+    pulse_task = asyncio.create_task(pulse())
+    request, validator_for = planner_request()
+    try:
+        result = await client.complete(
+            request, case_id="fox", validator=validator_for("gemini_diagnostic")
+        )
+        await pulse_task
+    finally:
+        heartbeat.set()
+        await asyncio.to_thread(thread.join, 2)
+    assert not thread.is_alive() and not failures
+    assert observed == [True], "SQLite provenance blocked the event-loop heartbeat"
+    assert result.paid_call_dispatched is after_paid
+    assert result.request_settings["sqlite_identity"] == ledger._sqlite.identity.as_dict()
+    assert len(mock.requests) == int(after_paid)
+    assert settlements == (["completed"] if after_paid else [])
+
+
+@pytest.mark.parametrize("after_paid", [False, True])
+async def test_provenance_cancellation_waits_without_double_settlement(
+    project_tmp,
+    monkeypatch,
+    after_paid,
+):
+    import threading
+
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    client, ledger, _ = make_client(
+        project_tmp, mock, secret_loader=FakeSecretLoader(fail=not after_paid)
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    ended = threading.Event()
+    original_identity = GeminiCallLedger.sqlite_identity.fget
+
+    def identity(owner):
+        entered.set()
+        try:
+            assert release.wait(2)
+            return original_identity(owner)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(GeminiCallLedger, "sqlite_identity", property(identity))
+    original_settle = ledger.settle
+    settlements = []
+
+    async def settle(reservation, state):
+        settlements.append(state)
+        await original_settle(reservation, state)
+
+    monkeypatch.setattr(ledger, "settle", settle)
+    request, validator_for = planner_request()
+    task = asyncio.create_task(
+        client.complete(
+            request,
+            case_id="fox",
+            validator=validator_for("gemini_diagnostic"),
+        )
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        assert not task.done() and not ended.is_set()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert ended.is_set()
+    assert settlements == (["completed"] if after_paid else [])
+    assert len(mock.requests) == int(after_paid)
+
+
+@pytest.mark.parametrize("after_paid", [False, True])
+async def test_provenance_failure_translates_without_resettlement(
+    project_tmp,
+    monkeypatch,
+    after_paid,
+):
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    client, ledger, _ = make_client(
+        project_tmp, mock, secret_loader=FakeSecretLoader(fail=not after_paid)
+    )
+
+    def broken(_):
+        raise GeminiCallLedgerError("test provenance read failure")
+
+    monkeypatch.setattr(GeminiCallLedger, "sqlite_identity", property(broken))
+    original_settle = ledger.settle
+    settlements = []
+
+    async def settle(reservation, state):
+        settlements.append(state)
+        await original_settle(reservation, state)
+
+    monkeypatch.setattr(ledger, "settle", settle)
+    request, validator_for = planner_request()
+    with pytest.raises(VlmDiagnosticError, match="failed closed"):
+        await client.complete(request, case_id="fox", validator=validator_for("gemini_diagnostic"))
+    assert settlements == (["completed"] if after_paid else [])
+    assert len(mock.requests) == int(after_paid)

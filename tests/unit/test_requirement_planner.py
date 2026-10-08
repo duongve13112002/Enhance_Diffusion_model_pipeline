@@ -34,6 +34,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
 )
+from tests.sqlite_support import TEST_SQLITE_POLICY
 
 PNG = b"\x89PNG\r\n\x1a\nplanner-image"
 
@@ -560,7 +561,11 @@ async def test_request_consent_controls_durable_gemini_reservation(
         [valid_payload(bad_source=True), valid_payload(bad_source=True)],
     )
     provider = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
-    ledger = GeminiCallLedger(project_tmp.parents[2], project_tmp / "planner-consent.sqlite3")
+    ledger = GeminiCallLedger(
+        project_tmp.parents[2],
+        project_tmp / "planner-consent.sqlite3",
+        sqlite_policy=TEST_SQLITE_POLICY,
+    )
     fallback = GeminiLedgerPlannerProvider(provider=provider, call_ledger=ledger)
     service = RequirementPlannerService(
         min_blocking_uncovered_run_units=1,

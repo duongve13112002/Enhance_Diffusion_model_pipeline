@@ -21,7 +21,7 @@ from test_gemini_editor import (
 )
 
 import image_correction.gemini_smoke as smoke_module
-from image_correction.config import load_runtime_settings
+from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
 from image_correction.editor_contracts import (
     ConcurrencyMode,
     EditorCapabilities,
@@ -36,6 +36,31 @@ from image_correction.gemini_smoke import (
     run_gemini_live_diagnostic,
     run_gemini_live_qualification,
 )
+from tests.sqlite_support import TEST_SQLITE_POLICY
+
+
+def _profile(project_root):
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    payload = resolved.settings.model_dump(mode="python")
+    payload["requirement_planner"].update(
+        sqlite_driver=TEST_SQLITE_POLICY.driver,
+        sqlite_minimum_version=TEST_SQLITE_POLICY.minimum_version,
+        sqlite_accepted_risk=TEST_SQLITE_POLICY.accepted_risk,
+    )
+    return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+
+
+@pytest.fixture
+def logical_clock(monkeypatch):
+    """Deterministic mock overlap, independent of Windows clock resolution."""
+    ticks = 0
+
+    def monotonic():
+        nonlocal ticks
+        ticks += 1
+        return float(ticks)
+
+    monkeypatch.setattr(smoke_module, "time", SimpleNamespace(monotonic=monotonic))
 
 
 def _request(
@@ -92,7 +117,9 @@ def _output(project_tmp: Path, name: str) -> Path:
 
 
 def _ledger(project_root: Path, project_tmp: Path) -> GeminiCallLedger:
-    return GeminiCallLedger(project_root, project_tmp / "gemini-call-ledger.sqlite3")
+    return GeminiCallLedger(
+        project_root, project_tmp / "gemini-call-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -130,7 +157,7 @@ async def test_single_diagnostic_precedes_concurrency_and_cannot_mint_overlap_ev
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "single-diagnostic")
     ledger = _ledger(project_root, project_tmp)
     interactions = FakeInteractions(interaction())
@@ -161,7 +188,7 @@ async def test_failed_diagnostic_stops_after_one_paid_attempt(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "failed-diagnostic")
     ledger = _ledger(project_root, project_tmp)
     interactions = FakeInteractions(interaction(), failure=TimeoutError(DUMMY_KEY))
@@ -198,7 +225,7 @@ async def test_minimum_two_call_subset_retains_overlap_candidates_and_closes_cli
         return float(ticks)
 
     monkeypatch.setattr(smoke_module, "time", SimpleNamespace(monotonic=logical_time))
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "gemini-live")
     interactions = BarrierInteractions(interaction())
     factory = FakeClientFactory(interactions)
@@ -260,7 +287,7 @@ async def test_optional_ab_and_cumulative_budget_are_recorded_without_forcing_fi
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "cumulative-budget")
     ledger = _ledger(project_root, project_tmp)
     await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "already-used-1")
@@ -293,7 +320,7 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "matrix-reject")
     loader = FakeSecretLoader()
     interactions = FakeInteractions(interaction())
@@ -352,7 +379,7 @@ async def test_missing_secret_writes_redacted_failure_without_claiming_calls(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "missing-secret")
     loader = FakeSecretLoader(fail=True)
     interactions = FakeInteractions(interaction())
@@ -379,7 +406,7 @@ async def test_unsuccessful_provider_outcomes_are_retained_but_never_mint_capabi
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "provider-block")
     interactions = FakeInteractions(interaction(status="failed", with_error=True), delay=0.02)
     factory = FakeClientFactory(interactions)
@@ -413,7 +440,7 @@ async def test_changed_report_or_candidate_fails_closed(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    resolved = _profile(project_root)
     output = _output(project_tmp, "stale-evidence")
     factory = FakeClientFactory(FakeInteractions(interaction(), delay=0.02))
     await run_gemini_live_qualification(
@@ -435,3 +462,134 @@ async def test_changed_report_or_candidate_fails_closed(
             mask_transport=MaskTransport.VISUAL_HINT,
             concurrency_report_path=report_path,
         )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("driver", "pysqlite3"),
+        ("module_version", "0.0.0"),
+        ("distribution_version", "0.0.0"),
+        ("sqlite_version", "3.50.1"),
+        ("sqlite_source_id", "other source"),
+        ("minimum_version", "3.0.0"),
+        ("wal_reset_fixed", True),
+        ("accepted_risk", "different accepted risk"),
+    ],
+)
+async def test_concurrency_sqlite_identity_mismatch_refused(
+    project_root, project_tmp, field, value, logical_clock
+):
+    resolved = _profile(project_root)
+    output = _output(project_tmp, f"sqlite-mismatch-{field}")
+    await run_gemini_live_qualification(
+        resolved,
+        _cases(resolved)[:2],
+        output,
+        client_factory=FakeClientFactory(BarrierInteractions(interaction())),
+        secret_loader=FakeSecretLoader(),
+        call_ledger=_ledger(project_root, project_tmp),
+    )
+    path = project_root / output / "gemini-flash-lite-live-qualification.json"
+    payload = json.loads(path.read_bytes())
+    assert payload["passed"], (payload["provider_overlap_seconds"], payload["calls"])
+    assert (
+        smoke_module.load_gemini_concurrency_evidence(resolved, path).observed_concurrent_requests
+        == 2
+    )
+    payload["sqlite_identity"][field] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(GeminiLiveSmokeError):
+        smoke_module.load_gemini_concurrency_evidence(resolved, path)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("sqlite_driver", "pysqlite3"),
+        ("sqlite_minimum_version", "3.0.0"),
+        ("sqlite_accepted_risk", "different accepted risk"),
+    ],
+)
+def test_concurrency_config_hash_binds_sqlite_policy(project_root, field, value):
+    resolved = _profile(project_root)
+    payload = resolved.settings.model_dump(mode="python")
+    payload["requirement_planner"][field] = value
+    changed = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    assert smoke_module._config_sha256(resolved) != smoke_module._config_sha256(changed)
+
+
+@pytest.mark.parametrize("run", [run_gemini_live_diagnostic, run_gemini_live_qualification])
+async def test_producer_refuses_other_ledger_policy_before_dispatch(project_root, project_tmp, run):
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    interactions = FakeInteractions(interaction())
+    cases = _cases(resolved)[2] if run is run_gemini_live_diagnostic else _cases(resolved)[:2]
+    with pytest.raises(GeminiLiveSmokeError, match="SQLite policy"):
+        await run(
+            resolved,
+            cases,
+            _output(project_tmp, "wrong-policy"),
+            client_factory=FakeClientFactory(interactions),
+            secret_loader=FakeSecretLoader(),
+            call_ledger=_ledger(project_root, project_tmp),
+        )
+    assert not interactions.calls
+
+
+async def test_concurrency_unavailable_driver_refused(
+    project_root, project_tmp, monkeypatch, logical_clock
+):
+    from image_correction.sqlite_driver import SqliteSetupError
+
+    resolved = _profile(project_root)
+    output = _output(project_tmp, "sqlite-unavailable")
+    await run_gemini_live_qualification(
+        resolved,
+        _cases(resolved)[:2],
+        output,
+        client_factory=FakeClientFactory(BarrierInteractions(interaction())),
+        secret_loader=FakeSecretLoader(),
+        call_ledger=_ledger(project_root, project_tmp),
+    )
+    path = project_root / output / "gemini-flash-lite-live-qualification.json"
+
+    def unavailable(_):
+        raise SqliteSetupError("unavailable test driver")
+
+    monkeypatch.setattr(smoke_module, "SqliteDriver", unavailable)
+    with pytest.raises(GeminiLiveSmokeError, match="SQLite runtime is unavailable"):
+        smoke_module.load_gemini_concurrency_evidence(resolved, path)
+
+
+@pytest.mark.parametrize("run", [run_gemini_live_diagnostic, run_gemini_live_qualification])
+async def test_smoke_ledger_reads_all_run_off_loop(
+    project_root, project_tmp, monkeypatch, run, logical_clock
+):
+    import threading
+
+    resolved = _profile(project_root)
+    ledger = _ledger(project_root, project_tmp)
+    loop_thread = threading.get_ident()
+    original = ledger._connect
+    reads = []
+
+    def connect():
+        reads.append(threading.get_ident())
+        assert threading.get_ident() != loop_thread, "ledger opened on event loop"
+        return original()
+
+    monkeypatch.setattr(ledger, "_connect", connect)
+    cases = _cases(resolved)[2] if run is run_gemini_live_diagnostic else _cases(resolved)[:2]
+    await run(
+        resolved,
+        cases,
+        _output(project_tmp, "off-loop"),
+        client_factory=FakeClientFactory(
+            BarrierInteractions(interaction())
+            if run is run_gemini_live_qualification
+            else FakeInteractions(interaction())
+        ),
+        secret_loader=FakeSecretLoader(),
+        call_ledger=ledger,
+    )
+    assert reads

@@ -292,6 +292,9 @@ editor:
       evaluation_only: true
       resource_domain: remote-vllm-omni-klein-9b
 requirement_planner:
+  sqlite_driver: pysqlite3
+  sqlite_minimum_version: 3.51.3
+  sqlite_accepted_risk: null
   enabled: true
   qwen_provider: configured_vision
   max_concurrent_requests: 2
@@ -316,6 +319,9 @@ requirement_planner:
 knowledge:
   enabled: true
   store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     database_path: ./data/knowledge/knowledge.sqlite3
     blob_root: ./data/knowledge/blobs
     busy_timeout_ms: 5000
@@ -582,6 +588,9 @@ correction:
     candidate_timeout_seconds: 900.0
     cleanup_timeout_seconds: 20.0
   store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     database_path: ./data/correction/jobs.sqlite3
     artifact_root: ./runs/corrections
     busy_timeout_ms: 5000

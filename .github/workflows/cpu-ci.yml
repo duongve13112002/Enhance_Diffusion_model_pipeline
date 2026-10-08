@@ -64,6 +64,16 @@ jobs:
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
           & $python -m pip install --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu -r requirements-sam3-cpu-ci.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Decisions 176b/177: verify the approved native wheel before installing it.
+          New-Item -ItemType Directory -Force wheelhouse/pysqlite3 | Out-Null
+          & $python -m pip download --only-binary=:all: --no-deps --dest wheelhouse/pysqlite3 pysqlite3==0.6.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sqliteWheels = @(Get-ChildItem -LiteralPath wheelhouse/pysqlite3 -Filter *.whl)
+          if ($sqliteWheels.Count -ne 1) { throw "Expected exactly one SQLite driver wheel" }
+          $sqliteHash = if ($IsWindows) { "03fad0784c151480c2c489af4832221a4685f21f229ce94723e7e5bfb4d94340" } else { "0665dae735a06b78ef608d316c0f1664bb89b607270c716e2f91b3b0a40bf29f" }
+          if ((Get-FileHash -LiteralPath $sqliteWheels[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sqliteHash) { throw "Unapproved SQLite driver wheel" }
+          & $python -m pip install --no-index --only-binary=:all: --no-deps --find-links=wheelhouse/pysqlite3 pysqlite3==0.6.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --only-binary=:all: -r requirements-dev.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Diffusers is an exact Git commit (R2 WP1, N031). --only-binary applies only to

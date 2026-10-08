@@ -44,6 +44,7 @@ from image_correction.qwen_client import AsyncQwenClient, InlineImageAttachment,
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.visual_composition import QwenVisualVerifierTransport
 from image_correction.visual_verifier import VisualVerifierCall, _attachment
+from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit import test_gemini_editor as gemini
 from tests.unit import test_openai_images_editor as images
 from tests.unit import test_qwen_client as qwen
@@ -109,7 +110,7 @@ def test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains(tmp_pat
     _stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
     request = with_reference(images.edit_request(), image)
-    config = images.config()
+    config = images.config(request_timeout_seconds=WAIT)
     instruction = images.route_instruction(request, config)
     transport = images.FakeTransport()
     adapter = images.adapter(transport, settings=config)
@@ -402,7 +403,9 @@ def test_f2_gemini_transport_is_not_invoked_when_encoding_crosses_the_deadline(
     request = with_reference(gemini.edit_request(), image)
     adapter, factory, _, _ = gemini.adapter(
         Transport(gemini.interaction()),
-        ledger=GeminiCallLedger(tmp_path, tmp_path / ".tmp/ledger.sqlite3"),
+        ledger=GeminiCallLedger(
+            tmp_path, tmp_path / ".tmp/ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        ),
     )
 
     def invoke():
@@ -530,7 +533,9 @@ def test_gemini_retry_passes_the_gate_again_or_is_refused(tmp_path, expire):
     request = with_reference(gemini.edit_request(), image)
     adapter, factory, _, _ = gemini.adapter(
         Transport([failure, gemini.interaction()]),
-        ledger=Ledger(tmp_path, tmp_path / ".tmp/retry-ledger.sqlite3"),
+        ledger=Ledger(
+            tmp_path, tmp_path / ".tmp/retry-ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+        ),
         settings=gemini.GeminiEditorSettings(max_safe_transport_attempts=2),
     )
 
@@ -742,7 +747,7 @@ def test_sync_images_transport_failure_clears_the_multipart_parts(tmp_path):
     _stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
     request = with_reference(images.edit_request(), image)
-    config = images.config()
+    config = images.config(request_timeout_seconds=WAIT)
     transport = images.FakeSyncTransport(failure=RuntimeError("labelled transport failure"))
     adapter = OpenAIImagesEditorAdapter(
         config,
@@ -914,7 +919,7 @@ def test_release_refusals_are_never_masked_as_consumer_failures(tmp_path, consum
         expire()
         if consumer.startswith("images"):
             request = with_reference(images.edit_request(), image)
-            config = images.config()
+            config = images.config(request_timeout_seconds=WAIT)
             instruction = images.route_instruction(request, config)
             if consumer == "images-sync":
                 transport = images.FakeSyncTransport()
@@ -945,7 +950,10 @@ def test_release_refusals_are_never_masked_as_consumer_failures(tmp_path, consum
             request = with_reference(gemini.edit_request(), image)
             transport = gemini.FakeInteractions(gemini.interaction())
             adapter, factory, _, _ = gemini.adapter(
-                transport, ledger=GeminiCallLedger(tmp_path, tmp_path / ".tmp/ledger.sqlite3")
+                transport,
+                ledger=GeminiCallLedger(
+                    tmp_path, tmp_path / ".tmp/ledger.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
+                ),
             )
             calls.append(transport.calls)
             try:

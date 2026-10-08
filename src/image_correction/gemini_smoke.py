@@ -27,6 +27,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.config import SqliteRuntimeIdentity
 from image_correction.editor_contracts import (
     CapabilityEvidenceBinding,
     ConcurrencyEvidence,
@@ -54,6 +55,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.secrets import SecretLoader
+from image_correction.sqlite_driver import SqliteDriver, SqlitePolicy, SqliteSetupError
 
 _REPORT_NAME = "gemini-flash-lite-live-qualification.json"
 _DIAGNOSTIC_REPORT_NAME = "gemini-flash-lite-live-diagnostic.json"
@@ -145,6 +147,7 @@ class GeminiLiveDiagnosticReport(_EvidenceModel):
     backend_id: Literal["gemini-interactions"]
     model_id: Literal["gemini-3.1-flash-lite-image"]
     model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    sqlite_identity: SqliteRuntimeIdentity
     sdk_version: Literal["2.23.0"]
     runtime_revision: Literal["google-genai-2.23.0"]
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -189,6 +192,7 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     backend_id: Literal["gemini-interactions"]
     model_id: Literal["gemini-3.1-flash-lite-image"]
     model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    sqlite_identity: SqliteRuntimeIdentity
     sdk_version: Literal["2.23.0"]
     runtime_revision: Literal["google-genai-2.23.0"]
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -388,6 +392,8 @@ async def run_gemini_live_diagnostic(
         raise GeminiLiveSmokeError("Gemini diagnostic requires one standard reviewed case")
     if not isinstance(call_ledger, GeminiCallLedger):
         raise GeminiLiveSmokeError("Gemini diagnostic call ledger is invalid")
+    if call_ledger.sqlite_policy != _ledger_policy(resolved):
+        raise GeminiLiveSmokeError("Gemini producer ledger SQLite policy differs from profile")
     budget_max = call_ledger.limit_for(GeminiCallRole.IMAGE_EDIT)
     budget_before = await call_ledger.used(GeminiCallRole.IMAGE_EDIT)
     if budget_before >= budget_max:
@@ -429,6 +435,9 @@ async def run_gemini_live_diagnostic(
         backend_id=GEMINI_BACKEND_ID,
         model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
         model_revision=GEMINI_MODEL_REVISION,
+        sqlite_identity=SqliteRuntimeIdentity.model_validate(
+            (await call_ledger.read_sqlite_identity()).as_dict()
+        ),
         sdk_version="2.23.0",
         runtime_revision=GEMINI_RUNTIME_REVISION,
         implementation_sha256=_implementation_sha256(),
@@ -481,6 +490,8 @@ async def run_gemini_live_qualification(
     matrix = _validate_cases(resolved, cases)
     if not isinstance(call_ledger, GeminiCallLedger):
         raise GeminiLiveSmokeError("Gemini qualification call ledger is invalid")
+    if call_ledger.sqlite_policy != _ledger_policy(resolved):
+        raise GeminiLiveSmokeError("Gemini producer ledger SQLite policy differs from profile")
     budget_max = call_ledger.limit_for(GeminiCallRole.IMAGE_EDIT)
     budget_before = await call_ledger.used(GeminiCallRole.IMAGE_EDIT)
     if budget_before + len(matrix) > budget_max:
@@ -554,6 +565,9 @@ async def run_gemini_live_qualification(
         backend_id=GEMINI_BACKEND_ID,
         model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
         model_revision=GEMINI_MODEL_REVISION,
+        sqlite_identity=SqliteRuntimeIdentity.model_validate(
+            (await call_ledger.read_sqlite_identity()).as_dict()
+        ),
         sdk_version="2.23.0",
         runtime_revision=GEMINI_RUNTIME_REVISION,
         implementation_sha256=_implementation_sha256(),
@@ -603,8 +617,13 @@ def load_gemini_concurrency_evidence(
         raise GeminiLiveSmokeError("Gemini capability evidence is not a regular file")
     raw = _read_bounded(path)
     report = _validate_report(raw)
+    try:
+        current_sqlite = SqliteDriver(_ledger_policy(resolved)).identity.as_dict()
+    except SqliteSetupError as error:
+        raise GeminiLiveSmokeError("Gemini evidence SQLite runtime is unavailable") from error
     if (
-        not report.passed
+        report.sqlite_identity.model_dump(mode="json") != current_sqlite
+        or not report.passed
         or report.model_id != GEMINI_FLASH_LITE_IMAGE_MODEL
         or report.sdk_version != genai.__version__
         or report.implementation_sha256 != _implementation_sha256()
@@ -786,12 +805,25 @@ def _call_evidence(
     )
 
 
+def _ledger_policy(resolved: object) -> SqlitePolicy:
+    planner = resolved.settings.requirement_planner  # type: ignore[attr-defined]
+    if planner is None:
+        raise GeminiLiveSmokeError("Gemini SQLite ledger policy is unavailable")
+    policy: SqlitePolicy = planner.sqlite_policy
+    return policy
+
+
 def _config_sha256(resolved: object) -> str:
     configured = resolved.settings.editor.gemini  # type: ignore[attr-defined]
     if configured is None:
         raise GeminiLiveSmokeError("Gemini editor is not configured")
     adapter = gemini_adapter_settings_from_runtime(resolved)
     payload = {
+        "sqlite_policy": {
+            "driver": _ledger_policy(resolved).driver,
+            "minimum_version": _ledger_policy(resolved).minimum_version,
+            "accepted_risk": _ledger_policy(resolved).accepted_risk,
+        },
         "application": configured.model_dump(mode="json"),
         "adapter": adapter.model_dump(mode="json"),
         "sdk_version": genai.__version__,
@@ -807,6 +839,9 @@ def _implementation_sha256() -> str:
         "editor_contracts.py",
         "gemini_editor.py",
         "gemini_smoke.py",
+        "sqlite_driver.py",
+        "config.py",
+        "gemini_call_ledger.py",
         "json_depth.py",
         "reference_prompt_compiler.py",
     )

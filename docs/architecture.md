@@ -106,6 +106,21 @@ Durable correction tries `correction.candidate_policy.ordered_service_ids` in or
 
 **Liveness of owned GPU work:** the embedding service and the knowledge service with an in-process managed embedding answer `/health` with 503 and a public reason (`gpu_lease_stranded` or `backend_cleanup_failed`) once a failed unload leaves a lease or device memory in an unknown state; only a restart recovers.
 
+Knowledge health returns `status` (`alive`, or `degraded` when an operator accepted SQLite risk), `service: knowledge-curator`, `protocol_version: v1`, and `sqlite`: `driver`, `module_version`, `distribution_version`, `sqlite_version`, `sqlite_source_id`, `minimum_version`, `wal_reset_fixed`, `accepted_risk`. This public engine provenance was measured at setup; health opens no database file or connection and exposes no database-instance identity. Keep accepted-risk text free of private information. A SQLite driver setup error stops the store and app from being created. The defensive health failure response uses 503 with `status: unhealthy` and `reason: sqlite_runtime_unavailable` if setup identity becomes unavailable. Detected database rollback remains a data-request refusal; health must not turn it into a restart signal. Existing GPU-cleanup liveness failures still return 503.
+
+**Gemini dispatch authority (decision 176a):** the handoff commit is the final
+synchronous admission immediately before SDK entry: a registry-bound token is
+consumed under the registry lock, and the route rechecks live cancellation and
+candidate/support deadlines without an asyncio yield. Revocation observed at or
+before token admission, or cancellation/deadline observed at or before the final
+guard completes, prevents dispatch. Already-handed work is not recalled: a
+revocation completing on another thread after token admission may be followed by
+that one SDK invocation, even if revocation returns before SDK entry. The mutex
+does not cover SDK entry or network egress; no egress-owner design is provided.
+A cancel written only to the store by another process is seen only during
+off-loop preparation. See the [P3 tracked boundary tests](../tasks/R3_SQLITE_DRIVER_TASK.md#attempt-2-p3-follow-up);
+Sol A2 F1 is retained as a residual under this boundary (PM triage pending user review).
+
 **Outbound keys:** one outbound `service_api_key_file` authenticates exactly one `(scheme, host, port)` listener. Bindings to the same listener may share it; configuration loading refuses a key shared across listeners. The same check covers the profile's own `inbound_api_key_file` values (one owner per listener section, and per `service_id` for managed editors) and `editor.gemini.api_key_file`, so no key file is both a listener's inbound key and a client or provider key.
 
 **GPUs** are shared between services only through the host-local lease described in [GPU execution](gpu-execution.md#sharing-gpus-between-independent-services-r2-wp12-a1). See [N036](note/N036-wp12-service-independence-audit.md) and [N037](note/N037-wp12-service-boundary-libraries.md).
