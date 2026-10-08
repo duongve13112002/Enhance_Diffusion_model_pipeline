@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "source": "hugging_face",
+  "repository": "facebook/dinov2-base",
+  "revision": null,
+  "destination": "models/n4/dinov2-base",
+  "platform": null,
+  "files": [
+    {
+      "role": "model_config",
+      "filename": "config.json",
+      "sha256": null,
+      "size_bytes": null
+    },
+    {
+      "role": "processor",
+      "filename": "preprocessor_config.json",
+      "sha256": null,
+      "size_bytes": null
+    },
+    {
+      "role": "model",
+      "filename": "model.safetensors",
+      "sha256": null,
+      "size_bytes": null
+    }
+  ],
+  "archives": []
+}

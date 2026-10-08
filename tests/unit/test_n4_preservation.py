@@ -1,0 +1,1214 @@
+"""Tiny CPU fixtures and labelled feature doubles; no pretrained model inference."""
+
+from __future__ import annotations
+
+import csv
+import gc
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from PIL import Image
+from pydantic import ValidationError
+
+import image_correction.n4_pilot as pilot
+import image_correction.n4_preservation as metric
+from image_correction.bounded_drift_calibration import CalibrationError
+from image_correction.bounded_drift_realdata import (
+    CSV_COLUMNS,
+    LABEL_PACKAGE_SCHEMA_VERSION,
+    LABEL_QUESTIONS,
+    LOCAL_LABEL_QUESTION,
+)
+from image_correction.model_artifacts import ArtifactVerificationError
+
+ROOT = Path(__file__).absolute().parents[2]
+PROFILE = ROOT / "configs/evaluation/r3-n4-archive-pilot.json"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def profile(**overrides: Any) -> metric.N4PilotSettings:
+    data = json.loads(PROFILE.read_bytes())
+    data.update(overrides)
+    return metric.N4PilotSettings.model_validate_json(json.dumps(data))
+
+
+def support() -> metric.BoolArray:
+    mask = np.zeros((224, 224), dtype=np.bool_)
+    mask[84:140, 84:140] = True
+    return mask
+
+
+def synthetic_features(rgb: metric.RGBArray) -> metric.FloatArray:
+    """Test-only patch-local angular encoder; does not model DINO attention."""
+    h, w = rgb.shape[:2]
+    result = np.zeros((h // 14 * (w // 14), metric.FEATURE_WIDTH), dtype=np.float64)
+    for index, (y, x) in enumerate((y, x) for y in range(0, h, 14) for x in range(0, w, 14)):
+        result[index, :2] = (1, float(np.mean(rgb[y : y + 14, x : x + 14])) / 255)
+    return result
+
+
+def test_import_origin() -> None:
+    spec = importlib.util.find_spec("image_correction")
+    assert spec is not None and spec.origin is not None
+    assert Path(spec.origin).parent == ROOT / "src/image_correction"
+
+
+@pytest.mark.parametrize("field", list(json.loads(PROFILE.read_bytes())))
+def test_every_setting_required(field: str) -> None:
+    data = json.loads(PROFILE.read_bytes())
+    del data[field]
+    with pytest.raises(ValidationError):
+        metric.N4PilotSettings.model_validate_json(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("tile_px", 225),
+        ("stride_px", 225),
+        ("exterior_band_px", 0),
+        ("max_native_long_side", 0),
+        ("max_tiles", 0),
+        ("global_long_side", 0),
+        ("global_tile_quantile", 0),
+        ("global_scene_quantile", 1.1),
+        ("rgb_mean", [0, 0, 0]),
+        ("rgb_std", [1, 1, 1]),
+        ("norm_epsilon", 0),
+        ("ms_range_tolerance", -1),
+        ("ms_win_size", 12),
+        ("ms_win_sigma", 0),
+        ("ms_k", [0, 0.03]),
+        ("ms_weights", [1]),
+        ("device", "cuda:0"),
+        ("batch_size", 0),
+        ("model_variant", "unknown"),
+        ("dtype", "float16"),
+        ("cpu_threads", 0),
+        ("max_image_pixels", 0),
+        ("max_asset_bytes", 0),
+        ("model_manifest", "models/manifest.json"),
+        ("model_manifest_sha256", "X" * 64),
+        ("attention_implementation", "sdpa"),
+        ("model_cache_directory", "models/cache"),
+        ("inference_authorized", "yes"),
+        ("package_versions", {}),
+        ("threshold", 0.5),
+    ],
+)
+def test_setting_failures(key: str, value: Any) -> None:
+    with pytest.raises((ValidationError, CalibrationError)):
+        profile(**{key: value})
+
+
+def test_grid_overrides_and_padding() -> None:
+    assert metric.grid(100, 50, profile()) == ((0, 0),)
+    assert metric.grid(350, 224, profile(stride_px=100)) == ((0, 0), (100, 0), (126, 0))
+    assert len(metric.grid(448, 224, profile(tile_px=196, stride_px=196, ms_win_size=9))) == 6
+    assert len(metric.grid(1536, 1024, profile())) == 117
+    assert len(metric.grid(2048, 2048, profile())) == 324
+    with pytest.raises(CalibrationError, match="side limit"):
+        metric.grid(224, 225, profile(max_native_long_side=224))
+    with pytest.raises(CalibrationError, match="count limit"):
+        metric.grid(448, 448, profile(max_tiles=1))
+    rgb = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+    padded = metric.crop(rgb, 0, 0, 224)
+    assert np.array_equal(padded[-1, -1], rgb[-1, -1])
+    assert np.array_equal(padded[:2, :3], rgb)
+
+
+@given(st.floats(min_value=-1e3, max_value=1e3, allow_nan=False, allow_infinity=False))
+def test_identity_property(value: float) -> None:
+    tokens = np.array([[1, value], [2, value]], dtype=np.float64)
+    assert np.array_equal(metric.cosine_distance(tokens, tokens.copy(), 1e-12), [0, 0])
+
+
+@given(st.integers(0, 254), st.integers(1, 255))
+@settings(max_examples=24)
+def test_injected_change_monotonic_property(base: int, increase: int) -> None:
+    # Monotonicity is an angular/pixel-double invariant, not a claim about learned DINO.
+    low, high = sorted((base, min(255, base + increase)))
+    source = np.zeros((224, 224, 3), dtype=np.uint8)
+    scores = [
+        metric.primary_scores(
+            source, np.full_like(source, v), support(), profile(), synthetic_features
+        )
+        for v in (low, high)
+    ]
+    for name in ("D_far", "D_band"):
+        assert scores[1][name] >= scores[0][name]
+        if high > 0:
+            assert scores[1][name] > 0
+
+
+@given(st.integers(40, 85), st.integers(1, 30), st.integers(4, 24))
+@settings(max_examples=24)
+def test_mask_containment_property(start: int, size: int, band: int) -> None:
+    mask = np.zeros((224, 224), dtype=np.bool_)
+    mask[start : start + size, start : start + size] = True
+    try:
+        tokens = metric.token_regions(mask, profile(exterior_band_px=band))
+    except CalibrationError as error:
+        assert "no far/band tokens" in str(error)
+        return
+    for token in tokens:
+        if token.region in ("far", "band"):
+            assert token.real_pixels == 196 and token.mask_pixels == 0
+            assert not mask[token.y : token.y + 14, token.x : token.x + 14].any()
+            if token.region == "far":
+                assert token.band_pixels == 0
+
+
+def test_inside_only_patch_double_and_coverage() -> None:
+    source = np.zeros((224, 224, 3), dtype=np.uint8)
+    candidate = source.copy()
+    candidate[support()] = 255
+    scores = metric.primary_scores(source, candidate, support(), profile(), synthetic_features)
+    assert scores["D_far"] == scores["D_band"] == 0
+    assert any(t["distance"] > 0 for t in scores["tokens"] if t["mask_pixels"] > 0)
+    assert all(c["covered"] + c["omitted"] == c["pixels"] for c in scores["coverage"].values())
+    assert metric.token_regions(support(), profile(exterior_band_px=28)) != metric.token_regions(
+        support(), profile()
+    )
+
+
+@pytest.mark.parametrize("kind", ["empty", "full", "nonbinary"])
+def test_unscorable_mask(kind: str) -> None:
+    mask = (
+        np.ones((224, 224), dtype=np.bool_)
+        if kind == "full"
+        else np.zeros((224, 224), dtype=np.bool_)
+    )
+    if kind == "nonbinary":
+        mask = mask.astype(np.uint8)
+    with pytest.raises(CalibrationError):
+        metric.token_regions(mask, profile())
+
+
+@pytest.mark.parametrize(
+    "tokens", [np.zeros((1, 2)), np.array([[np.nan, 1]]), np.array([[np.inf, 1]]), np.empty((0, 2))]
+)
+def test_invalid_tokens(tokens: metric.FloatArray) -> None:
+    with pytest.raises(CalibrationError):
+        metric.cosine_distance(tokens, tokens, 1e-12)
+
+
+def test_cosine_range_and_norm_override() -> None:
+    source = np.array([[1.0, 0]])
+    assert metric.cosine_distance(source, -source, 1e-12).tolist() == [1.0]
+    with pytest.raises(CalibrationError, match="near-zero"):
+        metric.cosine_distance(source, source, 2)
+    with pytest.raises(CalibrationError, match="shape"):
+        metric.cosine_distance(source, np.ones((2, 2)), 1e-12)
+
+
+def test_auxiliary_absence_does_not_veto() -> None:
+    rgb = np.zeros((224, 224, 3), dtype=np.uint8)
+    scores = metric.primary_scores(rgb, rgb, support(), profile(), synthetic_features)
+
+    def forbidden(*args: Any) -> float:
+        pytest.fail("no protected crop must never invoke MS")
+
+    auxiliary = metric.protected_ms(rgb, rgb, support(), profile(), forbidden)
+    assert scores["D_far"] == 0 and auxiliary["M_out"] is None
+    assert auxiliary["ms_status"] == "not_applicable"
+
+
+def test_protected_crop_containment_and_tolerance() -> None:
+    rgb = np.zeros((224, 448, 3), dtype=np.uint8)
+    mask = np.zeros(rgb.shape[:2], dtype=np.bool_)
+    mask[:, :224] = True
+    changed = rgb.copy()
+    changed[mask] = 255
+
+    def measure(left: metric.RGBArray, right: metric.RGBArray) -> float:
+        assert np.array_equal(left, right)
+        return 1.0000001
+
+    result = metric.protected_ms(rgb, changed, mask, profile(), measure)
+    assert result["M_out"] == 0 and result["covered_pixels"] == 224**2
+    assert result["crops"][0]["raw_ms_ssim"] > 1
+    with pytest.raises(CalibrationError):
+        metric.protected_ms(rgb, rgb, mask, profile(ms_range_tolerance=0), measure)
+    for raw in (float("nan"), 1.1, -0.1):
+        with pytest.raises(CalibrationError):
+            metric.ms_drift(raw, 1e-6)
+
+
+def test_real_ms_package_cpu_identity_and_override() -> None:
+    # CPU library calculation on generated data; no DINO model construction.
+    import torch
+
+    backend = object.__new__(metric.LocalMetrics)
+    from pytorch_msssim import ms_ssim  # type: ignore[import-untyped]
+
+    backend.torch, backend.ms_ssim, backend.settings = torch, ms_ssim, profile()
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        rgb = np.random.default_rng(3).integers(0, 255, (224, 224, 3), dtype=np.uint8)
+        assert backend.ms(rgb, rgb) == pytest.approx(1)
+        changed = rgb.copy()
+        changed[:, :30] = 0
+        baseline = backend.ms(rgb, changed)
+        backend.settings = profile(
+            ms_win_size=9, ms_win_sigma=2, ms_k=[0.02, 0.04], ms_weights=[0.1, 0.2, 0.2, 0.2, 0.3]
+        )
+        assert backend.ms(rgb, changed) != baseline
+    finally:
+        torch.set_num_threads(previous)
+
+
+def test_global_identity_quantile_and_resize_override() -> None:
+    rgb = np.zeros((50, 100, 3), dtype=np.uint8)
+    scores = metric.global_scores(rgb, rgb, profile(global_long_side=112), synthetic_features)
+    assert scores["D_global_tile"] == scores["D_global_scene"] == 0
+    assert scores["scene_real_size"] == (112, 56)
+    assert metric.nearest_rank([0, 0.1, 1], 0.5) == 0.1
+    assert metric.nearest_rank([0, 0.1, 1], 0.95) == 1
+    for values in ([], [float("nan")], [2.0]):
+        with pytest.raises(CalibrationError):
+            metric.nearest_rank(values, 0.95)
+    rgb = np.zeros((224, 224, 3), dtype=np.uint8)
+    changed = rgb.copy()
+    changed[:, 112:] = 255
+    high = metric.global_scores(rgb, changed, profile(global_long_side=112), synthetic_features)
+    low = metric.global_scores(
+        rgb,
+        changed,
+        profile(global_long_side=112, global_tile_quantile=0.1, global_scene_quantile=0.1),
+        synthetic_features,
+    )
+    assert high["D_global_tile"] > low["D_global_tile"]
+    assert high["D_global_scene"] > low["D_global_scene"]
+
+
+def test_decode_limits_colour_and_canvas() -> None:
+    def encoded(mode: str) -> bytes:
+        stream = io.BytesIO()
+        Image.new(mode, (14, 14)).save(stream, format="PNG")
+        return stream.getvalue()
+
+    data = encoded("RGB")
+    assert metric.decode_rgb(data, profile()).shape == (14, 14, 3)
+    for data_, config in (
+        (data, profile(max_image_pixels=100)),
+        (data, profile(max_asset_bytes=1)),
+        (encoded("RGBA"), profile()),
+    ):
+        with pytest.raises(CalibrationError):
+            metric.decode_rgb(data_, config)
+    with pytest.raises(CalibrationError, match="canvas"):
+        metric.primary_scores(
+            np.zeros((224, 224, 3), dtype=np.uint8),
+            np.zeros((224, 225, 3), dtype=np.uint8),
+            support(),
+            profile(),
+            synthetic_features,
+        )
+
+
+def archive(root: Path, count: int = 2, data: dict[str, bytes] | None = None) -> dict[str, Any]:
+    """Small synthetic historical-label namespace, deliberately not N3's 36 registry."""
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("source", "raw", "mask", "request"):
+        root.joinpath(name + ".blob").write_bytes(data[name] if data else name.encode())
+    rows = []
+    for index in range(count):
+        row = dict.fromkeys(CSV_COLUMNS, "")
+        row.update(
+            item_id=f"tiny-{index}",
+            group="test",
+            case=str(index),
+            route="flux2-klein-images-edit",
+            role="native_raw",
+            edit_request="test",
+            global_edit="no",
+            label_question=LOCAL_LABEL_QUESTION,
+            held_out_3_seen="yes",
+            split="calibration",
+        )
+        for asset, name in (
+            ("source", "source"),
+            ("output", "raw"),
+            ("raw", "raw"),
+            ("mask", "mask"),
+            ("edit_request_evidence", "request"),
+        ):
+            row[asset + "_path"] = name + ".blob"
+            row[asset + "_sha256"] = sha(root.joinpath(name + ".blob").read_bytes())
+        rows.append(row)
+
+    def write_csv(path: str, records: list[dict[str, str]], columns: tuple[str, ...]) -> None:
+        with root.joinpath(path).open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(records)
+
+    write_csv("canonical.csv", rows, CSV_COLUMNS)
+    package = sha(root.joinpath("canonical.csv").read_bytes())
+    for index, row in enumerate(rows):
+        row.update(label="good" if index == 0 else "bad", package_id=package)
+    write_csv("returned.csv", rows, (*CSV_COLUMNS, "package_id"))
+    items = [{**row, "global_edit": False, "held_out_3_seen": True} for row in rows]
+    manifest = {
+        "schema_version": LABEL_PACKAGE_SCHEMA_VERSION,
+        "package_id": package,
+        "labels_csv_sha256": package,
+        "label_questions": LABEL_QUESTIONS,
+        "items": items,
+    }
+    root.joinpath("manifest.json").write_text(json.dumps(manifest))
+    n3 = {
+        "package_id": package,
+        "returned_sha256": sha(root.joinpath("returned.csv").read_bytes()),
+        "manifest_sha256": sha(root.joinpath("manifest.json").read_bytes()),
+    }
+    root.joinpath("n3.json").write_text(json.dumps(n3))
+    return {
+        "schema_version": pilot.FREEZE_SCHEMA,
+        "mode": "archive_calibration_only",
+        "thresholds": None,
+        "held_out": "not_run",
+        "qualifying_fit": "insufficient_sample",
+        "rows": [{"item_id": r["item_id"], "row_sha256": pilot.row_digest(r)} for r in rows],
+        "inputs": {
+            name: {"path": path, "sha256": sha(root.joinpath(path).read_bytes())}
+            for name, path in (
+                ("canonical_csv", "canonical.csv"),
+                ("returned_csv", "returned.csv"),
+                ("manifest", "manifest.json"),
+                ("n3_report", "n3.json"),
+            )
+        },
+    }
+
+
+def test_generic_archive_ingestion(tmp_path: Path) -> None:
+    freeze = archive(tmp_path, 3)
+    rows, assets = pilot.ingest_archive(tmp_path, freeze, profile())
+    assert len(rows) == 3 and len(assets) == 4
+
+
+@pytest.mark.parametrize(
+    "attack", ["row_order", "row_hash", "asset", "path", "manifest", "threshold", "input", "size"]
+)
+def test_archive_binding_failures(tmp_path: Path, attack: str) -> None:
+    freeze = archive(tmp_path)
+    config = profile()
+    if attack == "row_order":
+        freeze["rows"].reverse()
+    elif attack == "row_hash":
+        freeze["rows"][0]["row_sha256"] = "0" * 64
+    elif attack == "asset":
+        tmp_path.joinpath("raw.blob").write_bytes(b"tampered")
+    elif attack == "path":
+        freeze["inputs"]["canonical_csv"]["path"] = ".secrets/no-read"
+    elif attack == "manifest":
+        tmp_path.joinpath("manifest.json").write_text("{}")
+    elif attack == "threshold":
+        freeze["thresholds"] = {"far": 1}
+    elif attack == "input":
+        del freeze["inputs"]["n3_report"]
+    else:
+        config = profile(max_asset_bytes=1)
+    with pytest.raises(CalibrationError):
+        pilot.ingest_archive(tmp_path, freeze, config)
+
+
+def test_strict_csv_and_ranks() -> None:
+    for data in (b"", b"item_id\na\na\n", b'item_id\n"a\n', b"item_id\na,b\n"):
+        with pytest.raises(CalibrationError):
+            pilot.read_csv(data, ("item_id",))
+    assert pilot.rank_summary([0, 0.5], [0.5])["pairwise_bad_greater"] == 0.75
+    assert pilot.rank_summary([], [1])["pairwise_bad_greater"] is None
+    summary = pilot.summarize(
+        [
+            {"route": "a", "role": "raw", "eligibility": "diagnostic", "label": "good", "D_far": 0},
+            {"route": "b", "role": "raw", "eligibility": "diagnostic", "label": "bad", "D_far": 1},
+        ]
+    )
+    assert len(summary) == 2
+    assert all(s["metrics"]["D_far"]["pairwise_bad_greater"] is None for s in summary)
+
+
+def test_manifest_metadata_pending_and_prerequisites() -> None:
+    with pytest.raises(CalibrationError, match="PM metadata"):
+        metric.approved_manifest(ROOT, "configs/artifacts/dinov2-base.json", None, "base")
+    reasons = metric.prerequisites(
+        ROOT, profile(inference_authorized=False, model_manifest_sha256=None)
+    )
+    assert "metric_model_inference_not_authorized" in reasons
+    assert "approved_dino_manifest_digest_not_supplied" in reasons
+    versions = profile().package_versions | {"numpy": "wrong-version"}
+    assert "package_unavailable_or_mismatched:numpy" in metric.prerequisites(
+        ROOT, profile(package_versions=versions, model_manifest_sha256=None)
+    )
+
+
+@pytest.mark.parametrize("variant", ["small", "base", "large", "giant"])
+def test_manifest_verified_before_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
+) -> None:
+    """Test-owned byte closure and patched weight identity; never real DINO artifacts."""
+    width, layers, heads = metric.ARCHITECTURES[variant]
+    manifest_path = (
+        profile().model_manifest
+        if variant == "small"
+        else f"configs/artifacts/dinov2-{variant}.json"
+    )
+    config = {
+        "model_type": "dinov2",
+        "hidden_size": width,
+        "patch_size": 14,
+        "num_hidden_layers": layers,
+        "num_attention_heads": heads,
+    }
+    files = {
+        "config.json": json.dumps(config).encode(),
+        "model.safetensors": b"synthetic-only",
+        "preprocessor_config.json": json.dumps(
+            {"image_mean": list(profile().rgb_mean), "image_std": list(profile().rgb_std)}
+        ).encode(),
+    }
+    monkeypatch.setattr(metric, "WEIGHT_SHA256", sha(files["model.safetensors"]))
+    template = json.loads(ROOT.joinpath(manifest_path).read_bytes())
+    if variant != "small":
+        template["revision"] = "1" * 40
+    for entry in template["files"]:
+        data = files[entry["filename"]]
+        entry.update(sha256=sha(data), size_bytes=len(data))
+    location = tmp_path / manifest_path
+    location.parent.mkdir(parents=True)
+    location.write_text(json.dumps(template))
+    snapshot = tmp_path / template["destination"]
+    snapshot.mkdir(parents=True)
+    for name, data in files.items():
+        snapshot.joinpath(name).write_bytes(data)
+    snapshot.joinpath(".artifact-manifest.json").write_text(json.dumps(template))
+    config_ = profile(
+        model_variant=variant,
+        model_manifest=manifest_path,
+        model_manifest_sha256=sha(location.read_bytes()),
+    )
+    assert metric.prerequisites(tmp_path, config_) == []
+    snapshot.joinpath("model.safetensors").write_bytes(b"bad")
+    with pytest.raises(ArtifactVerificationError):
+        metric.prerequisites(tmp_path, config_)
+    template["repository"] = "other/model"
+    location.write_text(json.dumps(template))
+    with pytest.raises(CalibrationError, match="identity"):
+        metric.approved_manifest(tmp_path, manifest_path, None, variant)
+
+
+def test_backend_options_cpu_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    from transformers import Dinov2Model
+
+    observed: dict[str, Any] = {}
+
+    class SyntheticModel:
+        def to(self, **kwargs: Any) -> SyntheticModel:
+            observed["to"] = kwargs
+            return self
+
+        def eval(self) -> SyntheticModel:
+            observed["eval"] = True
+            return self
+
+        def __call__(self, *, pixel_values: Any) -> Any:
+            observed["input"] = pixel_values
+            assert not torch.is_grad_enabled()
+            return SimpleNamespace(last_hidden_state=torch.ones((1, 257, 384)))
+
+    def load(path: str, **kwargs: Any) -> Any:
+        observed["load"] = kwargs
+        return SyntheticModel()
+
+    monkeypatch.setattr(metric, "prerequisites", lambda *args: [])
+    monkeypatch.setattr(
+        metric, "approved_manifest", lambda *args: SimpleNamespace(destination="models/synthetic")
+    )
+    monkeypatch.setattr(Dinov2Model, "from_pretrained", load)
+    previous = torch.get_num_threads()
+    backend = metric.LocalMetrics(ROOT, profile(cpu_threads=2))
+    try:
+        assert torch.get_num_threads() == 2
+        tokens = backend.extract(np.full((224, 224, 3), 128, dtype=np.uint8))
+        assert tokens.shape == (256, 384)
+        assert observed["load"] == {
+            "local_files_only": True,
+            "use_safetensors": True,
+            "attn_implementation": "eager",
+            "cache_dir": str(ROOT / ".cache/n4-pilot"),
+            "dtype": torch.float32,
+        }
+        assert observed["to"] == {"device": "cpu", "dtype": torch.float32}
+        assert observed["eval"] is True
+        expected = (128 / 255 - torch.tensor(profile().rgb_mean)) / torch.tensor(profile().rgb_std)
+        assert torch.allclose(observed["input"][0, :, 0, 0], expected)
+    finally:
+        backend.close()
+        backend.close()
+    assert not hasattr(backend, "model") and torch.get_num_threads() == previous
+
+    def failed(*args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Dinov2Model, "from_pretrained", failed)
+    with pytest.raises(KeyboardInterrupt):
+        metric.LocalMetrics(ROOT, profile(cpu_threads=2))
+    assert torch.get_num_threads() == previous
+
+
+def report_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    root, code = tmp_path / "archive", tmp_path / "code"
+    rgb = np.zeros((224, 448, 3), dtype=np.uint8)
+    mask = np.zeros((224, 448), dtype=np.uint8)
+    mask[84:140, 84:140] = 255
+    payload = {"request": b"synthetic request"}
+    for name, pixels in (("source", rgb), ("raw", rgb), ("mask", mask)):
+        stream = io.BytesIO()
+        Image.fromarray(pixels).save(stream, format="PNG")
+        payload[name] = stream.getvalue()
+    freeze = archive(root, data=payload)
+    for name in (
+        *pilot.CODE_FILES,
+        profile().model_manifest,
+        "tasks/R3_N4_PREREGISTRATION_DRAFT.md",
+        "tasks/R3_N4_PREREG_REVIEW_2_GEMINI.md",
+    ):
+        path = code / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"synthetic closure")
+    config_path = code / "configs/evaluation/r3-n4-archive-pilot.json"
+    config_path.write_bytes(PROFILE.read_bytes())
+    freeze.update(
+        stage="ready_for_cpu_pilot",
+        base_commit="synthetic-base",
+        profile_sha256=sha(config_path.read_bytes()),
+        preregistration_sha256=sha(b"synthetic closure"),
+        review_sha256=sha(b"synthetic closure"),
+    )
+    freeze_path = code / "freeze.json"
+    freeze_path.write_text(json.dumps(freeze))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="synthetic-base"))
+    return {
+        "project_root": root,
+        "code_root": code,
+        "freeze_path": freeze_path,
+        "freeze_sha256": sha(freeze_path.read_bytes()),
+        "profile_path": config_path,
+        "profile_sha256": sha(config_path.read_bytes()),
+        "output": code / ".tmp/calibration/report.json",
+    }
+
+
+def test_report_lifecycle_immutability_and_single_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = report_fixture(tmp_path, monkeypatch)
+    events = []
+
+    class SyntheticBackend:
+        def __init__(self, *args: Any) -> None:
+            events.append("load")
+
+        def extract(self, rgb: metric.RGBArray) -> metric.FloatArray:
+            return synthetic_features(rgb)
+
+        def ms(self, *args: Any) -> float:
+            raise RuntimeError("synthetic auxiliary failure")
+
+        def close(self) -> None:
+            events.append("close")
+
+    monkeypatch.setattr(pilot, "LocalMetrics", SyntheticBackend)
+    monkeypatch.setattr(pilot, "prerequisites", lambda *a: [])
+    report = pilot.run_pilot(**options)
+    assert events == ["load", "close"]
+    assert report["row_count"] == 2 and report["thresholds"] is None
+    assert report["held_out"] == "not_run" and report["adopted"] is False
+    assert all(
+        item["ms_status"] == "unavailable" and item["D_far"] == 0 for item in report["items"]
+    )
+    assert report["qualifying_fit"] == "insufficient_sample"
+    assert (options["code_root"] / report["attempt_record"]).exists()
+    with pytest.raises(CalibrationError, match="never overwrite"):
+        pilot.run_pilot(**options)
+    # Removing a report cannot grant another scoring attempt.
+    options["output"].unlink()
+    options["output"] = options["output"].with_name("different-output.json")
+    with pytest.raises(FileExistsError):
+        pilot.run_pilot(**options)
+    assert events == ["load", "close"]
+
+
+def test_report_build_freeze_and_stale_profile_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = report_fixture(tmp_path, monkeypatch)
+    seal = json.loads(options["freeze_path"].read_bytes())
+    seal["stage"] = "decision173_build_only"
+    options["freeze_path"].write_text(json.dumps(seal))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+    with pytest.raises(CalibrationError, match="build-only"):
+        pilot.run_pilot(**options)
+    assert not options["output"].exists()
+    seal["profile_sha256"] = "0" * 64
+    options["freeze_path"].write_text(json.dumps(seal))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+    with pytest.raises(CalibrationError, match="profile mismatch"):
+        pilot.run_pilot(**options)
+
+
+def test_report_missing_prerequisites_no_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = report_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(pilot, "prerequisites", lambda *a: ["synthetic missing artifact"])
+    monkeypatch.setattr(pilot, "LocalMetrics", lambda *a: pytest.fail("backend must not load"))
+    report = pilot.run_pilot(**options)
+    assert report["experiment_status"] == "not_run"
+    assert all(item["D_far"] is None for item in report["items"])
+
+
+def test_bootstrap_cli_pending_metadata_refuses_without_network() -> None:
+    environment = dict(
+        os.environ,
+        PYTHONPATH=(ROOT / "src").as_posix(),
+        PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/n4_artifact_bootstrap.py"),
+            "--project-root",
+            str(ROOT),
+            "--code-root",
+            str(ROOT),
+            "--manifest",
+            "configs/artifacts/dinov2-base.json",
+            "--variant",
+            "base",
+            "--lock-timeout-seconds",
+            "60",
+            "--stale-lock-seconds",
+            "600",
+        ],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 2 and "PM metadata required" in result.stderr
+
+
+def test_bootstrap_policy_and_lock_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "n4_bootstrap_test", ROOT / "scripts/n4_artifact_bootstrap.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    observed: dict[str, Any] = {}
+    monkeypatch.setattr(
+        module, "approved_manifest", lambda *a: SimpleNamespace(destination="models/synthetic")
+    )
+
+    def ensure(self: Any, manifest: Any) -> Any:
+        observed.update(
+            enabled=self.policy.enabled,
+            wait=self.lock_timeout_seconds,
+            stale=self.stale_lock_seconds,
+        )
+        return SimpleNamespace(manifest_sha256="0" * 64, downloaded=True)
+
+    monkeypatch.setattr(module.ArtifactBootstrapper, "ensure", ensure)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bootstrap",
+            "--project-root",
+            str(ROOT),
+            "--code-root",
+            str(ROOT),
+            "--manifest",
+            profile().model_manifest,
+            "--variant",
+            "small",
+            "--lock-timeout-seconds",
+            "0.5",
+            "--stale-lock-seconds",
+            "75",
+            "--allow-download",
+        ],
+    )
+    assert module.main() == 0
+    assert observed == {"enabled": True, "wait": 0.5, "stale": 75.0}
+
+
+def test_report_primary_failure_cleanup_and_null(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = report_fixture(tmp_path, monkeypatch)
+    events = []
+
+    class FailingSyntheticBackend:
+        def __init__(self, *args: Any) -> None:
+            pass
+
+        def extract(self, rgb: metric.RGBArray) -> metric.FloatArray:
+            raise RuntimeError("synthetic token failure")
+
+        def close(self) -> None:
+            events.append("close")
+
+    monkeypatch.setattr(pilot, "LocalMetrics", FailingSyntheticBackend)
+    monkeypatch.setattr(pilot, "prerequisites", lambda *a: [])
+    report = pilot.run_pilot(**options)
+    assert events == ["close"]
+    assert all(
+        item["primary_outcome"] == "unverifiable" and item["D_far"] is None
+        for item in report["items"]
+    )
+
+
+# Decision 174 tests use only labelled CPU tensors and CUDA bookkeeping doubles.
+@pytest.mark.parametrize(
+    "variant,width", [("small", 384), ("base", 768), ("large", 1024), ("giant", 1536)]
+)
+def test_size_configuration_and_width_double(variant: str, width: int) -> None:
+    cfg = profile(model_variant=variant, device="cuda", dtype="float16", batch_size=3)
+    assert metric.ARCHITECTURES[cfg.model_variant][0] == width
+    assert cfg.batch_size == 3
+    assert profile(device="cuda", dtype="float32").dtype == "float32"
+
+
+@given(st.integers(min_value=-1000, max_value=0))
+def test_batch_validation_property(value: int) -> None:
+    with pytest.raises(ValidationError):
+        profile(batch_size=value)
+
+
+def test_cpu_batching_override_and_cleanup_double(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    from transformers import Dinov2Model
+
+    observed: list[int] = []
+
+    class BatchDouble:
+        def to(self, **kwargs: Any) -> BatchDouble:
+            return self
+
+        def eval(self) -> BatchDouble:
+            return self
+
+        def __call__(self, *, pixel_values: Any) -> Any:
+            observed.append(pixel_values.shape[0])
+            return SimpleNamespace(last_hidden_state=torch.ones((pixel_values.shape[0], 257, 384)))
+
+    monkeypatch.setattr(metric, "prerequisites", lambda *args: [])
+    monkeypatch.setattr(
+        metric, "approved_manifest", lambda *args: SimpleNamespace(destination="models/test")
+    )
+    monkeypatch.setattr(Dinov2Model, "from_pretrained", lambda *a, **k: BatchDouble())
+    backend = metric.LocalMetrics(ROOT, profile(batch_size=3))
+    pixels = np.full((224, 448, 3), 128, dtype=np.uint8)
+    mask = np.zeros((224, 448), dtype=np.bool_)
+    mask[84:140, 84:140] = True
+    try:
+        values = metric.primary_scores(
+            pixels, pixels.copy(), mask, backend.settings, backend.extract
+        )
+        assert values["D_far"] == 0 and observed == [3, 3]
+        with pytest.raises(CalibrationError, match="batch size"):
+            backend.extract_many([pixels] * 4)
+        with pytest.raises(CalibrationError, match="matching image shapes"):
+            backend.extract_many([pixels, pixels[:, :224]])
+    finally:
+        backend.close()
+    with pytest.raises(CalibrationError, match="closed"):
+        backend.extract(pixels)
+
+
+@pytest.mark.parametrize("failure", [None, "load", "transfer", "forward", "interrupt", "oom"])
+@pytest.mark.parametrize("dtype", ["float16", "float32"])
+def test_cuda_lifecycle_and_dtype_double(
+    monkeypatch: pytest.MonkeyPatch, failure: str | None, dtype: str
+) -> None:
+    """No CUDA tensor is created: all device requests are intercepted onto CPU."""
+    import torch
+    from transformers import Dinov2Model
+
+    memory = {"allocated": 0, "reserved": 0}
+    events: list[str] = []
+    requested: list[dict[str, Any]] = []
+    previous = torch.get_num_threads()
+    original_to, original_tensor = torch.Tensor.to, torch.tensor
+    tensor_dtype = getattr(torch, dtype)
+
+    def cpu_to(self: Any, *args: Any, **kwargs: Any) -> Any:
+        requested.append(dict(kwargs))
+        if kwargs.get("device") == "cuda":
+            kwargs = kwargs | {"device": "cpu"}
+        return original_to(self, *args, **kwargs)
+
+    def cpu_tensor(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("device") == "cuda":
+            kwargs = kwargs | {"device": "cpu"}
+        return original_tensor(*args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", cpu_to)
+    monkeypatch.setattr(torch, "tensor", cpu_tensor)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: events.append("sync"))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("empty"))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: memory["allocated"])
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: memory["reserved"])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (8000 - memory["reserved"], 8000))
+    monkeypatch.setattr(gc, "collect", lambda: events.append("gc"))
+    monkeypatch.setattr(metric, "prerequisites", lambda *args: [])
+    monkeypatch.setattr(
+        metric, "approved_manifest", lambda *args: SimpleNamespace(destination="models/test")
+    )
+
+    class CudaDouble:
+        def to(self, **kwargs: Any) -> CudaDouble:
+            if kwargs["device"] == "cuda":
+                assert kwargs["dtype"] == tensor_dtype
+                memory.update(allocated=100, reserved=200)
+                if failure == "transfer":
+                    raise RuntimeError("test transfer failure")
+            else:
+                memory.update(allocated=0, reserved=0)
+            return self
+
+        def eval(self) -> CudaDouble:
+            return self
+
+        def __call__(self, *, pixel_values: Any) -> Any:
+            assert pixel_values.device.type == "cpu" and pixel_values.dtype == tensor_dtype
+            if failure == "forward":
+                raise RuntimeError("test forward failure")
+            if failure == "interrupt":
+                raise KeyboardInterrupt
+            if failure == "oom":
+                raise torch.cuda.OutOfMemoryError("test-only OOM")
+            return SimpleNamespace(last_hidden_state=torch.ones((2, 257, 768), dtype=tensor_dtype))
+
+    def load(*args: Any, **kwargs: Any) -> CudaDouble:
+        assert kwargs["local_files_only"] is True and kwargs["dtype"] == tensor_dtype
+        if failure == "load":
+            raise RuntimeError("test load failure")
+        return CudaDouble()
+
+    monkeypatch.setattr(Dinov2Model, "from_pretrained", load)
+    backend = None
+    try:
+        backend = metric.LocalMetrics(
+            ROOT,
+            profile(device="cuda", dtype=dtype, batch_size=2, model_variant="base", cpu_threads=2),
+        )
+        tokens = backend.extract_many([np.zeros((224, 224, 3), dtype=np.uint8)] * 2)
+        assert failure is None and len(tokens) == 2 and tokens[0].shape == (256, 768)
+        assert any(v.get("device") == "cuda" and v.get("dtype") == tensor_dtype for v in requested)
+    except (RuntimeError, KeyboardInterrupt, metric.N4ResourceError):
+        assert failure is not None
+    finally:
+        if backend is not None:
+            backend.close()
+            backend.close()
+            assert backend.release["allocator_returned_to_baseline"] is True
+    assert memory == {"allocated": 0, "reserved": 0}
+    assert torch.get_num_threads() == previous
+    assert "gc" in events and "empty" in events
+
+
+def gpu_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    options = report_fixture(tmp_path, monkeypatch)
+    settings = profile(device="cuda", dtype="float16", batch_size=2)
+    options["profile_path"].write_text(settings.model_dump_json())
+    options["profile_sha256"] = sha(options["profile_path"].read_bytes())
+    seal = json.loads(options["freeze_path"].read_bytes())
+    seal.update(
+        stage="ready_for_gpu_comparison",
+        profile_sha256=options["profile_sha256"],
+        model_variant="small",
+        exploratory=True,
+        selected=False,
+        promoted=False,
+        model_revision=metric.MODEL_REVISION,
+        model_repository=metric.MODEL_REPOSITORY,
+        artifact_manifest_sha256=settings.model_manifest_sha256,
+    )
+    options["freeze_path"].write_text(json.dumps(seal))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+    return options | {"driver_timeout_seconds": 0.7}
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["success", "no_cuda", "two_devices", "failure", "interrupt", "release", "device_release"],
+)
+def test_gpu_reporting_lifecycle_double(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    events: list[str] = []
+    state = {"after": False}
+    cuda = SimpleNamespace(
+        is_available=lambda: outcome != "no_cuda",
+        device_count=lambda: 2 if outcome == "two_devices" else 1,
+        synchronize=lambda: events.append("sync"),
+        empty_cache=lambda: events.append("empty"),
+        mem_get_info=lambda: (
+            7000 if outcome == "device_release" and state["after"] else 7900,
+            8000,
+        ),
+        memory_allocated=lambda: 100 if outcome == "release" and state["after"] else 0,
+        memory_reserved=lambda: 100 if outcome == "release" and state["after"] else 0,
+        max_memory_allocated=lambda: 200,
+        max_memory_reserved=lambda: 300,
+        reset_peak_memory_stats=lambda: events.append("reset"),
+        get_device_name=lambda: "labelled GPU double",
+    )
+    monkeypatch.setattr(
+        gpu,
+        "_torch",
+        lambda: SimpleNamespace(
+            cuda=cuda, __version__="test", version=SimpleNamespace(cuda="test")
+        ),
+    )
+    monkeypatch.setattr(gc, "collect", lambda: events.append("gc"))
+
+    def driver(*a: Any, **kwargs: Any) -> Any:
+        assert kwargs["timeout"] == 0.7
+        return SimpleNamespace(stdout="test-driver\n")
+
+    monkeypatch.setattr(subprocess, "run", driver)
+
+    def run(**kwargs: Any) -> dict[str, Any]:
+        events.append("model")
+        assert kwargs["exploratory"] is True
+        state["after"] = True
+        if outcome == "failure":
+            raise RuntimeError("labelled runtime failure")
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        report = {"experiment_status": "diagnostics_only", "items": [], "strata": []}
+        kwargs["output"].parent.mkdir(parents=True, exist_ok=True)
+        kwargs["output"].write_text(json.dumps(report))
+        return report
+
+    monkeypatch.setattr(gpu, "run_pilot", run)
+    report = gpu.run_gpu(**options)
+    assert (
+        report["selected"] is False
+        and report["promoted"] is False
+        and report["held_out"] == "not_run"
+    )
+    if outcome in {"no_cuda", "two_devices"}:
+        assert "model" not in events and report["vram_before"] is None
+        assert report["status"] == ("skipped_no_cuda" if outcome == "no_cuda" else "failed")
+    else:
+        assert report["environment"]["driver"] == "test-driver"
+        assert report["vram_peak"] == {"allocated_bytes": 200, "reserved_bytes": 300}
+        assert "gc" in events and "empty" in events
+        assert (
+            report["status"]
+            == {
+                "success": "diagnostics_only",
+                "failure": "failed",
+                "interrupt": "interrupted",
+                "release": "failed_release",
+                "device_release": "failed_release",
+            }[outcome]
+        )
+        assert report["allocator_returned_to_baseline"] is (outcome != "release")
+        assert report["device_free_returned_to_baseline"] is (outcome != "device_release")
+    options["output"] = options["output"].with_name("different.json")
+    with pytest.raises(FileExistsError):
+        gpu.run_gpu(**options)
+
+
+def test_gpu_seal_definitions_and_digest_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    root = tmp_path
+    primary = profile().model_dump(mode="json")
+    primary_path = root / "primary-profile.json"
+    primary_path.write_text(json.dumps(primary))
+    freeze = {"stage": "ready_for_cpu_pilot", "profile_sha256": sha(primary_path.read_bytes())}
+    freeze_path = root / "primary.json"
+    freeze_path.write_text(json.dumps(freeze))
+    selected = profile(device="cuda", dtype="float16", batch_size=2)
+    selected_path = root / "profile.json"
+    selected_path.write_text(selected.model_dump_json())
+    monkeypatch.setattr(
+        gpu,
+        "approved_manifest",
+        lambda *a: SimpleNamespace(
+            repository="facebook/dinov2-small", revision=metric.MODEL_REVISION
+        ),
+    )
+    options: dict[str, Any] = {
+        "code_root": root,
+        "primary_freeze": freeze_path,
+        "primary_freeze_sha256": sha(freeze_path.read_bytes()),
+        "primary_profile": primary_path,
+        "profile_path": selected_path,
+        "profile_sha256": sha(selected_path.read_bytes()),
+        "output": root / ".tmp/calibration/seal.json",
+    }
+    seal = gpu.seal_gpu(**options)
+    assert seal["promoted"] is False and seal["model_revision"] == metric.MODEL_REVISION
+    options["output"] = options["output"].with_name("changed.json")
+    selected_path.write_text(
+        profile(device="cuda", dtype="float16", global_tile_quantile=0.5).model_dump_json()
+    )
+    options["profile_sha256"] = sha(selected_path.read_bytes())
+    with pytest.raises(CalibrationError, match="metric definitions"):
+        gpu.seal_gpu(**options)
+    options["profile_sha256"] = "0" * 64
+    with pytest.raises(CalibrationError):
+        gpu.seal_gpu(**options)
+
+
+@pytest.mark.parametrize("variant", ["base", "large", "giant"])
+def test_exploratory_null_manifest_refuses_before_use(variant: str) -> None:
+    data = json.loads((ROOT / f"configs/artifacts/dinov2-{variant}.json").read_bytes())
+    assert data["revision"] is None
+    assert all(entry["sha256"] is None and entry["size_bytes"] is None for entry in data["files"])
+    with pytest.raises(CalibrationError, match="PM metadata"):
+        metric.approved_manifest(ROOT, f"configs/artifacts/dinov2-{variant}.json", None, variant)
+
+
+@pytest.mark.parametrize(
+    "change", [{"device": "cuda"}, {"batch_size": 2}, {"model_variant": "base"}]
+)
+def test_registered_cpu_seal_cannot_authorize_exploration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    options = report_fixture(tmp_path, monkeypatch)
+    options["profile_path"].write_text(profile(**change).model_dump_json())
+    options["profile_sha256"] = sha(options["profile_path"].read_bytes())
+    freeze = json.loads(options["freeze_path"].read_bytes())
+    freeze["profile_sha256"] = options["profile_sha256"]
+    options["freeze_path"].write_text(json.dumps(freeze))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+    with pytest.raises(CalibrationError, match="registered primary"):
+        pilot.run_pilot(**options)
+
+
+def test_resource_failure_stops_rows_and_closes_double(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = report_fixture(tmp_path, monkeypatch)
+    events: list[str] = []
+
+    class ResourceDouble:
+        def __init__(self, *args: Any) -> None:
+            pass
+
+        def extract(self, rgb: metric.RGBArray) -> metric.FloatArray:
+            events.append("extract")
+            raise metric.N4ResourceError("test-only out of memory")
+
+        def close(self) -> None:
+            events.append("close")
+
+    monkeypatch.setattr(pilot, "LocalMetrics", ResourceDouble)
+    monkeypatch.setattr(pilot, "prerequisites", lambda *a: [])
+    with pytest.raises(metric.N4ResourceError):
+        pilot.run_pilot(**options)
+    assert events == ["extract", "close"] and not options["output"].exists()
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
+def test_gpu_driver_deadline_validation(timeout: float) -> None:
+    from image_correction import n4_gpu as gpu
+
+    with pytest.raises(CalibrationError, match="driver timeout"):
+        gpu.run_gpu(
+            project_root=ROOT,
+            code_root=ROOT,
+            freeze_path=Path("unused"),
+            freeze_sha256="0" * 64,
+            profile_path=PROFILE,
+            profile_sha256="0" * 64,
+            output=Path("unused"),
+            driver_timeout_seconds=timeout,
+        )
+
+
+@pytest.mark.parametrize("stale_identity", [False, True])
+def test_exploratory_pilot_identity_and_code_closure_double(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale_identity: bool
+) -> None:
+    options = gpu_fixture(tmp_path, monkeypatch)
+    del options["driver_timeout_seconds"]
+    for path in ("src/image_correction/n4_gpu.py", "scripts/n4_gpu_comparison.py"):
+        location = options["code_root"] / path
+        location.parent.mkdir(parents=True, exist_ok=True)
+        location.write_bytes(b"labelled test-only closure")
+    events: list[str] = []
+
+    class ExploratoryDouble:
+        def __init__(self, *args: Any) -> None:
+            events.append("load")
+
+        def extract(self, rgb: metric.RGBArray) -> metric.FloatArray:
+            return synthetic_features(rgb)
+
+        def ms(self, *args: Any) -> float:
+            return 1.0
+
+        def close(self) -> None:
+            events.append("close")
+
+    monkeypatch.setattr(pilot, "LocalMetrics", ExploratoryDouble)
+    monkeypatch.setattr(pilot, "prerequisites", lambda *a: [])
+    monkeypatch.setattr(
+        pilot,
+        "approved_manifest",
+        lambda *a: SimpleNamespace(
+            repository=metric.MODEL_REPOSITORY,
+            revision="2" * 40 if stale_identity else metric.MODEL_REVISION,
+        ),
+    )
+    if stale_identity:
+        with pytest.raises(CalibrationError, match="artifact identity"):
+            pilot.run_pilot(**options, exploratory=True)
+        assert not events
+    else:
+        report = pilot.run_pilot(**options, exploratory=True)
+        assert report["device"] == "cuda" and report["exploratory"] is True
+        assert report["model_revision"] == metric.MODEL_REVISION
+        assert "src/image_correction/n4_gpu.py" in report["code_files_sha256"]
+        assert report["selected"] is False and report["promoted"] is False
+        assert events == ["load", "close"]

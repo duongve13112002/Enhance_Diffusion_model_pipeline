@@ -1341,3 +1341,553 @@ python scripts/bounded_drift_realdata.py ingest-labels --project-root D:/Project
 - **What was already done:** Implementation, all 33 tracked attack mappings, properties, eight mutants, affected/static checks, one real run, scratch cleanup and this report.
 - **What the next agent must do:** Independent high-risk review of this diff/report; PM/user decide new data or method changes. Neither SDXL composite nor FLUX separates these sets under the registered rule.
 - **What must not be repeated:** Real scoring or retuning on this same evidence, v2 label reuse, synthetic substitution for fresh test failures, calibration-to-test migration, profile adoption, secrets/package/evidence edits, shared PM-document updates or sandbox commit attempts.
+
+## N4 pilot (option b)
+
+Date: 2026-10-08. Authority: user decision 170a; branch `r3-bounded-drift-20261006`, base `0e83fa6679d652d6f42373d9e86266979da200fe`. This section instantiates `AGENT_TASK_TEMPLATE.md` before runtime edits.
+
+### Task brief
+
+- **Task name:** R3-P N4 archive-only CPU pilot.
+- **Responsible role:** Implementer, GPT-6.1 Sol, high effort; binding and experimental integrity are high risk.
+- **Preloaded skills:** None; reuse accepted research and inspect installed sources offline.
+- **Objective / expected output:** Implement registered DINO patch-distance and conditional MS-SSIM diagnostics, general frozen-row ingestion, synthetic/property/mutation checks, and one create-only archive attempt/report.
+- **Current status:** PLANNING; resource/permission preflight pending.
+- **What was already done:** Read revision 2, both Gemini reviews, metric options, N3 task/scorer, entrypoint docs and lessons; verified branch/base and clean Git state, report digest, interpreter/import origin and installed metadata.
+- **Scope and affected files:** Dedicated N4 library, profile, CLI and tests; this handoff and local planning/status/context/research records. Existing production settings, labels and archive evidence stay immutable.
+- **Acceptance criteria:** Frozen row/input/profile identity before metrics; no fixed N3 36-row registry in reusable ingestion; tiny CPU fixtures and Hypothesis; 3-10 targeted mutants; static tools once; single archive attempt with missing prerequisites honestly not_run; no threshold promotion.
+- **Constraints and security cautions:** CPU only; no model/provider/network calls, GPU, installs, secrets, commits or pushes; canonical venv read-only. No private-image copies into tracked files. Worktree-owned scratch and reports only.
+- **What must not be repeated:** N3 scoring, archive-as-held-out claims, threshold fitting/adoption, synthetic substitution for real bads, relabelling, alternative metrics or silent package/model substitutions.
+
+### Configuration impact
+
+Dedicated `N4PilotSettings` in `src/image_correction/n4_preservation.py`, example `configs/evaluation/r3-n4-archive-pilot.json`. All fields required (no hidden defaults): geometry (crop/stride/band/side/crop caps and global resize/quantiles); normalization/norm guard; MS window/sigma/K/five weights/range tolerance; explicit CPU/FP32/threads; image/byte limits; expected package versions; model snapshot/closure manifest (nullable means unavailable, not a fallback); inference authorization flag. Pilot CLI explicitly supplies project root, frozen inventory/digest, profile/digest and output. Artifact metadata/row registry lives in create-only freeze JSON, not source constants. No thresholds, fitted gate, deployment/provider settings, editor inference, concurrency service or training. Device/dtype/lifecycle and batch-one iteration are explicit restricted protocol, alternate unsupported values fail. Model architecture, patch size, width and published normalization are artifact-bound. Missing approved DINO closure or MS package prevents archive metric execution rather than changing metrics.
+
+### Research required before code and plan
+
+Reuse revision-2 primary-source research; verify installed Dinov2Model forward and final layer-normalized `last_hidden_state`, Pillow RGB decode, NumPy cosine/geometry contracts and package metadata. Selected MS implementation is `pytorch-msssim==1.0.0`, not a custom replacement. Plan: freeze exact archive identities and descriptive statistics; implement pure token geometry/math plus explicit local-only backend and generic ingestion; test/mutate without real models; static checks once; one archive preflight/attempt; report and clean owned scratch. A missing prerequisite yields not_run, never a measured success.
+
+### N4 pilot freeze
+
+Narrow revision 2 as follows before any metric computation:
+
+1. Decision 170a chooses option (b), exactly the returned historical v3 rows: 36 role rows, 27 raw identities, 33 good / 3 bad / 0 unsure. Historical questions/labels are retained as history, not new N4-labelled ground truth. No new labels or split; all rows remain development/calibration forever.
+2. No fitting, operating targets, margin search, cutoffs, clear/flagged classification, held-out evaluation or production gate. Qualifying fit is `insufficient_sample`, confirmation `not_run` regardless of observed separation.
+3. Primary distribution: FLUX native (8 good / 2 bad), subject to geometry. Qwen displaced records and SDXL native/composite/global remain separately labelled diagnostics; never pooled native accuracy. Global bad colour/quality notes do not automatically establish content loss.
+4. Registered metrics unchanged: DINOv2-S/14 matching normalized patch cosine `(1-cos)/2`, maximum far/band over strictly real mask-disjoint patches; protected-crop MS-SSIM auxiliary only; global tile/scene nearest-rank 0.95. Exact numerical profile and input/row hashes are sealed in `.tmp/calibration/r3p-n4-pilot-freeze-20261008.json`; profile SHA is part of that identity.
+5. If available, report per-stratum per-label count/min/median/max, every bad's rank against same-stratum goods, and pairwise fraction `bad>good` with ties half-credit (descriptive rank statistic, not independent AUROC validation). No pooled 3-versus-33 performance statistic; null scores never receive ranks/detection credit. Report coverage/omissions and missing prerequisites for every row.
+6. Model calls are prohibited pending explicit clarification of offline metric inference. Installed `pytorch-msssim` is absent; no approved local DINO snapshot/closure was supplied. No downloads/installations or alternative implementations are authorized. A single preflight attempt may therefore end with all archive metrics `not_run`; it cannot show separation. No private-image decode is necessary on that blocked path.
+
+### Completion report
+
+Pending implementation and verification; required Configuration audit and four handoff labels will be completed below.
+
+Freeze sealed before runtime edits/tests: profile SHA-256 `0aa6d2e060da4069cc402e67ca69b8ea3ae31c173f1fa2b33adc77cc18e1bf4a`; freeze SHA-256 `fdbe514a6c94f5058832ffc69896bbec1c4c9ef45cfbb20b4e13138e568df5ac`. Source/review/report/canonical/returned/manifest digests and exact ordered row digests are in the freeze; no metric scalars were computed while sealing it.
+
+### Decision 173 bootstrap-stage amendment (before further runtime edits)
+
+The earlier partial brief's claim of a clean worktree and absent MS package is superseded: this assignment began with uncommitted N4 files and notes; decision 173 confirms PM installation of `pytorch-msssim==1.0.0`. Approved DINO inference is deferred until PM bootstrap and resumption. **No archive attempt or metric report will be produced in this stage.** Build/test first, stop with an exact PM command; only the resumed stage runs the real pilot once.
+
+**Configuration impact amendment:** replace ad-hoc snapshot/hash mapping with a required project artifact manifest path and optional manifest-byte digest (null explicitly blocks inference); verify using `ArtifactBootstrapper.verify`, never acquisition in the metric code. Repository `facebook/dinov2-small`, revision `ed25f3a31f01632728cabb09d1542f84ab7b0056`, exact `config.json`, `preprocessor_config.json`, `model.safetensors` closure; Apache-2.0. Immutable weight hash is `ae1e99fcefd534ed978cdeb8326f08030c96e28b7a81ffcbc98a857c84d14be1`. HF API metadata access failed (web inaccessible; sandbox HTTP connection unavailable); companion sizes/hashes and exact weight size remain PM-owned pending metadata, never invented. A visibly incomplete manifest refuses before download/load. Dedicated bootstrap CLI takes explicit project/code roots, manifest and lock budgets, with an explicit download flag. All caches/staging use the project's existing bootstrap implementation. Record MS pin in a dedicated CPU evaluation requirements profile, avoiding deployment dependency changes.
+
+**Freeze amendment:** preserve the original seal as history; create a separate decision-173 build seal before synthetic metric tests, binding the updated profile and exact same ordered historical rows/input hashes. CPU batch-one, threads 4, FP32; registered geometry/formulas unchanged. Artifact hashes may be filled and a continuation seal created by PM before the first real score; no metric/row/label/statistic changes are authorized by that step. Report code-file hashes plus base commit/uncommitted status, pinned artifact manifest and all input/asset identities. No held-out result or threshold promotion, even if all three bads rank above goods.
+
+Configuration follow-through: `model_cache_directory` is required in the evaluation profile and contained under the code worktree's `.cache/`; it is explicitly forwarded to Transformers rather than inheriting a user-home cache. This storage-only build amendment changes no metric definition; reseal the build profile before remaining tests.
+
+### Build-stage result and research evidence
+
+**BUILT; real pilot not_run, awaiting PM metadata/bootstrap and resumption.** No archive score report, model download, pretrained inference, threshold, commit or push was produced. Research evidence is in [N062](../docs/note/N062-n4-archive-cpu-pilot.md) (reviewed draft, inspected installed APIs, current metadata, synthetic contracts versus real CPU MS library tests, failed HF API access). Both reviews were read; review 1's blocking findings were addressed in revision 2, review 2 is READY. Implementation stays in separate evaluation modules; existing production gates are unchanged.
+
+Authoritative build seal: `.tmp/calibration/r3p-n4-pilot-build-freeze-v2-20261008.json`, SHA-256 `d749908821c0f28e8b2628f814a7f30757e83edbed7fc64d0075d4ff66eec8bf`; profile SHA-256 `64d0e363c0672c13c8e91b7fe690ff1e7057f03d60497216f70e2386476199de`. Earlier seals are historical and cannot execute. Binding-only validation: `.tmp/calibration/r3p-n4-build-validation-20261008.json`: **36 rows, 27 raw identities, five sources, 96 unique assets**, 33 good/3 bad; all hashes rechecked, no private-image decode or metric calculation. CSV digests and N3 digest remain those sealed above. Runtime explicitly rejects a build-only seal. Registered numerical settings are unchanged: crop 224/stride 112/band 16, side 2048/324 crops; cosine `(1-cos)/2`, real mask-disjoint far/band maxima; MS window 11/sigma 1.5/K 0.01,0.03/registered five weights, auxiliary only; global long side 518 and both quantiles 0.95. Exact profile contains every numerical/resource setting.
+
+Implementation: strict generic historical CSV/manifest/row/asset binding without N3 cardinality or group registry; required validated settings; typed token geometry and metrics; pinned artifact verification before lazy local-only CPU loading; create-only output, code/input/manifest hashes, and one attempt marker per freeze digest. Model/thread ownership is released on success, primary/auxiliary failure and interruption. No protected MS crop is `not_applicable`, numerical failure is auxiliary unavailable, not a primary veto. Composite outside mismatch remains a technical failure. Route/role/eligibility summaries retain nulls; only finite scored rows receive descriptive within-stratum ranks. No pooling of three bads against 33 goods.
+
+**What this pilot can show after resumption:** observed within-archive FLUX bad/good distances and ranks, protected-region coverage, auxiliary sensitivity and whether the CPU computation completes. **It cannot establish:** held-out success, population detection/error rates, production thresholds, Qwen geometry/transport qualification, SDXL seam qualification, global relight invariance, visual/edit/E2E acceptance or latency/memory qualification. Only two FLUX bads and one separate global bad exist; repeated source/role evidence reduces independent information. All rows remain development/calibration forever. Qualifying fit stays `insufficient_sample`, held-out `not_run`, adoption false even with perfect observed ranks.
+
+### Configuration audit (build stage)
+
+Profile: `configs/evaluation/r3-n4-archive-pilot.json`; schema `N4PilotSettings` in `n4_preservation.py`. Tests below are in `tests/unit/test_n4_preservation.py`; every required profile field is individually tested for omission by `test_every_setting_required`, and invalid values by `test_setting_failures`. Source has no operational defaults. CPU requirements are prospective; canonical CUDA-wheel installation was used on CPU only, without modification.
+
+| Configuration path/value | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|
+| `tile_px` 224 | Positive, patch multiple, five-scale support | Pilot JSON | grid_overrides_and_padding; setting_failures | configurable |
+| `stride_px` 112 | Positive, no crop gaps | Pilot JSON | grid_overrides_and_padding (100/196) | configurable |
+| `exterior_band_px` 16 | Positive, binary Chebyshev dilation | Pilot JSON | inside_only_patch_double_and_coverage; mask_containment_property (4-24) | configurable |
+| `max_native_long_side` 2048 | Positive, excess explicitly ineligible | Pilot JSON | grid_overrides_and_padding (224 refusal) | configurable |
+| `max_tiles` 324 | Positive, no truncation | Pilot JSON | grid_overrides_and_padding (1 refusal) | configurable |
+| `global_long_side` 518 | Positive; shared aspect-preserving bicubic size | Pilot JSON | global_identity_quantile_and_resize_override (112) | configurable |
+| `global_tile_quantile` 0.95 | Finite `(0,1]`, nearest-rank | Pilot JSON | global_identity_quantile_and_resize_override (0.1) | configurable |
+| `global_scene_quantile` 0.95 | Same | Pilot JSON | Same (0.1) | configurable |
+| `rgb_mean` | Exact selected artifact normalization | Pilot JSON | setting_failures; backend_options_cpu_and_cleanup forwarding | artifact-bound |
+| `rgb_std` | Positive, exact selected artifact normalization | Pilot JSON | Same | artifact-bound |
+| `norm_epsilon` 1e-12 | Finite positive; reject near-zero norms | Pilot JSON | cosine_range_and_norm_override (2 refusal) | configurable |
+| `ms_range_tolerance` 1e-6 | Finite `[0,1)`; retain raw before bounded clamp | Pilot JSON | protected_crop_containment_and_tolerance (0 refusal) | configurable |
+| `ms_win_size` 11 | Positive odd; five-scale minimum | Pilot JSON | real_ms_package_cpu_identity_and_override (9); setting_failures | configurable |
+| `ms_win_sigma` 1.5 | Finite positive | Pilot JSON | Same (2) | configurable |
+| `ms_k` | Two finite positive constants, passed explicitly | Pilot JSON | Same (0.02/0.04) | configurable |
+| `ms_weights` | Exactly five finite positive values, passed explicitly | Pilot JSON | Same (0.1/0.2/0.2/0.2/0.3) | configurable |
+| `device` cpu | CPU-only enum; no accelerator discovery | Pilot JSON | backend_options_cpu_and_cleanup; cuda refusal | configurable, constrained by safety-bound CPU authorization |
+| `dtype` float32 | FP32-only enum | Pilot JSON | Same; float16 refusal | configurable, constrained registered protocol |
+| `attention_implementation` eager | Exact supported experiment enum | Pilot JSON | backend_options_cpu_and_cleanup; sdpa refusal | configurable |
+| `cpu_threads` 4 | Strict positive integer; restore previous value | Pilot JSON | backend_options_cpu_and_cleanup (2, failure/interrupt/idempotent close) | configurable |
+| `max_image_pixels` 16777216 | Strict positive integer, decode cap | Pilot JSON | decode_limits_colour_and_canvas (100 refusal) | configurable |
+| `max_asset_bytes` 67108864 | Strict positive integer, binding/decode cap | Pilot JSON | decode_limits_colour_and_canvas; archive_binding_failures (1 refusal) | configurable |
+| `inference_authorized` true | Required strict bool; false blocks backend | Pilot JSON | manifest_metadata_pending_and_prerequisites | configurable |
+| `model_manifest` | Project-local configs/artifacts; exact closure/repository/revision/weight identity | Pilot JSON/artifact JSON | manifest_metadata_pending_and_prerequisites; manifest_verified_before_load | configurable path; identity artifact-bound |
+| `model_manifest_sha256` null pending PM | Lowercase SHA-256 when supplied; null prevents loading | Pilot JSON | manifest_verified_before_load (synthetic sealed bytes); stale/bad digest tests | configurable reference; digest artifact-bound |
+| `model_cache_directory` .cache/n4-pilot | Worktree-contained, no traversal/link/reparse/secrets; forwarded explicitly | Pilot JSON | backend_options_cpu_and_cleanup; setting_failures | configurable |
+| `package_versions` | Exact key set, nonempty identities; MS 1.0.0 fixed; installed versions must match | Pilot JSON | manifest_metadata_pending_and_prerequisites (wrong NumPy); setting_failures | configurable bindings; approved MS identity artifact-bound |
+| Artifact `destination` | Contained under models, no links/reparse/secrets | Artifact JSON | synthetic byte-closure verification; synthetic backend alternate destination | configurable |
+| Artifact file names/revision/repository/hash/size/marker | Complete selected three-file set, pinned identity, positive sizes/exact SHA-256; extra files fail via existing verifier | Artifact JSON (five null entries intentionally block) | manifest_verified_before_load; metadata_pending; bootstrap_cli_pending_metadata_refuses_without_network | artifact-bound; completeness safety-bound |
+| CLI project/code roots | Explicit, lexical containment; no secret/link/reparse reads | Both scripts | report_fixture uses separate alternate roots; generic_archive_ingestion; binding path refusal | configurable |
+| CLI freeze path/SHA-256 | Exact schema, rows/order, historical questions, exposed calibration mode; build seal refuses | Pilot CLI, commands below | archive_binding_failures; report_build_freeze_and_stale_profile_refusal | configurable reference; identity artifact-bound |
+| CLI profile path/SHA-256 | Required, exact profile bytes matching freeze | Pilot CLI | report_build_freeze_and_stale_profile_refusal | configurable reference; digest artifact-bound |
+| CLI output | Contained `.tmp/calibration`, create-only; attempt keyed by freeze identity | Pilot CLI | report_lifecycle_immutability_and_single_attempt (different output refused) | configurable; no overwrite/repeat safety-bound |
+| Bootstrap manifest/root/code-root | Explicit selected manifest; no partial metadata accepted | Bootstrap CLI | bootstrap_cli_pending_metadata_refuses_without_network; bootstrap_policy_and_lock_overrides | configurable; selected identity artifact-bound |
+| Bootstrap lock timeout/stale age | Existing bootstrap numeric/finite/minimum validation | Command 60/600 seconds | bootstrap_policy_and_lock_overrides (0.5/75 forwarded); existing bootstrap validation reused | configurable |
+| Bootstrap allow-download | Explicit flag; anonymous policy, no credential loader | PM command only | bootstrap_policy_and_lock_overrides (true), pending metadata CLI (false) | configurable authorization |
+| Model family/variant/task/format | DINOv2-S/14, no registers, feature extraction, safetensors; no substituted family | Exact artifact/code checks | manifest_verified_before_load | artifact-bound |
+| Batch/workers/lifecycle | Batch-one synchronous offline process; lazy eval/inference, release references/restore threads; no warm pool | Restricted CPU experiment | backend_options_cpu_and_cleanup; report_primary_failure_cleanup_and_null | protocol-bound experiment; cleanup safety-bound |
+| Wire/schema/labels/question/role vocabulary, RGB range 255, cosine range math, quantile indexing, five MS scales, bicubic/edge conventions | Registered contracts; no operating threshold or optional gate | Code/doc formulas | properties, global/auxiliary tests, strict_csv_and_ranks | protocol-bound |
+| Patch 14/width 384/layers 12/heads 6, selected normalization | Approved architecture, config verified before load | Code + pinned manifest | manifest_verified_before_load; token identity checks | artifact-bound |
+| No secrets/reparse/link/overwrite, hash identity, null means unavailable, strict composite equality | Security/permission/evidence invariants | Reused N3 guards and N4 refusals | binding/report/manifest tests; unchanged N3 affected suite | safety-bound |
+| Generated pixels, angular encoders, fake model, dummy manifest/labels/Git state | Test-only namespaces; never used for archive inference | Test module | 93 tracked N4 cases including parametrizations | test-only |
+
+No model provider/endpoint/service key, GPU topology/VRAM, editor geometry/steps/guidance/strength/seed, retries, warm pools or training is introduced: this is an offline CPU evaluator. RAM/latency are not qualified; crop/image/byte limits bound admitted work, without claiming measured peak memory. No retained literal classified as defect after self-review; approved identities and protocol/safety math are explicitly classified above.
+
+### Checks, mutants and not_run
+
+| Check | Actual result |
+|---|---|
+| Canonical interpreter/import origin and metadata | PASS; Python 3.12.10, pip 25.0.1, read-only canonical venv, worktree import asserted in primary/tests/CLI and copied-source children |
+| Initial N4 focused tests | 84 passed; later collection failed from an accidental indentation edit, corrected before further checks |
+| Expanded N4 run | 88 passed |
+| N4 + unchanged N3 scorer affected run | **192 passed, 1 skipped** (Windows symlink privilege unavailable), 30.24 s |
+| Final N4 runtime/static-fix delta | **92 passed**, 11.09 s |
+| Additional bootstrap policy/lock override delta | **1 passed**, 0.43 s; total current tracked N4 cases 93 |
+| Hypothesis | Identity, increasing injected change under labelled angular double, and mask containment; generated changes never claim learned-model monotonicity |
+| Ruff format (once) | Exit 0; four files reformatted, one unchanged |
+| Ruff check --fix (once) | Exit 1; two issues auto-fixed, one nested-context SIM117 corrected manually |
+| Flake8 (once) | Exit 0 |
+| Mypy (once, all five changed Python files) | Exit 1: Transformers `_Wrapped` classmethod typing, list[int]/list[float] test union, indirect module export. Fixed respectively with a source-verified Callable cast, float test literal and direct subprocess import. No repeat static run under the requested once limit; final tool-clean status is **not verified** |
+| Mutants | **9/9 killed**; focused tests, sequential, copied-source import assertions, no original source mutations |
+| Binding-only frozen archive validation | PASS, counts above; no image decode or archive score |
+| Self-review | Checked equations/geometry, primary/auxiliary states, archive/manifest/code binding, configuration forwarding, path/secrets boundaries, create-only/one-attempt behavior, cleanup/lifecycle, prospective dependency scope and report claims. Final static confirmation remains PM/reviewer-owned. |
+
+Mutant logs and exact child commands: `.tmp/calibration/n4-mutants/summary.json` and `M1-mask.txt` through `M9-marker.txt`. No unchanged old mutants replayed.
+
+| Mutant | Changed fault | Focused killing test |
+|---|---|---|
+| M1 | Accept protected patches intersecting mask | mask_containment_property |
+| M2 | Reverse cosine drift sign | injected_change_monotonic_property |
+| M3 | Use minimum rather than worst protected drift | injected_change_monotonic_property |
+| M4 | Missing MS crop receives zero instead of null | auxiliary_absence_does_not_veto |
+| M5 | Ignore registered quantile | global_identity_quantile_and_resize_override |
+| M6 | Skip frozen row identity check | archive_binding_failures[row_hash] |
+| M7 | Omit ArtifactBootstrapper verification call | manifest_verified_before_load |
+| M8 | Omit restoring thread count at close | backend_options_cpu_and_cleanup |
+| M9 | Bind one-attempt marker to output filename instead of freeze | report_lifecycle_immutability_and_single_attempt |
+
+**not_run:** real DINO/36-row CPU pilot (weights absent), separation/rank analysis, qualifying fit/held-out/threshold adoption, GPU/model/provider generation, fresh labels, performance/RSS/VRAM, visual/E2E/quality, Linux/CI, installing prospective CPU requirements, independent implementation reviews, repeat static commands, commit/push. No success-shaped archive report was emitted. The real pilot cannot yet show whether any of the three bads separate.
+
+Environment for every executed Python/test/static command (PowerShell, cwd this worktree):
+
+```powershell
+$py = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$wt = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$wt/src"
+$env:MYPYPATH = "$wt/src"
+$env:TEMP = "$wt/.tmp/n4pilot/temp"
+$env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = "$wt/.tmp/n4pilot/hypothesis"
+$env:HF_HOME = "$wt/.tmp/n4pilot/hf"
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:CUDA_VISIBLE_DEVICES = ''
+```
+
+Executed tests used `& $py -m pytest` plus `-o pythonpath=$wt/src -n 2 --basetemp=.tmp/n4pilot/<name>`: initial `test_n4_preservation.py` (pytest-first), expanded (pytest-second collection error, pytest-third pass), combined with `test_bounded_drift_scoring.py` (pytest-final), final N4 (pytest-final-delta). Bootstrap policy delta used `tests/unit/test_n4_preservation.py::test_bootstrap_policy_and_lock_overrides -n 0 --basetemp=.tmp/n4pilot/pytest-bootstrap-delta`. All targets under `tests/unit/`. Mutant focused commands/return codes/log digests are in summary.json; max one worker per mutant, no broad replays.
+
+Executed static commands once, all targeting `src/image_correction/n4_preservation.py src/image_correction/n4_pilot.py scripts/n4_preservation_pilot.py scripts/n4_artifact_bootstrap.py tests/unit/test_n4_preservation.py`:
+
+```text
+python -m ruff format <five paths above>
+python -m ruff check --fix --no-cache <five paths above>
+python -m flake8 <five paths above>
+python -m mypy --cache-dir .tmp/n4pilot/mypy <five paths above>
+```
+
+### Exact PM bootstrap and continuation
+
+First fill the **five null metadata entries** in `configs/artifacts/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056.json`: all three exact sizes and SHA-256 for config/preprocessor at the pinned revision. Verify metadata provenance; never convert Git blob SHA-1 into SHA-256 or infer size from rounded MB. The current file is an explicitly incomplete candidate and fails safely. Do not change repository/revision/file list/weight hash or metric settings. PM obtains metadata/artifacts under decision 173; this agent did neither acquisition nor configuration installation.
+
+From this worktree, with the environment above and a completed manifest:
+
+```powershell
+$env:HF_HUB_OFFLINE = '0'
+$env:HF_HUB_DISABLE_IMPLICIT_TOKEN = '1'
+& $py scripts/n4_artifact_bootstrap.py --project-root D:/Project_github/Enhance_Diffusion_model_pipeline --code-root D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift --manifest configs/artifacts/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056.json --lock-timeout-seconds 60 --stale-lock-seconds 600 --allow-download
+```
+
+This calls the existing ArtifactBootstrapper with explicit anonymous download permission. Destination is canonical `models/n4/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056`; bootstrap owns project-local `.cache/models/<manifest identity>`, `.tmp/model-bootstrap` and `.tmp/huggingface`, per inspected implementation. No credential path or fallback. A missing/invalid partial closure refuses before use. Record the bootstrap output and actual manifest **file-byte** SHA-256 (distinct from its canonical semantic SHA-256).
+
+Then resume the implementer: fill `model_manifest_sha256` with that file-byte digest, create a new continuation seal from build-v2 with the new profile SHA and `stage=ready_for_cpu_pilot`, preserving rows/inputs/metric definitions and HEAD. Set offline variables back to 1. No scoring has occurred, so this artifact-only continuation does not retune on feedback. Run exactly once:
+
+```text
+python scripts/n4_preservation_pilot.py --project-root D:/Project_github/Enhance_Diffusion_model_pipeline --code-root D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift --freeze <continuation-seal-path> --freeze-sha256 <continuation-byte-sha256> --profile configs/evaluation/r3-n4-archive-pilot.json --profile-sha256 <continuation-profile-byte-sha256> --output .tmp/calibration/r3p-n4-archive-pilot-report-20261008.json
+```
+
+Placeholders here name values intentionally unavailable before PM bootstrap; this is not a currently executable pilot command. Preserve the `.n4-attempt-<freeze-sha>.json` record after failure/interruption and do not retry or change output paths to evade it. Any interrupted/incomplete attempt returns to PM with evidence. Update this handoff with measured ranks, coverage, item/auxiliary failures and limits after resumption; never promote thresholds.
+
+### Exact paths for one later scoped commit
+
+No commit/push authorized or attempted. Base remains `0e83fa6679d652d6f42373d9e86266979da200fe` on `r3-bounded-drift-20261006`. Intended tracked paths:
+
+```text
+src/image_correction/n4_preservation.py
+src/image_correction/n4_pilot.py
+scripts/n4_preservation_pilot.py
+scripts/n4_artifact_bootstrap.py
+tests/unit/test_n4_preservation.py
+configs/evaluation/r3-n4-archive-pilot.json
+configs/artifacts/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056.json
+requirements-n4-cpu.txt
+docs/note/N062-n4-archive-cpu-pilot.md
+docs/note/README.md
+tasks/R3_BOUNDED_DRIFT_TASK.md
+tasks/IMPLEMENTATION_PLAN.md
+tasks/STATUS.md
+tasks/PROJECT_CONTEXT.md
+tasks/LESSONS_LEARNED.md
+implementation-notes.md
+```
+
+Do not stage `.tmp` seals/reports/logs, canonical archive files, private images, weights/caches or unrelated changes. Archive the small cited ignored reports during PM integration. AGENTS.md/CLAUDE.md remain unchanged.
+
+- **Current status:** BUILT / awaiting PM bootstrap; real pilot not_run. Static tools ran once, findings fixed, final static cleanliness not rechecked. Independent review is still required.
+- **What was already done:** Read/reconciled prerequisites/reviews/N3, froze archive and definitions before tests, implemented metrics/ingestion/CLIs/configuration, verified all 96 assets without decoding, tested 93 N4 cases via focused/delta runs plus affected N3, killed nine mutants, recorded research/audit/commands.
+- **What the next agent must do:** PM completes metadata and runs the exact bootstrap; resumed implementer seals verified artifact bytes/profile and runs the one CPU pilot. Report descriptive route/role ranks and limitations. PM/reviewer confirms final static state and reviews implementation before integration.
+- **What must not be repeated:** Archive scoring before resumption, N3 calibration, changing frozen metrics/labels/rows, fitting/threshold promotion, claiming held-out success, replaying unchanged mutants, inspecting secrets, installing/downloading in this agent turn, GPU/provider calls, commits/pushes or destructive cleanup of non-owned evidence.
+
+**Final evidence and cleanup:** `.tmp/calibration/r3p-n4-build-checks-20261008.json` SHA-256 `2dcc7234f1aad3a9441c9946dd942f4d7aac7e906ef689ae16804813d9d6f00e` records final runtime code-file hashes, checks and base commit. Final Python AST parsing and `git diff --check` passed; no changed Python line exceeded 100 characters. `.tmp/calibration/r3p-n4-scratch-cleanup-20261008.json` records removal of the exact task-owned `.tmp/n4pilot` tree: 1,807 files, 514 directories, **168,916,881 logical bytes reclaimed**, zero links/reparse points and zero scratch remaining. Every absolute target was checked inside the intended workspace; no recursive link traversal, secret inspection, models/evidence deletion or non-owned cleanup. Preserve only the small cited calibration seals/reports, nine mutant logs and summary. All started test/static/mutant subprocesses finished; no service was started. Final tool-clean static confirmation remains unverified, as stated above.
+
+### Decision 174 continuation brief (2026-10-08; before runtime edits)
+
+This instantiates `tasks/AGENT_TASK_TEMPLATE.md` for the continuation.
+
+- **Task name / responsible role:** N4 sealed CPU primary and exploratory DINO size comparison; GPT-6.1 Sol, high effort, implementer.
+- **Task difficulty and reason:** high-risk experimental identity and lifecycle; preserve primary registration and distinguish exposed diagnostics from qualification.
+- **Preloaded skills:** None.
+- **Objective / expected output:** seal PM-verified small artifact/profile; execute the registered CPU primary exactly once; then implement one-variant CUDA invocations with verified artifacts, environment/release evidence, CPU-labelled-double tests and exact PM commands.
+- **Current status:** DISCOVERY; primary inference not yet attempted.
+- **What was already done:** read the option-b handoff, template, lessons, entrypoint docs and current sources; PM supplied complete small closure and bootstrap output.
+- **Scope and affected files:** N4 runtime/scripts/tests/artifact and evaluation profiles; this task file. Restore previous N4 edits to central records. No central-doc edits, production profiles, labels, archive regeneration, install, GPU inference, secrets, commit or push.
+- **Acceptance criteria:** unchanged primary metrics and rows; descriptive per-stratum results with all omissions; validated device/dtype/batch; no verify bypass; one model per invocation; measured CUDA allocated/reserved release; transparent no-CUDA/OOM/setup outcomes; all variants exploratory and none selected/promoted.
+- **Constraints and security cautions:** canonical read-only venv; CPU only here; all scratch under `.tmp/n4pilot2`, at most two workers, worktree source/import assertions and offline model loading. Anonymous read-only HF metadata allowed by current instruction; no model downloads here.
+- **What must not be repeated:** primary CPU attempt, retuning, N3 scoring, old unchanged mutants or held-out/threshold claims.
+
+#### Configuration impact and implementation plan
+
+First seal existing artifact file-byte digest into the CPU profile and a continuation of build-v2 (same inputs, rows, metric values and HEAD), then execute once before changing runtime. `N4PilotSettings` will validate `device=cpu|cuda`, `dtype=float32|float16`, required positive `batch_size` and required `model_variant=small|base|large|giant`; CPU/FP16 is refused. CPU primary is small/FP32/batch-one. Four explicit exploratory profiles preserve numerical definitions and set CUDA/FP16/batch-one for the 8 GB run; batch overrides must actually batch same-shaped crops. Pinned family/variant/revision/architecture/file hashes remain artifact-bound. Incomplete metadata is exact null and refuses before load/acquisition. Profile and manifest-byte identities are sealed separately per exploratory variant against the original exposed rows. CPU seals cannot authorize CUDA or a different primary.
+
+Implement on-demand load, `.to` with configured device/dtype, inference batches, close on every exit including partial-load failures, thread restoration, garbage collection, CUDA synchronization/cache emptying and before/peak/after allocated/reserved/free/total measurements. CUDA device is the single selected visible device (explicit one-model experiment, no deployment service or topology inference); require exactly one visible CUDA device in the GPU CLI. Driver/name/runtime/package metadata and release outcome accompany each report. GPU script accepts explicit roots, freeze/profile digests and output, writes create-only under worktree `.tmp/calibration`, records failure/skip with nonzero exit, and never retries. Tests use labelled CPU/CUDA doubles; inspect installed APIs before use. Configuration audit rows and final checks/commands/handoff follow below. Model size comparisons cannot select or promote a variant from these 36 exposed rows.
+
+### Decision 174 completion: measured CPU primary and exploratory GPU tooling
+
+**CPU primary completed exactly once; no threshold or model promotion.** The canonical read-only venv verified all three small files via `ArtifactBootstrapper.verify` before the real CPU load. The PM bootstrap's semantic manifest identity is `c3f3fa054b2f5f2cd2c4ff87c94e2f43627b7dbef86926daf68f5f500c1e2f3d`; the distinct manifest **file-byte** identity is `9166950bdeb6c8829af099ca06327e06cce0af871c64ec107b21f34ff952c92b`.
+
+- CPU continuation seal: `.tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json`, SHA-256 `bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7`.
+- Actual CPU profile: `.tmp/calibration/r3p-n4-cpu-profile-20261008.json`, SHA-256 `80851683dabd2e290924616498aa9a0e3533e28db947bd6a07c23620dff7cc61`. It preserves the profile bytes used by the old CPU implementation; the current tracked schema subsequently adds required variant/batch fields. Do not reseal or rerun the primary with the new schema.
+- Real report: `.tmp/calibration/r3p-n4-archive-pilot-report-20261008.json`, SHA-256 `6a292bcfd7335055320245f02cf3fea2ce02f18817fa3b98b05d06c0cbee4ee3`, 268,398,417 bytes including registered token observations. This is retained evidence, not disposable scratch.
+- Compact result/coverage/strata: `.tmp/calibration/r3p-n4-cpu-summary-20261008.json`; execution log `.tmp/calibration/r3p-n4-cpu-pilot-20261008.log`; permanent one-attempt record `.tmp/calibration/.n4-attempt-bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7.json`.
+- Reproducible primary source snapshot: `.tmp/calibration/n4-cpu-source-20261008/`, containing exactly the report's code closure plus its artifact manifest. Every snapshot file digest was checked against the real report after the GPU extension. No private image or model is copied into this snapshot.
+
+All **36 rows / 27 raw identities / five sources**, with **33 historical good / three historical bad**, received DINO diagnostics. No prerequisite, primary, technical or auxiliary computation failed. MS-SSIM is available on 33 local rows and not applicable on the three global rows. All rows remain exposed development/calibration evidence forever. Qualifying fit is `insufficient_sample`, held-out `not_run`, thresholds null and adoption false.
+
+| Stratum | Historical labels | Scope/result |
+|---|---|---|
+| FLUX native | 8 good / 2 bad | 10 eligible archive rows, primary descriptive distribution |
+| Qwen native/displaced | 5 good | Diagnostic only; no transport/geometry qualification inferred |
+| SDXL native | 9 good | Diagnostic only; not qualified as native preservation |
+| SDXL composite | 9 good | Diagnostic only; exact outside equality checked, no seam qualification |
+| FLUX global | 1 good | Separate global diagnostics |
+| Qwen global | 1 good | Separate global diagnostics |
+| SDXL global | 1 bad | Separate global diagnostics; **no same-stratum good**, so no rank statistic |
+
+| FLUX native metric | Good min / median / max (n=8) | Bad 04 / bad 09 | Goods strictly below each bad | Pairwise bad > good, ties half |
+|---|---|---|---|---|
+| `D_far` | 0.258380 / 0.395701 / 0.408778 | 0.239912 / 0.454754 | 0/8 / 8/8 | 0.5000 |
+| `D_band` | 0.289023 / 0.370607 / 0.422290 | 0.290298 / 0.238855 | 1/8 / 0/8 | 0.0625 |
+| `M_out` (auxiliary) | 0.011854 / 0.018707 / 0.048415 | 0.012271 / 0.013103 | 2/8 / 2/8 | 0.2500 |
+
+There are no ties in these ranks. `global_relight-03` has `D_global_tile=0.4856416491550392` and `D_global_scene=0.46121834055863115`; neither receives a cross-route rank. No pooled 3-versus-33 statistic is computed. The two local bads do **not** consistently outrank goods. These descriptive results do not establish a separating gate, sensitivity/error rates or an operating threshold.
+
+Coverage is incomplete by the registered mask-disjoint patch rule: over 33 local roles, far tokens cover **44,091,144 / 44,635,696** pixels and band tokens **901,900 / 1,560,302** pixels; repeated roles are not independent pixel samples. FLUX native totals omit 174,082 far and 206,671 band pixels. Bad 04 omits 17,821 far / 15,837 band pixels; bad 09 omits 13,106 far / 14,019 band pixels. Per-row omissions remain in the compact summary and full report. This cannot certify narrow halos, uncovered slivers, lettering, identity or small objects. DINO attention can respond to legitimate inside edits despite direct patch exclusion. Historical global quality/colour bad labels do not establish content loss. No visual, E2E, Qwen, seam, timing/RSS or production qualification is claimed.
+
+#### GPU comparison implementation and plan
+
+Decision 174 adds required validated `model_variant`, `batch_size`, `device=cpu|cuda` and `dtype=float32|float16` in `N4PilotSettings`. CPU/float16 is refused. The registered primary remains small/CPU/float32/batch-one. Four separate CUDA/float16/batch-one profiles preserve every metric value and package binding; non-default batches are actually forwarded as batches of same-shaped native crops, with a smaller final batch allowed. The MS auxiliary remains CPU/float32 by the registered formula. Device/dtype differences are exploratory, not a claim of CPU/GPU numerical equivalence.
+
+`LocalMetrics` verifies the selected complete closure and architecture before loading, loads local safetensors only with the configured dtype, moves to the configured device, runs eval/inference mode and returns CPU token arrays. Closing transfers owned model tensors to CPU, removes the model, restores threads, collects garbage, synchronizes and empties the CUDA cache, then measures allocator release. Partial load/transfer, inference error, OOM and interruption exercise the same cleanup. OOM terminates the invocation instead of retrying every row. One visible CUDA device and one model per invocation are required; the selected device is controlled by `CUDA_VISIBLE_DEVICES` in the PM environment. This is an offline experiment, not a concurrent inference service or multi-GPU deployment.
+
+`scripts/n4_gpu_comparison.py seal` permits only artifact/compute changes from the preserved CPU profile and writes an exploratory seal, never changing rows or numerical metric definitions. `run` writes create-only metadata plus a separate hash-bound `.metrics.json`, and immutable attempt records. Metadata includes Python/OS, actual torch/CUDA runtime, GPU name, driver, before/peak/after allocated/reserved bytes and device free/total bytes. No CUDA writes an explicit skip without loading a model; missing packages/artifacts, driver-query failure, OOM, interrupt and release failure are visible, nonzero outcomes. Both allocator return and device-wide free VRAM return to baseline are checked. A background allocation or persistent CUDA context can cause `failed_release`; do not claim full release from `empty_cache` alone. The process exits after its single model; PM checks post-exit `nvidia-smi` and cools down before invoking another variant.
+
+| Variant | CPU primary | GPU exploration | Artifact metadata | Selected or promoted from these 36 exposed rows |
+|---|---|---|---|---|
+| Small | Completed once, descriptive results above | not_run; seal prepared | Complete and locally verified | **No** |
+| Base | not_run; not registered primary | not_run | Exact revision/sizes/hashes null pending PM | **No** |
+| Large | not_run; not registered primary | not_run | Exact revision/sizes/hashes null pending PM | **No** |
+| Giant | not_run; not registered primary | not_run | Exact revision/sizes/hashes null pending PM | **No** |
+
+No GPU inference, GPU discovery, provider call, download or dependency installation was executed by this agent. CUDA tests intercept device operations onto CPU tensors and use explicitly labelled memory doubles. They establish contracts, not GPU compatibility, 8 GB feasibility, throughput, precision agreement or measured live release. Larger models may refuse/OOM on the user's hardware; there is no fallback model, precision, device or batch reduction.
+
+#### Missing HF metadata and PM fill list
+
+Read-only metadata attempts on 2026-10-08 failed: web API opens were inaccessible; anonymous Python HTTPS requests failed with `WinError 10013` (socket access forbidden). Evidence: `.tmp/calibration/r3p-n4-hf-metadata-20261008.json`. No revision, byte size or digest was invented.
+
+For **each** of `configs/artifacts/dinov2-base.json`, `dinov2-large.json`, `dinov2-giant.json`, PM must fill exactly seven nulls: `revision` (the current main 40-character commit), and `size_bytes` plus `sha256` for **each** of `config.json`, `preprocessor_config.json`, `model.safetensors`. Thus **21 artifact metadata nulls** remain. Keep the selected repository/file set and destination, with no substitution. Then fill the three respective GPU profiles' `model_manifest_sha256` with the completed manifest's **file-byte** SHA-256, bootstrap, and seal each GPU profile. Nulls are intentionally invalid for loading/acquisition and distinct from schema `platform: null`.
+
+For V in base/large/giant, obtain the revision from `https://huggingface.co/api/models/facebook/dinov2-V/revision/main`, then query `https://huggingface.co/api/models/facebook/dinov2-V/tree/REVISION?recursive=false`. Record exact tree sizes and LFS `oid` SHA-256. For non-LFS config/processor files, fetch exact bytes from `https://huggingface.co/facebook/dinov2-V/resolve/REVISION/FILENAME` and compute SHA-256; the tree's Git blob SHA-1 is not SHA-256. Check config architecture against the selected explicit variant (small 384/12/6, base 768/12/12, large 1024/24/16, giant 1536/40/24 for hidden width/layers/heads; patch 14; model type dinov2; no registers). A mismatch refuses rather than inferring an architecture from a filename. These expected identities are source constants bound to the approved variants, not claims that the incomplete larger snapshots were inspected or loaded.
+
+#### Configuration impact supplement and row-by-row audit
+
+All prior numerical/geometry/MS/limit/normalization/cache/version rows remain unchanged and tested by the affected suite. This continuation adds the compute settings and per-variant artifact/profile identities below. The driver query has a required positive finite `--driver-timeout-seconds` CLI value (PM example 10; override test 0.7, invalid 0/-1/inf/nan). Bootstrap now requires explicit `--variant`, retaining existing download and lock budget validation. GPU seal/run paths, profile/freeze byte digests and primary-profile reference are explicit CLI inputs, with no hidden operating defaults. The profile package identities remain the currently verified canonical CUDA wheel environment; no GPU requirements installation is represented by the prospective CPU requirements file.
+
+| Configuration path/value | Validation | Example/profile | Non-default override or failure test | Literal class |
+|---|---|---|---|---|
+| `device` cpu or cuda | Strict enum; primary seal CPU only; GPU runner exactly one visible CUDA device | CPU profile + four GPU profiles | `cuda_lifecycle_and_dtype_double`; `registered_cpu_seal_cannot_authorize_exploration`; reporting no-CUDA/two-device cases | configurable |
+| `dtype` float32 or float16 | Strict enum; CPU/float16 refused; explicit loader/input dtype | Same | CUDA lifecycle parametrized across both dtypes; CPU dtype refusal | configurable |
+| `batch_size` 1 | Required strict positive integer; actual batch forwarding and output/shape cardinality validation | Same | `cpu_batching_override_and_cleanup_double` (3); CUDA double (2); `batch_validation_property` and missing-field test | configurable |
+| `model_variant` small/base/large/giant | Required enum; repository, architecture and frozen experiment must match; CPU primary small only | Same | `size_configuration_and_width_double`; four-variant `manifest_verified_before_load`; invalid variant and primary refusal | configurable |
+| CPU `model_manifest_sha256` and GPU-small same digest | Exact lowercase file-byte SHA-256; complete closure verified before load | CPU/GPU-small profiles | `manifest_verified_before_load`; manifest digest failure; snapshot/real CPU verify | artifact-bound |
+| GPU-base `model_manifest` | Explicit selected path within configs/artifacts; root/link guards | `r3-n4-gpu-base.json` | Four-variant synthetic byte-closure with alternate path | configurable |
+| GPU-base `model_manifest_sha256` null | Null prevents inference/sealing; supplied digest must match exact file bytes | Same | Four-variant closure, null manifest refusal, digest failure tests | artifact-bound |
+| GPU-large `model_manifest` | Explicit selected path within configs/artifacts; root/link guards | `r3-n4-gpu-large.json` | Four-variant synthetic byte-closure with alternate path | configurable |
+| GPU-large `model_manifest_sha256` null | Null prevents inference/sealing; supplied digest must match exact file bytes | Same | Four-variant closure, null manifest refusal, digest failure tests | artifact-bound |
+| GPU-giant `model_manifest` | Explicit selected path within configs/artifacts; root/link guards | `r3-n4-gpu-giant.json` | Four-variant synthetic byte-closure with alternate path | configurable |
+| GPU-giant `model_manifest_sha256` null | Null prevents inference/sealing; supplied digest must match exact file bytes | Same | Four-variant closure, null manifest refusal, digest failure tests | artifact-bound |
+| Small config size 547 | Positive exact byte size; verify pinned file | Completed small manifest | Four-variant synthetic closure; real CPU verify | artifact-bound |
+| Small config SHA-256 `1809f83e...8628d` | Exact full digest in manifest; verify pinned bytes | Same | Same; corrupt closure refusal | artifact-bound |
+| Small processor size 436 | Positive exact size | Same | Same | artifact-bound |
+| Small processor SHA-256 `14e780d8...0f828` | Exact full digest in manifest | Same | Same | artifact-bound |
+| Small weight size 88,249,960 | Positive exact size; no approximate MB inference | Same | Same; real CPU verify | artifact-bound |
+| Larger `destination`: `models/n4/dinov2-{variant}` | Explicit root-contained model path, immutable marker binds revision; no traversal/link/reparse/secrets | Three new manifests | Four-variant synthetic alternate destinations; existing artifact verifier/path guards | configurable |
+| Bootstrap `--variant` | Required four-value enum; selected repo/closure must match | PM function below | Updated bootstrap policy override; pending base CLI refusal; four-variant identity tests | configurable |
+| GPU CLI `--driver-timeout-seconds` | Required positive finite float; forwarded to subprocess timeout | PM 10 seconds | `gpu_driver_deadline_validation`; reporting test forwards 0.7 | configurable |
+| GPU CLI code/project roots and freeze/profile paths | Explicit contained paths; archive binding | PM commands below | Generic archive/binding tests; GPU seal and identity refusal | configurable |
+| GPU CLI freeze/profile/primary-freeze SHA-256 | Required exact byte identities; referenced primary state preserved | PM commands below | `gpu_seal_definitions_and_digest_binding`; stale profile and artifact identity refusal | artifact-bound |
+| GPU CLI primary profile path | Exact prior CPU digest checked via CPU seal; unchanged non-compute fields | Preserved `.tmp/calibration/r3p-n4-cpu-profile-20261008.json` | Changed quantile/digest refused; actual small CLI seal | configurable |
+| GPU CLI output and adjacent metric report | Explicit contained output; create-only | PM commands below | GPU output and alternate-output attempt refusals | configurable |
+| Create-only and one-attempt rule | No overwrite or repeat by changing output path | Named experiment protocol/markers | GPU reporting and archive one-attempt tests | safety-bound |
+| `CUDA_VISIBLE_DEVICES` (PM selects 0) | Exactly one visible device; no source platform-specific GPU ID or silently ignored device | PM environment below | CUDA/count doubles, especially two-device refusal | configurable |
+| MS auxiliary device/dtype/batch (CPU/float32/one crop) | Registered formula, unaffected by feature-extractor settings | Fixed experiment definition, not an operational choice | Real CPU MS library/override test; CUDA feature tests plus auxiliary tests | protocol-bound |
+| Release baseline, no retry/fallback, offline/local-only, input/closure equality | Allocated/reserved and device-free measurements; load/close error handling; mode/row/metric sealing | GPU runtime/metadata, no tunable release tolerance | Load/transfer/forward/interrupt/OOM doubles; allocator and device-free release failures; resource stop test | safety-bound |
+| Schemas, frozen compute-only field allowlist, RGB 255, crop/patch correspondence and supported dtype vocabulary | Named experiment protocol; unchanged formula/geometry; no inference from filenames | Code and seals | Properties/geometry/identity/binding tests; M4 | protocol-bound |
+| Four architecture widths/layers/heads, patch 14, small immutable revision/weight identity | Selected artifact identities, verified config before load | Manifest/schema source | Four-variant closure verification and token-width tests | artifact-bound |
+| All artificial memory bytes, tensors, revisions, outputs and failures in tests | Test-owned namespaces; CUDA requests intercepted onto CPU | Labelled tests only | Lifecycle/batching/metadata doubles | test-only |
+
+The following are individual unfilled artifact-bound values; each is null, each is rejected by the four-variant byte-closure/`exploratory_null_manifest_refuses_before_use` tests before a model load, and each requires PM-supplied pinned metadata rather than an override from a filename:
+
+| Manifest configuration path | Validation / example | Failure test | Literal class |
+|---|---|---|---|
+| `configs/artifacts/dinov2-base.json:revision` = null | Required 40-character immutable commit from current main; incomplete manifest example | `base` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-base.json:files[0].size_bytes` = null | Required exact positive config size; incomplete manifest example | `base` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-base.json:files[0].sha256` = null | Required config-byte SHA-256; incomplete manifest example | `base` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-base.json:files[1].size_bytes` = null | Required exact positive processor size; incomplete manifest example | `base` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-base.json:files[1].sha256` = null | Required processor-byte SHA-256; incomplete manifest example | `base` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-base.json:files[2].size_bytes` = null | Required exact positive weight size; incomplete manifest example | `base` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-base.json:files[2].sha256` = null | Required LFS SHA-256; incomplete manifest example | `base` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-large.json:revision` = null | Required 40-character immutable commit from current main; incomplete manifest example | `large` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-large.json:files[0].size_bytes` = null | Required exact positive config size; incomplete manifest example | `large` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-large.json:files[0].sha256` = null | Required config-byte SHA-256; incomplete manifest example | `large` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-large.json:files[1].size_bytes` = null | Required exact positive processor size; incomplete manifest example | `large` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-large.json:files[1].sha256` = null | Required processor-byte SHA-256; incomplete manifest example | `large` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-large.json:files[2].size_bytes` = null | Required exact positive weight size; incomplete manifest example | `large` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-large.json:files[2].sha256` = null | Required LFS SHA-256; incomplete manifest example | `large` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-giant.json:revision` = null | Required 40-character immutable commit from current main; incomplete manifest example | `giant` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-giant.json:files[0].size_bytes` = null | Required exact positive config size; incomplete manifest example | `giant` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-giant.json:files[0].sha256` = null | Required config-byte SHA-256; incomplete manifest example | `giant` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-giant.json:files[1].size_bytes` = null | Required exact positive processor size; incomplete manifest example | `giant` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-giant.json:files[1].sha256` = null | Required processor-byte SHA-256; incomplete manifest example | `giant` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-giant.json:files[2].size_bytes` = null | Required exact positive weight size; incomplete manifest example | `giant` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+| `configs/artifacts/dinov2-giant.json:files[2].sha256` = null | Required LFS SHA-256; incomplete manifest example | `giant` parametrizations of `manifest_verified_before_load` / `exploratory_null_manifest_refuses_before_use` | artifact-bound |
+
+Every retained new literal is classified above as configurable, protocol-bound, artifact-bound, safety-bound or test-only; no defect-class literal is intentionally retained. No model endpoint/provider credential, service worker/warm-pool budget, editor steps/guidance/strength/seed, training or new deployment service is introduced. Cache/temp/asset bounds and numerical geometry are unchanged explicit fields with the existing non-default/failure tests. GPU RAM/VRAM feasibility is unqualified and OOM is a visible failure, not permission to change the selected configuration.
+
+#### Exact PM commands (one variant, then exit and cool down)
+
+From this worktree in PowerShell, recreate owned temp directories if needed. These commands are for the **PM**, not an agent authorization to run CUDA. No install is needed in the currently verified canonical environment.
+
+```powershell
+$py = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$project = 'D:/Project_github/Enhance_Diffusion_model_pipeline'
+$wt = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$wt/src"
+$env:TEMP = "$wt/.tmp/n4pilot2/temp"
+$env:TMP = $env:TEMP
+$env:HF_HOME = "$wt/.tmp/n4pilot2/hf"
+$env:HF_HUB_DISABLE_IMPLICIT_TOKEN = '1'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:CUDA_VISIBLE_DEVICES = '0'
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+& $py -c "import image_correction; from pathlib import Path; assert Path(image_correction.__file__).parent == Path('$wt/src/image_correction')"
+```
+
+The small exploratory seal was prepared with the actual CLI, without model inference: `.tmp/calibration/r3p-n4-gpu-small-freeze-20261008.json`, SHA-256 `6b9d37e191f7123abf9473c793efcd1eb428b6d0b2b0b4ed35154dedb0854b97`. Its profile SHA-256 is `a05c6e1b990e00d62da8315e271d47532f9b36f88067fec314772d7c60a4b6dd`. Run small **once**:
+
+```powershell
+& $py scripts/n4_gpu_comparison.py run --project-root $project --code-root $wt --freeze .tmp/calibration/r3p-n4-gpu-small-freeze-20261008.json --freeze-sha256 6b9d37e191f7123abf9473c793efcd1eb428b6d0b2b0b4ed35154dedb0854b97 --profile configs/evaluation/r3-n4-gpu-small.json --profile-sha256 a05c6e1b990e00d62da8315e271d47532f9b36f88067fec314772d7c60a4b6dd --driver-timeout-seconds 10 --output .tmp/calibration/r3p-n4-gpu-small-report-20261008.json
+nvidia-smi
+```
+
+Wait for process exit, inspect both release booleans/byte counts and post-exit GPU memory, and allow the hardware to cool down. Do not run variants in a loop or in parallel. If release fails, stop and retain evidence; no automatic retry or changed batch/dtype/model.
+
+After PM fills the larger manifests' exact metadata as listed above, define this helper. It validates selected metadata through the bootstrap, binds file-byte/profile digests, creates the exploratory seal and invokes exactly one variant. It never uses the floating `main` identifier to download a model.
+
+```powershell
+function Invoke-N4ExploratoryVariant {
+    param([Parameter(Mandatory=$true)][ValidateSet('base','large','giant')][string]$Variant)
+    $manifest = "configs/artifacts/dinov2-$Variant.json"
+    $profile = "configs/evaluation/r3-n4-gpu-$Variant.json"
+    $freeze = ".tmp/calibration/r3p-n4-gpu-$Variant-freeze-20261008.json"
+    $manifestData = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    if ($null -eq $manifestData.revision) { throw 'PM must fill pinned revision and exact metadata first' }
+    $manifestSha = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+    $profileData = Get-Content -LiteralPath $profile -Raw | ConvertFrom-Json
+    $profileData.model_manifest_sha256 = $manifestSha
+    [System.IO.File]::WriteAllText((Join-Path $wt $profile), (($profileData | ConvertTo-Json -Depth 20) + "`n"), [System.Text.UTF8Encoding]::new($false))
+    $env:HF_HUB_OFFLINE = '0'
+    try {
+        & $py scripts/n4_artifact_bootstrap.py --project-root $project --code-root $wt --manifest $manifest --variant $Variant --lock-timeout-seconds 60 --stale-lock-seconds 600 --allow-download
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned artifact bootstrap failed; stop' }
+    } finally { $env:HF_HUB_OFFLINE = '1' }
+    $profileSha = (Get-FileHash -LiteralPath $profile -Algorithm SHA256).Hash.ToLowerInvariant()
+    & $py scripts/n4_gpu_comparison.py seal --code-root $wt --primary-freeze .tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json --primary-freeze-sha256 bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7 --primary-profile .tmp/calibration/r3p-n4-cpu-profile-20261008.json --profile $profile --profile-sha256 $profileSha --output $freeze
+    if ($LASTEXITCODE -ne 0) { throw 'Exploratory seal failed; stop' }
+    $freezeSha = (Get-FileHash -LiteralPath $freeze -Algorithm SHA256).Hash.ToLowerInvariant()
+    & $py scripts/n4_gpu_comparison.py run --project-root $project --code-root $wt --freeze $freeze --freeze-sha256 $freezeSha --profile $profile --profile-sha256 $profileSha --driver-timeout-seconds 10 --output ".tmp/calibration/r3p-n4-gpu-$Variant-report-20261008.json"
+    if ($LASTEXITCODE -ne 0) { throw 'GPU comparison failed/skipped; retain evidence and stop' }
+}
+
+```
+
+Run base separately:
+
+```powershell
+Invoke-N4ExploratoryVariant -Variant base
+nvidia-smi
+```
+
+After process exit, release review and cool-down, run large separately:
+
+```powershell
+Invoke-N4ExploratoryVariant -Variant large
+nvidia-smi
+```
+
+After process exit, release review and cool-down, run giant separately:
+
+```powershell
+Invoke-N4ExploratoryVariant -Variant giant
+nvidia-smi
+```
+
+These are separate operator actions. Run `nvidia-smi` after each process exits. Each invocation writes its metadata report, `.metrics.json` and attempt markers under this worktree `.tmp/calibration/`. Copy/archive the cited evidence only during PM integration. The giant profile's 8 GB fit is explicitly untested.
+
+Actual CPU primary command (already executed; **do not repeat**):
+
+```powershell
+& $py scripts/n4_preservation_pilot.py --project-root $project --code-root $wt --freeze .tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json --freeze-sha256 bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7 --profile configs/evaluation/r3-n4-archive-pilot.json --profile-sha256 80851683dabd2e290924616498aa9a0e3533e28db947bd6a07c23620dff7cc61 --output .tmp/calibration/r3p-n4-archive-pilot-report-20261008.json
+```
+
+That command ran with `CUDA_VISIBLE_DEVICES=''`, offline Hub/Transformers, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH`/`MYPYPATH` equal to this worktree `src` using forward slashes, TEMP/TMP and Hypothesis storage inside `.tmp/n4pilot2/`; the old interpreter/profile/source identity was asserted. The tracked CPU profile has since acquired two required schema fields, so the command is historical and its inputs are preserved separately.
+
+#### Checks, tests, mutants, self-review and not_run
+
+| Check | Actual result and evidence |
+|---|---|
+| Real CPU primary | Exit 0, all 36 DINO rows, no prerequisite failures; one model load/one attempt; report identity above |
+| Initial continuation tests | 116 passed, 12.59 s; `r3p-n4-continuation-tests-first.log` |
+| Expanded N4 + affected N3 suite | **231 passed, 1 skipped**, 31.29 s; `r3p-n4-continuation-tests.log`; Windows symlink privilege unavailable |
+| New resource/deadline cases | **5 passed**, 1.70 s; `r3p-n4-continuation-tests-delta.log` |
+| GPU exploratory identity/code closure cases | **2 passed**, 1.97 s; `r3p-n4-continuation-tests-identity.log` |
+| Static-fix affected tests + import origin | **23 passed**, 10.49 s; `r3p-n4-continuation-tests-static-fix.log` |
+| Allocator + device-free release cases | **7 passed**, 1.93 s; `r3p-n4-continuation-tests-release.log`; labelled doubles only |
+| Current tracked N4 coverage | 139 parametrized cases covered through suite/delta runs; no real GPU in tests |
+| New targeted mutants | **4/4 killed**; sequential focused tests, copied-source import assertion and matching PYTHONPATH/pytest pythonpath; `r3p-n4-continuation-mutants.json` |
+| Final Ruff / Ruff format check / flake8 / mypy | **All exit 0**, seven Python files; `r3p-n4-final-bytes-0.log` through `-3.log`. Final-byte sweep once after all edits; intermediate results superseded as described below |
+| Actual small GPU sealing CLI | Exit 0; no model inference; selected=false/promoted=false; seal/digests above |
+| Source snapshot / AST / diff | Primary snapshot digests match CPU report; final Python AST and line-length inspection passed; `git diff --check` passed |
+
+Final source/profile/manifest file-byte hashes, actual base and check results: `.tmp/calibration/r3p-n4-continuation-final-checks-20261008.json`. This records the final Python/runtime/config bytes; Markdown handoff and cleanup report are recorded later. Static tools were also used before final bytes: initial Ruff found four test `dict()` style issues and mypy ten test-only export/kwargs typing issues; corrected with literals, direct standard-library patches and an explicitly typed kwargs dictionary. A later release-check test addition exposed two continuation-indent issues, corrected before the final-byte sweep. Intermediate green hashes are not presented as the final source. No runtime tool defect was ignored; no static rerun is hidden. Formatting generation ran once; the final format check is read-only.
+
+A recurrence lesson is recorded **here only**, per the central-doc restriction: test doubles must patch the directly imported standard-library object, not a module's incidental import export; mixed kwargs dictionaries need an explicit `dict[str, Any]` annotation. Inspect surrounding continuation indentation when editing parametrized dictionary assertions. The central LESSONS file was restored, not updated.
+
+Actual pytest commands used the environment above, `-o pythonpath=$wt/src -n 2`, and `--basetemp=.tmp/n4pilot2/<name>`:
+
+```text
+python -m pytest tests/unit/test_n4_preservation.py                         # pytest-first
+python -m pytest tests/unit/test_n4_preservation.py tests/unit/test_bounded_drift_scoring.py  # pytest-final
+python -m pytest tests/unit/test_n4_preservation.py::test_resource_failure_stops_rows_and_closes_double tests/unit/test_n4_preservation.py::test_gpu_driver_deadline_validation  # pytest-delta
+python -m pytest tests/unit/test_n4_preservation.py::test_exploratory_pilot_identity_and_code_closure_double  # pytest-identity
+python -m pytest tests/unit/test_n4_preservation.py::test_import_origin tests/unit/test_n4_preservation.py::test_cuda_lifecycle_and_dtype_double tests/unit/test_n4_preservation.py::test_gpu_reporting_lifecycle_double tests/unit/test_n4_preservation.py::test_gpu_seal_definitions_and_digest_binding tests/unit/test_n4_preservation.py::test_registered_cpu_seal_cannot_authorize_exploration  # pytest-static-fix
+python -m pytest tests/unit/test_n4_preservation.py::test_gpu_reporting_lifecycle_double  # pytest-release
+```
+
+Every `python` above is the absolute canonical `.venv/Scripts/python.exe`, not a system/user interpreter. The targets, common flags and exact basetemp names above reproduce the executed commands; outcomes are retained in the logs. Mutant commands, copied import assertions, focused node IDs, return codes and log digests are in the mutant summary. Mutants M1 batch iteration, M2 configured dtype, M3 empty-cache cleanup and M4 frozen metric equality each caused a tracked focused failure; no collection error counts as a kill. Old unchanged mutants were not replayed.
+
+Static final commands, all with the same seven Python targets (three N4 library modules, three scripts, `tests/unit/test_n4_preservation.py`):
+
+```powershell
+$files = @('src/image_correction/n4_preservation.py','src/image_correction/n4_pilot.py','src/image_correction/n4_gpu.py','scripts/n4_preservation_pilot.py','scripts/n4_artifact_bootstrap.py','scripts/n4_gpu_comparison.py','tests/unit/test_n4_preservation.py')
+& $py -m ruff check --no-cache $files
+& $py -m ruff format --check $files
+& $py -m flake8 $files
+& $py -m mypy --cache-dir .tmp/n4pilot2/mypy $files
+```
+
+Self-review covered primary-versus-exploratory sealing, immutable rows/artifact/profile/code identity, strict variant architecture/normalization, dtype/device/batch forwarding, CPU-only MS, no fallback/retry, failure/null rank handling, per-region omissions, resource/OOM/interrupt cleanup, allocator versus global VRAM measurement, create-only output/attempt records, contained caches/paths, secrets boundaries, and literal/audit/profile completeness. No production gate or threshold is changed. No independent reviewer is claimed.
+
+**not_run:** actual GPU runs (all four), live GPU release/8 GB feasibility/precision agreement/performance, larger artifact acquisition/verification (blocked metadata), new labels or held-out/fit/adoption, provider/edit generation, visual/E2E/seam/identity qualification, whole-project tests/mypy, Linux/CI, independent final implementation reviews, dependency installs, unchanged old mutants, primary repeat, commit and push.
+
+#### Exact paths for one scoped commit (PM only)
+
+This list **supersedes** the prior build-stage commit list. No commit/staging/push was attempted. Branch `r3-bounded-drift-20261006`, HEAD/base `0e83fa6679d652d6f42373d9e86266979da200fe`. Intended paths:
+
+```text
+src/image_correction/n4_preservation.py
+src/image_correction/n4_pilot.py
+src/image_correction/n4_gpu.py
+scripts/n4_preservation_pilot.py
+scripts/n4_artifact_bootstrap.py
+scripts/n4_gpu_comparison.py
+tests/unit/test_n4_preservation.py
+configs/evaluation/r3-n4-archive-pilot.json
+configs/evaluation/r3-n4-gpu-small.json
+configs/evaluation/r3-n4-gpu-base.json
+configs/evaluation/r3-n4-gpu-large.json
+configs/evaluation/r3-n4-gpu-giant.json
+configs/artifacts/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056.json
+configs/artifacts/dinov2-base.json
+configs/artifacts/dinov2-large.json
+configs/artifacts/dinov2-giant.json
+requirements-n4-cpu.txt
+tasks/R3_BOUNDED_DRIFT_TASK.md
+```
+
+All six earlier central-document diffs were inspected and restored byte-for-byte from HEAD: `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md`, `tasks/IMPLEMENTATION_PLAN.md`, `tasks/LESSONS_LEARNED.md`, `implementation-notes.md`, `docs/note/README.md`. `git restore --worktree` could not acquire the shared index lock in this sandbox; a read-only `git show HEAD:<exact path>` restored the reviewed worktree files without modifying the index. Current diff confirms they are clean. AGENTS.md/CLAUDE.md are unchanged. The prior untracked build-stage `docs/note/N062-n4-archive-cpu-pilot.md` was preserved unmodified for PM, **excluded** from this commit scope; its historical not_run statements are superseded by this continuation. PM owns acceptance documentation and indexing. Do not stage weights, private inputs, evidence/snapshots/calibration reports, caches or unrelated work.
+
+#### Handoff
+
+- **Current status:** CPU primary DONE, no demonstrated consistent bad/good separation; GPU comparison BUILT and CPU-contract/static checked, live GPU not_run. Larger manifests deliberately incomplete, so their executions remain blocked on PM metadata/bootstrap. No variant selected or promoted; no production release claim.
+- **What was already done:** Verified/sealed small artifact and primary identity, ran the real primary once, retained original source/profile/attempt and detailed coverage, implemented configurable four-variant offline extraction and GPU metadata/lifecycle/one-attempt tooling, tested current N4/affected N3 behavior, killed four new mutants, performed final-byte static sweep, prepared the small GPU seal, restored central docs and recorded the exact commit scope.
+- **What the next agent must do:** PM fills 21 metadata nulls and the three profile digests, verifies/bootstrap pins, runs each GPU command separately with release review and cool-down, preserves failure/skip evidence and adds measured exploratory comparisons without selecting/promoting a variant. Arrange independent final review and acceptance docs/CI before integration. Archive the cited ignored evidence/source snapshot; PM alone commits.
+- **What must not be repeated:** CPU primary, N3 scoring, frozen row/label/metric changes, threshold fitting/promotion, held-out/population claims, unchanged old mutants, agent GPU inference or downloads, secret inspection, central-doc edits, commit/push, or deletion of canonical models/archive/private evidence. Do not erase attempt records to retry a failure or change model/dtype/batch silently.
+
+
+**Continuation cleanup and final Git state:** Automatic approval review rejected the exact native recursive scratch deletion with the stated reason **"blocked by policy"**; no alternative deletion method was attempted. `.tmp/calibration/r3p-n4-continuation-cleanup-20261008.json` records the read-only, non-link-following inventory: **2,927 files, 914 directories, 187,379,888 logical bytes retained, zero links/reparse or secret-named directories encountered, zero bytes reclaimed**. The exact remaining owned scratch is this worktree `.tmp/n4pilot2/`; PM may remove it when policy permits. The model-cache directory `.cache/n4-pilot` was not created. Keep the cited calibration evidence and CPU source snapshot; never remove canonical models or archive evidence. All agent-started test/static/mutant/CPU subprocesses finished; no service remains owned by this task. Final `git diff --check` passes. The only modified tracked file is this task; the 17 intended implementation/config/requirements paths above remain untracked, alongside the preserved, excluded prior N058 note. No central-document diff, staged change, commit or push is claimed.

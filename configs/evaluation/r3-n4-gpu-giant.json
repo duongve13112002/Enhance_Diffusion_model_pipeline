@@ -1,0 +1,54 @@
+{
+  "attention_implementation": "eager",
+  "batch_size": 1,
+  "cpu_threads": 4,
+  "device": "cuda",
+  "dtype": "float16",
+  "exterior_band_px": 16,
+  "global_long_side": 518,
+  "global_scene_quantile": 0.95,
+  "global_tile_quantile": 0.95,
+  "inference_authorized": true,
+  "max_asset_bytes": 67108864,
+  "max_image_pixels": 16777216,
+  "max_native_long_side": 2048,
+  "max_tiles": 324,
+  "model_cache_directory": ".cache/n4-pilot",
+  "model_manifest": "configs/artifacts/dinov2-giant.json",
+  "model_manifest_sha256": null,
+  "model_variant": "giant",
+  "ms_k": [
+    0.01,
+    0.03
+  ],
+  "ms_range_tolerance": 1e-06,
+  "ms_weights": [
+    0.0448,
+    0.2856,
+    0.3001,
+    0.2363,
+    0.1333
+  ],
+  "ms_win_sigma": 1.5,
+  "ms_win_size": 11,
+  "norm_epsilon": 1e-12,
+  "package_versions": {
+    "numpy": "2.5.3",
+    "pillow": "12.3.0",
+    "pytorch-msssim": "1.0.0",
+    "torch": "2.14.0+cu130",
+    "transformers": "5.17.0"
+  },
+  "rgb_mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "rgb_std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "stride_px": 112,
+  "tile_px": 224
+}

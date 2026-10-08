@@ -1,0 +1,9 @@
+# Decision 173: offline CPU-only archive evaluation, never a production gate.
+# Install only through PM into the canonical environment; no agent installation.
+-r requirements.txt
+# CPU wheel selection follows requirements-sam3-cpu-ci.txt. This profile is
+# prospective; build checks used the existing CUDA wheel on device=cpu.
+torch==2.14.0+cpu
+transformers==5.17.0
+safetensors==0.8.0
+pytorch-msssim==1.0.0
