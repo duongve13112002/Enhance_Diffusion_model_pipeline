@@ -228,7 +228,7 @@ class Visual:
                 independence_scope="model",
                 verifier_provider_id="gemini",
                 verifier_model_id="verifier-model",
-                planner_provider_id="qwen-local",
+                planner_provider_id="qwen-requirement-planner",
                 planner_model_id="qwen3.5-2b",
                 evidence_source="live_service",
                 prompt_revision="V06",

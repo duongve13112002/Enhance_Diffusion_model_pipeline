@@ -83,7 +83,7 @@ def ledger(raw: str = PROMPT) -> RequirementLedger:
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
     )
@@ -160,7 +160,7 @@ def test_action_kinds_keep_the_inferred_relation_answers() -> None:
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
     )

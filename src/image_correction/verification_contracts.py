@@ -233,8 +233,6 @@ class VerificationEvidenceSource(StrEnum):
 _PROVIDER_LINEAGES = {
     "qwen": "qwen",
     "qwen-requirement-planner": "qwen",
-    "qwen-primary": "qwen",
-    "qwen-local": "qwen",
     "anthropic": "claude",
     "codex": "codex",
     "codex-replay": "codex",

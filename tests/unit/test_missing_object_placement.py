@@ -193,7 +193,7 @@ def make_ledger(
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=max_excerpt_units,
     )
@@ -2471,7 +2471,7 @@ def _hosted_plan(
         replay_id="replay-c2",
         plan_id="plan-c2",
         evidence_source=PlannerEvidenceSource.QWEN_LIVE,
-        planner_provider_id="qwen-local",
+        planner_provider_id="qwen-requirement-planner",
         planner_model_id="qwen3.5-2b",
         # The reviewed-plan provenance wire names the audit contract revision.
         prompt_revision="V06",

@@ -398,7 +398,7 @@ def replay_for(payload: dict, policy: CorrectionPolicy) -> ReviewedPlanReplay:
             replay_id="replay-1",
             plan_id="plan-1",
             evidence_source=PlannerEvidenceSource.QWEN_LIVE,
-            planner_provider_id="qwen-local",
+            planner_provider_id="qwen-requirement-planner",
             planner_model_id="qwen3.5-2b",
             prompt_revision="V06",
             prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest(),

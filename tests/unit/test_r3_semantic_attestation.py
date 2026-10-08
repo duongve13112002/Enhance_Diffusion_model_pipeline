@@ -1239,7 +1239,7 @@ def _heldout_ledger(case: dict[str, Any]) -> Any:
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
     )

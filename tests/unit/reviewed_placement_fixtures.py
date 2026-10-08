@@ -232,7 +232,7 @@ def placement_fixture(
         capability_id="test-sdxl-capability",
         editor_seed=None,
         expected_sam_provenance=None,
-        planner_provider_id="qwen-primary",
+        planner_provider_id="qwen-requirement-planner",
         planner_model_id="qwen35-2b",
         prompt_revision=PLACEMENT_REVISION,
         prompt_sha256="b" * 64,

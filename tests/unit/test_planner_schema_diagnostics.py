@@ -104,7 +104,7 @@ def test_unknown_validation_type_collapses_to_one_fixed_code() -> None:
 
 def test_old_attempt_evidence_parses_and_codes_are_strictly_bounded() -> None:
     old = {
-        "provider_id": "qwen-primary",
+        "provider_id": "qwen-requirement-planner",
         "model_id": "qwen35-2b",
         "attempt": "normal",
         "outcome": "schema_failure",

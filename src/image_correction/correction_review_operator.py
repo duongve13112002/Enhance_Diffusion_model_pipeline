@@ -1226,6 +1226,12 @@ def fork_reviewed_child(
         raise TypeError("correction composition is invalid")
     if not isinstance(packet, ReviewedForkPacketFile):
         raise TypeError("reviewed fork packet is invalid")
+    from image_correction.verification_contracts import provider_lineage_identity
+
+    try:
+        provider_lineage_identity(packet.planner_provider_id)
+    except ValueError as error:
+        raise OperatorReviewError("fork planner provider identity is not allowlisted") from error
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise OperatorReviewError("fork evaluation time must include a timezone")
     if packet.reviewed_at.tzinfo is None or packet.reviewed_at.utcoffset() is None:

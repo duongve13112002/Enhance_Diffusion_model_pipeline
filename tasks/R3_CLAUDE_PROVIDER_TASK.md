@@ -267,3 +267,85 @@ Exact fix-round paths for PM: [commit manifest](../.tmp/claude-f1/reports/commit
 - **What must not be repeated:** no live/key/model/GPU calls, provider-neutral receipt bypass, recorded-evidence rewrites, PM file/Git writes, or unchanged broad/mutation replays without a new reason.
 
 Fix-round cleanup: reclaimed 238818306 bytes in 1777 files; copied source, test basetemps and owned caches removed. Only small reports retained. All recorded commands completed; no detached process started. [Cleanup](../.tmp/claude-f1/reports/cleanup.json).
+
+## Accepted-fix follow-up (R1, N-a, N-b, N-c)
+
+### Task brief and Configuration impact (before runtime edit)
+
+- Objective: align coordinator regression with decision 196; refuse unrecognized planner identity at request and fork admission; retire test-only provider aliases. CPU doubles only, no live calls or Git writes.
+- Scope: verification allowlist, reviewed-fork admission, affected test fixtures and regressions.
+- Configuration impact: no setting, profile, model, path, resource, timeout or route-selection value changes. Existing verification.independence_scope remains required and configurable (trust_all/model/provider). Narrow the protocol-bound provider-ID allowlist by removing qwen-local/qwen-primary; no production producer uses either (src search). Fork admission reuses that allowlist.
+- Research required before code: project-owned identity/gate/fork paths only; no new external SDK behavior. Read both accepted fix reviews fully.
+
+### Research evidence
+
+| Question | Source | Read | Finding | Class |
+|---|---|---|---|---|
+| Alias producers | src search qwen-local/qwen-primary; verification_contracts.py:232-258 | raw | Only allowlist entries in production; fixtures contain aliases and unrelated model IDs | source-verified |
+| Request refusal | visual_verifier.py:160 field validator | raw | Request validation refuses unknown provider before transport | source-verified |
+| Fork admission | correction_review_operator.py:1208-1318 | raw | Free-form packet provider reaches child admission without allowlist validation | source-verified |
+| Trust versus independence | candidate_coordinator.py automatic evidence check; result_gate.py; accepted reviews | raw | Trust_all permits truthful self-verification; independent flag remains false | source-verified |
+
+### Handoff
+
+- **Current status:** READY for follow-up review; CPU/source scope only.
+- **What was already done:** R1/N-a/N-b/N-c fixed, affected tests passed, all three targeted mutants killed.
+- **What the next agent must do:** review only this follow-up delta; PM stages the listed files and schedules qualification separately.
+- **What must not be repeated:** no live calls, full suite, recorded-evidence edits, credential reads or commits.
+
+### Design as built and sibling sweep
+
+| Residual | Fix / regression evidence |
+|---|---|
+| R1 | Replace the stale visual_not_independent fault row with test_automatic_composite_self_verification_obeys_scope. Revalidate provenance and apply the real result gate; assert persisted same_model relation, configured scope and false independent_visual_evidence. trust_all completes; model/provider pause. Before: old row failed because actual completion was correct. |
+| N-a | test_unknown_planner_refuses_before_claude_reservation covers unknown-planner, configured_vision, openai_compatible and both retired aliases. A reservation sentinel proves no reservation; injected factory and ledger assertions prove no paid client construction or held/consumed budget. Reviewer m1 is killed on a copied tree. |
+| N-b | Remove both fixture-only aliases from _PROVIDER_LINEAGES; migrate provider fixtures to qwen-requirement-planner. Source/scripts/profile searches found no producer. Unrelated qwen-local model IDs remain model IDs. Retired-alias rows fail before removal. |
+| N-c | fork_reviewed_child checks packet planner identity immediately after composition/packet type admission, before parent reads, child creation, authorization or editor eligibility. Regression sentinel at parent loading plus no-child assertion; all three rows fail before fix. |
+
+Sibling sweep: producer paths use canonical Qwen identity or reviewed lineage; placement admission uses the canonical proposal producer. Existing result-gate self-model pause explicitly configures model and remains correct; Luna simulation remains untrusted under its existing contract. Corrupt decision_not_independent row still tests disagreement between persisted flags and truthful cross-provider provenance, rather than prohibiting trust_all self-checks. Existing scope/producer tables rerun.
+
+### Configuration audit
+
+| Operational value or behavior | Configuration / identity path | Validation | Profile / example | Override / refusal test | Literal class |
+|---|---|---|---|---|---|
+| Independence policy (unchanged) | verification.independence_scope | Required trust_all/model/provider enum, no default | Existing dev/H200/examples unchanged | New coordinator all-three-scope table; existing test_verification_scope_override_is_explicit / refuses_invalid_value retained | configurable |
+| Canonical planner identity | VisualVerificationRequest.planner_provider_id; ReviewedForkPacketFile.planner_provider_id | Shared closed provider_lineage_identity lookup; retired aliases refuse | No profile value changed; production qwen-requirement-planner | Follow-up request five-row and fork three-row refusal tables; existing producer identity table | protocol-bound |
+| Fork refusal boundary | fork admission | Unknown identity raises OperatorReviewError before parent/child authority | No deployment setting | test_reviewed_fork_unknown_provider_refuses_at_admission | safety-bound |
+| Synthetic IDs, assertion fixtures | tests only | Labelled doubles; no actual SDK network | Test fixtures only | Affected fixture modules below | test-only |
+
+### Checks and exact output
+
+All pytest commands ran sequentially through the canonical project interpreter with -B -X faulthandler, PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, PYTHONFAULTHANDLER=1; worktree PYTHONPATH and explicit forward-slash -o pythonpath, scratch TEMP/TMP/cache/basetemp. ANTHROPIC_BASE_URL removed by name without reading it. Import origin asserted first, and before each copied-source mutant. Codex direct-test exception applied; sweep used -n 2, other commands no workers. Exact selections and commands: [command record](../.tmp/claude-followup/reports/commands.md).
+
+| Check | Result / report |
+|---|---|
+| Before-fix regressions + existing coordinator faults | 6 failed, 61 passed; old trust_all row, two retired request aliases, three fork rows reproduced [before](../.tmp/claude-followup/reports/before.txt) |
+| First delta: coordinator, fork, result gate, follow-up | 227 passed; new three-row fixture rejected invalid exact_pixel_evidence=True in semantic mode. Corrected to False; no production change [delta](../.tmp/claude-followup/reports/delta.txt) |
+| Corrected R1 rows | 3 passed [R1](../.tmp/claude-followup/reports/r1-final.txt) |
+| Affected fixture consumers + verification/hash scopes (15 files) | 4357 passed [sweep](../.tmp/claude-followup/reports/sweep.txt) |
+| Final reservation sentinel + real producer/unknown identity tables | 39 passed [request](../.tmp/claude-followup/reports/request-final.txt) |
+| Ruff / flake8, 17 changed Python files | All checks passed! / exit 0, no output |
+| ruff format --check, 17 changed Python files | Exact output: `17 files already formatted` [format](../.tmp/claude-followup/reports/format-final.txt) |
+| mypy, project configuration, two changed runtime files | `Success: no issues found in 2 source files` [mypy](../.tmp/claude-followup/reports/mypy.txt) |
+
+Initial lint/format caught one overlong migrated assertion; formatter corrected it before affected-file tests. No worker crashes, access violations or hangs observed.
+
+### Targeted copied-source mutants
+
+| Mutant | Target / focused test | Observed kill |
+|---|---|---|
+| m1 (explicit reviewer residual) | Remove request planner validator; request follow-up table | 5 failed at reservation sentinel [m1](../.tmp/claude-followup/reports/m1-sentinel.txt) |
+| m2 | Restore retired allowlist aliases; request follow-up table | 2 failed at reservation sentinel, 3 passed [m2](../.tmp/claude-followup/reports/m2-sentinel.txt) |
+| m3 | Remove fork admission allowlist check; fork follow-up table | 3 failed at parent-load sentinel [m3](../.tmp/claude-followup/reports/m3.txt) |
+
+m1/m2 first killed at unexpected post-dispatch strict-response validation; after strengthening the tracked test with the reservation sentinel they were rerun to prove the earlier boundary. m3 ran once. All mutants isolated in copied src trees; never in place.
+
+### Stale scopes, not_run and PM files
+
+- Hash-scoped production changes stale Gemini reference, FLUX HTTP, Qwen HTTP, served micro-batch (including qualification aliases), capacity-one and whole-package placement digests. Existing earlier stale scopes remain as recorded above. No recorded runs read or edited. Legacy qwen-local/qwen-primary provider evidence must be regenerated; unrelated model IDs stay valid.
+- not_run: full suite (explicitly prohibited), unchanged accepted-round tests/mutants outside affected selections (no redundant replay), live Claude/Models API/smoke/provider calls, credentials, GPU/model loading, Ubuntu/CI (outside CPU follow-up authorization). No planned follow-up regression or mutant omitted.
+- Ignored user-owned configs/evaluation/*.local.yaml still need verification.independence_scope; not edited. Provider-neutral Claude audit receipt remains a separately tracked residual; this follow-up changes no routes or support claims.
+- Self-review: checked source diff, canonical producer sweep, policy truth/persistence, admission order, failure/lifecycle paths, configuration/literal rows, before-fix and mutant traces, focused consumers, and LF output. No commit/push.
+- Exact 18 PM paths: [file manifest](../.tmp/claude-followup/reports/files.txt), including the new untracked tests/unit/test_claude_followup.py.
+
+Follow-up cleanup: reclaimed 253803183 bytes in 2276 files; retained only small reports. All started commands completed; no detached process started. [Cleanup](../.tmp/claude-followup/reports/cleanup.json).
