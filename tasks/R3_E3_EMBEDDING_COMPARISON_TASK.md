@@ -1466,3 +1466,174 @@ Final Git diff check passes; worktree remains on r3-a2-digest-v2-20261007 at a1a
 - **What was already done:** explicit retained native ownership, early POSIX refusal and truthful defensive retention, platform-aware shared contracts, dual-platform typing, exact evidence scopes, restored identity-checked private scratch removal, mutation-gap tests and precise ignores; fault/sibling tables, historical regressions, five killed mutants and row-by-row audit.
 - **What the next agent must do:** review these exact paths and cited reports; PM records acceptance once in central docs/status/context/lessons, runs Ubuntu CI after authorized integration, makes the one authorized commit and separately runs the Windows live command with actual lifecycle/quality/performance checks. POSIX unsupported decision remains pending user review; private staging is a proposal only. Uncertain owners require process-owned retention, never an unsafe close retry.
 - **What must not be repeated:** blind uncertain-handle retry, shared-name pathname delete, weak identity or dropped reparse/share guard, secondary error replacement, hidden platform fallback, source/basetemp overlap, setup-error mutant kills, blanket ignores, historic evidence rebinding, redundant broad tests/mutants, real secrets/live/model/provider/network/GPU work here, cleanup-policy bypass, implementer commit or push.
+
+## E3 fix 8
+
+Task template copied before runtime edits and adapted into this completed brief, audit and handoff.
+
+- **Task name / role / model:** R3-E3 fix 8; PM triage and implementer; user-assigned GPT-6.1 Sol, high effort (process lifecycle and destructive cleanup).
+- **Current status:** REVIEWING after scoped implementer checks; starting HEAD b2e0ae5, clean branch r3-a2-digest-v2-20261007; runtime base f608ad7.
+- **What was already done:** read fix-7 handoff and failed fresh Sol review, project/parent rules, entry indexes, lessons, task template, E3 callers/tests/configuration and B3 remover.
+- **Objective / invariant:** a started child or descendant may use registered scratch until successful reap_tree return records zero remaining descendants. Otherwise retain/report every registered tree; resource return cannot establish process closure. Pre-start scratch remains removable. Preserve the reaching primary error and ordered secondary errors.
+- **Scope / expected output / acceptance:** E3 parent cleanup and tracked fault schedules; four reviewer regressions, successful/no-child controls, truthful cleanup.json, sibling sweep, historical f608ad7 failures, 3-5 targeted mutants and authorized scoped checks.
+- **Constraints / security:** canonical read-only .venv, worktree source with asserted origin, local .tmp/e3fix8, CPU labelled doubles, at most two pytest workers; no live/model/GPU/provider/network/.secrets access, install, commit/push or PM-owned live-document edits.
+- **Preloaded skills:** none; this is project-owned lifecycle repair.
+- **What must not be repeated:** unconditional removal after uncertain reaping; port/VRAM as process proof; old broad mutant replays; historic evidence rebinding; deletion of another task's scratch.
+
+### Research required before code
+
+Inspect the project-owned reap_tree success contract, start/reap/context unwind order, B3 tree identity/removal preflight and every E3 removal/finalizer/cleanup field. Reuse fix-6/7 primary-source Python/Win32 evidence; no new external API, algorithm or dependency and no network research is authorized.
+
+### Research evidence
+
+| Question | Source/version | Read form | Finding | Evidence class |
+|---|---|---|---|---|
+| What proves process closure? | scripts/r3_e3_compare_embeddings.py, f608ad7, reap_tree/owned_process | raw | Successful reap waits for parent and descendants, then returns descendants_remaining=0; remaining descendants or interrupted/failed wait raises. Port/VRAM checks are separate. | source-verified |
+| What authorizes tree removal? | src/image_correction/b3_cluster_smoke.py, f608ad7, OwnedScratch | raw | Registration plus identity/link preflight establishes private-tree authority, not process-user closure. Decision 170b excludes concurrent same-user renames only. | source-verified / user decision |
+| How must errors and shared aliases unwind? | E3 fix-6/7 primary-source tables above; raw staged_input/failure_scope/append_cleanup_errors at f608ad7; Python 3.12.10 | reused documented summary and raw | Keep reaching exception identity; independent finalizers attach ordered secondaries; file aliases use existing ownership-bound adapter. | documented reuse / source-verified |
+
+### Configuration impact
+
+No deployment setting or schema/profile/dependency/default changes: the closure gate is a mandatory safety invariant. Existing ComparisonConfig source_root, output_parent, cache_parent, temp_parent, backends and shutdown_seconds/resource_probe_seconds/poll_seconds/return_tolerance_mib remain validated in src/image_correction/embedding_comparison.py and configs/evaluation/r3-e3.example.yaml. Model/provider/endpoints/devices/dtype/resources/workers/batch/geometry/inference/seeds remain unchanged. Add explicit process-start/closure and retention diagnostics to cleanup.json; classify these protocol fields and safety state in the final audit. Tests retain non-default shutdown/configuration coverage.
+
+### Implementation plan
+
+1. Track successful start separately from affirmative reaper completion; validate zero remaining descendants before recording closure.
+2. Gate registered tree removal on no start or recorded closure; retain reasons/zero confirmed removal on uncertainty, preserving unrelated finalizers and error order.
+3. Extend tracked E3 harness with four reviewer schedules, successful/pre-start controls, malformed closure evidence and secondary-finalizer failures; replay f608ad7.
+4. Run authorized E3/hash suites, retaining simulation once, 3-5 focused mutants and once-per-bytes static checks; audit sibling paths/fields, self-review and complete this handoff. Keep PM live records untouched.
+
+### Completion report
+
+G5 repaired. Registered B3/TLS, cache and temporary trees are removed only before a launch attempt or after successful reap_tree return with explicit descendants_remaining=0. Failed/interrupted reaping retains every tree and its byte-identical payload with owned_process_closure_unconfirmed. Failed Popen also retains conservatively: constructor failure does not prove that no child started. Successful shutdown permits removal even if inference or resource validation failed; resource observations remain separate from process closure. No model, provider, endpoint, artifact, inference or deployment choice changed.
+
+cleanup.json records process_start_attempted, process_started, processes_closed, known pid and the applicable start/closure error class. Missing/nonzero descendant evidence refuses closure. Failed reaping leaves exit_code/forced/descendants_remaining absent. Zero scratch_removed_bytes means removal was not attempted; successful removal reports its measured result; an exceptional remover leaves the counter absent because partial progress is unknown. Existing scratch_cleanup_failed records remain a conservative candidate-path inventory, not proof that every candidate still exists after a partial removal.
+
+The reaching exception object survives finalization. The reaper RuntimeError/PermissionError/KeyboardInterrupt controls assert identity; the combined resource/evidence-write fault asserts ordered OSError then ValueError secondaries in failure.json. The pre-existing owned_process selection of a reaper error over an inference error is unchanged; this task preserves the error reaching the variant finalizer, as requested.
+
+### Sibling sweep and cleanup-field audit
+
+| Path / owner / fields | Inspection and disposition |
+|---|---|
+| compare_embeddings.run_variant / OwnedScratch.remove | Only E3 recursive tree-removal call. Gate covers all three registered trees together, all started-child paths and uncertain launch; identity/link B3 preflight is unchanged. Successful request/reap, failed request with successful reap, child exit, setup/doctor failure, remover before/after failure, failed/interrupted/remaining-descendant reap and malformed closure evidence are covered. |
+| staged_input, variant_profile, tracked_inputs / owner.remove, fd/stream/raw/keeper closes | Shared aliases use the existing handle-bound identity adapter and ordered all-owner finalization. These remove files, never input/run/profile evidence trees or B3/cache/temp trees. Immutable profile/manifest buffers and run snapshots remain evidence. No shared-name removal-authority expansion. After failed process closure, a late child may refuse a removed staged input; it cannot authorize scratch deletion or a successful parent result. This unchanged file-alias lifetime is outside the stated private-tree invariant. |
+| owned_process stop/reap and reap_tree | Stop still attempts reap in finally; native reaper rejects remaining descendants. Closure becomes recorded only after returned evidence validates zero. No assumed closure from wait error, interruption, exit status, port or GPU observations. |
+| Parent sampler / resource finalizer | Sampler writes only retained output evidence and is stopped/joined independently; it does not use registered scratch. Resource-finalizer failure cannot establish closure or skip retention/evidence finalizers. Existing sampler/RSS/GPU sampling contracts unchanged. |
+| Child serving-task cancellation / composition.service.close / lifecycle and allocator writers | These never remove a scratch tree. Parent reaper evidence authorizes removal; child-lifecycle.json remains a separate post-run service/concurrency gate, not an alternative process-closure proof. Existing worker/native lifecycle unchanged. |
+| Parent finalization / evidence-hashes writer / dataset builder | No cleanup deletion. Parent hashes retained run evidence; builder writes deterministic synthetic fixture files and starts no children. No sibling tree-removal gate needed. |
+| cleanup pid/exit_code/forced/descendants_remaining | pid only after returned child handle; other fields only after validated reaper success. No new default exit/descendant success is persisted on failure. |
+| cleanup port_free/vram_returned | Actual resource observations, allowed to be true while processes_closed=false. Absent if resource probing raised before observation. They never authorize tree removal. |
+| cleanup sampled_peak_mib/sampler_errors | Existing observations retained without changing sampling/deadline/resource interpretation. They do not establish process closure. |
+| cleanup process_start_attempted/process_started/processes_closed and error-class fields | Separate launch uncertainty, known child start and affirmative closure; real error class only when the relevant operation fails. Pre-start control distinguishes false closure from no attempted launch. |
+| cleanup scratch_removed_bytes/scratch_retained and cleanup/failure writers | Confirmed counter only on successful remover return or no attempted removal; retained bytes/paths/reason after uncertain closure. Exceptional remover inventory is conservative as above. Evidence-write failure remains secondary to the reaching primary. |
+
+Sweep commands: `rg --files scripts` (two E3 scripts), then `rg -n 'finally|remove|unlink|rmtree|close|Popen' scripts/r3_e3_compare_embeddings.py scripts/r3_e3_build_dataset.py`; raw inspection of the contexts, consumers and B3 remover. No other E3 recursive removal exists. No broader process-containment redesign or independent live closure qualification is claimed.
+
+### Row-by-row Configuration audit
+
+| Operational value / behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Family/variant/task/format | Existing ComparisonConfig.backends and embedding schemas; unchanged | Existing family/order/profile admission | r3-e3.example.yaml and both service examples | overlay, tracked-input and child contracts in scoped suite | configurable |
+| Provider/endpoints/model/artifact paths | Existing backend.profile/interpreter/port and manifest_binding | Existing root/hash/identity admission | Same examples | nondefault roundtrip, overlay and tracked-input refusal controls | configurable |
+| Approved model/artifact identity | Existing manifests and frozen hashes; unchanged | Binding/digest verification | Existing manifest profiles | tracked-input/hash-scope suites | artifact-bound |
+| Device topology/dtype/RAM/VRAM | Existing service settings and ComparisonConfig.baseline_max_mib/return_tolerance_mib | Existing validated resource bounds | Same examples | nondefault roundtrip, CPU-reference/overlay controls | configurable |
+| Workers/concurrency/batch | Existing embedding and ComparisonConfig limits; unchanged | Existing limits and served-capacity gate | Same examples | nondefault roundtrip, embedding/latency/child tests | configurable |
+| Geometry/steps/guidance/strength/seed | Editor geometry N/A; existing embedding/calibration choices unchanged | Existing calibration/profile admission | Same E3 example | calibration overrides, threshold/ranking tests | configurable |
+| Retries/deadlines/shutdown | Existing startup/request/shutdown/resource_probe/poll/sample/lease seconds | Positive values and cross-field bounds unchanged | Same E3 example | nondefault roundtrip and test_reaper_forces_only_owned_tree with 7.0-second override | configurable |
+| Source/cache/temp/output directories | Existing source_root/cache_parent/temp_parent/output_parent | Root containment and .cache/.tmp/runs admission unchanged | Same E3 example | path rejection, overlay and retained three-tree schedules | configurable |
+| Lifecycle removal authorization | run_variant start/reap/removal state; no optional config | No attempt or affirmative validated reap before remove | All existing E3 profiles | four reviewer faults, missing/nonzero evidence, start uncertainty, success/doctor/configuration controls | safety-bound |
+| process_start_attempted false/true state | run_variant.start_process | Set before constructor; failure remains uncertain | cleanup.json under configured output | start failure and pre-start controls | safety-bound |
+| process_started false/true state and pid evidence | run_variant.start_process | Set only after returned Popen; pid absent on failed start | cleanup.json | start/reaper/success controls | safety-bound |
+| processes_closed false/true state and zero-descendant requirement | run_variant.reap | Set only after successful reap and explicit descendants_remaining=0 | cleanup.json | all failed reapers, missing/nonzero evidence and success control | safety-bound |
+| process_start_error_class / process_closure_error_class | run_variant wrappers | Actual exception type; absent without applicable failure | cleanup.json | permission/interrupt/runtime/start schedules | protocol-bound |
+| owned_process_closure_unconfirmed reason / diagnostic field names / closure-refusal message | Project-authored cleanup protocol | Exact structured reason, no deployment default | cleanup/failure.json | retained-record/class/message assertions | protocol-bound |
+| scratch_removed_bytes, zero or omitted counter | run_variant finalizer | Result of successful remove; zero only if not invoked; omit on unknown partial progress | cleanup.json | success, failed reap and scratch_before/after/request_scratch controls | protocol-bound |
+| scratch_retained candidate paths/reasons | Registered OwnedScratch.trees | No deletion on unconfirmed closure; existing conservative failure inventory | cleanup.json | all three byte-identical payloads, exact paths/reasons | safety-bound |
+| Port/VRAM/exit observations separate from closure | Existing finalizer/reap fields; no setting changed | No resource shortcut into removal gate | cleanup.json | free-port/baseline-VRAM failed-reap schedules and secondary resource failure | safety-bound |
+| Fault payloads/error strings/PIDs/descendant doubles and historical/mutant scripts | Labelled tests and task-owned scratch only | No real services/models/GPU/provider calls | Tests only | tracked schedules, historical replay and mutant oracles | test-only |
+
+All newly retained runtime literals fall in the rows above: state booleans and zero-descendant requirement are safety-bound; field/reason/message names and the no-removal byte counter are protocol-bound. No new configurable deployment default or defect literal remains. Unchanged model/provider/device/concurrency/inference/resource values were not redefined. No source module under src changed.
+
+### Commands and checks
+
+Canonical Python: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`, Python 3.12.10 x64, pip 25.0.1. Package origin asserted as this worktree/src; user site disabled; no environment install/mutation. Let `WT=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2`, `PY` be that canonical executable, and `R=WT/.tmp/e3fix8`. Every child command and exit code is saved in `R/reports/{checks,final,historical,retaining}-commands.json` and mutants.json; orchestration source is preserved in validation-sources.txt. Historical/mutant copies contain only the changed script, selected through E3_RUNNER_PATH; unchanged package imports remain explicitly WT/src and are asserted at test collection. No copied src package is implied.
+
+```powershell
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:MYPYPATH = $env:PYTHONPATH
+$env:TEMP = "$R/temp"
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+$env:CUDA_VISIBLE_DEVICES = '-1'
+$env:HYPOTHESIS_STORAGE_DIRECTORY = "$R/hypothesis"
+$env:RUFF_CACHE_DIR = "$R/ruff-cache"
+$env:PIP_CACHE_DIR = "$R/pip-cache"
+$changed = @('scripts/r3_e3_compare_embeddings.py','tests/unit/test_embedding_comparison.py')
+$tests = @('tests/unit/test_embedding_comparison.py','tests/unit/test_embedding_comparison_child.py','tests/unit/test_e3_tracked_inputs.py','tests/unit/test_e3_fix5.py','tests/unit/test_e3_fix6.py','tests/unit/test_e3_fix7.py','tests/unit/test_evidence_hash_scopes.py','tests/unit/test_b3_best_effort.py::test_source_origin')
+& $PY -m pytest @tests -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix8/pytest-cache -n 2 --basetemp=.tmp/e3fix8/pytest-acceptance -q
+& $PY -m ruff format @changed
+& $PY -m ruff check @changed
+& $PY -m flake8 --max-line-length=100 @changed
+& $PY -m mypy --config-file pyproject.toml --cache-dir .tmp/e3fix8/mypy-cache @changed
+& $PY -m mypy --config-file pyproject.toml --platform linux --cache-dir .tmp/e3fix8/mypy-linux @changed
+```
+
+| Check | Result / report under R/reports |
+|---|---|
+| Initial focused variant schedules | 18 passed; before final counter/type/oracle refinements. Initial inline PowerShell origin command had native quote loss and failed; later environment.txt plus collection assertions establish correct origin. This setup failure is not acceptance evidence. |
+| Authorized E3/hash suite plus origin control | **600 passed**, 55.74 s; acceptance.txt. |
+| Final changed-file delta after counter/type/oracle corrections | **146 passed**, 5.05 s; delta-final.txt. Other E3 files/paths were unchanged; no redundant broad replay. |
+| Final Ruff format/check, Flake8 | **Pass**; format-final.txt, ruff-final.txt, flake8-final.txt. Initial format changed one file. A new-byte correction justified the final scoped checks. |
+| Mypy project config / --platform linux | **Pass, two files**; mypy-final.txt, mypy-linux-final.txt. Initial test-only Any-return and optional ExceptionInfo errors were corrected with a typed return variable and explicit non-None assertion. No src module changed; no unrelated src-wide rerun. |
+| Four regressions on f608ad7 | **4 expected failures on deleted child-bytes**, 2.56 s; historical.txt. Traverses the real reap_tree remaining-descendant branch using labelled psutil/process doubles. Initial replay failed first on additive missing metadata; historical-initial.txt is not used as deletion evidence. The oracle was reordered before replay. |
+| Retaining adapter, once | **424 passed, 112 native-only skips**, 13.36 s; retaining.txt. Shared tests execute; live preflight remains a refusal. Final changes do not alter this preflight path, so no repeated simulation. Windows simulation is not Ubuntu acceptance. |
+| Targeted mutation testing | **5/5 killed**; mutants.json and M*.txt below. One initial orchestration import dispatched the wrong mode before any mutant test; corrected task-owned runner, not evidence. |
+| Diff/self-review | Runtime/test diff inspected; lifecycle, closure evidence, start uncertainty, failure order, configuration, literals, identity/link scope, platform and source-origin dimensions checked. Final git diff --check passes after handoff normalization. |
+
+### Targeted mutants
+
+| Mutant / target | Focused schedules | Result |
+|---|---|---|
+| M1-unconditional: remove without gate | four reviewer reaper faults | Killed: 4 failures, actual removed counter 90 instead of 0. |
+| M2-resources: replace closure with free port/returned VRAM | reap_runtime | Killed: 1 failure, actual removed counter 90 instead of 0. |
+| M3-premature-closure: mark closed before reap returns | reap_runtime | Killed: 1 failure, processes_closed incorrectly true. |
+| M4-drop-evidence: accept missing/nonzero remaining count | both malformed-evidence schedules | Killed: 2 failures, closure refusal missing and reaching inference error substituted. |
+| M5-never-remove: disable removal after success | success | Killed: 1 failure, registered tree still exists. |
+
+Each mutant ran its focused tests with -n 0, local basetemp and selected-script provenance; no setup/import failure counted as a kill. Targets and killing assertions were not weakened by later counter/type/oracle refinements. No broad/old-mutant replay. Copies are task-owned only, not tracked changes.
+
+### not_run and next live command
+
+**not_run:** live E3, GPU/model/provider/service/network calls, actual CPU model inference, hardware discovery/VRAM/quality/performance qualification, artifact loads/downloads, real credentials/.secrets inspection, dependency/driver work, Ubuntu/POSIX execution/CI, full repository suite, new independent review, historic evidence requalification/rebinding, unrelated old mutants, commit and push. Reused existing primary-source evidence; no upstream refresh. CPU doubles/native filesystem contracts are not live inference evidence.
+
+PM-only command after independent acceptance/integration, **not executed**; exact fix-7 operator environment remains required (offline flags, canonical-root local TEMP/cache, selected worktree PYTHONPATH). Windows only while POSIX live cleanup is unsupported:
+
+```powershell
+Set-Location D:/Project_github/Enhance_Diffusion_model_pipeline
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+Inspect fresh source/input/profile hashes, actual child/service/descendant closure, separate port/VRAM observations, scratch-retention reasons and real quality/performance results. On unconfirmed process closure retain all registered scratch, even with free port and returned VRAM. Never rebind earlier runs or remove retained trees while an owned process may use them. This handoff grants no live authorization.
+
+### Exact paths for one PM commit
+
+- scripts/r3_e3_compare_embeddings.py
+- tests/unit/test_embedding_comparison.py
+- tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md
+
+Only these three tracked files changed. Branch r3-a2-digest-v2-20261007; HEAD remains b2e0ae5. No commit, index write or push. PM-owned STATUS/PROJECT_CONTEXT/IMPLEMENTATION_PLAN/LESSONS_LEARNED/implementation-notes remain untouched; central documentation updates belong to acceptance/integration.
+
+### Scratch disposition
+
+Task-owned root: `.tmp/e3fix8/`. All started test/static/mutant subprocesses completed; no service/model/provider process was started. `reports/scratch-inventory.json` records eligible caches/copies and protected/reparse barriers. The inventory never traversed protected names or links. Test trees containing protected model/environment/run/credential directories or links were excluded from cleanup entirely. Cited reports and validation-sources.txt remain under reports.
+
+One native PowerShell Remove-Item -LiteralPath request included absolute task-root containment and full link/protected-name preflight. **Automatic approval review rejected it as "blocked by policy" before execution. Zero bytes reclaimed; all task scratch retained.** No deletion retry, alternative mechanism, escalation or policy workaround. PM may remove eligible scratch only when policy allows and no running owner uses it; protected trees are not authorized cleanup targets.
+
+### Four-label handoff
+
+- **Current status:** REVIEWING; G5 fixed in local source; scoped CPU/static implementer acceptance passes. Independent review/live/CI acceptance remains not_run.
+- **What was already done:** affirmative reaper gate for all private trees; uncertainty retention and truthful process/counter diagnostics; reaching-primary/ordered-secondary controls; four historical deletion regressions, eight added schedules, five killed mutants, full removal/finalizer/field sweep and row-by-row audit.
+- **What the next agent must do:** independently review these exact three paths and scoped evidence; PM owns acceptance/central records, one authorized commit/integration, later CI and separately authorized Windows live command. Eligible scratch cleanup remains policy-blocked.
+- **What must not be repeated:** resource-return-as-process-proof, deletion after unconfirmed launch/reap, presumed byte count after exceptional removal, unsafe shared-name/uncertain-handle cleanup, PM-owned live-record edits, real-secret/provider/model/GPU/network work, historic evidence rebinding, redundant broad checks/mutants or implementer commit/push.

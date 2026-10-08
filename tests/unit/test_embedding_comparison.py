@@ -618,6 +618,14 @@ def test_latency_consumes_config_with_labelled_request_double(
         "scratch_before",
         "scratch_after",
         "request_scratch",
+        "reap_runtime",
+        "reap_permission",
+        "reap_interrupt",
+        "reap_remaining",
+        "reap_missing_evidence",
+        "reap_nonzero_evidence",
+        "reap_secondary",
+        "start",
     ],
 )
 def test_live_variant_request_failure_reaps_and_preserves_evidence(
@@ -632,8 +640,23 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     import image_correction.config as runtime_config
 
     events = []
+    reaper_faults: dict[str, BaseException] = {
+        "reap_runtime": RuntimeError("owned descendants remain"),
+        "reap_permission": PermissionError("labelled reaper permission failure"),
+        "reap_interrupt": KeyboardInterrupt("labelled reaper interrupt"),
+        "reap_secondary": RuntimeError("owned descendants remain"),
+    }
+    unresolved = failure_mode.startswith("reap_")
+    reaped = False
+    payload = b"labelled running child scratch"
     sample = {"boards": [{"index": 0, "used_mib": 10}], "compute_processes_csv": ""}
-    monkeypatch.setattr(runner, "gpu_sample", lambda seconds: sample)
+
+    def gpu_double(seconds: float) -> dict[str, Any]:
+        if reaped and failure_mode == "reap_secondary":
+            raise OSError("labelled resource finalizer failure")
+        return sample
+
+    monkeypatch.setattr(runner, "gpu_sample", gpu_double)
     monkeypatch.setattr(runner, "port_free", lambda port: True)
     admitted: list[Path] = []
 
@@ -659,6 +682,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         def __init__(self) -> None:
             self.actual = b3.OwnedScratch.create(tmp_path)
             self.run = self.actual.run
+            (self.run / "child-bytes").write_bytes(payload)
 
         tokens: ClassVar[dict[str, str]] = {
             "embedding": "generated-dummy-token-for-labelled-double"
@@ -666,6 +690,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
 
         def add_tree(self, path: Path) -> None:
             self.actual.add_tree(path)
+            (path / "child-bytes").write_bytes(payload)
 
         def remove(self) -> int:
             if admitted:
@@ -707,9 +732,13 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
 
     class PopenDouble:
         pid = 987654321
+        returncode = 0
 
         def poll(self) -> None:
             return None
+
+        def wait(self, *, timeout: float) -> None:
+            assert timeout == config.shutdown_seconds
 
     def popen_double(command: list[str], **kwargs: Any) -> PopenDouble:
         child_profile = Path(command[command.index("--profile") + 1])
@@ -718,6 +747,8 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
             runtime_config.load_runtime_settings(child_profile, tmp_path).config_path
             == child_profile
         )
+        if failure_mode == "start":
+            raise PermissionError("labelled start failure")
         return PopenDouble()
 
     monkeypatch.setattr(runner.subprocess, "Popen", popen_double)
@@ -729,10 +760,38 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         ),
     )
 
+    actual_reap = runner.reap_tree
+
+    class DescendantDouble:
+        def kill(self) -> None:
+            events.append("kill-descendant")
+
+    descendant = DescendantDouble()
+    if failure_mode == "reap_remaining":
+        monkeypatch.setattr(
+            runner.psutil,
+            "Process",
+            lambda pid: type(
+                "ParentDouble", (), {"children": lambda self, **kwargs: [descendant]}
+            )(),
+        )
+        monkeypatch.setattr(runner.psutil, "wait_procs", lambda children, **kwargs: ([], children))
+
     def reap(process: Any, seconds: float) -> dict[str, Any]:
+        nonlocal reaped
         assert (owned.run / "stop").is_file()
         assert admitted[0].is_file()
         events.append("reap")
+        reaped = True
+        if failure_mode in reaper_faults:
+            raise reaper_faults[failure_mode]
+        if failure_mode == "reap_remaining":
+            evidence: dict[str, Any] = actual_reap(process, seconds)
+            return evidence
+        if failure_mode == "reap_missing_evidence":
+            return {"forced": False, "exit_code": 0}
+        if failure_mode == "reap_nonzero_evidence":
+            return {"forced": False, "exit_code": 0, "descendants_remaining": 1}
         if failure_mode in {"child_exit", "success", "scratch_before", "scratch_after"}:
             # A healthy-looking final snapshot must not override a failed process exit.
             target = tmp_path / "runs/qwen3_embedding-baseline-current-gpu/child-lifecycle.json"
@@ -746,7 +805,11 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
                     }
                 )
             )
-        return {"forced": False, "exit_code": 2 if failure_mode == "child_exit" else 0}
+        return {
+            "forced": False,
+            "exit_code": 2 if failure_mode == "child_exit" else 0,
+            "descendants_remaining": 0,
+        }
 
     monkeypatch.setattr(runner, "reap_tree", reap)
 
@@ -763,7 +826,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     monkeypatch.setattr(runner.httpx, "Client", lambda **kwargs: ClientDouble())
 
     def fail(*args: Any) -> Any:
-        if failure_mode in {"request", "request_scratch"}:
+        if failure_mode in {"request", "request_scratch"} or unresolved:
             raise RuntimeError("labelled inference failure")
         if failure_mode == "timeout":
             raise TimeoutError("labelled timeout")
@@ -801,6 +864,14 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         "scratch_before": "labelled scratch cleanup failure",
         "scratch_after": "labelled scratch cleanup failure",
         "request_scratch": "labelled inference failure",
+        "reap_runtime": "owned descendants remain",
+        "reap_permission": "labelled reaper permission failure",
+        "reap_interrupt": "labelled reaper interrupt",
+        "reap_remaining": "owned descendants remain",
+        "reap_missing_evidence": "owned process closure evidence missing",
+        "reap_nonzero_evidence": "owned process closure evidence missing",
+        "reap_secondary": "owned descendants remain",
+        "start": "labelled start failure",
     }
     expected_error = {
         "configuration": runtime_config.ConfigurationError,
@@ -808,6 +879,9 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         "interrupt": KeyboardInterrupt,
         "scratch_before": OSError,
         "scratch_after": OSError,
+        "reap_permission": PermissionError,
+        "reap_interrupt": KeyboardInterrupt,
+        "start": PermissionError,
     }.get(failure_mode, RuntimeError)
     if runner.retaining:
         with pytest.raises(
@@ -824,6 +898,14 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         )
         assert not list((tmp_path / "configs/evaluation").glob("*"))
         return
+    real_write_json = runner.write_json
+
+    def write_double(path: Path, value: Any) -> None:
+        real_write_json(path, value)
+        if failure_mode == "reap_secondary" and path.name == "cleanup.json":
+            raise ValueError("labelled cleanup evidence write failure")
+
+    monkeypatch.setattr(runner, "write_json", write_double)
     with (
         runner.tracked_inputs(
             tmp_path,
@@ -834,7 +916,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         ),
         nullcontext()
         if failure_mode == "success"
-        else pytest.raises(expected_error, match=reasons[failure_mode]),
+        else pytest.raises(expected_error, match=reasons[failure_mode]) as caught,
     ):
         runner.run_variant(
             tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
@@ -846,8 +928,49 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         assert failure["reason"] == "configuration must declare service_profile explicitly"
         assert failure["cause_type"] is None
     cleanup_report = json.loads((directory / "cleanup.json").read_text())
-    assert cleanup_report["vram_returned"] is True
-    if failure_mode in {"scratch_before", "scratch_after", "request_scratch"}:
+    if failure_mode == "reap_secondary":
+        assert "vram_returned" not in cleanup_report
+        assert "port_free" not in cleanup_report
+    else:
+        assert cleanup_report["vram_returned"] is True
+        assert cleanup_report["port_free"] is True
+    if unresolved or failure_mode == "start":
+        # Check preservation before additive metadata so the historical control
+        # fails on wrongful deletion itself, rather than on a missing new field.
+        assert all((tree / "child-bytes").read_bytes() == payload for tree in owned.actual.trees)
+        assert cleanup_report["process_start_attempted"] is True
+        assert cleanup_report["process_started"] is (failure_mode != "start")
+        if failure_mode == "start":
+            assert "pid" not in cleanup_report
+            assert cleanup_report["process_start_error_class"] == "PermissionError"
+            assert "process_closure_error_class" not in cleanup_report
+        else:
+            assert cleanup_report["pid"] == PopenDouble.pid
+            assert cleanup_report["process_closure_error_class"] == expected_error.__name__
+        assert cleanup_report["processes_closed"] is False
+        assert "descendants_remaining" not in cleanup_report
+        assert "exit_code" not in cleanup_report
+        assert cleanup_report["scratch_removed_bytes"] == 0
+        assert cleanup_report["scratch_retained"] == [
+            {
+                "path": tree.relative_to(tmp_path).as_posix(),
+                "reason": "owned_process_closure_unconfirmed",
+            }
+            for tree in owned.actual.trees
+        ]
+        if failure_mode in reaper_faults:
+            assert caught is not None
+            assert caught.value is reaper_faults[failure_mode]
+        failure = json.loads((directory / "failure.json").read_bytes())
+        assert failure["reason_type"] == expected_error.__name__
+        if failure_mode == "reap_secondary":
+            assert failure["cleanup_error_classes"] == ["OSError", "ValueError"]
+        else:
+            assert "cleanup_error_classes" not in failure
+    elif failure_mode in {"scratch_before", "scratch_after", "request_scratch"}:
+        # A remover that raises may have made partial progress; no byte count
+        # is confirmed until it returns successfully.
+        assert "scratch_removed_bytes" not in cleanup_report
         assert cleanup_report["scratch_retained"] == [
             {"path": tree.relative_to(tmp_path).as_posix(), "reason": "scratch_cleanup_failed"}
             for tree in owned.actual.trees
@@ -862,6 +985,14 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         assert all(not tree.exists() for tree in owned.actual.trees)
         assert "scratch_retained" not in cleanup_report
         assert not owned.run.exists()
+    if not unresolved:
+        started = failure_mode not in {"configuration", "doctor", "start"}
+        assert cleanup_report["process_started"] is started
+        assert cleanup_report["processes_closed"] is started
+        assert "process_closure_error_class" not in cleanup_report
+        assert cleanup_report["process_start_attempted"] is (
+            failure_mode not in {"configuration", "doctor"}
+        )
     assert_staging_cleanup(runner, tmp_path)
     assert_staging_cleanup(runner, tmp_path)
     encoded = (directory / "profile.yaml").read_bytes()
@@ -875,6 +1006,12 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         assert events == ["scratch-remove"]
     elif failure_mode == "doctor":
         assert events == ["doctor", "scratch-remove"]
+    elif failure_mode == "start":
+        assert events == ["doctor"]
+    elif unresolved:
+        assert events == ["doctor", "http-close", "reap"] + (
+            ["kill-descendant"] if failure_mode == "reap_remaining" else []
+        )
     else:
         assert events == ["doctor", "http-close", "reap", "scratch-remove"]
 

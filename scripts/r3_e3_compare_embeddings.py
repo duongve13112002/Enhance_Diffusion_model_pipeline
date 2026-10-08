@@ -1063,7 +1063,11 @@ def run_variant(
         samples = []
         sampling_errors = []
         stop_sampling = threading.Event()
-        cleanup: dict[str, Any] = {}
+        cleanup: dict[str, Any] = {
+            "process_start_attempted": False,
+            "process_started": False,
+            "processes_closed": False,
+        }
         pid: int | None = None
 
         def sample() -> None:
@@ -1149,15 +1153,35 @@ def run_variant(
                 sampler_started = True
 
                 def reap(process: Any) -> None:
-                    cleanup.update(reap_tree(process, cfg.shutdown_seconds))
+                    try:
+                        evidence = reap_tree(process, cfg.shutdown_seconds)
+                        if evidence.get("descendants_remaining") != 0:
+                            raise RuntimeError("owned process closure evidence missing")
+                        cleanup.update(evidence)
+                        cleanup["processes_closed"] = True
+                    except BaseException as error:
+                        cleanup["process_closure_error_class"] = type(error).__name__
+                        raise
+
+                def start_process() -> Any:
+                    # A constructor exception can leave launch ownership uncertain.
+                    cleanup["process_start_attempted"] = True
+                    try:
+                        process = subprocess.Popen(
+                            command, cwd=root, env=env, stdout=log, stderr=log
+                        )
+                    except BaseException as error:
+                        cleanup["process_start_error_class"] = type(error).__name__
+                        raise
+                    cleanup["process_started"] = True
+                    cleanup["pid"] = process.pid
+                    return process
 
                 start = time.perf_counter()
                 with (
                     (output / "server.log").open("xb") as log,
                     owned_process(
-                        lambda: subprocess.Popen(
-                            command, cwd=root, env=env, stdout=log, stderr=log
-                        ),
+                        start_process,
                         lambda: sentinel.touch(exist_ok=False),
                         reap,
                     ) as process,
@@ -1319,7 +1343,17 @@ def run_variant(
                     # trees. Concurrent same-user renames inside .tmp during a
                     # run are out of scope; shared published names still require
                     # the ownership-bound file adapter above.
-                    cleanup["scratch_removed_bytes"] = owned.remove()
+                    if not cleanup["process_start_attempted"] or cleanup["processes_closed"]:
+                        cleanup["scratch_removed_bytes"] = owned.remove()
+                    else:
+                        cleanup["scratch_removed_bytes"] = 0  # No removal was attempted.
+                        cleanup["scratch_retained"] = [
+                            {
+                                "path": tree.relative_to(root).as_posix(),
+                                "reason": "owned_process_closure_unconfirmed",
+                            }
+                            for tree in owned.trees
+                        ]
                 except BaseException as error:
                     finalizer_errors.append(error)
                     cleanup["scratch_retained"] = [
