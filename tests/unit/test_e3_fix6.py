@@ -491,10 +491,12 @@ def test_transaction_attempts_each_cleanup_owner(
         )
 
 
-def test_e3_never_calls_shared_b3_tree_remover() -> None:
+def test_e3_private_scratch_removal_has_explicit_threat_model() -> None:
     source = (ROOT / "scripts/r3_e3_compare_embeddings.py").read_text(encoding="utf-8")
-    assert "owned.remove()" not in source
-    assert "tree_cleanup_binding_unavailable" in source
+    assert "owned.remove()" in source
+    assert "Decision 170b" in source
+    assert "shared published names still require" in source
+    assert "scratch_cleanup_failed" in source
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows binding clears failed-entry files")

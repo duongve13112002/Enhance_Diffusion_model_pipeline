@@ -209,6 +209,7 @@ IMPLEMENTATION_FILES = (
     "embedding_gemma2_artifacts.py",
     "embedding_gemma2_backend.py",
     "embedding_inputs.py",
+    "tracked_inputs.py",
     "evaluation_replay.py",
     "external_openai_services.py",
     "flux2_artifacts.py",

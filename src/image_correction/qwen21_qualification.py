@@ -370,6 +370,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "embedding_gemma2_artifacts.py",
     "embedding_gemma2_backend.py",
     "embedding_inputs.py",
+    "tracked_inputs.py",
     "gemini_correction_route.py",
     "gemini_editor.py",
     "gemini_reference_smoke.py",

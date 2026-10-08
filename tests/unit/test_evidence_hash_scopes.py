@@ -536,8 +536,8 @@ def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_one() -
     * ``flux2_private_http`` is the serve child the Qwen HTTP driver runs with ``-m`` and
       ``qwen21_qualification`` is that driver: both import ``reference_downscale`` and
       ``flux_reference_prompt``, but not the other two.
-    * ``correction_production`` composes the production Qwen route from the HTTP report,
-      and ``cli`` starts it: both import all four.
+    * ``correction_production`` composes the production Qwen route from the HTTP report
+      and imports all four. ``cli`` now imports that composition lazily.
 
     Part 2, in ``test_qwen21_qualification.py``, traces the Qwen flows and shows that no
     function of these modules runs there, so an edit to one could break an import (a loud
@@ -568,7 +568,7 @@ def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_one() -
         "flux2_private_http": qualification,
         "qwen21_qualification": qualification,
         "correction_production": production,
-        "cli": production,
+        "cli": dict.fromkeys((control, *omitted), "imported"),
     }
 
 

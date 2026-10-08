@@ -35,7 +35,12 @@ import psutil  # type: ignore[import-untyped]  # Read-only environment has no ps
 import yaml
 
 import image_correction
-from image_correction.e3_file_cleanup import append_cleanup_errors, file_owner
+from image_correction.e3_file_cleanup import (
+    CleanupUnsupportedError,
+    append_cleanup_errors,
+    file_owner,
+    require_removal_support,
+)
 from image_correction.embedding_comparison import (
     ComparisonConfig,
     Record,
@@ -126,7 +131,7 @@ def failure_reason(error: BaseException) -> dict[str, Any]:
             message = str(current)
         except Exception:
             message = ""
-        if isinstance(current, TrackedInputError):
+        if isinstance(current, (TrackedInputError, CleanupUnsupportedError)):
             reason = str(current)
         elif message in SAFE_FAILURE_MESSAGES:
             reason = message
@@ -161,6 +166,9 @@ def failure_reason(error: BaseException) -> dict[str, Any]:
     retained_files = getattr(error, "e3_retained_files", None)
     if retained_files:
         details[0]["retained_files"] = list(retained_files)
+    retained_handles = getattr(error, "e3_retained_handles", None)
+    if retained_handles:
+        details[0]["retained_handles"] = list(retained_handles)
     return details[0]
 
 
@@ -291,8 +299,10 @@ def staged_input(root: Path, relative: str, data: bytes) -> Iterator[Path]:
             try:
                 result = owner.remove(owned)
                 if result.status == "retained":
-                    retention_error = RuntimeError(
-                        "owned evaluation profile identity changed; retained"
+                    retention_error = (
+                        RuntimeError("owned evaluation profile identity changed; retained")
+                        if result.reason == "identity_mismatch"
+                        else CleanupUnsupportedError(f"E3 staged cleanup refused: {result.reason}")
                     )
                     cast(Any, retention_error).e3_retained_files = (
                         {"path": owned.relative_to(root).as_posix(), "reason": result.reason},
@@ -311,6 +321,11 @@ def staged_input(root: Path, relative: str, data: bytes) -> Iterator[Path]:
             owner.close()
         except BaseException as error:
             cleanup_errors.append(error)
+        for cleanup_error in cleanup_errors:
+            for record in getattr(cleanup_error, "e3_retained_handles", ()):
+                handle_path = Path(record["path"])
+                if handle_path.is_absolute():
+                    record["path"] = handle_path.relative_to(root).as_posix()
         if cleanup_errors:
             if primary is None:
                 append_cleanup_errors(cleanup_errors[0], cleanup_errors[1:])
@@ -1028,6 +1043,7 @@ def run_variant(
     output = run / name
     output.mkdir(exist_ok=False)
     with failure_scope(output, "parent_variant"):
+        require_removal_support(file_owner())
         inputs = (
             frozen_inputs if frozen_inputs is not None else verify_tracked_inputs(root, source, run)
         )
@@ -1256,54 +1272,73 @@ def run_variant(
                             )
                         latency(client, cfg, identity, [q.text for q in queries], output)
             finally:
-                stop_sampling.set()
-                if sampler_started:
-                    sampler.join(timeout=2 * cfg.resource_probe_seconds + cfg.sample_seconds)
-                    if sampler.is_alive():
-                        raise RuntimeError("resource sampler did not stop")
-                deadline = time.monotonic() + cfg.shutdown_seconds
-                while True:
-                    after = gpu_sample(cfg.resource_probe_seconds)
-                    returned = all(
-                        b["used_mib"] <= old["used_mib"] + cfg.return_tolerance_mib
-                        for b, old in zip(after["boards"], baseline["boards"], strict=True)
-                    )
-                    free = port_free(backend.port)
-                    if (returned and free) or time.monotonic() >= deadline:
-                        break
-                    time.sleep(cfg.poll_seconds)
-                write_json(output / "after.json", after)
-                cleanup.update(
-                    port_free=free,
-                    vram_returned=returned,
-                    sampled_peak_mib={
-                        str(b["index"]): max(
-                            [b["used_mib"], *[s["boards"][i]["used_mib"] for s in samples]]
+                first = sys.exception()
+                finalizer_errors: list[BaseException] = []
+                try:
+                    stop_sampling.set()
+                    if sampler_started:
+                        sampler.join(timeout=2 * cfg.resource_probe_seconds + cfg.sample_seconds)
+                        if sampler.is_alive():
+                            raise RuntimeError("resource sampler did not stop")
+                    deadline = time.monotonic() + cfg.shutdown_seconds
+                    while True:
+                        after = gpu_sample(cfg.resource_probe_seconds)
+                        returned = all(
+                            b["used_mib"] <= old["used_mib"] + cfg.return_tolerance_mib
+                            for b, old in zip(after["boards"], baseline["boards"], strict=True)
                         )
-                        for i, b in enumerate(baseline["boards"])
-                    },
-                    sampler_errors=sampling_errors,
-                    # B3 remove preflights then rmtree's a shared namespace. E3
-                    # retains these trees until their own binding is implemented.
-                    scratch_removed_bytes=0,
-                    scratch_retained=[
+                        free = port_free(backend.port)
+                        if (returned and free) or time.monotonic() >= deadline:
+                            break
+                        time.sleep(cfg.poll_seconds)
+                    write_json(output / "after.json", after)
+                    cleanup.update(
+                        port_free=free,
+                        vram_returned=returned,
+                        sampled_peak_mib={
+                            str(b["index"]): max(
+                                [b["used_mib"], *[s["boards"][i]["used_mib"] for s in samples]]
+                            )
+                            for i, b in enumerate(baseline["boards"])
+                        },
+                        sampler_errors=sampling_errors,
+                    )
+                    if (
+                        not returned
+                        or not free
+                        or sampling_errors
+                        or cleanup.get("forced")
+                        or cleanup.get("exit_code", 0) != 0
+                        or (sampler_started and not samples)
+                    ):
+                        raise RuntimeError("resource-return or graceful-lifecycle gate failed")
+                except BaseException as error:
+                    finalizer_errors.append(error)
+                try:
+                    # Decision 170b: these are run-private, identity-checked B3
+                    # trees. Concurrent same-user renames inside .tmp during a
+                    # run are out of scope; shared published names still require
+                    # the ownership-bound file adapter above.
+                    cleanup["scratch_removed_bytes"] = owned.remove()
+                except BaseException as error:
+                    finalizer_errors.append(error)
+                    cleanup["scratch_retained"] = [
                         {
                             "path": tree.relative_to(root).as_posix(),
-                            "reason": "tree_cleanup_binding_unavailable",
+                            "reason": "scratch_cleanup_failed",
                         }
                         for tree in owned.trees
-                    ],
-                )
-                write_json(output / "cleanup.json", cleanup)
-                if (
-                    not returned
-                    or not free
-                    or sampling_errors
-                    or cleanup.get("forced")
-                    or cleanup.get("exit_code", 0) != 0
-                    or (sampler_started and not samples)
-                ):
-                    raise RuntimeError("resource-return or graceful-lifecycle gate failed")
+                    ]
+                try:
+                    write_json(output / "cleanup.json", cleanup)
+                except BaseException as error:
+                    finalizer_errors.append(error)
+                if finalizer_errors:
+                    if first is not None:
+                        append_cleanup_errors(first, finalizer_errors)
+                    else:
+                        append_cleanup_errors(finalizer_errors[0], finalizer_errors[1:])
+                        raise finalizer_errors[0]
         lifecycle = json.loads((output / "child-lifecycle.json").read_text(encoding="utf-8"))
         if not lifecycle["closed"] or lifecycle["worker_count"] or lifecycle["cleanup_error_code"]:
             raise RuntimeError("child lifecycle closure not proven")
@@ -1328,6 +1363,7 @@ def cooldown(cfg: ComparisonConfig, run_dir: Path, number: int) -> None:
 
 
 def run(args: argparse.Namespace) -> Path:
+    require_removal_support(file_owner())
     root = args.root.resolve(strict=True)
     if root != Path.cwd().resolve():
         raise RuntimeError("run from the canonical project root")

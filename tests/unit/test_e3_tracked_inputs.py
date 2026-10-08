@@ -22,6 +22,7 @@ import image_correction
 from image_correction.cli import main
 from image_correction.model_artifacts import ArtifactBootstrapper
 from image_correction.tracked_inputs import TrackedInputBinding, TrackedInputError, setup_detail
+from tests.unit.e3_platform_contracts import adapt_staging, assert_staging_cleanup
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_SOURCE = Path(os.environ["PYTHONPATH"]).resolve()
@@ -35,7 +36,7 @@ def runner() -> Any:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    return adapt_staging(module)
 
 
 def test_source_origin() -> None:
@@ -189,7 +190,7 @@ def test_tracked_closure_cleanup_on_every_exit(
                 raise exits[exit_path]
     except BaseException as error:
         assert error is exits[exit_path]
-    assert not list((tmp_path / "configs/evaluation").glob("*.local.json"))
+    assert_staging_cleanup(runner, tmp_path)
     assert all((source / p).read_bytes() == committed[p] for p in inputs)
     assert (run / "tracked-inputs.json").is_file()
 
@@ -255,7 +256,7 @@ def test_closure_setup_failure_blocks_consumer_and_cleans(
         if failure == "changed_contract"
         else ("manifest.local.json" if "stage" in failure else Path(relative).name)
     )
-    assert not list((tmp_path / "configs/evaluation").glob("*.local.json"))
+    assert_staging_cleanup(runner, tmp_path)
 
 
 @given(st.text())
@@ -324,6 +325,12 @@ def test_initial_comparison_config_has_safe_path_diagnostic(
     )
     assert runner.main() == 2
     detail = json.loads(capsys.readouterr().out)
+    if runner.retaining:
+        assert detail["reason"] == (
+            "E3 live cleanup unsupported: shared_namespace_binding_unavailable"
+        )
+        assert not (tmp_path / "configs").exists()
+        return
     assert detail["reason_type"] == "TrackedInputError"
     assert "configs/evaluation/missing.yaml" in detail["reason"]
     assert "private-payload-marker" not in json.dumps(detail)
@@ -441,6 +448,14 @@ def test_parent_setup_stops_before_any_variant(
         pytest.fail("Setup must finish before model, GPU or variant entry")
 
     monkeypatch.setattr(runner, "run_variant", forbidden_variant)
+    if runner.retaining:
+        with pytest.raises(
+            runner.CleanupUnsupportedError, match="shared_namespace_binding_unavailable"
+        ):
+            runner.run(argparse.Namespace(root=tmp_path, config=Path("branch") / config_path))
+        assert not entries
+        assert not list((tmp_path / "configs/evaluation").glob("*"))
+        return
     with pytest.raises(TrackedInputError) as caught:
         runner.run(argparse.Namespace(root=tmp_path, config=Path("branch") / config_path))
     assert setup_detail(caught.value) == {

@@ -38,6 +38,7 @@ from image_correction.embedding_comparison import (
     separation,
     verify_dataset_manifest,
 )
+from tests.unit.e3_platform_contracts import adapt_staging, assert_staging_cleanup
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "configs/evaluation/r3-e3.example.yaml"
@@ -61,7 +62,7 @@ def runner() -> Any:
     assert specification and specification.loader
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
-    return module
+    return adapt_staging(module)
 
 
 def record(rid: str, split: str = "calibration") -> Record:
@@ -606,7 +607,18 @@ def test_latency_consumes_config_with_labelled_request_double(
 
 @pytest.mark.parametrize(
     "failure_mode",
-    ["request", "timeout", "interrupt", "child_exit", "doctor", "configuration", "success"],
+    [
+        "request",
+        "timeout",
+        "interrupt",
+        "child_exit",
+        "doctor",
+        "configuration",
+        "success",
+        "scratch_before",
+        "scratch_after",
+        "request_scratch",
+    ],
 )
 def test_live_variant_request_failure_reaps_and_preserves_evidence(
     runner: Any,
@@ -643,24 +655,37 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
 
     class ScratchDouble:
         root = tmp_path
-        run = tmp_path / ".tmp/b3-20261008t000000-0000000000000000"
+
+        def __init__(self) -> None:
+            self.actual = b3.OwnedScratch.create(tmp_path)
+            self.run = self.actual.run
+
         tokens: ClassVar[dict[str, str]] = {
             "embedding": "generated-dummy-token-for-labelled-double"
         }
 
         def add_tree(self, path: Path) -> None:
-            path.mkdir(parents=True)
+            self.actual.add_tree(path)
+
+        def remove(self) -> int:
+            if admitted:
+                assert all(profile.is_file() for profile in admitted)
+            events.append("scratch-remove")
+            if failure_mode in {"scratch_before", "request_scratch"}:
+                raise OSError("labelled scratch cleanup failure")
+            removed = self.actual.remove()
+            if failure_mode == "scratch_after":
+                raise OSError("labelled scratch cleanup failure")
+            return removed
 
         @property
         def trees(self) -> dict[Path, tuple[int, int]]:
             # The profile must survive until all owned teardown has completed.
             if admitted:
                 assert all(profile.is_file() for profile in admitted)
-            events.append("scratch-retain")
-            return {self.run: (-1, -1)}
+            return self.actual.trees
 
     owned = ScratchDouble()
-    owned.run.mkdir(parents=True)
     monkeypatch.setattr(b3.OwnedScratch, "create", lambda root: owned)
     monkeypatch.setattr(b3, "generate_material", lambda *args: None)
     if failure_mode == "configuration":
@@ -708,7 +733,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         assert (owned.run / "stop").is_file()
         assert admitted[0].is_file()
         events.append("reap")
-        if failure_mode in {"child_exit", "success"}:
+        if failure_mode in {"child_exit", "success", "scratch_before", "scratch_after"}:
             # A healthy-looking final snapshot must not override a failed process exit.
             target = tmp_path / "runs/qwen3_embedding-baseline-current-gpu/child-lifecycle.json"
             target.write_text(
@@ -738,7 +763,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     monkeypatch.setattr(runner.httpx, "Client", lambda **kwargs: ClientDouble())
 
     def fail(*args: Any) -> Any:
-        if failure_mode == "request":
+        if failure_mode in {"request", "request_scratch"}:
             raise RuntimeError("labelled inference failure")
         if failure_mode == "timeout":
             raise TimeoutError("labelled timeout")
@@ -773,12 +798,32 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         "configuration": "must declare service_profile",
         "timeout": "labelled timeout",
         "interrupt": "labelled interrupt",
+        "scratch_before": "labelled scratch cleanup failure",
+        "scratch_after": "labelled scratch cleanup failure",
+        "request_scratch": "labelled inference failure",
     }
     expected_error = {
         "configuration": runtime_config.ConfigurationError,
         "timeout": TimeoutError,
         "interrupt": KeyboardInterrupt,
+        "scratch_before": OSError,
+        "scratch_after": OSError,
     }.get(failure_mode, RuntimeError)
+    if runner.retaining:
+        with pytest.raises(
+            runner.CleanupUnsupportedError, match="shared_namespace_binding_unavailable"
+        ):
+            runner.run_variant(
+                tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
+            )
+        directory = run_dir / "qwen3_embedding-baseline-current-gpu"
+        assert not events
+        assert not (directory / "baseline.json").exists()
+        assert json.loads((directory / "failure.json").read_bytes())["reason"] == (
+            "E3 live cleanup unsupported: shared_namespace_binding_unavailable"
+        )
+        assert not list((tmp_path / "configs/evaluation").glob("*"))
+        return
     with (
         runner.tracked_inputs(
             tmp_path,
@@ -802,16 +847,23 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         assert failure["cause_type"] is None
     cleanup_report = json.loads((directory / "cleanup.json").read_text())
     assert cleanup_report["vram_returned"] is True
-    assert cleanup_report["scratch_removed_bytes"] == 0
-    assert cleanup_report["scratch_retained"] == [
-        {
-            "path": owned.run.relative_to(tmp_path).as_posix(),
-            "reason": "tree_cleanup_binding_unavailable",
-        }
-    ]
-    assert owned.run.is_dir()
-    assert not list((tmp_path / "configs/evaluation").glob("*.local.yaml"))
-    assert not list((tmp_path / "configs/evaluation").glob("*.local.json"))
+    if failure_mode in {"scratch_before", "scratch_after", "request_scratch"}:
+        assert cleanup_report["scratch_retained"] == [
+            {"path": tree.relative_to(tmp_path).as_posix(), "reason": "scratch_cleanup_failed"}
+            for tree in owned.actual.trees
+        ]
+        if failure_mode == "request_scratch":
+            failure = json.loads((directory / "failure.json").read_bytes())
+            assert failure["reason_type"] == "RuntimeError"
+            assert failure["cleanup_error_classes"] == ["OSError"]
+        assert owned.run.exists() == (failure_mode != "scratch_after")
+    else:
+        assert cleanup_report["scratch_removed_bytes"] >= 0
+        assert all(not tree.exists() for tree in owned.actual.trees)
+        assert "scratch_retained" not in cleanup_report
+        assert not owned.run.exists()
+    assert_staging_cleanup(runner, tmp_path)
+    assert_staging_cleanup(runner, tmp_path)
     encoded = (directory / "profile.yaml").read_bytes()
     assert (directory / "base/profile.yaml").read_bytes() == base_profile.read_bytes()
     base_manifest = json.loads((directory / "base/profile-sha256.json").read_text())
@@ -820,11 +872,11 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     assert manifest["sha256"] == hashlib.sha256(encoded).hexdigest()
     assert manifest["config_path"].startswith("configs/evaluation/r3-e3-runs-")
     if failure_mode == "configuration":
-        assert events == ["scratch-retain"]
+        assert events == ["scratch-remove"]
     elif failure_mode == "doctor":
-        assert events == ["doctor", "scratch-retain"]
+        assert events == ["doctor", "scratch-remove"]
     else:
-        assert events == ["doctor", "http-close", "reap", "scratch-retain"]
+        assert events == ["doctor", "http-close", "reap", "scratch-remove"]
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -842,7 +894,11 @@ def test_variant_profile_exact_bytes_and_cleanup(runner: Any, tmp_path: Path, fa
         assert b"\r\n" not in profile.read_bytes()
         if fail:
             raise RuntimeError("labelled body failure")
-    assert not profile.exists()
+    if runner.retaining:
+        assert profile.read_bytes() == (output / "profile.yaml").read_bytes()
+        assert_staging_cleanup(runner, tmp_path)
+    else:
+        assert not profile.exists()
     assert (output / "profile.yaml").is_file()
 
 
@@ -869,7 +925,7 @@ def test_variant_profile_evidence_failure_removes_config(runner: Any, tmp_path: 
         runner.variant_profile(tmp_path, output.parent, output, "custom-arm", {}),
     ):
         pytest.fail("must refuse occupied evidence")
-    assert not list((tmp_path / "configs/evaluation").glob("*.local.yaml"))
+    assert_staging_cleanup(runner, tmp_path)
     assert (output / "profile.yaml").read_bytes() == b"existing evidence"
 
 
@@ -877,7 +933,14 @@ def test_variant_profile_changed_identity_is_retained(runner: Any, tmp_path: Pat
     output = tmp_path / "runs/custom-run/custom-arm"
     output.mkdir(parents=True)
     with (
-        pytest.raises(RuntimeError, match="identity changed; retained"),
+        pytest.raises(
+            RuntimeError,
+            match=(
+                "shared_namespace_binding_unavailable"
+                if runner.retaining
+                else "identity changed; retained"
+            ),
+        ),
         runner.variant_profile(tmp_path, output.parent, output, "custom-arm", {}) as profile,
     ):
         profile.unlink()

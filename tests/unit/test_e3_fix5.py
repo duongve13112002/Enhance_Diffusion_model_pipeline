@@ -16,6 +16,7 @@ import yaml
 import image_correction
 from image_correction.embedding_comparison import load_dataset, verify_dataset_manifest
 from image_correction.tracked_inputs import TrackedInputError
+from tests.unit.e3_platform_contracts import adapt_staging, assert_staging_cleanup
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_SOURCE = Path(os.environ["PYTHONPATH"]).resolve()
@@ -29,7 +30,7 @@ def runner() -> Any:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    return adapt_staging(module)
 
 
 def test_source_origin() -> None:
@@ -151,7 +152,7 @@ def test_staging_step_faults_leave_no_owned_files(
         assert isinstance(caught.value, OSError)
     else:
         assert caught.value is primary, "Secondary close/cleanup failure replaced the first fault"
-    assert not list((tmp_path / "configs/evaluation").glob("*"))
+    assert_staging_cleanup(runner, tmp_path)
     if step in {"buffered_close", "write_and_close"}:
         assert "write" in events
 
@@ -175,10 +176,14 @@ def test_staging_collision_preserves_preexisting_bytes(
         if kind == "manifest"
         else runner.variant_profile(tmp_path, output.parent, output, "variant", b"new")
     )
-    with pytest.raises(FileExistsError), context:
+    with pytest.raises(FileExistsError) as caught, context:
         pytest.fail("must refuse collision")
     assert path.read_bytes() == b"pre-existing bytes"
-    assert list(path.parent.iterdir()) == [path]
+    if runner.retaining:
+        assert len(getattr(caught.value, "e3_retained_files", ())) == 2
+        assert list(path.parent.glob("*.partial"))
+    else:
+        assert list(path.parent.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("body_fails", [False, True])
@@ -197,11 +202,17 @@ def test_staging_retains_replacement_and_cleans_private_partial(
             raise primary
     if body_fails:
         assert caught.value is primary
-        assert runner.failure_reason(primary)["cleanup_error_classes"] == ["RuntimeError"]
+        assert runner.failure_reason(primary)["cleanup_error_classes"] == (
+            ["CleanupUnsupportedError"] * 2 if runner.retaining else ["RuntimeError"]
+        )
     else:
         assert isinstance(caught.value, RuntimeError)
     assert (tmp_path / relative).read_bytes() == b"foreign replacement"
-    assert not list((tmp_path / "configs/evaluation").glob("*.partial"))
+    partials = list((tmp_path / "configs/evaluation").glob("*.partial"))
+    if runner.retaining:
+        assert len(partials) == 1 and partials[0].read_bytes() == b"owned"
+    else:
+        assert not partials
 
 
 def test_frozen_snapshot_consumers_never_reopen_branch_paths(
@@ -410,7 +421,8 @@ def test_reviewer_junction_input_refused(tmp_path: Path) -> None:
     target.mkdir()
     (target / "input.json").write_bytes(b"branch input")
     junction = tmp_path / "configs"
-    _winapi.CreateJunction(str(target), str(junction))
+    winapi: Any = _winapi  # Typeshed guards this native-only test API by platform.
+    winapi.CreateJunction(str(target), str(junction))
     try:
         binding = TrackedInputBinding(
             path="configs/input.json", sha256=hashlib.sha256(b"branch input").hexdigest()

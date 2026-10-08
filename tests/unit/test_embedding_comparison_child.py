@@ -523,6 +523,22 @@ def test_parent_metadata_and_finalization_failures_are_persisted(
         real_writer(path, value)
 
     monkeypatch.setattr(runner, "write_json", hash_writer_double)
+    if not runner.file_owner().supports_removal:
+        preflight = tmp_path / "preflight"
+        with (
+            pytest.raises(RuntimeError, match="E3 live cleanup unsupported"),
+            runner.failure_scope(preflight, "parent_preflight"),
+        ):
+            runner.run(argparse.Namespace(root=tmp_path, config=evaluation))
+        assert not paths["output_parent"].exists()
+        assert (
+            evaluation.read_bytes() == (ROOT / "configs/evaluation/r3-e3.example.yaml").read_bytes()
+        )
+        failure = json.loads((preflight / "failure.json").read_bytes())
+        assert failure["reason"] == (
+            "E3 live cleanup unsupported: shared_namespace_binding_unavailable"
+        )
+        return
     with pytest.raises(PermissionError if hash_fail else RuntimeError):
         runner.run(argparse.Namespace(root=tmp_path, config=evaluation))
     run_dir = next(paths["output_parent"].iterdir())

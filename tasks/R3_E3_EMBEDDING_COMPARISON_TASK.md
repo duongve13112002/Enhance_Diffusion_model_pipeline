@@ -1246,3 +1246,223 @@ Owned scratch inventory: 15 top-level targets excluding reports, 218,649,229 vis
 - **What was already done:** ownership-bound Windows cleanup plus fail-closed unbound retention; ordered nested diagnostics/retained paths; B3 unsafe remover detached from E3; all G1/G2 probes tracked and historically proven; 415 distinct passing scoped tests; four killed adapter mutants; configuration audit, sibling/fault sweep, static checks and owned-scratch inventory.
 - **What the next agent must do:** fresh delta review of these five paths and reports; evaluate explicit POSIX and B3 retention residuals; PM acceptance docs/status/context/note/lessons update once, then one authorized PM commit. Live command and operator cleanup require their existing live authority; inspect actual lifecycle/resource/quality evidence. Remove scratch only when policy allows.
 - **What must not be repeated:** pathname check/unlink, weak/truncated ID or deletion-sharing fallback, secondary diagnostic overwrite, deletion of retained/shared/protected trees, global caches or installs, real-secret/provider/GPU/live work in this sandbox, historic evidence rebinding, unchanged broad checks/mutants, cleanup-policy bypass, implementer commit/push.
+## E3 fix 7
+
+Brief and completion report adapted from the copied tasks/AGENT_TASK_TEMPLATE.md before runtime edits; irrelevant blank template rows removed. Decision 113 keeps central acceptance documentation PM-owned until acceptance.
+
+### Task brief
+
+- **Task name:** R3-E3 fix 7, round-1 repairs of the fix-6 chain.
+- **Responsible role:** implementer / PM triage, requested GPT-6.1 Sol, high effort.
+- **Preloaded skills:** none; no external integration or live operation.
+- **Objective:** repair all seven merged classes, preserving shared-name identity authority and first-error precedence.
+- **Current status:** REVIEWING after scoped checks (began IMPLEMENTING). Actual clean starting HEAD a1a2222 (later review-only commit than supplied b9011bc), branch r3-a2-digest-v2-20261007.
+- **What was already done:** read both fix-6 reviews, fix-6 handoff, task template, lessons, parent/worktree rules, entry indexes and relevant consumers/tests.
+- **Scope / expected output / acceptance:** native-handle ownership, POSIX preflight and shared contracts, portable typing, exact import scopes, run-private scratch removal, two mutation gaps and precise generated-name ignores; fault tables, historical failures, 3-5 mutants, scoped tests and static checks.
+- **Constraints:** canonical read-only Python, worktree source/origin and local scratch; CPU only; no network, model, GPU, provider, secrets, commit or push.
+- **What must not be repeated:** unsafe shared-name pathname deletion, uncertain-handle retries, historic evidence rebinding, redundant broad mutants/checks.
+
+### Research required before code
+
+Reuse fix-6 Win32/Python primary-source evidence; inspect CloseHandle success versus exceptional uncertainty, OwnedScratch identity preflight, real import closure and stage consumers. No new external API or dependency is introduced; no upstream network verification is authorized.
+
+### Research evidence
+
+| Question | Source / version | Read form | Finding | Evidence class |
+|---|---|---|---|---|
+| Win32 open/identity/disposition/close ABI | E3 fix-6 primary-source table above; raw adapter at b882137; Python 3.12.10 | Reused documented summary and raw source | CloseHandle success establishes release; an exception surrounding close cannot safely authorize retry of a reusable numeric handle. Preserve uncertain state and owner. Full identity/reparse/share invariants remain. | documented reuse / source-verified / design reasoning |
+| Scratch threat model | PM fix-7 ruling, decision 170b; b3_cluster_smoke.OwnedScratch.remove at a1a2222 | raw | Identity/link checks precede removal of this run's private trees; concurrent same-user renames inside .tmp are out of scope. Shared configs/evaluation names keep handle-bound authority. | user decision / source-verified |
+| Platform and scope contracts | Both fix-6 reviews; raw E3 callers, scope declarations and test_evidence_hash_scopes at a1a2222 | raw | POSIX lacks ownership-bound deletion; refuse live entry before staging/compute, retain defensively. Import closure includes tracked_inputs and e3_file_cleanup where reachable. | source-verified |
+
+### Configuration impact
+
+No new deployment setting, schema, model identity, provider, device, dtype, budget, worker, concurrency, geometry, inference or timeout default. Existing ComparisonConfig source_root/output_parent/cache_parent/temp_parent/backends[].profile and manifest_binding.path/sha256 remain authority in embedding_comparison.py, embedding schema and configs/evaluation/r3-e3.example.yaml / embedding service examples. Changed lifecycle: automatic adapter capability preflight (safety invariant, not optional), explicit uncertain keeper/delete ownership and evidence, restoration of OwnedScratch.remove for registered run-private TLS/cache/temp trees. Existing shared staged path admission unchanged. Ignore patterns apply only generated r3-e3 local manifests and their UUID partials. Audit rows and tests are completed below before handoff.
+
+### Implementation plan
+
+1. Add owned/uncertain/released handle state, persistent retained owner records, all-owner closure and ordered diagnostics; never retry uncertain handles.
+2. Add parent/variant capability preflight and truthful teardown headline; adapt every shared contract to Windows release or POSIX retention including bytes, paths and first error.
+3. Make Win32-only ctypes/msvcrt access type-check on both platforms; restore private scratch removal and preserve first failure across all finalizer owners.
+4. Derive exact evidence closure, fix every affected declaration, track scope/ABI/capture/ignore regressions, run historical bases and 3-5 focused mutants.
+5. Run scoped CPU/static checks and retaining simulation; self-review, finish audit/sibling sweep/commands/live command/one-commit paths, clean owned scratch if allowed. Central acceptance docs remain PM-owned under decision 113.
+
+### Completion report
+
+**Result:** all seven PM finding classes repaired in the scoped CPU/source/Windows filesystem evidence. Independent acceptance remains pending. No live/GPU/model/provider/network run, real credential access, dependency change, commit or push.
+
+**Work completed and important changes:**
+
+- Explicit OwnedHandle states retain keeper and delete handles until release is established. A close exception leaves uncertainty, a strong reference in RETAINED_OWNERS and path/role/state/reason evidence. Uncertain numeric handles are never retried; all other owners are attempted. Both before-release and after-release exceptions conservatively retain ownership. An uncertain keeper also refuses later deletion authority. First body/cleanup error objects and nested owner order survive.
+- Parent and standalone variant preflight refuse unsupported cleanup before input staging, scratch acquisition, resource/model loading or inference. Parent CLI persists its existing preflight failure evidence; standalone variants persist their own failure. Lower-level staging still retains both candidate aliases as defence in depth, with the truthful headline `E3 staged cleanup refused: shared_namespace_binding_unavailable`. Shared tests exercise Windows release or POSIX retained bytes/paths/reasons/first-error identity; only native Win32 contracts skip on POSIX.
+- Windows-only ctypes/msvcrt access uses typed Any boundaries with an explicit integer return. Both mypy target platforms pass. The native-only junction test required the same typeshed boundary.
+- All five top evidence scopes now include tracked_inputs.py (capacity-one extends served). The actual AST closure does **not** reach e3_file_cleanup.py from those roots, so adding it would be an unreachable-extra defect. The E3 script reaches it directly and source_hashes already binds every package .py file. The stale CLI severity test now acknowledges its lazy production import; no exemption weakens import closure.
+- Restored identity-checked OwnedScratch.remove for this run's registered TLS/dummy-token/cache/temp trees under decision 170b. Same-user concurrent renames inside .tmp during a run are out of scope; shared published configs/evaluation names still use the handle adapter. Cleanup attempts scratch and evidence writing even after resource-finalizer failure; secondary failures cannot replace the first request/interrupt. Removal failures conservatively report candidate tree paths, which are not an existence census after an interrupted successful removal.
+- Tracked keeper-versus-descriptor mismatch and exact OPEN_REPARSE_POINT ABI argument controls kill both surviving review mutants. Ignore rules cover only r3-e3 generated local JSON names and 32-hex-UUID YAML/JSON partial names; unrelated partials and normal inputs remain visible.
+
+**Problems, risks and remaining work:** POSIX live E3 remains fail-closed unsupported (PM decision pending user review, per this assignment). Uncertain native handles deliberately remain in a process-owned registry; no unsafe recovery retry or release claim is made. OS process termination reclaims them, but that is not normal context release evidence. ReFS/FAT/SMB, actual Ubuntu/CI and live service/VRAM/quality/performance evidence remain unmeasured. Changed scope declarations invalidate prior evidence that hashes them; no historical report was rewritten or rebound.
+
+**Proposal only, not implemented:** consumers can read a root-contained private subtree such as `configs/evaluation/<unique-run-directory>/...`, while keeping the staged_path, bytes and SHA-256 evidence fields. TrackedInputBinding requires paths to **start** with `configs/` (manifest_input_path enforces it again), so moving these inputs directly into `.tmp/...` would require admission changes. A private directory under configs/evaluation appears feasible without an evidence schema change; link checks and enforced directory ownership still need design/review. This source inspection does not establish a safe POSIX delete adapter. No input path or evidence contract was moved in fix 7.
+
+### Additional research/API verification
+
+| Question | Source/version and read form | Finding | Evidence class |
+|---|---|---|---|
+| First active exception without replacing it | Installed Python 3.12.10 sys.exception built-in docstring and exception/finally control, reports/python-api.txt | Zero arguments; returns the handled BaseException or None; used only on CPU during finalization. Signature/existence/lifecycle control verified locally, not an upstream refresh. | source-verified / experiment |
+| Dynamic Windows API import | Installed Python 3.12.10 importlib/msvcrt/ctypes; native tests and dual-platform mypy | import_module("msvcrt") returns the Windows module; get_osfhandle borrows the descriptor handle, cast to int; no close or device/dtype inference introduced. Native function signatures remain those verified in fix 6. | reused documented / native CPU experiment |
+| Complete evidence closure | AST import and subprocess traversal in test_evidence_hash_scopes.py; five top roots | Missing tracked_inputs in each; cleanup adapter is unreachable from these roots and is bound by the E3 all-source inventory. Exact equality and mutation controls pass. | source-verified / experiment |
+
+### Sibling sweeps and fault coverage
+
+| Class | Siblings inspected/exercised | Disposition |
+|---|---|---|
+| Uncertain native ownership | capture failure/mismatch, keeper, both delete aliases; identity/disposition failure, before/after release, both consumers, body/no body, nested metadata; direct owner reuse | 72 release-aware-double schedules, 24 real Win32 boundary schedules, all-three-owner failure ordering, two uncertain-keeper reuse controls. Strong owner retained, other owners attempted, no numeric retry. |
+| Platform refusal / truthful evidence | run/main fallback, standalone run_variant, staged_input, profile/base-profile and frozen manifest consumers, parent metadata/finalization callers | Shared tests retain entry-fault coverage, collisions, replacements, frozen consumers, success/failure/timeout/interrupt/cancel. All live parent/variant entry paths refuse before staging/compute; lower-level transactions report retention. Child composition contracts remain platform-neutral because the child consumes admitted inputs and does not own shared staging cleanup. |
+| Portable typing | WinDLL, WinError/get_last_error, get_osfhandle, Windows junction fixture | Typed Any only at Windows-specific external boundary; Linux and win32 checks pass; shared contracts have no platform skip. |
+| Evidence closure | Gemini reference, FLUX HTTP, Qwen HTTP, served micro-batch, capacity-one; bound base/service scopes and subprocess child entries | tracked_inputs added to four declarations supplying five top scopes; adapter not added where unreachable; all 63 scope tests pass. Stale lazy-CLI import assertion corrected. |
+| Private scratch / first error | registered B3 run, cache and temp trees; profile lifetime through child teardown; request/timeout/interrupt/child-exit/doctor/configuration/success; before/after removal failure and request+cleanup failure | Real identity-checked scratch remover exercised by the labelled variant harness; private trees disappear on normal teardown, foreign identity survives; scratch failure preserves request primary and ordered secondary class. No shared-name pathname fallback. |
+| Mutation gaps | capture descriptor/keeper comparison and native open flag | CPU mismatch/control and exact numeric ABI-call assertion; both review survivors killed. Actual symlink privilege-dependent probe remains not_run. |
+| Generated names | local JSON, YAML/JSON UUID partials; ordinary input and unrelated/malformed partial controls | Exact git check-ignore controls; generated local YAML keeps its existing rule. No blanket *.partial rule. |
+| Security / configuration / lifecycle | changed literals, root containment, no-links, immutable bytes/hash gates, raw fd/stream cleanup, no-clobber link, failure persistence, scope digest reachability | Existing admission/publication/model identity unchanged. Native retained records normalize paths once, including already-relative nested records. No real-secret or model/provider path inspected. |
+
+### Configuration audit
+
+No new or changed service/backend setting or deployment default. Rows for unchanged setting families make the absence of hidden changes explicit. Test-only flags/environment and internal safety states are not new user settings.
+
+| Operational value or behavior | Validated configuration/source path | Validation | Example/profile | Override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Model family/variant/task/format and approved artifact identity | Existing ComparisonConfig.backends and embedding manifests; unchanged | Existing closed family and manifest/hash checks | E3 and both embedding service examples | Existing binding/profile/bootstrap contracts | configurable; approved hashes artifact-bound |
+| Provider/model paths/endpoints/ports | Existing backend profile and manifest_binding.path/sha256 | Existing root containment, link refusal, profile admission and byte/hash verification | Same profiles | overlay overrides and frozen-buffer/dirty-input tests | configurable |
+| Device topology/dtype/RAM/VRAM | Existing embedding service schema and ComparisonConfig budgets; unchanged | Existing admission/effective topology validation | Same profiles | Existing overlay/schema/CPU-reference controls | configurable |
+| Workers/concurrency/batch sizes | Existing worker_count, microbatch and comparison concurrency fields; unchanged | Existing service-capacity and schema validation | Same profiles | Non-default overlay/latency controls | configurable |
+| Geometry/steps/guidance/strength/seed/token budget | No editor inference value changed; existing embedding limits/calibration seed | Existing schemas; editor geometry N/A for cleanup | Same profiles | Existing comparison/calibration/config tests | configurable |
+| Retry/deadline/poll/sample/resource bounds | Existing ComparisonConfig; unchanged | Existing bounded profile validation | Same profiles | Existing timeout and comparison overrides | configurable |
+| Source/output/cache/temp/interpreter paths | Existing source_root/output_parent/cache_parent/temp_parent/backend interpreters | Root containment and existing environment checks | E3 example; test-owned custom roots | Existing path/environment/custom-overlay tests | configurable |
+| Owned keeper/delete release states | e3_file_cleanup.OwnedHandle / WindowsFileOwner | Only successful close return establishes released; exceptional state retained, uncertain handles not retried | Automatic Windows adapter | 72 double and 24 native schedules; all-owner ordering | safety-bound |
+| Keeper liveness after uncertain close | WindowsFileOwner.remove | No later delete authority without an owned keeper | Same adapter | two before/after uncertain-keeper reuse tests | safety-bound |
+| Retained owner registry | RETAINED_OWNERS, _retain | Strong references survive context unwind, identity-based registry membership | Same adapter | owner record and no-retry assertions | safety-bound |
+| Retained handle/file keys, roles and reason codes | append_cleanup_errors / failure_reason / staged_input | Ordered fixed metadata, root-relative path normalization; no arbitrary SDK payload | failure.json | both consumers/body modes/nesting and retention controls | protocol-bound |
+| Platform capability preflight | FileOwner.supports_removal / require_removal_support | Automatic selected adapter; unsupported fails before staging/compute, cannot configure weakening | Parent/variant entry | two direct preflight tests and shared parent/variant contracts | safety-bound |
+| Unsupported headline reason | CleanupUnsupportedError; fixed project-authored reason codes | Exact fail-closed reason in failure evidence | parent/variant/staging evidence | defensive retained bytes and first-error tests | protocol-bound |
+| Native flags, widths, missing errors, identity and sharing | Existing NativeWindowsApi constants/ABI; unchanged | Same-handle full-volume/128-bit-ID disposition; OPEN_REPARSE_POINT0x200000 retained | Windows adapter | native ABI/shared-boundary controls and exact flag test | protocol-bound constants; identity/no-delete-sharing safety-bound |
+| ctypes/msvcrt Any boundary | NativeWindowsApi.win and descriptor_handle | External Windows-only names accessed explicitly, descriptor result converted to int | Windows-only adapter | native tests and Linux/win32 mypy | protocol-bound API boundary |
+| Private TLS/dummy-token/cache/temp tree removal | OwnedScratch.trees / remove, existing cache/temp configuration | Identity/link checks; decision 170b excludes concurrent same-user .tmp rename attacks; no removal weakening for shared published names | Existing loopback E3 profile | real scratch removal/foreign identity; ten variant outcomes | safety-bound lifecycle; paths configurable |
+| scratch_removed_bytes / scratch_retained and failure reason | run_variant cleanup.json | Actual remover byte result; conservative candidate paths on failure; first primary preserved | Same profile | before/after removal and request+cleanup failure | protocol-bound |
+| All finalizer owner attempts and first exception | run_variant finalizer, sys.exception | Resource check, scratch removal and evidence write attempted with deterministic secondary aggregation | Existing lifecycle | request/timeout/interrupt and combined cleanup failure | safety-bound |
+| Evidence scope filenames | Four IMPLEMENTATION_FILES declarations supplying five scopes | Exact AST import/subprocess closure equality; no unreachable additions | Existing evidence schemas | all 63 scope tests and historical 15 failures | protocol-bound |
+| Generated JSON / 32-hex UUID partial ignore patterns | .gitignore | r3-e3 local names only; malformed/unrelated/input controls stay visible | Generated configs/evaluation names | four git-ignore regression cases | protocol-bound |
+| Fixture handles/bytes/paths/error messages, release timing and simulation plugin | Labelled tests and owned scratch only | CPU doubles explicitly distinct from native/live evidence | No deployment profile | Tracked fault tables, historical controls and five mutants | test-only |
+
+All changed-path literals are classified: internal empty/None state, boolean capability, owner roles and release-authority guards safety-bound; report keys, status/reason strings, ignored generated name grammar, import scope filenames and unchanged Win32 ABI constants protocol-bound; operational values remain configurable; immutable manifest hashes artifact-bound; fixture inputs and test guard/environment choices test-only. No unexplained deployment default, ignored setting, defect literal or platform fallback is accepted.
+
+### Commands and checks
+
+All commands run from this worktree with the canonical read-only interpreter. `.tmp/e3fix7/env.ps1` set PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, PYTHONPATH and MYPYPATH to this worktree src **with forward slashes**, TEMP/TMP to .tmp/e3fix7/temp, HYPOTHESIS_STORAGE_DIRECTORY and Ruff caches under .tmp/e3fix7. Interpreter/import-origin and pip version were checked: Python 3.12.10, pip 25.0.1; no install. Child and copied-source/mutant environments had their own source and an explicit origin assertion before pytest.
+
+```powershell
+. ./.tmp/e3fix7/env.ps1
+& $python -m pytest tests/unit/test_e3_fix5.py tests/unit/test_e3_fix6.py tests/unit/test_e3_fix7.py tests/unit/test_e3_tracked_inputs.py tests/unit/test_embedding_comparison.py tests/unit/test_embedding_comparison_child.py tests/unit/test_evidence_hash_scopes.py -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix7/pytest-cache -n 2 --basetemp=.tmp/e3fix7/acceptance -q
+& $python -m pytest tests/unit/test_e3_fix6.py tests/unit/test_e3_fix7.py -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix7/pytest-cache -n 2 --basetemp=.tmp/e3fix7/keeper-delta -q
+& $python .tmp/e3fix7/retaining.py tests/unit/test_e3_fix5.py tests/unit/test_e3_fix6.py tests/unit/test_e3_tracked_inputs.py tests/unit/test_embedding_comparison.py tests/unit/test_e3_fix7.py tests/unit/test_embedding_comparison_child.py -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix7/pytest-cache -p no:xdist --basetemp=.tmp/e3fix7/retaining-acceptance -q
+$changed = @('scripts/r3_e3_compare_embeddings.py','src/image_correction/e3_file_cleanup.py','src/image_correction/flux2_private_http.py','src/image_correction/gemini_reference_smoke.py','src/image_correction/images_edit_served_evidence.py','src/image_correction/qwen21_qualification.py','tests/unit/e3_platform_contracts.py','tests/unit/test_e3_fix5.py','tests/unit/test_e3_fix6.py','tests/unit/test_e3_fix7.py','tests/unit/test_e3_tracked_inputs.py','tests/unit/test_embedding_comparison.py','tests/unit/test_evidence_hash_scopes.py')
+& $python -m ruff format @changed
+& $python -m ruff check @changed
+& $python -m flake8 @changed
+& $python -m mypy --platform linux --cache-dir .tmp/e3fix7/mypy-linux @changed
+& $python -m mypy --platform win32 --cache-dir .tmp/e3fix7/mypy-win32 @changed
+```
+
+The added child sibling and subsequent corrections received **only changed-file delta checks** with the same flags. The initial broad static round found three unsorted imports, one nested-with style issue, exception-variable reuse, a typed exception attribute and the POSIX junction typeshed boundary. Each was corrected and its file checked; broad unchanged checks were not replayed. The last keeper guard received only its two changed files' format/Ruff/Flake8/both-mypy checks and the adapter test files.
+
+| Check / evidence class | Outcome and report under .tmp/e3fix7/reports |
+|---|---|
+| Original scope reproduction | 16 failed, 47 passed; scope-before.txt (15 missing-closure tests plus stale lazy-CLI assertion). |
+| Initial broad candidate | 6 failed, 472 passed; first.txt. Scratch fixture rmdir ignored its stop file and an obsolete fix-6 source assertion prohibited the now-required remover. Fixed with real OwnedScratch and updated policy assertion. |
+| Intermediate broad run | 1 obsolete assertion failed, 588 passed; final.txt. Remaining tree-retention string assertion corrected. |
+| Final broad Windows CPU/filesystem set | **589 passed**, 49.36 s; acceptance.txt. All 63 evidence-scope tests included. |
+| Focused adapter/handle delta | **224 passed**, keeper-delta.txt, including two additional uncertain-keeper controls. Together with broad evidence: **591 distinct current tests**, not a count of repeated runs. |
+| Final forced retaining adapter | **414 passed, 112 skipped**, retaining-acceptance.txt. Skips are only 88 fix-6 native Win32 cases and 24 fix-7 native boundaries; shared contracts run. It is Windows simulation, not Ubuntu acceptance. |
+| Format/Ruff/Flake8 | Initial changed-file round plus justified correction/child/keeper deltas all clean at final file revisions; format/ruff/flake8 and *-delta / sibling-* / keeper-* reports. |
+| mypy both platforms | Initial 13-source-file Linux/win32 rounds, then only changed-file corrections and child/helper/keeper deltas; all final revisions pass. MYPYPATH was this worktree src. Reports mypy-*-final-delta.txt, child-mypy-*.txt, helper-mypy-*-final.txt, keeper-mypy-*.txt. |
+| Historical fix-6 regressions | **89 failed, 1 passed**, no setup errors; historic-b882137-final.txt / historical-final.json. 72 abandoned-owner schedules, two early-refusal failures, two truthful-headline/first-order failures, three missing ignores, ten private-scratch/first-error failures. Existing local-YAML ignore is the expected passing control. |
+| Historical Linux static | **11 errors**, historic-mypy-linux.txt, copied b882137 module. |
+| Historical item-4 scope | **15 failed, 48 passed**, historic-b9011bc-scope.txt; current tracked scope tests against the copied b9011bc package. The corrected lazy-CLI assertion passes at this base. |
+| API and source-origin | python-api.txt and per-process origin assertions; no dependency write/install. |
+
+Historical replay used `git archive` of only src/image_correction, the E3 script and .gitignore into separate task-owned source roots; pytest basetemp was a different sibling (`pytest-<label>`). The first harness accidentally reused its source copy as basetemp, so pytest removed that copy before collection: two import/setup errors and a mypy missing-file error are **not regression evidence**. Corrected source/temp separation produced the outcomes above. A second replay had ten fixture errors because the current shared helper expected the new supports_removal property; using explicit RetainingFileOwner type selection made that fixture compatible with fix 6. Those fixture errors are not counted. No current worktree source was removed or changed by either replay. Scripts and exact generated child commands were recorded in historical-final.json and historical-and-mutants.json; copied-src PYTHONPATH/-o/origin assertions were enforced.
+
+### Targeted mutants
+
+All five use the copied current package and E3 script under .tmp/e3fix7/mutant, one mutation at a time, canonical Python, copied-source origin assertion, explicit PYTHONPATH and -o pythonpath, two workers and separate pytest basetemps. Only focused tracked tests ran; none failed in fixture setup.
+
+| Mutant | Changed line / focused test selection | Outcome/report |
+|---|---|---|
+| M1-retry-uncertain | Allow _close_handle to retry uncertain numeric handles; transaction_retains_uncertain | Killed: 72 behavioural failures; M1-retry-uncertain.txt |
+| M2-drop-owner | Omit RETAINED_OWNERS.append(self); transaction_retains_uncertain | Killed: 72 behavioural failures; M2-drop-owner.txt |
+| M3-capture-mismatch | Omit keeper-versus-descriptor comparison; capture_mismatch | Killed: one behavioural failure; M3-capture-mismatch.txt |
+| M4-reparse | Set OPEN_REPARSE_POINT to zero; native_open_passes_exact | Killed: one exact ABI argument failure; M4-reparse.txt |
+| M5-preflight | Omit capability refusal; retaining_preflight | Killed: two behavioural failures; M5-preflight.txt |
+
+M3/M4 intentionally test correct existing guards, so unmutated fix 6 passes those new tests; their historical missing coverage is established by killing the exact review survivors, not by inventing a failure in correct baseline code. A broader/unchanged mutant replay is not_run under decision 110. The later keeper-reuse safety guard received tracked before/after tests; no sixth mutant was added beyond the requested five-mutant budget.
+
+### Self-review and not_run
+
+Self-review covered every PM item, all owned native handles and uncertainty transfer, capture/identity/reparse/sharing/disposition failure, first-error identity/order, nested records and relative paths, platform entry and defensive retention, private scratch threat model/removal/error precedence, actual scope reachability, byte/hash and no-clobber gates, static portability, tests/mutant controls, changed literals/configuration, ignore precision and final Git diff. AGENTS.md and CLAUDE.md are unchanged; central acceptance notes/status/context/index/lessons remain PM-owned under decision 113. The recurring lessons for PM acceptance are source/temp separation in replay, stateful release evidence rather than close attempts, and platform-contract checks before acceptance.
+
+**not_run:** actual Ubuntu/POSIX execution and CI; live E3, model/GPU/cloud/provider/network/real credentials, driver or dependency work, quality/performance/VRAM qualification, symlink privilege-dependent native probe, ReFS/FAT/SMB, full repository suite, unrelated old mutants/checks, any run-private-directory redesign, historical evidence requalification/rebinding, commit and push. POSIX platform simulation and Linux mypy do not substitute for Ubuntu CI.
+
+### Updated next live command (PM only; not executed)
+
+After fresh independent acceptance and one PM commit, verify the selected branch inputs are clean against that commit. This command is Windows-only while POSIX cleanup is unsupported. Shared generated names use Win32 handle deletion; registered run-private B3 TLS/cache/temp trees are automatically removed through identity-checked OwnedScratch.remove. Preserve failed historical runs. An uncertain handle or scratch failure must appear in the actual failure/cleanup evidence; do not assume resource release from CPU doubles.
+
+```powershell
+Set-Location D:/Project_github/Enhance_Diffusion_model_pipeline
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$env:TEMP = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/e3-operator/temp'
+$env:TMP = $env:TEMP
+$env:PIP_CACHE_DIR = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.cache/pip'
+New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+Inspect fresh frozen inputs/profile and source hashes, cleanup/failure and child lifecycle records, real descendant/port/VRAM closure and quality/performance results. No live authorization is added by this handoff.
+
+### Exact paths for one PM commit
+
+```text
+.gitignore
+scripts/r3_e3_compare_embeddings.py
+src/image_correction/e3_file_cleanup.py
+src/image_correction/flux2_private_http.py
+src/image_correction/gemini_reference_smoke.py
+src/image_correction/images_edit_served_evidence.py
+src/image_correction/qwen21_qualification.py
+tests/unit/e3_platform_contracts.py
+tests/unit/test_e3_fix5.py
+tests/unit/test_e3_fix6.py
+tests/unit/test_e3_fix7.py
+tests/unit/test_e3_tracked_inputs.py
+tests/unit/test_embedding_comparison.py
+tests/unit/test_embedding_comparison_child.py
+tests/unit/test_evidence_hash_scopes.py
+tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md
+```
+
+### Scratch disposition and final Git check
+
+Only agent-owned .tmp/e3fix7 was inventoried. Metadata traversal refused links and skipped protected directory names before inspecting their contents. Inventory: **47 top-level targets**, **394,449,639 visible bytes**, **zero links**, **3,183 protected-name directories** in test-fixture trees; those trees were excluded. Reports were excluded. The **31 eligible targets total 384,775,000 bytes**; exact paths and eligibility are in reports/cleanup-inventory.json. These are visible-byte metadata totals, not inspection or hashing of credentials.
+
+One native PowerShell Remove-Item -LiteralPath attempt validated absolute task-root containment and target reparse flags before deletion. **Automatic approval review rejected the action as "blocked by policy" before process creation. Zero bytes reclaimed; all scratch retained.** No alternative deletion, escalation, retry or policy workaround. Canonical model/environment/credential/run trees, older scratch and shared .tmp/tests were not cleanup targets. All test/mutant/static subprocesses started by this task completed; no server/provider/model process was started. Keep the small cited reports; PM may remove eligible scratch only when policy permits. Test basetemps containing protected directories were deliberately not eligible.
+
+Final Git diff check passes; worktree remains on r3-a2-digest-v2-20261007 at a1a2222 with the sixteen paths listed above uncommitted. AGENTS.md and CLAUDE.md remain byte-identical and unchanged. No index mutation, commit or push.
+
+### Four-label handoff
+
+- **Current status:** REVIEWING; all seven merged classes repaired in scoped CPU/source evidence; independent acceptance, Ubuntu CI and live qualification pending. Branch r3-a2-digest-v2-20261007; starting and final HEAD a1a2222, sixteen intended uncommitted paths; no commit/push.
+- **What was already done:** explicit retained native ownership, early POSIX refusal and truthful defensive retention, platform-aware shared contracts, dual-platform typing, exact evidence scopes, restored identity-checked private scratch removal, mutation-gap tests and precise ignores; fault/sibling tables, historical regressions, five killed mutants and row-by-row audit.
+- **What the next agent must do:** review these exact paths and cited reports; PM records acceptance once in central docs/status/context/lessons, runs Ubuntu CI after authorized integration, makes the one authorized commit and separately runs the Windows live command with actual lifecycle/quality/performance checks. POSIX unsupported decision remains pending user review; private staging is a proposal only. Uncertain owners require process-owned retention, never an unsafe close retry.
+- **What must not be repeated:** blind uncertain-handle retry, shared-name pathname delete, weak identity or dropped reparse/share guard, secondary error replacement, hidden platform fallback, source/basetemp overlap, setup-error mutant kills, blanket ignores, historic evidence rebinding, redundant broad tests/mutants, real secrets/live/model/provider/network/GPU work here, cleanup-policy bypass, implementer commit or push.
