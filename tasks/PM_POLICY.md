@@ -23,7 +23,18 @@ Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section
 - **Effort and skills:** the lowest effort that can credibly meet the gate, raised when evidence shows the need. On Claude Code each delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes an exact `model` ID, the `effort` and the `skills`; add a new definition rather than reuse one with a different effort. Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task, review skills for QA.
 - Attempts already spent count toward the matching tier. Historical records keep the model names that actually ran (for example GPT-6 Sol, `gpt-6-sol`); earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled. Model or effort preference never replaces economical delegation, decomposition, verification or review.
 
-## Claude-light mode (decision 168, 2026-10-07; the default)
+## Claude-minimal mode (decision 172, 2026-10-08; the default)
+
+Codex carries most implementation and review, Gemini is always busy, Claude is used only when truly needed. **Why:** the user wants to save Claude quota; Codex has an extra reset available, so its weekly usage is not a constraint. Where this section differs from the ladder or from Claude-light mode, it wins.
+- **Tier 1:** Luna and Gemini alternate; Haiku 5.5 only when the task needs Claude Code tools.
+- **Tier 2:** Sol 6.1, then Gemini (work that is not high-risk) or Astra (high-risk work); Sonnet 5.5 only when Codex is unavailable.
+- **Tier 3:** Astra first (at most 2 attempts), then Opus 5.5. Tier 4 unchanged; Fable is the last resort.
+- **Reviews:** Sol 6.1 plus Gemini in every high-risk round (a Gemini review never stands alone on high-risk work); Opus 5.5 reviews exactly once, on the R3 batch merge candidate. Advisory consultation goes to Astra; Fable only for a pure reasoning question.
+- **Slots:** Codex 3 kept full, Gemini 1 kept busy; Claude subagents 0 by default, at most 1 when truly needed (the Haiku slot of decision 171 is inside this limit).
+- **PM economy:** the supervisor script does mechanical work (saving results, logs, scratch cleanup) and the PM wakes on events; heartbeat 45-60 minutes when all slots are busy; long diffs and logs are digested by a Luna or Gemini job (about one page) instead of read by the PM; Sol drafts the deduplicated triage list from two reviews and the PM approves it; lean turns, no rereading large files.
+- **Decision-170c research round:** Astra leads; Fable gives one advisory consultation; the PM synthesizes.
+
+## Claude-light mode (decision 168, 2026-10-07; superseded as the default by decision 172)
 
 Codex and Gemini carry most implementation and review; Claude subagents are the exception. **Why:** the user saw Opus and Sonnet doing most of the work while Codex and Gemini sat idle or produced reviews that did not count.
 - **Slots:** at most 4 agents at once with at most 1 Claude subagent (normally Codex up to 3), plus one Gemini job kept busy (implementation or review). Never leave Gemini idle when a fitting job is queued. A Haiku 5.5 tier-1 implementer does not count toward the 1-Claude-subagent limit: one extra Haiku slot, still inside the 4-agent total (decision 171).
@@ -33,7 +44,7 @@ Codex and Gemini carry most implementation and review; Claude subagents are the 
 
 ## Independent review routing
 
-Under Claude-light mode (decision 168) this table applies:
+Under Claude-minimal mode (decision 172, with its review rules above) and Claude-light mode (decision 168) this table applies:
 
 | Implementer | Required review |
 |---|---|
