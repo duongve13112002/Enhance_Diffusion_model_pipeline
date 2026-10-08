@@ -275,4 +275,5 @@ The user returned briefly and answered:
   4. Run the local full suite at code freeze.
   5. WeeLLM phase 2 and GPU requalification (including QCS A/B only if the user approves).
   6. Push and CI.
+- **Decision 176 (2026-10-08, user briefly back):** A3 a8 boundary D1 approved; pysqlite3 wheels may be downloaded for inspection only; high-risk second reviewer is Claude (Opus or Sonnet) instead of Gemini ([PM_POLICY](PM_POLICY.md)); takeown by the user later.
 - **Locked Codex scratch (needs the user's takeown):** `r3-a2-digest-v2/.tmp/{merge-check, review-merge-sol, e3, e3fix, e3fix2}`, `r3-qpref/.tmp/r3-qpref`, `r3-qwen-cond/.tmp/qcs-a3`.
