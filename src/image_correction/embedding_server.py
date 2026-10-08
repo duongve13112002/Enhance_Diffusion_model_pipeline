@@ -343,6 +343,8 @@ def create_managed_embedding_app(
     @app.get("/v1/service-info")
     async def service_info() -> dict[str, Any]:
         # ``identity`` holds exactly the values the A2 threshold-set digest v2 binds.
+        from .resources import current_precision_ownership
+
         return {
             "schema_version": _SERVICE_INFO_SCHEMA_VERSION,
             "service": "managed-embedding",
@@ -352,6 +354,7 @@ def create_managed_embedding_app(
             "modalities": list(served_identity.modalities),
             "encoding_formats": ["float", "base64"] if gemma else ["float"],
             "identity": served_identity.as_dict(),
+            "precision_owner": current_precision_ownership(),
             "capacity": {
                 "max_concurrent_requests": api_settings.max_concurrent_requests,
                 "max_request_bytes": api_settings.max_request_bytes,
@@ -611,6 +614,16 @@ def serve_managed_embedding_service(
         validate_host_service_set(resolved, "embedding")
     except HostServiceSetError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from error
+    from .resources import initialize_owned_torch_precision, validate_inprocess_embedding_precision
+
+    runtime = assemble_knowledge_runtime_settings(resolved)
+    if runtime.managed_embedding is not None:
+        validate_inprocess_embedding_precision(
+            runtime.managed_embedding.allow_tf32, runtime.managed_embedding.worker_count
+        )
+        initialize_owned_torch_precision(
+            (runtime.managed_embedding.allow_tf32,), "embedding_server"
+        )
     composition = compose_managed_embedding_service(resolved)
     api = composition.api_settings
     run_listener(
@@ -691,6 +704,7 @@ def qwen3_embedding_identity(settings: ManagedEmbeddingSettings) -> EmbeddingPro
     return qwen3_prompt_identity(
         instruction=settings.instruction,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         max_length_tokens=settings.max_length_tokens,
         dimensions=settings.dimensions,
     )
@@ -714,6 +728,7 @@ def embeddinggemma2_identity(
         query_prompt=prompts.query,
         document_prompt=prompts.document,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         max_length_tokens=settings.max_length_tokens,
         dimensions=settings.dimensions,
         modalities=settings.modalities,

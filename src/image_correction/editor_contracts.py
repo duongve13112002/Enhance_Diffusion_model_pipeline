@@ -725,6 +725,47 @@ class ReferenceInputProvenance(EditorContractModel):
     sha256: Sha256Digest
 
 
+class TorchExecutionPrecision(EditorContractModel):
+    """Requested compute precision and observed TF32; stored weights stay independent."""
+
+    compute_dtype: Literal["float16", "bfloat16", "float32"]
+    weights_variant: Literal["fp16", "none"] | None = None
+    weight_quantization: str | None = None
+    stored_dtypes: tuple[Literal["float16", "bfloat16", "float32"], ...] | None
+    weights_cast: StrictBool | None
+    tf32: dict[str, StrictBool]
+    # Unknown for external/legacy observations; managed operations always record it.
+    tf32_environment: dict[str, Literal["0", "1"] | None] | None = None
+    precision_owner: dict[str, object] | None = None
+
+    @model_validator(mode="after")
+    def validate_flags(self) -> Self:
+        from .resources import validate_tf32_environment, validate_tf32_evidence
+
+        validate_tf32_evidence(self.tf32)
+        from .resources import validate_precision_owner
+
+        if self.tf32_environment is not None:
+            try:
+                validate_tf32_environment(self.tf32["requested_allow_tf32"], self.tf32_environment)
+            except (RuntimeError, ValueError) as error:
+                raise ValueError("TF32 environment evidence is inconsistent") from error
+        if self.precision_owner is not None:
+            validate_precision_owner(self.precision_owner, self.tf32["requested_allow_tf32"])
+        elif self.tf32_environment is not None:
+            raise ValueError("Managed precision evidence requires verified process ownership")
+        if self.stored_dtypes is None:
+            if self.weights_cast is not None:
+                raise ValueError("Unknown stored dtype requires unknown weights_cast")
+        elif not self.stored_dtypes or len(set(self.stored_dtypes)) != len(self.stored_dtypes):
+            raise ValueError("Stored dtypes must be a nonempty unique set")
+        elif self.weights_cast is not any(
+            dtype != self.compute_dtype for dtype in self.stored_dtypes
+        ):
+            raise ValueError("weights_cast differs from the recorded stored dtypes")
+        return self
+
+
 class RawCandidateProvenance(EditorContractModel):
     """Evidence that the retained bytes are the unmodified backend candidate."""
 
@@ -739,10 +780,13 @@ class RawCandidateProvenance(EditorContractModel):
     client_postprocessing: Literal["none"] = "none"
     qwen_geometry: QwenGeometryObservation | None = None
     source_sha256: Sha256Digest | None = None
+    execution_precision: TorchExecutionPrecision | None = None
 
     @model_serializer(mode="wrap")
     def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         payload: dict[str, Any] = handler(self)
+        if self.execution_precision is None:
+            payload.pop("execution_precision", None)
         if self.qwen_geometry is None:
             payload.pop("qwen_geometry", None)
         if self.source_sha256 is None:

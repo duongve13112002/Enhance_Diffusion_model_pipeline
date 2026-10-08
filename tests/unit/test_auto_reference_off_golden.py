@@ -27,28 +27,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489",
-    "configs/linux-h200.yaml": "f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135",
+    "configs/dev.yaml": "0499bc54011faa82d2b3e8de928143e23cc029e9665b63953d16557babfd5f99",
+    "configs/linux-h200.yaml": "1facabcaafa2f7c03e143a9bae91fd81bd9fe6b42b89af356abbe37ee5337f9c",
     "configs/services/correction.example.yaml": (
-        "663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152"
+        "0d187d9bfe26c2a6465f3b2cb24d1ecb5af6e53eeb7e0557fd100c5facdd2ed0"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54"
+        "6c3708d9d6bf92ceaf2874ef39a9a71a86d6e56f67990616bc35435442618497"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871"
+        "3e8a091833e10bb328f035c6ff4d51f412ec229be387b5c2e514523089a7c853"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142"
+        "801cb931f0c817557cf438f9b2e12117401b504e06e5a36c9488ad22b21f3240"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506"
+        "cb8998f6e35dd79c2a9249b01621ede0f0a8913012478a5e9a2788b3ca191df2"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5"
+        "4ff4f3640f15962a0335b5ac79417c6ded287117b0c75a809a07a248173d8cba"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3"
+        "1270d5f690d94ec0cbb922dd95661bb810853090d1dacd69cec4ca289e4db1ad"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

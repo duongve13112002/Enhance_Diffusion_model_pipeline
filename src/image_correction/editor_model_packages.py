@@ -78,6 +78,7 @@ class Quantization(StrEnum):
     NONE = "none"
     BFLOAT16 = "bfloat16"
     FLOAT16 = "float16"
+    FLOAT32 = "float32"
     Q4_K_M = "q4_k_m"
     Q5_K_M = "q5_k_m"
 
@@ -540,7 +541,11 @@ class EditorModelPackageRegistry:
 def flux2_klein_gguf_descriptor(
     *, component_path: str, transformer_path: str, text_encoder_path: str
 ) -> ModelPackageDescriptor:
-    """Return the existing evidence-bound Klein GGUF package identity."""
+    """Return the historical BF16-qualified GGUF artifact descriptor.
+
+    This artifact preflight baseline is not an active request's compute identity;
+    the backend configuration and qualification hash bind that separate selection.
+    """
 
     closure = frozenset(
         {
@@ -722,7 +727,7 @@ def preflight_verified_flux2_klein_bundle(
     transformer_path: Path,
     text_encoder_path: Path,
 ) -> PackagePreflightResult:
-    """Preflight an already hash-verified bundle without loading model code."""
+    """Check artifact closure against the historical descriptor, not request compute."""
 
     configured = tuple(
         _project_relative(project_root, path)

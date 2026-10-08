@@ -289,6 +289,7 @@ def _threshold_set(policy: AutoSelectionPolicy, *, max_blob_bytes: int = 1_000) 
         dimensions=3,
         embedding_identity=EmbeddingRunIdentity.model_validate(
             qwen3_prompt_identity(
+                allow_tf32=False,
                 instruction="test-owned instruction",
                 dtype="float32",
                 max_length_tokens=512,

@@ -1,0 +1,4 @@
+....s.....................................................               [100%]
+=========================== short test summary info ===========================
+SKIPPED [1] tests\unit\test_r3_precision_a2_fix1.py:345: Embedding execution does not use the editor wire schema
+57 passed, 1 skipped in 14.32s

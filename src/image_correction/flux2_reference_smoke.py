@@ -43,6 +43,7 @@ from .flux2_smoke import (
 from .image_headers import read_encoded_image_header
 from .paths import resolve_project_path, resolve_project_root
 from .resource_envelope import GIB_BYTES
+from .resources import initialize_owned_torch_precision
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 
 _CASES = (("a", ("a",)), ("b", ("b",)), ("a_b", ("a", "b")))
@@ -137,6 +138,7 @@ def _child(launch_path: Path, parent_pid: int) -> int:
         config = Flux2BackendConfig(**raw_config)
         if not config.reference_evaluation_enabled:
             raise FluxReferenceProbeError("probe requires the exact FLUX reference adapter")
+        initialize_owned_torch_precision((config.allow_tf32,), "flux2_reference_smoke")
         case = cast(str, launch["case"])
         references = cast(tuple[str, ...], tuple(launch["reference_order"]))
         if (case, references) not in _CASES:

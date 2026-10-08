@@ -135,6 +135,7 @@ def test_editor_runner_requires_selected_service_id_before_capability_load(
     local = SimpleNamespace(
         deployment_mode="managed_local",
         backend="sdxl_inpainting",
+        allow_tf32=False,
         service=_api("sdxl-editor"),
     )
     resolved = SimpleNamespace(
@@ -161,6 +162,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
     local = SimpleNamespace(
         deployment_mode="managed_local",
         backend="sdxl_inpainting",
+        allow_tf32=False,
         service=_api("sdxl-editor"),
         images_edit=images_edit,
     )

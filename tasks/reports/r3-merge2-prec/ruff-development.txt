@@ -1,0 +1,97 @@
+I001 [*] Import block is un-sorted or un-formatted
+  --> tests\unit\test_r3_precision_merge.py:3:1
+   |
+ 1 |   """Integrated generation precision: labelled CPU selectors, no model or CUDA calls."""
+ 2 |
+ 3 | / from __future__ import annotations
+ 4 | |
+ 5 | | import io
+ 6 | | import sys
+ 7 | | import time
+ 8 | | from dataclasses import replace
+ 9 | | from types import SimpleNamespace
+10 | |
+11 | | import pytest
+12 | | from PIL import Image
+13 | |
+14 | | from image_correction import editor_worker, resources
+15 | | from image_correction.image_generation import (
+16 | |     GenerationError,
+17 | |     GenerationWorkItem,
+18 | |     generation_batch_payload,
+19 | |     normalize_generation,
+20 | | )
+21 | | from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
+22 | | from test_image_generation import settings
+23 | | from test_qwen21_editor import _tokenizer_loader, fake_torch, qwen_config
+24 | | from tests.support.precision import configured_cudnn
+   | |____________________________________________________^
+help: Organize imports
+   |
+12 | from PIL import Image
+13 + from test_image_generation import settings
+14 + from test_qwen21_editor import _tokenizer_loader, fake_torch, qwen_config
+15 |
+--------------------------------------------------------------------------------
+23 | from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
+   - from test_image_generation import settings
+   - from test_qwen21_editor import _tokenizer_loader, fake_torch, qwen_config
+24 | from tests.support.precision import configured_cudnn
+   |
+
+E501 Line too long (116 > 100)
+  --> tests\unit\test_r3_precision_merge.py:31:101
+   |
+29 | def test_generation_compute_scope_restores_exact_selectors(project_tmp, policy, failed):
+30 |     backend = Qwen21ReferenceEditBackend(
+31 |         replace(qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()), allow_tf32=policy),
+   |                                                                                                     ^^^^^^^^^^^^^^^^
+32 |         tokenizer_loader=_tokenizer_loader,
+33 |     )
+   |
+
+E501 Line too long (106 > 100)
+  --> tests\unit\test_r3_precision_merge.py:56:101
+   |
+54 |                 backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),))
+55 |         else:
+56 |             assert len(backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),))) == 1
+   |                                                                                                     ^^^^^^
+57 |         assert resources._precision_snapshot(torch) == before
+58 |         assert resources._TF32_USERS == 0
+   |
+
+N818 Exception name `BackendReached` should be named with an Error suffix
+  --> tests\unit\test_r3_precision_merge.py:83:11
+   |
+81 |     observed = []
+82 |
+83 |     class BackendReached(Exception):
+   |           ^^^^^^^^^^^^^^
+84 |         pass
+   |
+
+E501 Line too long (124 > 100)
+  --> tests\unit\test_r3_precision_merge.py:93:101
+   |
+91 |     monkeypatch.setattr(qwen21_editor, "Qwen21ReferenceEditBackend", backend_boundary)
+92 |     config = SimpleNamespace(
+93 |         backend=replace(qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()), allow_tf32=policy),
+   |                                                                                                     ^^^^^^^^^^^^^^^^^^^^^^^^
+94 |         max_batch_size=1, cpu_threads=1, request_timeout_seconds=1,
+95 |     )
+   |
+
+E501 Line too long (116 > 100)
+   --> tests\unit\test_r3_precision_merge.py:99:101
+    |
+ 97 |     expected = resources.TorchPrecisionError if refuse else BackendReached
+ 98 |     with pytest.raises(expected):
+ 99 |         editor_worker._run_text_generation(config, generation_batch_payload((request,), 1), 1, io.BytesIO(), 100000)
+    |                                                                                                     ^^^^^^^^^^^^^^^^
+100 |     assert len(observed) == (0 if refuse else 1)
+101 |     if refuse:
+    |
+
+Found 6 errors.
+[*] 1 fixable with the `--fix` option.

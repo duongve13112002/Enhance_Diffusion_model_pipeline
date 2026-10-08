@@ -276,6 +276,9 @@ def _run_generation(
         )
         if len(requests) > config.max_batch_size:
             raise ValueError("editor worker batch exceeds its trusted capacity")
+        from .resources import initialize_owned_torch_precision
+
+        initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
         import torch
 
         torch.set_num_threads(config.cpu_threads)
@@ -332,6 +335,7 @@ def _run_generation(
             code
             not in {
                 "setup_required",
+                "unsupported_precision_baseline",
                 "unsupported_runtime",
                 "out_of_memory",
                 "output_mode_unsupported",
@@ -369,18 +373,20 @@ def _run_text_generation(
     """Text-only work uses the same transient process owner and model loader as Edit."""
     import time
 
-    import torch
-
     from .editor_progress import step_reporting
     from .editor_worker_protocol import envelope, write_frame
     from .image_generation import GenerationError, GenerationWorkItem, parse_generation_requests
     from .qwen21_editor import Qwen21BackendConfig, Qwen21ReferenceEditBackend
+    from .resources import initialize_owned_torch_precision
 
     if not isinstance(config.backend, Qwen21BackendConfig):
         raise GenerationError("unsupported_runtime", 503)
     requests = parse_generation_requests(payload, generation)
     if sum(request.n for request in requests) > config.max_batch_size:
         raise GenerationError("generation_batch_capacity", 429)
+    initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
+    import torch
+
     torch.set_num_threads(config.cpu_threads)
     torch.set_num_interop_threads(config.cpu_threads)
     backend = Qwen21ReferenceEditBackend(config.backend)

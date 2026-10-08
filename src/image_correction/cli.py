@@ -21,7 +21,6 @@ from .config import (
     SAM3_MODEL_SNAPSHOT_PATH,
     SAM3_REPOSITORY,
     SAM3_REVISION,
-    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ConfigurationError,
     ModelSetupSettings,
     ResolvedRuntimeSettings,
@@ -1174,7 +1173,30 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             snapshot_path = local.model_snapshot_path
             if snapshot_path is None:
                 raise ConfigurationError("SDXL snapshot path is missing")
+            if (
+                local.weights_variant is None
+                or local.artifact_manifest_path is None
+                or local.artifact_manifest_sha256 is None
+            ):
+                raise ConfigurationError("SDXL selected artifact identity is missing")
             if setup is not None:
+                from .config import (
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+                )
+
+                if (
+                    local.weights_variant,
+                    local.artifact_manifest_path,
+                    local.artifact_manifest_sha256,
+                ) != (
+                    "fp16",
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+                    SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+                ):
+                    raise ConfigurationError(
+                        "SDXL acquisition supports only the approved fp16 manifest"
+                    )
                 bootstrap_sdxl_inpaint_snapshot(
                     resolved.project_paths,
                     allow_download=True,
@@ -1186,12 +1208,13 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                     stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
                     lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
                 )
-            elif snapshot_path == SDXL_INPAINT_MODEL_SNAPSHOT_PATH:
-                verify_sdxl_inpaint_snapshot(resolved.project_paths)
             else:
                 verify_sdxl_inpaint_snapshot(
                     resolved.project_paths,
                     snapshot_path=snapshot_path,
+                    weights_variant=local.weights_variant,
+                    manifest_path=local.artifact_manifest_path,
+                    manifest_sha256=local.artifact_manifest_sha256,
                 )
     except (
         ArtifactBootstrapError,
@@ -2200,6 +2223,25 @@ def main(
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
+    if args.command == "embedding-live-smoke" and args.confirm_live:
+        from .resources import TorchPrecisionError, initialize_owned_torch_precision
+
+        try:
+            resolved = load_runtime_settings(args.config, args.project_root)
+            managed = assemble_knowledge_runtime_settings(resolved).managed_embedding
+            if managed is not None:
+                initialize_owned_torch_precision((managed.allow_tf32,), "cli")
+        except (
+            ConfigurationError,
+            KnowledgeRuntimeConfigurationError,
+            TorchPrecisionError,
+        ) as error:
+            print(
+                json.dumps(
+                    {"status": "failed", "reason": getattr(error, "code", "embedding_live_smoke")}
+                )
+            )
+            return 2
     if args.command == "doctor":
         return _doctor(args.project_root, args.config)
     if args.command == "qwen-bootstrap":

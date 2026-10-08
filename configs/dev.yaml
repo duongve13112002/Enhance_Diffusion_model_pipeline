@@ -124,6 +124,7 @@ segmentation:
   offline_only_startup: true
   device: cuda
   dtype: bfloat16
+  allow_tf32: false
   attention_backend: sdpa
   instance_threshold: 0.5
   mask_threshold: 0.5
@@ -511,6 +512,9 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: float16
+    allow_tf32: false
+    weights_variant: fp16
+    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
     source_min_side: 64
     source_max_side: 1536
     source_max_pixels: 1572864
@@ -650,6 +654,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 64
       source_max_side: 1536
       source_max_pixels: 1572864
@@ -791,6 +798,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 256
       # R2 WP12-B2 (user decisions 28, 50 and 53): 1536x1024 is the largest size at which a
       # two-request batch runs without memory thrash on the 8 GB profile. 2048x2048 passed
@@ -981,6 +991,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 256
       # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
       # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
@@ -1385,6 +1398,7 @@ knowledge:
     allow_download: false
     device_ids: [CUDA0]
     dtype: float16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1

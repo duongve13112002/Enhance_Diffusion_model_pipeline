@@ -84,6 +84,8 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 | N070 | [Claude provider implementation](N070-claude-provider-implementation.md) | Cloud planner/verifier, bounded ledger, canonical identity and configured trust. | Setup, unsupported audit boundary, delta review and bounded smoke. | Fix-round CPU/source evidence; live qualification and independent delta acceptance pending. |
 
+| N065 | [Explicit model precision](N065-explicit-model-precision.md) | Compute/storage identity, process-owned cuDNN baseline, CUDA-only restoration and supported overlap topology. | Editor/SAM/embedding startup, evidence and qualification. | A2 chain accepted in CPU/source scope; bounded follow-up candidate, native integration and GPU pending. |
+
 [NOTE_TEMPLATE.md](NOTE_TEMPLATE.md) is the required authoring template, not an active research result. New notes must receive a stable ID and an index row with purpose, affected modules and status. Keep superseded rows with replacement links instead of silently deleting history.
 
 ## Required note metadata

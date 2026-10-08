@@ -35,6 +35,7 @@ from .editor_contracts import (
     RawCandidateProvenance,
     ReferenceSupport,
     RequirementDisposition,
+    TorchExecutionPrecision,
 )
 from .editor_progress import pipeline_step_total, report_denoise_step
 from .image_headers import require_single_frame_image
@@ -44,12 +45,36 @@ from .reference_prompt_compiler import (
     ReferencePromptError,
     compiled_instruction_for_text,
 )
+from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 from .runtime_pins import verify_pinned_diffusers
 
 SDXL_BACKEND_ID = "sdxl_inpaint"
 SDXL_MODEL_ID = "sdxl-inpaint-0.1"
 # Artifact-bound runtime label; equals runtime_pins.DIFFUSERS_RUNTIME_LABEL.
 SDXL_RUNTIME_REVISION = "diffusers-0.41.0.dev0-e0118ade2f60"
+
+
+def sdxl_stored_dtypes(config: SdxlBackendConfig) -> tuple[str, ...] | None:
+    """Read verified selected files, never infer stored dtype from the variant name."""
+    from .editor_safetensors import _headers
+    from .model_artifacts import ArtifactRole, load_artifact_manifest
+    from .paths import ProjectPaths
+
+    try:
+        manifest = load_artifact_manifest(
+            ProjectPaths(config.project_root), config.artifact_manifest_path
+        )
+        headers = [
+            header
+            for item in manifest.files
+            if item.role is ArtifactRole.MODEL
+            for header in _headers(config.snapshot_path / item.filename).values()
+        ]
+    except (OSError, ValueError, RuntimeError):
+        return None
+    kinds = {header.dtype for header in headers if header.dtype != "I64"}
+    names = {"F16": "float16", "BF16": "bfloat16", "F32": "float32"}
+    return tuple(sorted(names[kind] for kind in kinds)) if kinds else None
 
 
 class LocalEditorError(RuntimeError):
@@ -200,11 +225,19 @@ class SdxlBackendConfig:
     enable_model_cpu_offload: bool
     enable_vae_tiling: bool
     enable_vae_slicing: bool
+    allow_tf32: bool
+    weights_variant: str
+    artifact_manifest_path: str
+    artifact_manifest_sha256: str
     max_prompt_characters: int = 16_384
     # R3-A1: the listener's optional negative prompt; None sends no negative prompt.
     negative_prompt: str | None = None
 
     def __post_init__(self) -> None:
+        if self.weights_variant not in {"fp16", "none"} or type(self.allow_tf32) is not bool:
+            raise ValueError("SDXL weights_variant or allow_tf32 is invalid")
+        if self.device == "cpu" and self.dtype != "float32":
+            raise ValueError("CPU SDXL requires float32; no implicit substitution")
         root = resolve_project_root(self.project_root)
         snapshot = resolve_project_path(
             root,
@@ -292,6 +325,12 @@ class SdxlDiffusersBackend:
     backend_id: str = field(default=SDXL_BACKEND_ID, init=False)
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
+    _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
+    _precision_owner: dict[str, object] | None = field(default=None, init=False, repr=False)
+    _precision_environment: dict[str, str | None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _stored_dtypes: tuple[str, ...] | None = field(default=None, init=False, repr=False)
 
     @property
     def loaded(self) -> bool:
@@ -407,24 +446,34 @@ class SdxlDiffusersBackend:
             else {"negative_prompt": [self.config.negative_prompt] * len(items)}
         )
         try:
-            output = pipeline(
-                prompt=[item.prompt for item in items],
-                **negative,
-                image=[item.source for item in items],
-                mask_image=[item.mask for item in items],
-                height=height,
-                width=width,
-                strength=strength,
-                num_inference_steps=self.config.inference_steps,
-                guidance_scale=self.config.guidance_scale,
-                generator=generators,
-                num_images_per_prompt=1,
-                output_type="pil",
-                return_dict=True,
-                callback_on_step_end=_report_sdxl_step,
-                callback_on_step_end_tensor_inputs=["latents"],
-            )
+            with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
+                from .resources import torch_precision_ownership
+
+                self._precision_owner = torch_precision_ownership(torch, self.config.allow_tf32)
+                self._precision = dict(tf32)
+                self._precision_environment = tf32_environment(self.config.allow_tf32)
+                output = pipeline(
+                    prompt=[item.prompt for item in items],
+                    **negative,
+                    image=[item.source for item in items],
+                    mask_image=[item.mask for item in items],
+                    height=height,
+                    width=width,
+                    strength=strength,
+                    num_inference_steps=self.config.inference_steps,
+                    guidance_scale=self.config.guidance_scale,
+                    generator=generators,
+                    num_images_per_prompt=1,
+                    output_type="pil",
+                    return_dict=True,
+                    callback_on_step_end=_report_sdxl_step,
+                    callback_on_step_end_tensor_inputs=["latents"],
+                )
         except Exception as error:
+            from .resources import TorchPrecisionError
+
+            if isinstance(error, TorchPrecisionError):
+                raise LocalEditorError(error.code, str(error)) from error
             code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
             raise LocalEditorError(code, "SDXL inference failed.") from error
         images = getattr(output, "images", None)
@@ -447,45 +496,71 @@ class SdxlDiffusersBackend:
         if self._pipeline is not None and self._torch is not None:
             return self._pipeline, self._torch
         try:
+            tf32_environment(self.config.allow_tf32)
             torch = self.torch_loader()
+            from .resources import require_owned_torch_precision
+
+            require_owned_torch_precision(torch, self.config.allow_tf32)
+            from .editor_artifacts import verify_sdxl_inpaint_snapshot
+            from .paths import ProjectPaths
+
+            verify_sdxl_inpaint_snapshot(
+                ProjectPaths(self.config.project_root),
+                snapshot_path=self.config.snapshot_path,
+                weights_variant=self.config.weights_variant,
+                manifest_path=self.config.artifact_manifest_path,
+                manifest_sha256=self.config.artifact_manifest_sha256,
+            )
+            try:
+                validate_device_dtype(torch, self._generator_device(), self.config.dtype)
+            except RuntimeError as error:
+                raise LocalEditorError("unsupported_precision", str(error)) from error
+            self._stored_dtypes = sdxl_stored_dtypes(self.config)
             dtype = getattr(torch, self.config.dtype)
             loader = self.pipeline_loader
             if loader is None:
                 diffusers = importlib.import_module("diffusers")
                 verify_pinned_diffusers(diffusers)
                 loader = diffusers.AutoPipelineForInpainting.from_pretrained
-            pipeline = loader(
-                self.config.snapshot_path,
-                variant="fp16",
-                torch_dtype=dtype,
-                local_files_only=True,
-                use_safetensors=True,
-            )
-            # Checked before any device placement: the pipeline truncates a long
-            # negative prompt silently, so an over-long one is a setup error.
-            if not _negative_prompt_fits(pipeline, self.config.negative_prompt):
-                del pipeline
-                self.unload()
-                raise LocalEditorError(
-                    "setup_required",
-                    "SDXL negative prompt exceeds the text encoder token limit.",
+            with torch_tf32_scope(torch, self.config.allow_tf32):
+                pipeline = loader(
+                    self.config.snapshot_path,
+                    variant=None
+                    if self.config.weights_variant == "none"
+                    else self.config.weights_variant,
+                    torch_dtype=dtype,
+                    local_files_only=True,
+                    use_safetensors=True,
                 )
-            if self.config.enable_model_cpu_offload:
-                pipeline.enable_model_cpu_offload(gpu_id=self.config.gpu_id, device="cuda")
-            else:
-                pipeline.to(self._generator_device())
-            vae = pipeline.vae
-            if self.config.enable_vae_tiling:
-                vae.enable_tiling()
-            if self.config.enable_vae_slicing:
-                vae.enable_slicing()
-            self._pipeline = pipeline
-            self._torch = torch
-            return pipeline, torch
+                # Checked before any device placement: the pipeline truncates a long
+                # negative prompt silently, so an over-long one is a setup error.
+                if not _negative_prompt_fits(pipeline, self.config.negative_prompt):
+                    del pipeline
+                    self.unload()
+                    raise LocalEditorError(
+                        "setup_required",
+                        "SDXL negative prompt exceeds the text encoder token limit.",
+                    )
+                if self.config.enable_model_cpu_offload:
+                    pipeline.enable_model_cpu_offload(gpu_id=self.config.gpu_id, device="cuda")
+                else:
+                    pipeline.to(self._generator_device())
+                vae = pipeline.vae
+                if self.config.enable_vae_tiling:
+                    vae.enable_tiling()
+                if self.config.enable_vae_slicing:
+                    vae.enable_slicing()
+                self._pipeline = pipeline
+                self._torch = torch
+                return pipeline, torch
         except LocalEditorError:
             raise
         except Exception as error:
+            from .resources import TorchPrecisionError
+
             self.unload()
+            if isinstance(error, TorchPrecisionError):
+                raise LocalEditorError(error.code, str(error)) from error
             raise LocalEditorError("setup_required", "SDXL runtime setup failed.") from error
 
     def _generator_device(self) -> str:
@@ -571,6 +646,20 @@ class SdxlDiffusersBackend:
             status=EditorResultStatus.COMPLETED,
             candidate=payload,
             provenance=RawCandidateProvenance(
+                execution_precision=TorchExecutionPrecision.model_validate(
+                    {
+                        "compute_dtype": self.config.dtype,
+                        "weights_variant": self.config.weights_variant,
+                        "weight_quantization": "none",
+                        "stored_dtypes": self._stored_dtypes,
+                        "weights_cast": None
+                        if self._stored_dtypes is None
+                        else any(dtype != self.config.dtype for dtype in self._stored_dtypes),
+                        "tf32": self._precision,
+                        "tf32_environment": self._precision_environment,
+                        "precision_owner": self._precision_owner,
+                    }
+                ),
                 provenance_id=f"provenance-{suffix}",
                 request_id=request.request_id,
                 capability_id=request.capabilities.capability_id,

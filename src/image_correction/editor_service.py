@@ -36,7 +36,6 @@ from .config import (
     FLUX2_KLEIN_TEXT_ENCODER_PATH,
     FLUX2_KLEIN_TRANSFORMER_PATH,
     QWEN21_MAX_REFERENCE_IMAGES,
-    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ManagedImagesEditSettings,
 )
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
@@ -1099,6 +1098,7 @@ def qwen21_backend_config_from_settings(
         else bundle.vae,
         device=settings.device,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         gpu_id=gpu_id,
         source_min_side=settings.source_min_side,
         source_max_side=settings.source_max_side,
@@ -1171,7 +1171,7 @@ def _registry_factory_from_settings(
     qwen_bundle: Qwen21RuntimeBundle | SafetensorsPackageProof
     if getattr(settings, "safetensors_package", None) is not None:
         proof = preflight_safetensors_package(
-            paths.root, settings.safetensors_package, settings.backend
+            paths.root, settings.safetensors_package, settings.backend, settings.dtype
         )
         qwen_bundle = proof
     elif settings.backend == "qwen_image_2_1":
@@ -1199,14 +1199,13 @@ def _registry_factory_from_settings(
                 text_encoder_gguf_path=settings.text_encoder_gguf_path,
             )
     else:
-        configured_snapshot = getattr(settings, "model_snapshot_path", None)
-        if configured_snapshot in (None, SDXL_INPAINT_MODEL_SNAPSHOT_PATH):
-            snapshot = verify_sdxl_inpaint_snapshot(paths)
-        else:
-            snapshot = verify_sdxl_inpaint_snapshot(
-                paths,
-                snapshot_path=configured_snapshot,
-            )
+        snapshot = verify_sdxl_inpaint_snapshot(
+            paths,
+            snapshot_path=settings.model_snapshot_path,
+            weights_variant=settings.weights_variant,
+            manifest_path=settings.artifact_manifest_path,
+            manifest_sha256=settings.artifact_manifest_sha256,
+        )
 
     def registry_factory(slot: int) -> EditorBackendRegistry:
         backend_config: SdxlBackendConfig | Flux2BackendConfig | Qwen21BackendConfig
@@ -1240,6 +1239,7 @@ def _registry_factory_from_settings(
                 else bundle.text_encoder_gguf,
                 device=settings.device,
                 dtype=settings.dtype,
+                allow_tf32=settings.allow_tf32,
                 gpu_id=gpu_ids[slot],
                 source_min_side=settings.source_min_side,
                 source_max_side=settings.source_max_side,
@@ -1270,8 +1270,12 @@ def _registry_factory_from_settings(
             backend_config = SdxlBackendConfig(
                 project_root=paths.root,
                 snapshot_path=snapshot,
+                weights_variant=settings.weights_variant,
+                artifact_manifest_path=settings.artifact_manifest_path,
+                artifact_manifest_sha256=settings.artifact_manifest_sha256,
                 device=settings.device,
                 dtype=settings.dtype,
+                allow_tf32=settings.allow_tf32,
                 gpu_id=gpu_ids[slot],
                 source_min_side=settings.source_min_side,
                 source_max_side=settings.source_max_side,

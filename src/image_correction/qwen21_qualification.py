@@ -241,6 +241,8 @@ BASE_IMPLEMENTATION_FILES = (
     "local_editor.py",
     "runtime_pins.py",
     "json_depth.py",
+    "resources.py",
+    "editor_contracts.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
     "image_generation.py",
@@ -261,6 +263,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_safetensors.py",
     "editor_package_identity.py",
     "json_depth.py",
+    "resources.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
     "owned_service_diagnostics.py",
@@ -1077,6 +1080,9 @@ def run_qwen21_live_qualification(
 ) -> Qwen21QualificationReport:
     """Run the base GPU qualification through the production transient-child adapter."""
 
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
     with qualification_environment(resolved):
         return _run_live_qualification(
             resolved,
@@ -1101,6 +1107,9 @@ def run_qwen21_service_concurrency_qualification(
 ) -> Qwen21ServiceReport:
     """Exercise two overlapping same-source requests through a fresh qualification service."""
 
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
     with qualification_environment(resolved):
         return _run_service_qualification(
             resolved,
@@ -1124,6 +1133,12 @@ def run_qwen21_http_qualification(
 ) -> Qwen21HttpReport:
     """Serve the route from an owned child and exercise it through real multipart callers."""
 
+    from .resources import initialize_owned_torch_precision
+
+    local = resolved.settings.editor.local_for_route(route_id)
+    if local is None:
+        raise Qwen21QualificationError("Qwen qualification route is not configured")
+    initialize_owned_torch_precision((local.allow_tf32,), "qwen21_qualification")
     with qualification_environment(resolved, route_id):
         return _run_http_qualification(
             resolved,
@@ -2478,7 +2493,9 @@ def _backend_config(
         bundle = (
             qwen21_bundle_from_settings(paths, local)
             if local.safetensors_package is None
-            else preflight_safetensors_package(root, local.safetensors_package, "qwen_image_2_1")
+            else preflight_safetensors_package(
+                root, local.safetensors_package, "qwen_image_2_1", cast(str, local.dtype)
+            )
         )
         return qwen21_backend_config_from_settings(
             root,

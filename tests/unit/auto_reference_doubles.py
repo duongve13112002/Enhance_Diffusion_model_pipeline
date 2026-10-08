@@ -214,6 +214,7 @@ def threshold_set(per_keyword: int, min_cosine: float) -> AutoThresholdSet:
         qwen3_prompt_identity(
             instruction="test-owned instruction",
             dtype="float32",
+            allow_tf32=False,
             max_length_tokens=512,
             dimensions=3,
         ).as_dict()

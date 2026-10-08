@@ -27,7 +27,7 @@ def test_editor_bootstrap_is_offline_verification_only(
     monkeypatch.setattr(
         cli_module,
         "verify_sdxl_inpaint_snapshot",
-        lambda paths: verified.append(paths) or project_root / "models" / "sdxl",
+        lambda paths, **_precision: verified.append(paths) or project_root / "models" / "sdxl",
     )
 
     result = main(

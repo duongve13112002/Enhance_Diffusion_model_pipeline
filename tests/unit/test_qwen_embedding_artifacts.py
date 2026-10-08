@@ -32,6 +32,7 @@ from image_correction.qwen_embedding_artifacts import (
 def _settings(root: Path) -> ManagedEmbeddingSettings:
     return ManagedEmbeddingSettings.model_validate(
         {
+            "allow_tf32": False,
             "provider": "managed_local",
             "model": "Qwen/Qwen3-Embedding-0.6B",
             "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",

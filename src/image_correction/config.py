@@ -174,7 +174,7 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
     "./models/editors/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e"
 )
 SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
-    "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
+    "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
 )
 # Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
 # Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
@@ -299,6 +299,49 @@ SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
 # Bound for one editor startup plus inference budget; the external editor client and
 # the process adapters accept at most 3600 seconds (protocol-bound).
 EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
+
+
+class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
+    """Reject duplicates before schema validation, including mappings used by aliases."""
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        # Inspect physical keys before merge flattening, then inspect expanded keys too.
+        keys = [
+            self.construct_object(key, deep=deep)
+            for key, _ in node.value
+            if key.tag != "tag:yaml.org,2002:merge"
+        ]
+        try:
+            unique = set(keys)
+        except TypeError as error:
+            raise yaml.constructor.ConstructorError(
+                None, None, "unhashable configuration key", node.start_mark
+            ) from error
+        if len(keys) != len(unique):
+            raise yaml.constructor.ConstructorError(
+                None, None, "duplicate configuration key", node.start_mark
+            )
+        self.flatten_mapping(node)
+        # Preserve established YAML merge overrides for unrelated settings. Precision
+        # selections must have one source even when inherited through a merge.
+        precision_keys = {
+            "dtype",
+            "allow_tf32",
+            "weights_variant",
+            "artifact_manifest_path",
+            "artifact_manifest_sha256",
+        }
+        keys = [
+            self.construct_object(key, deep=deep)
+            for key, _ in node.value
+            if key.tag == "tag:yaml.org,2002:str" and key.value in precision_keys
+        ]
+        if len(keys) != len(set(keys)):
+            raise yaml.constructor.ConstructorError(
+                None, None, "duplicate or conflicting configuration key", node.start_mark
+            )
+        result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
+        return result
 
 
 class ConfigurationError(ValueError):
@@ -1283,6 +1326,7 @@ class SegmentationSettings(FrozenConfigModel):
     offline_only_startup: Literal[True] = True
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
+    allow_tf32: StrictBool
     attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
     instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
     mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
@@ -1495,6 +1539,8 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("external segmentation cannot claim local artifacts")
             if any(value is not None for value in local_execution):
                 raise ValueError("external segmentation cannot claim local execution settings")
+            if self.allow_tf32:
+                raise ValueError("external segmentation cannot select local allow_tf32")
             if self.service is not None:
                 raise ValueError("external segmentation cannot claim a managed service runner")
             if self.gpu_sharing is not None:
@@ -1841,6 +1887,9 @@ class LocalEditorSettings(FrozenConfigModel):
     mask_white_means_edit: Literal[True] = True
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = None
+    allow_tf32: StrictBool = False
+    weights_variant: Literal["fp16", "none"] | None = None
+    artifact_manifest_sha256: str | None = None
     source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
     source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=EDITOR_SOURCE_MAX_SIDE_LIMIT)
     source_max_pixels: StrictInt | None = Field(
@@ -2379,14 +2428,17 @@ class LocalEditorSettings(FrozenConfigModel):
                 self.guidance_scale is None or self.strength is None
             ):
                 raise ValueError("managed local editor requires guidance and strength settings")
+            if self.backend != "sdxl_inpainting" and (
+                self.weights_variant is not None or self.artifact_manifest_sha256 is not None
+            ):
+                raise ValueError("SDXL variant and manifest digest belong only to SDXL")
             if self.backend == "sdxl_inpainting":
                 if (
-                    local_artifacts[:3]
-                    != (
-                        SDXL_INPAINT_REPOSITORY,
-                        SDXL_INPAINT_REVISION,
-                        SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
-                    )
+                    local_artifacts[:2] != (SDXL_INPAINT_REPOSITORY, SDXL_INPAINT_REVISION)
+                    or self.artifact_manifest_path is None
+                    or self.weights_variant is None
+                    or self.artifact_manifest_sha256 is None
+                    or not re.fullmatch(r"[0-9a-f]{64}", self.artifact_manifest_sha256)
                     or self.model_snapshot_path is None
                     or any(value is not None for value in flux_artifacts)
                     or any(value is not None for value in package_identity)
@@ -2473,26 +2525,23 @@ class LocalEditorSettings(FrozenConfigModel):
                 )
             if self.backend == "flux2_klein_native_mask" and (
                 self.device != "cuda"
-                or self.dtype != "bfloat16"
+                or self.dtype not in {"bfloat16", "float32"}
                 or self.gpu_count == 0
                 or self.source_size_multiple != 16
             ):
-                raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
+                raise ValueError(
+                    "FLUX compute dtype requires CUDA and bfloat16 or float32; "
+                    "float16 is not source-qualified; geometry/offload must match its profile"
+                )
             if self.backend == "qwen_image_2_1" and (
                 self.device != "cuda"
-                or (
-                    self.dtype != "bfloat16"
-                    and not (
-                        self.images_generations is not None
-                        and self.images_generations.mode != "disabled"
-                        and self.dtype == "float32"
-                    )
-                )
+                or self.dtype not in {"bfloat16", "float32"}
                 or self.gpu_count == 0
                 or self.source_size_multiple != 32
             ):
                 raise ValueError(
-                    "Qwen-Image-2.1 editor dtype, geometry, or offload policy is unsupported"
+                    "Qwen-Image-2.1 compute dtype requires CUDA and bfloat16 or float32; "
+                    "float16 is not source-qualified; geometry/offload must match its profile"
                 )
             if any(value is None for value in local_execution):
                 raise ValueError("managed local editor requires local execution settings")
@@ -2586,6 +2635,12 @@ class LocalEditorSettings(FrozenConfigModel):
                 )
             ):
                 raise ValueError("external editor cannot claim local artifacts or execution")
+            if (
+                self.allow_tf32
+                or self.weights_variant is not None
+                or self.artifact_manifest_sha256 is not None
+            ):
+                raise ValueError("external editor cannot select local precision policy")
         for revision in (
             self.artifact_revision,
             self.transformer_artifact_revision,
@@ -3760,6 +3815,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     allow_download: StrictBool | None
     device_ids: tuple[str, ...] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
+    allow_tf32: StrictBool = False
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
     worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
@@ -3821,6 +3877,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_provider(self) -> KnowledgeEmbeddingSettings:
+        if self.provider != "managed_local" and self.allow_tf32:
+            raise ValueError("only managed embedding selects local allow_tf32")
         managed = (
             self.revision,
             self.snapshot_path,
@@ -3879,6 +3937,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 raise ValueError("managed embedding must be offline and unload when idle")
             assert self.device_ids is not None
             assert self.worker_count is not None
+            from .resources import validate_inprocess_embedding_precision
+
+            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
             if len(self.device_ids) != len(set(self.device_ids)):
                 raise ValueError("managed embedding device IDs must be unique")
             if self.worker_count != len(self.device_ids):
@@ -6843,7 +6904,7 @@ def load_runtime_settings(
             encoded = handle.read(MAX_CONFIG_BYTES + 1)
         if len(encoded) > MAX_CONFIG_BYTES:
             raise ConfigurationError("configuration exceeds the size limit")
-        raw = yaml.safe_load(encoded.decode("utf-8"))
+        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):

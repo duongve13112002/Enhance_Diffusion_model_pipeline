@@ -1,0 +1,5 @@
+tests/unit/test_r3_precision_merge.py
+tests/unit/test_image_generation.py
+tests/unit/test_image_generation_fix_round.py
+tests/unit/test_image_generation_followup.py
+tests/unit/test_r3_sqlite_generation_json.py

@@ -1,0 +1,128 @@
+[
+  {
+    "file": "src/image_correction/editor_worker.py",
+    "line": 118,
+    "function": "_run_generation",
+    "status": "owned through Edit startup or generation delegation",
+    "evidence": "Edit startup precedes registry/backend; generation dispatch calls _run_text_generation"
+  },
+  {
+    "file": "src/image_correction/editor_worker.py",
+    "line": 370,
+    "function": "_run_text_generation",
+    "status": "fixed: owned editor_worker startup before backend",
+    "evidence": "Existing validated config.backend.allow_tf32; false/true startup, before-constructor refusal tested"
+  },
+  {
+    "file": "src/image_correction/qwen21_editor.py",
+    "line": 507,
+    "function": "generate_batch",
+    "status": "fixed: owned operation scope",
+    "evidence": "Entrypoint is editor_worker; loader gate refuses unowned libraries; scoped pipeline restores on success/failure"
+  },
+  {
+    "file": "src/image_correction/managed_service_server.py",
+    "line": 175,
+    "function": "serve_editor_service",
+    "status": "owned: editor_server startup before model-class preflight/adapter",
+    "evidence": "GEN uses this selected listener; compute runs in independently owned editor_worker"
+  },
+  {
+    "file": "src/image_correction/editor_concurrency_smoke.py",
+    "line": 330,
+    "function": "run_sdxl_editor_service_concurrency_smoke",
+    "status": "owned: editor_qualification",
+    "evidence": "Startup before model-class preflight; independent EditorProcessAdapter children"
+  },
+  {
+    "file": "src/image_correction/flux2_service_concurrency_smoke.py",
+    "line": 200,
+    "function": "run_flux2_service_concurrency_qualification",
+    "status": "owned: flux2_qualification",
+    "evidence": "Startup before model-class preflight; independent EditorProcessAdapter children"
+  },
+  {
+    "file": "src/image_correction/embedding_server.py",
+    "line": 604,
+    "function": "serve_managed_embedding_service",
+    "status": "owned: embedding_server",
+    "evidence": "SQLite/knowledge paths; topology gate and startup before ManagedEmbeddingService"
+  },
+  {
+    "file": "src/image_correction/knowledge_server.py",
+    "line": 282,
+    "function": "serve_curator_service",
+    "status": "owned: knowledge_server",
+    "evidence": "SQLite/knowledge paths; topology gate and startup before curator embedding adapters"
+  },
+  {
+    "file": "scripts/qwen21_generation_smoke.py",
+    "line": 31,
+    "function": "run",
+    "status": "not applicable: HTTP client only",
+    "evidence": "AsyncImageGenerationClient; package metadata, Pillow, SDK; no Torch import/adapter; server owns compute"
+  },
+  {
+    "file": "scripts/claude_vlm_smoke.py",
+    "line": 218,
+    "function": "main",
+    "status": "not applicable: Claude SDK/HTTP and SQLite only",
+    "evidence": "Claude runtime/client/visual transport use Pillow and SDK; resources thread helpers never initialize/import Torch"
+  },
+  {
+    "file": "scripts/r3_e2e/generate_label_page.py",
+    "line": 1426,
+    "function": "main",
+    "status": "not applicable: static HTML/Pillow",
+    "evidence": "stdlib and Pillow imports; no Torch imports/dynamic imports/backend"
+  },
+  {
+    "file": "scripts/r3_e2e/unblind_e2e_results.py",
+    "line": 843,
+    "function": "main",
+    "status": "not applicable: offline CSV/JSON/statistics",
+    "evidence": "stdlib imports only; no Torch imports/dynamic imports/backend"
+  },
+  {
+    "file": "scripts/wp9_gemini_diagnostic.py",
+    "line": 896,
+    "function": "main",
+    "status": "not applicable: Gemini HTTP diagnostic",
+    "evidence": "SDK/cloud route; SQLite admission thread uses no Torch; no local model adapter"
+  },
+  {
+    "file": "src/image_correction/flux2_private_http.py",
+    "line": 846,
+    "function": "run_flux_http_qualification",
+    "status": "not applicable in parent: HTTP transport",
+    "evidence": "Selected listener owns startup; parent takes explicit HTTP evidence; no Torch import"
+  },
+  {
+    "file": "src/image_correction/wp8_live_process.py",
+    "line": 776,
+    "function": "production_context",
+    "status": "not applicable in parent: network composition",
+    "evidence": "Correction routes use HTTP clients; local Qwen is a separately owned llama.cpp subprocess, no in-process Torch"
+  },
+  {
+    "file": "src/image_correction/qwen21_qualification.py",
+    "line": 1070,
+    "function": "run_qwen21_live_qualification",
+    "status": "owned before model-class/adapter construction",
+    "evidence": "Direct initialize_owned_torch_precision call in this entrypoint"
+  },
+  {
+    "file": "src/image_correction/qwen21_qualification.py",
+    "line": 1099,
+    "function": "run_qwen21_service_concurrency_qualification",
+    "status": "owned before model-class/adapter construction",
+    "evidence": "Direct initialize_owned_torch_precision call in this entrypoint"
+  },
+  {
+    "file": "src/image_correction/qwen21_qualification.py",
+    "line": 1124,
+    "function": "run_qwen21_http_qualification",
+    "status": "owned before model-class/adapter construction",
+    "evidence": "Direct initialize_owned_torch_precision call in this entrypoint"
+  }
+]

@@ -1,0 +1,604 @@
+...FF....F...F.                                                          [100%]
+================================== FAILURES ===================================
+___________ test_base_runner_exercises_the_profile_reference_limit ____________
+
+self = <test_qwen21_qualification.ReferenceAdapter object at 0x000001EA1AA67410>
+items = (EditorWorkItem(request=EditRequest(schema_version='0.1', stage='edit_request', request_id='qwen-base-prompt-too-long'...ency_evidence=None), seed=0, strength=None, transport_prompt=None), deadline_monotonic=None, admitted_monotonic=None),)
+
+    def edit_batch(self, items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        from tests.support.precision import configured_cudnn
+    
+        torch = fake_torch()
+        torch.get_float32_matmul_precision = lambda: "highest"
+        # Labelled virtual compute-child ownership; parent startup remains real.
+        with configured_cudnn(torch, False):
+>           backend = self._backend(torch)
+                      ^^^^^^^^^^^^^^^^^^^^
+E           TypeError: ReferenceAdapter._backend() takes 1 positional argument but 2 were given
+
+tests\unit\test_qwen21_qualification.py:152: TypeError
+
+The above exception was the direct cause of the following exception:
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/df78dac1c819-ca396ee7')
+run_dir = 'runs/test-qwen21-3d9b8a8a0c53', fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001EA6ADE16A0>
+
+    def test_base_runner_exercises_the_profile_reference_limit(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        loaded = load_runtime_settings("configs/qwen-image-2-1.example.yaml", project_root)
+        resolved = q._route_resolved(loaded, loaded.settings.editor.local_services["qwen-image"])
+        monkeypatch.setattr(q, "EditorProcessAdapter", lambda _config: ReferenceAdapter(project_tmp))
+        inputs = project_root / run_dir / "input"
+        inputs.mkdir(parents=True)
+        (inputs / "source.png").write_bytes(_png((40, 80, 120)))
+        (inputs / "reference.png").write_bytes(_png((200, 30, 30), size=512))
+    
+>       report = q.run_qwen21_live_qualification(
+            resolved,
+            f"{run_dir}/input/source.png",
+            f"{run_dir}/base",
+            prompt="Paint the mug cobalt blue.",
+            seed=11,
+            reference_images=(f"{run_dir}/input/reference.png",),
+            reference_prompt="Put the emblem from the reference image on the mug.",
+            resource_inventory_probe=_probe,
+        )
+
+tests\unit\test_qwen21_qualification.py:1183: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\qwen21_qualification.py:1087: in run_qwen21_live_qualification
+    return _run_live_qualification(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='qwen_image_2_1_example', service_profi.../runs/r2-wp4-qwen-http-reference-v3/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+source_image = 'runs/test-qwen21-3d9b8a8a0c53/input/source.png'
+output_directory = 'runs/test-qwen21-3d9b8a8a0c53/base'
+prompt = 'Paint the mug cobalt blue.', seed = 11
+reference_images = ('runs/test-qwen21-3d9b8a8a0c53/input/reference.png',)
+reference_prompt = 'Put the emblem from the reference image on the mug.'
+resource_inventory_probe = <function _probe at 0x000001EA6C3F67A0>
+
+    def _run_live_qualification(
+        resolved: object,
+        source_image: str | Path,
+        output_directory: str | Path,
+        *,
+        prompt: str,
+        seed: int,
+        reference_images: Sequence[str | Path] = (),
+        reference_prompt: str | None = None,
+        resource_inventory_probe: ResourceInventoryProbe | None = None,
+    ) -> Qwen21QualificationReport:
+        """Run the base GPU qualification through the production transient-child adapter."""
+    
+        paths = getattr(resolved, "project_paths", None)
+        local = _qwen_local(resolved)
+        assert paths is not None and local.gpu_ids is not None
+        if type(seed) is not int or not 0 <= seed <= 0x7FFF_FFFF_FFFF_FFFF:
+            raise Qwen21QualificationError("Qwen qualification seed is invalid")
+        for text in (prompt, reference_prompt) if reference_images else (prompt,):
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_LENGTH:
+                raise Qwen21QualificationError("Qwen qualification prompt is outside its bound")
+        references_enabled = bool(local.reference_evaluation_enabled)
+        if references_enabled != bool(reference_images) or (
+            references_enabled and len(reference_images) != local.reference_hard_limit
+        ):
+            raise Qwen21QualificationError(
+                "Qwen qualification must exercise exactly the profile reference hard limit"
+            )
+        envelope = editor_resource_envelope_from_settings(
+            resolved, resource_inventory_probe=resource_inventory_probe
+        )
+        try:
+            source_path = resolve_project_path(
+                paths.root, source_image, approved_directories={"runs"}, require_exists=True
+            )
+            reference_paths = tuple(
+                resolve_project_path(
+                    paths.root, item, approved_directories={"runs"}, require_exists=True
+                )
+                for item in reference_images
+            )
+            output = resolve_project_path(paths.root, output_directory, approved_directories={"runs"})
+        except ProjectPathError as error:
+            raise Qwen21QualificationError("Qwen qualification paths must be under runs") from error
+        if any(item.is_symlink() or not item.is_file() for item in (source_path, *reference_paths)):
+            raise Qwen21QualificationError("Qwen qualification inputs must be regular files")
+        output.mkdir(parents=True, exist_ok=True)
+        if any(output.iterdir()):
+            raise Qwen21QualificationError("Qwen qualification output directory must be empty")
+        identity = _package_identity(paths, local)
+        backend = _backend_config(paths.root, paths, local, envelope)
+        process_config = _process_config(paths.root, backend, local, envelope)
+        source_bytes, width, height = _normalize_source(source_path.read_bytes(), backend)
+        # The header-only closure proves the GGUF component mapping; a safetensors package
+        # was proven by its preflight in ``_backend_config``.
+        closure = _prove_closure(backend) if identity.weight_format == "gguf" else None
+        _write_new_bytes(output / "source.png", source_bytes)
+        reference_bytes = tuple(_encode_png(_decode_rgb(item.read_bytes())) for item in reference_paths)
+        reference_files = tuple(f"reference-{index}.png" for index in range(len(reference_bytes)))
+        for name, data in zip(reference_files, reference_bytes, strict=True):
+            _write_new_bytes(output / name, data)
+        config_sha256 = _base_config_sha256(backend, process_config)
+        capabilities = _base_capabilities(
+            identity,
+            config_sha256,
+            local.reference_hard_limit,
+            references_enabled,
+            local.qwen_prompt_contract,
+        )
+        size = ImageSize(width=width, height=height)
+        adapter = EditorProcessAdapter(process_config)
+        gpu_id = local.gpu_ids[0]
+        case_budget = (
+            process_config.startup_timeout_seconds
+            + process_config.request_timeout_seconds
+            + process_config.shutdown_seconds
+            + process_config.kill_seconds
+        )
+        sampler = _ResourceSampler(
+            gpu_id, adapter._owned_process_ids, deadline_seconds=case_budget * 2 + 60
+        )
+        baseline = _gpu_sample(gpu_id)
+        cases: list[Qwen21CaseEvidence] = []
+        rejection: Qwen21RejectionEvidence | None = None
+        failure: BaseException | None = None
+        try:
+            rejection = _prove_prompt_rejection(adapter, source_bytes, size, capabilities, local)
+            sampler.start()
+            cases.append(
+                _run_base_case(
+                    adapter,
+                    sampler,
+                    output,
+                    "instruction",
+                    qwen21_request(
+                        _BASE_CASE_IDS["instruction"],
+                        source_bytes,
+                        size,
+                        capabilities,
+                        prompt=prompt.strip(),
+                        seed=seed,
+                    ),
+                )
+            )
+            if reference_bytes:
+                assert reference_prompt is not None
+                cases.append(
+                    _run_base_case(
+                        adapter,
+                        sampler,
+                        output,
+                        "reference",
+                        qwen21_request(
+                            _BASE_CASE_IDS["reference"],
+                            source_bytes,
+                            size,
+                            capabilities,
+                            prompt=reference_prompt.strip(),
+                            seed=seed,
+                            references=reference_bytes,
+                        ),
+                    )
+                )
+        except BaseException as error:
+            failure = error
+        finally:
+            sampler.stop()
+            try:
+                adapter.close()
+            except BaseException as error:
+                failure = failure or error
+        after = _await_gpu_return(gpu_id, baseline, process_config)
+        snapshot = adapter.snapshot()
+        reaped = not snapshot.compute_child_alive and snapshot.cleanup_verified
+        if failure is not None or not reaped or not _resources_returned(baseline, after):
+            _write_failure(output / BASE_FAILURE, failure, reaped, _resources_returned(baseline, after))
+            if failure is not None and not isinstance(failure, Exception):
+                raise failure
+>           raise Qwen21QualificationError("Qwen base qualification failed") from failure
+E           image_correction.qwen21_qualification.Qwen21QualificationError: Qwen base qualification failed
+
+src\image_correction\qwen21_qualification.py:1292: Qwen21QualificationError
+____ test_dev_base_runner_counts_the_two_references_in_the_position_budget ____
+
+self = <test_qwen21_qualification.TwoReferenceAdapter object at 0x000001EA1BB13170>
+items = (EditorWorkItem(request=EditRequest(schema_version='0.1', stage='edit_request', request_id='qwen-base-prompt-too-long'...ency_evidence=None), seed=0, strength=None, transport_prompt=None), deadline_monotonic=None, admitted_monotonic=None),)
+
+    def edit_batch(self, items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        from tests.support.precision import configured_cudnn
+    
+        torch = fake_torch()
+        torch.get_float32_matmul_precision = lambda: "highest"
+        # Labelled virtual compute-child ownership; parent startup remains real.
+        with configured_cudnn(torch, False):
+>           backend = self._backend(torch)
+                      ^^^^^^^^^^^^^^^^^^^^
+E           TypeError: TwoReferenceAdapter._backend() takes 1 positional argument but 2 were given
+
+tests\unit\test_qwen21_qualification.py:152: TypeError
+
+The above exception was the direct cause of the following exception:
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/d6e47a24df52-f6e38687')
+run_dir = 'runs/test-qwen21-34690fb23034', fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001EA6ADE2FF0>
+
+    def test_dev_base_runner_counts_the_two_references_in_the_position_budget(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """R2 P4b: the dev listener's N = 2 references raise the recorded RoPE frames."""
+    
+        loaded = _dev_settings(project_root, references=True)
+        local = loaded.settings.editor.local_services["qwen-image"]
+        assert local.reference_hard_limit == 2 and local.reference_evaluation_enabled
+        resolved = q._route_resolved(loaded, local)
+        monkeypatch.setattr(q, "EditorProcessAdapter", lambda _config: TwoReferenceAdapter(project_tmp))
+        inputs = project_root / run_dir / "input"
+        inputs.mkdir(parents=True)
+        (inputs / "source.png").write_bytes(_png((40, 80, 120), size=_profile_size(resolved)))
+        sizes = ((512, 512), (640, 320))
+        names = []
+        for index, size in enumerate(sizes):
+            (inputs / f"reference-{index}.png").write_bytes(_png((200, 30, 30 + index), size=size))
+            names.append(f"{run_dir}/input/reference-{index}.png")
+>       report = q.run_qwen21_live_qualification(
+            resolved,
+            f"{run_dir}/input/source.png",
+            f"{run_dir}/base",
+            prompt="Paint the mug cobalt blue.",
+            seed=11,
+            reference_images=tuple(names),
+            reference_prompt="Put the emblems from the reference images on the mug.",
+            resource_inventory_probe=_probe,
+        )
+
+tests\unit\test_qwen21_qualification.py:1244: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\qwen21_qualification.py:1087: in run_qwen21_live_qualification
+    return _run_live_qualification(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+source_image = 'runs/test-qwen21-34690fb23034/input/source.png'
+output_directory = 'runs/test-qwen21-34690fb23034/base'
+prompt = 'Paint the mug cobalt blue.', seed = 11
+reference_images = ('runs/test-qwen21-34690fb23034/input/reference-0.png', 'runs/test-qwen21-34690fb23034/input/reference-1.png')
+reference_prompt = 'Put the emblems from the reference images on the mug.'
+resource_inventory_probe = <function _probe at 0x000001EA6C3F67A0>
+
+    def _run_live_qualification(
+        resolved: object,
+        source_image: str | Path,
+        output_directory: str | Path,
+        *,
+        prompt: str,
+        seed: int,
+        reference_images: Sequence[str | Path] = (),
+        reference_prompt: str | None = None,
+        resource_inventory_probe: ResourceInventoryProbe | None = None,
+    ) -> Qwen21QualificationReport:
+        """Run the base GPU qualification through the production transient-child adapter."""
+    
+        paths = getattr(resolved, "project_paths", None)
+        local = _qwen_local(resolved)
+        assert paths is not None and local.gpu_ids is not None
+        if type(seed) is not int or not 0 <= seed <= 0x7FFF_FFFF_FFFF_FFFF:
+            raise Qwen21QualificationError("Qwen qualification seed is invalid")
+        for text in (prompt, reference_prompt) if reference_images else (prompt,):
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_LENGTH:
+                raise Qwen21QualificationError("Qwen qualification prompt is outside its bound")
+        references_enabled = bool(local.reference_evaluation_enabled)
+        if references_enabled != bool(reference_images) or (
+            references_enabled and len(reference_images) != local.reference_hard_limit
+        ):
+            raise Qwen21QualificationError(
+                "Qwen qualification must exercise exactly the profile reference hard limit"
+            )
+        envelope = editor_resource_envelope_from_settings(
+            resolved, resource_inventory_probe=resource_inventory_probe
+        )
+        try:
+            source_path = resolve_project_path(
+                paths.root, source_image, approved_directories={"runs"}, require_exists=True
+            )
+            reference_paths = tuple(
+                resolve_project_path(
+                    paths.root, item, approved_directories={"runs"}, require_exists=True
+                )
+                for item in reference_images
+            )
+            output = resolve_project_path(paths.root, output_directory, approved_directories={"runs"})
+        except ProjectPathError as error:
+            raise Qwen21QualificationError("Qwen qualification paths must be under runs") from error
+        if any(item.is_symlink() or not item.is_file() for item in (source_path, *reference_paths)):
+            raise Qwen21QualificationError("Qwen qualification inputs must be regular files")
+        output.mkdir(parents=True, exist_ok=True)
+        if any(output.iterdir()):
+            raise Qwen21QualificationError("Qwen qualification output directory must be empty")
+        identity = _package_identity(paths, local)
+        backend = _backend_config(paths.root, paths, local, envelope)
+        process_config = _process_config(paths.root, backend, local, envelope)
+        source_bytes, width, height = _normalize_source(source_path.read_bytes(), backend)
+        # The header-only closure proves the GGUF component mapping; a safetensors package
+        # was proven by its preflight in ``_backend_config``.
+        closure = _prove_closure(backend) if identity.weight_format == "gguf" else None
+        _write_new_bytes(output / "source.png", source_bytes)
+        reference_bytes = tuple(_encode_png(_decode_rgb(item.read_bytes())) for item in reference_paths)
+        reference_files = tuple(f"reference-{index}.png" for index in range(len(reference_bytes)))
+        for name, data in zip(reference_files, reference_bytes, strict=True):
+            _write_new_bytes(output / name, data)
+        config_sha256 = _base_config_sha256(backend, process_config)
+        capabilities = _base_capabilities(
+            identity,
+            config_sha256,
+            local.reference_hard_limit,
+            references_enabled,
+            local.qwen_prompt_contract,
+        )
+        size = ImageSize(width=width, height=height)
+        adapter = EditorProcessAdapter(process_config)
+        gpu_id = local.gpu_ids[0]
+        case_budget = (
+            process_config.startup_timeout_seconds
+            + process_config.request_timeout_seconds
+            + process_config.shutdown_seconds
+            + process_config.kill_seconds
+        )
+        sampler = _ResourceSampler(
+            gpu_id, adapter._owned_process_ids, deadline_seconds=case_budget * 2 + 60
+        )
+        baseline = _gpu_sample(gpu_id)
+        cases: list[Qwen21CaseEvidence] = []
+        rejection: Qwen21RejectionEvidence | None = None
+        failure: BaseException | None = None
+        try:
+            rejection = _prove_prompt_rejection(adapter, source_bytes, size, capabilities, local)
+            sampler.start()
+            cases.append(
+                _run_base_case(
+                    adapter,
+                    sampler,
+                    output,
+                    "instruction",
+                    qwen21_request(
+                        _BASE_CASE_IDS["instruction"],
+                        source_bytes,
+                        size,
+                        capabilities,
+                        prompt=prompt.strip(),
+                        seed=seed,
+                    ),
+                )
+            )
+            if reference_bytes:
+                assert reference_prompt is not None
+                cases.append(
+                    _run_base_case(
+                        adapter,
+                        sampler,
+                        output,
+                        "reference",
+                        qwen21_request(
+                            _BASE_CASE_IDS["reference"],
+                            source_bytes,
+                            size,
+                            capabilities,
+                            prompt=reference_prompt.strip(),
+                            seed=seed,
+                            references=reference_bytes,
+                        ),
+                    )
+                )
+        except BaseException as error:
+            failure = error
+        finally:
+            sampler.stop()
+            try:
+                adapter.close()
+            except BaseException as error:
+                failure = failure or error
+        after = _await_gpu_return(gpu_id, baseline, process_config)
+        snapshot = adapter.snapshot()
+        reaped = not snapshot.compute_child_alive and snapshot.cleanup_verified
+        if failure is not None or not reaped or not _resources_returned(baseline, after):
+            _write_failure(output / BASE_FAILURE, failure, reaped, _resources_returned(baseline, after))
+            if failure is not None and not isinstance(failure, Exception):
+                raise failure
+>           raise Qwen21QualificationError("Qwen base qualification failed") from failure
+E           image_correction.qwen21_qualification.Qwen21QualificationError: Qwen base qualification failed
+
+src\image_correction\qwen21_qualification.py:1292: Qwen21QualificationError
+_ test_http_runner_refuses_a_batch_without_caller_admission_times[batch_admission] _
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/315056dbef8b-82f8facd')
+run_dir = 'runs/test-qwen21-540bb87622de'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = [<test_qwen21_qualification.FakeAdapter object at 0x000001EA1D052180>]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001EA0CC72240>
+check = 'batch_admission'
+
+    @pytest.mark.parametrize("check", ["batch_admission", "rejected"])
+    def test_http_runner_refuses_a_batch_without_caller_admission_times(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        check: str,
+    ) -> None:
+        """R2 P2-A: an observed batch without per-caller admission times publishes nothing."""
+    
+        _payload, bound, _base_path, _service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+        binding = q.load_qwen21_route_binding(bound, "qwen-image")
+        jobs = _fake_http_boundary(
+            monkeypatch,
+            project_tmp,
+            bound,
+            binding,
+            _FakeServedProcess(),
+            admission_times=check != "batch_admission",
+        )
+        if check == "rejected":
+            original = q._service_info
+    
+            def corrupt(*args: Any, **kwargs: Any) -> Any:
+                info = original(*args, **kwargs)
+                if info["concurrency"]["admitted"]:
+                    info["concurrency"]["rejected"] = 1
+                return info
+    
+            monkeypatch.setattr(q, "_service_info", corrupt)
+        with pytest.raises(q.Qwen21QualificationError, match="Qwen HTTP qualification failed"):
+>           q.run_qwen21_http_qualification(
+                bound,
+                config_path=Path("configs/dev.yaml"),
+                route_id="qwen-image",
+                prompt="Paint the mug cobalt blue.",
+                reference_prompt=None,
+                seed_a=1,
+                seed_b=2,
+            )
+
+tests\unit\test_qwen21_qualification.py:1866: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\qwen21_qualification.py:1141: in run_qwen21_http_qualification
+    initialize_owned_torch_precision((local.allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+____ test_http_runner_records_a_server_that_exits_before_readiness[linux] _____
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/3982d3e1cfc5-829ed9c1')
+run_dir = 'runs/test-qwen21-2f55d6877f34'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = [<test_qwen21_qualification.FakeAdapter object at 0x000001EA1A9DC890>]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001EA1BB13530>
+linux_guardian_setup_failure = <function linux_guardian_setup_failure.<locals>.install at 0x000001EA1CE73920>
+platform = 'linux'
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    def test_http_runner_records_a_server_that_exits_before_readiness(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        linux_guardian_setup_failure,
+        platform: str,
+    ) -> None:
+        _payload, bound, _base_path, _service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="failed"
+        )
+        binding = q.load_qwen21_route_binding(bound, "qwen-image")
+        jobs = _fake_http_boundary(
+            monkeypatch, project_tmp, bound, binding, _FakeServedProcess(exit_code=3)
+        )
+        spawn_arguments: dict[str, Any] = {}
+        if platform == "linux":
+            qualification = bound.settings.editor.services["qwen-image"].http_qualification
+            route = bound.settings.editor.services["qwen-image"]
+            bound.settings.editor.services["qwen-image"] = route.model_copy(
+                update={
+                    "http_qualification": type(qualification).model_validate(
+                        {
+                            **qualification.model_dump(),
+                            "startup_timeout_seconds": 6.7,
+                            "teardown_timeout_seconds": 0.94,
+                        }
+                    )
+                }
+            )
+            process = _FakeServedProcess(exit_code=3)
+            process.cleanup_verified = True
+            monkeypatch.setattr(q, "sys", SimpleNamespace(platform="linux"))
+            monkeypatch.setattr(q, "check_linux_ownership_setup", lambda *_a: None)
+            monkeypatch.setattr(q, "LinuxOwnedProcess", _FakeServedProcess)
+    
+            def linux_spawn(**kwargs):
+                spawn_arguments.update(kwargs)
+                return process
+    
+            monkeypatch.setattr(_FakeServedProcess, "spawn", linux_spawn, raising=False)
+        arguments: dict[str, Any] = {
+            "config_path": Path("configs/dev.yaml"),
+            "route_id": "qwen-image",
+            "prompt": "Paint the mug cobalt blue.",
+            "reference_prompt": None,
+            "seed_a": 1,
+            "seed_b": 2,
+        }
+        with pytest.raises(q.Qwen21QualificationError, match="HTTP qualification failed"):
+>           q.run_qwen21_http_qualification(bound, **arguments)
+
+tests\unit\test_qwen21_qualification.py:2054: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\qwen21_qualification.py:1141: in run_qwen21_http_qualification
+    initialize_owned_torch_precision((local.allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_qwen21_qualification.py::test_base_runner_exercises_the_profile_reference_limit
+FAILED tests/unit/test_qwen21_qualification.py::test_dev_base_runner_counts_the_two_references_in_the_position_budget
+FAILED tests/unit/test_qwen21_qualification.py::test_http_runner_refuses_a_batch_without_caller_admission_times[batch_admission]
+FAILED tests/unit/test_qwen21_qualification.py::test_http_runner_records_a_server_that_exits_before_readiness[linux]
+4 failed, 11 passed in 13.72s

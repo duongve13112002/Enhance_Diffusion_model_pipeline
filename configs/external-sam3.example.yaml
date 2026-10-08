@@ -131,6 +131,7 @@ segmentation:
   offline_only_startup: true
   device: null
   dtype: null
+  allow_tf32: false
   attention_backend: null
   instance_threshold: 0.5
   mask_threshold: 0.5

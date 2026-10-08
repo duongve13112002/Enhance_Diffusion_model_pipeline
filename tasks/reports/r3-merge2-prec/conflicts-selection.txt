@@ -1,0 +1,11 @@
+tests/unit/test_config.py
+tests/unit/test_noncomposable_profiles.py
+tests/unit/test_local_editor.py
+tests/unit/test_qwen21_editor.py
+tests/unit/test_editor_worker.py
+tests/unit/test_editor_process.py
+tests/unit/test_managed_service_server.py
+tests/unit/test_editor_safetensors.py
+tests/unit/test_auto_reference_off_golden.py
+tests/unit/test_evidence_hash_scopes.py
+tests/unit/test_json_depth.py

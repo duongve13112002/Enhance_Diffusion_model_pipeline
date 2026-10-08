@@ -8,6 +8,7 @@
 # Live status: not_run (no endpoint exists); mock_contract only.
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:

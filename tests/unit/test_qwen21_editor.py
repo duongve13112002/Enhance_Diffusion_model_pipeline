@@ -35,6 +35,7 @@ from image_correction.qwen21_editor import (
 )
 from image_correction.qwen21_qualification import _base_capabilities, qwen21_request
 from tests.config_factories import gguf_package_identity
+from tests.support.precision import precision_backends
 
 _SYSTEM = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
 
@@ -65,6 +66,11 @@ class FakeTokenizer:
     def convert_tokens_to_ids(self, token: str) -> int:
         assert token == "<|image_pad|>"
         return self.PAD
+
+
+def fake_precision_backends() -> SimpleNamespace:
+    """Labelled Torch global-state double for CPU loader/inference tests."""
+    return precision_backends()
 
 
 def _tokenizer_loader(_config: Qwen21BackendConfig) -> tuple[Any, int]:
@@ -103,6 +109,7 @@ class FakeGenerator:
 
 def fake_torch() -> SimpleNamespace:
     return SimpleNamespace(
+        backends=fake_precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFinite(tensor.finite),
@@ -222,6 +229,7 @@ def qwen_config(root: Path, *, name: str = "q21", **updates: Any) -> Qwen21Backe
     for path in (transformer, encoder, vae):
         path.write_bytes(b"fixture")
     values: dict[str, Any] = {
+        "allow_tf32": False,
         "project_root": root,
         "official_snapshot_path": official,
         "transformer_gguf_path": transformer,
@@ -595,20 +603,19 @@ def test_invalid_pipeline_output_is_rejected(project_tmp: Path, result: object, 
     assert caught.value.code == code
 
 
-def test_non_finite_transformer_and_latents_fail_closed(project_tmp: Path) -> None:
+@pytest.mark.parametrize("failure", ["transformer", "latents"])
+def test_non_finite_transformer_and_latents_fail_closed(project_tmp: Path, failure: str) -> None:
     pipeline = QwenPipeline()
-    pipeline.transformer.finite = False
+    if failure == "transformer":
+        pipeline.transformer.finite = False
+    else:
+        pipeline.latents_finite = False
     adapter, _pipeline, _loads = backend(qwen_config(project_tmp), pipeline)
     with pytest.raises(LocalEditorError) as caught:
         adapter.edit_batch((EditorWorkItem(request("qwen-a")),))
-    assert caught.value.code == "qwen_non_finite_transformer"
-
-    latent = QwenPipeline()
-    latent.latents_finite = False
-    second, _p, _l = backend(qwen_config(project_tmp), latent)
-    with pytest.raises(LocalEditorError) as denoise:
-        second.edit_batch((EditorWorkItem(request("qwen-a")),))
-    assert denoise.value.code == "qwen_non_finite_denoise"
+    assert caught.value.code == (
+        "qwen_non_finite_transformer" if failure == "transformer" else "qwen_non_finite_denoise"
+    )
 
 
 def test_loader_failure_is_a_setup_error_and_releases_state(project_tmp: Path) -> None:

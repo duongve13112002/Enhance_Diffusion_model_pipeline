@@ -69,6 +69,12 @@ from .qwen21_artifacts import (
     MAX_TENSOR_RANK,
     TensorHeader,
 )
+from .resources import (
+    editor_compute_bytes,
+    tf32_environment,
+    torch_tf32_scope,
+    validate_device_dtype,
+)
 from .runtime_pins import DIFFUSERS_RUNTIME_LABEL, verify_pinned_diffusers
 
 # Protocol-bound provider label; runtime and class names bind the pinned adapter APIs.
@@ -110,6 +116,7 @@ class SafetensorsPackageProof:
     snapshot: Path
     transformer: Path | None
     materialized_weight_bytes: int
+    stored_dtypes: tuple[str, ...]
 
 
 class _SerializedShapes(dict[str, tuple[int, ...]]):
@@ -615,7 +622,9 @@ def safetensors_descriptor(
     backend: str,
     manifest: ArtifactManifest,
     required_key_count: int,
+    dtype: str,
 ) -> ModelPackageDescriptor:
+    editor_compute_bytes(dtype)
     flux = backend == "flux2_klein_native_mask"
     companions = (
         frozenset(CompanionRole)
@@ -633,7 +642,7 @@ def safetensors_descriptor(
             layout=PackageLayout(selection.layout),
             primary_format=WeightFormat.SAFETENSORS,
             quantization_profile="bfloat16",
-            compute_dtype=Quantization.BFLOAT16,
+            compute_dtype=Quantization(dtype),
             source_key_convention=KeyConvention(selection.source_key_convention),
         ),
         required_companions=companions,
@@ -667,7 +676,9 @@ def preflight_safetensors_package(
     root: Path,
     selection: SafetensorsEditorPackageSettings,
     backend: str,
+    dtype: str,
 ) -> SafetensorsPackageProof:
+    width = editor_compute_bytes(dtype)
     if backend not in _CLASSES:
         raise EditorModelPackageError(
             PreflightCode.UNSUPPORTED_COMBINATION, "Unsupported editor identity."
@@ -845,7 +856,7 @@ def preflight_safetensors_package(
             PreflightCode.ARTIFACT_IDENTITY_MISMATCH, "Package manifest verification failed."
         ) from error
     count = sum(len(value) for value in expected.values())
-    descriptor = safetensors_descriptor(selection, backend, manifest, count)
+    descriptor = safetensors_descriptor(selection, backend, manifest, count, dtype)
     registry = EditorModelPackageRegistry()
     registry.register(descriptor)
     registry.preflight(
@@ -859,13 +870,24 @@ def preflight_safetensors_package(
             ),
         )
     ).require_ready()
-    # BF16 compute materializes every parameter/buffer in two bytes (artifact-bound dtype).
+    # Configurable compute width; the VAE batch counter is an immutable int64 buffer.
     weight_bytes = sum(
-        math.prod(shape) * (8 if name == "vae" and key == "bn.num_batches_tracked" else 2)
+        math.prod(shape) * (8 if name == "vae" and key == "bn.num_batches_tracked" else width)
         for name, value in expected.items()
         for key, shape in value.items()
     )
-    return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes)
+    dtype_names = {"F16": "float16", "BF16": "bfloat16", "F32": "float32"}
+    stored_dtypes = tuple(
+        sorted(
+            {
+                dtype_names[header.dtype]
+                for component in observed.values()
+                for header in component.values()
+                if header.dtype in dtype_names
+            }
+        )
+    )
+    return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes, stored_dtypes)
 
 
 def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
@@ -875,12 +897,13 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
         for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE")
     ):
         raise EditorModelPackageError("unsupported_runtime", "Diffusers loading must be offline.")
+    tf32_environment(config.allow_tf32)
     selection = validate_json_bounded(
         SafetensorsEditorPackageSettings,
         config.safetensors_package_json,
         max_depth=MAX_STORED_JSON_DEPTH,
     )
-    proof = preflight_safetensors_package(config.project_root, selection, backend)
+    proof = preflight_safetensors_package(config.project_root, selection, backend, config.dtype)
     available = (
         min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb) * _BYTES_PER_GIB
     )
@@ -889,33 +912,78 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
             "resource_budget_exceeded",
             "Materialized safetensors weights exceed the configured RAM/VRAM budget.",
         )
+    torch = importlib.import_module("torch")
+    from .resources import require_owned_torch_precision
+
+    require_owned_torch_precision(torch, config.allow_tf32)
     diffusers = importlib.import_module("diffusers")
     verify_pinned_diffusers(diffusers)
-    torch = importlib.import_module("torch")
+    validate_device_dtype(torch, f"cuda:{config.gpu_id}", config.dtype)
     pipeline_name, transformer_name, _, _ = _CLASSES[backend]
     # Safety-bound offline enforcement: loading never reaches the network or a global cache.
     kwargs: dict[str, Any] = {"local_files_only": True, "torch_dtype": getattr(torch, config.dtype)}
-    if proof.transformer is not None:
-        kwargs["transformer"] = getattr(diffusers, transformer_name).from_single_file(
-            str(proof.transformer), config=str(proof.snapshot), subfolder="transformer", **kwargs
-        )
-    if backend == "flux2_klein_native_mask":
-        # Artifact-bound variant identity: the only approved Klein package is the distilled 4B.
-        kwargs["is_distilled"] = True
-    pipeline = getattr(diffusers, pipeline_name).from_pretrained(str(proof.snapshot), **kwargs)
-    try:
-        if backend == "qwen_image_2_1":
-            from .qwen21_editor import _DiscardedLogits
+    with torch_tf32_scope(torch, config.allow_tf32):
+        if proof.transformer is not None:
+            kwargs["transformer"] = getattr(diffusers, transformer_name).from_single_file(
+                str(proof.transformer),
+                config=str(proof.snapshot),
+                subfolder="transformer",
+                **kwargs,
+            )
+        if backend == "flux2_klein_native_mask":
+            # Artifact-bound variant identity: the only approved Klein package is the distilled 4B.
+            kwargs["is_distilled"] = True
+        pipeline = getattr(diffusers, pipeline_name).from_pretrained(str(proof.snapshot), **kwargs)
+        try:
+            if backend == "qwen_image_2_1":
+                from .qwen21_editor import _DiscardedLogits
 
-            # Admission conservatively includes lm_head, but inference never allocates logits.
-            pipeline.text_encoder.lm_head = _DiscardedLogits.build(torch)
-        pipeline.to(f"cuda:{config.gpu_id}")
-        for enabled, enable, disable in (
-            (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
-            (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
-        ):
-            getattr(pipeline.vae, enable if enabled else disable)()
-        return pipeline, torch
-    except BaseException:
-        pipeline.to("cpu")
-        raise
+                # Admission conservatively includes lm_head, but inference never allocates logits.
+                pipeline.text_encoder.lm_head = _DiscardedLogits.build(torch)
+            pipeline.to(f"cuda:{config.gpu_id}")
+            for enabled, enable, disable in (
+                (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+                (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+            ):
+                getattr(pipeline.vae, enable if enabled else disable)()
+            pipeline._image_correction_stored_dtypes = proof.stored_dtypes
+            return pipeline, torch
+        except BaseException:
+            pipeline.to("cpu")
+            raise
+
+
+def admit_float32_streaming(config: Any, backend: str) -> None:
+    """New F32 streaming route: conservative full-materialization admission.
+
+    No measured per-block F32 working-set proof exists. Count metadata, not disk
+    quantization bytes, and require room for every expanded component plus the
+    explicitly reserved workspace. This may refuse a stream that could fit.
+    """
+    editor_compute_bytes(config.dtype)
+    if config.dtype != "float32":
+        return
+    from .qwen21_artifacts import read_gguf_header
+
+    ggufs: tuple[Path, ...]
+    if backend == "flux2_klein_native_mask":
+        ggufs = (config.transformer_gguf_path, config.text_encoder_gguf_path)
+        safes = tuple(config.component_snapshot_path.rglob("*.safetensors"))
+    else:
+        ggufs = (config.transformer_gguf_path,)
+        safes = (config.text_encoder_path, config.vae_path)
+    headers = [read_gguf_header(path) for path in ggufs]
+    headers.extend(_headers(path) for path in safes)
+    if not safes or any(not header for header in headers):
+        raise EditorModelPackageError(
+            "resource_budget_exceeded", "F32 component memory closure is unavailable."
+        )
+    required = sum(math.prod(item.shape) * 4 for header in headers for item in header.values())
+    available = (
+        min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb) * _BYTES_PER_GIB
+    )
+    if required > available:
+        raise EditorModelPackageError(
+            "resource_budget_exceeded",
+            "F32 expanded streaming components exceed the configured RAM/VRAM budget.",
+        )

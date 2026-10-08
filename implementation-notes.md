@@ -1,5 +1,16 @@
 # Implementation Notes and Decision Log
 
+## 2026-10-09 R3-PREC A2 bounded follow-up
+
+The PM accepted the prior chain's fail-closed residuals. R1–R5 add the two missed
+qualification roots to verified ownership, repair the native-entrypoint harness,
+reject true-policy multi-worker in-process embedding before composition, and test
+poisoned-state refusal. No new setting or profile default is introduced. Native
+harness evidence uses a labelled venv-location guard double and model stops;
+unguarded integration and CUDA kernel qualification remain pending.
+[Audit/checks](tasks/R3_PREC_A2_TASK.md#bounded-follow-up-r1r5-2026-10-09),
+[behavior](docs/note/N065-explicit-model-precision.md).
+
 Live decision log (documentation release 0.22, 2026-10-07). The detailed R1 and R2 era entries (2026-09-11 to 2026-10-05) are archived verbatim in [tasks/archive/implementation-notes_THROUGH_R2.md](tasks/archive/implementation-notes_THROUGH_R2.md); old links to its dated sections resolve there. Decision provenance by number: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md). Research notes: [docs/note/](docs/note/README.md). Per CLAUDE.md section 9, record here unspecified decisions, deviations, assumptions, tradeoffs, rejected alternatives, risks and evidence, linking notes, changed files and tests; never describe a proposal as approved or an unrun test as evidence.
 
 ## 2026-10-07 documentation condense (release 0.22)
@@ -2975,3 +2986,21 @@ Implemented user decision 193 and amended decision 194a: selectable Claude plann
 ### GEN-QI21 attempt 1 (2026-10-08)
 
 Decisions 185/186/188a: one Qwen image service gains text-only Generations beside Edit; explicit enhanced text wins, without a VLM call. Shared scheduler/process ownership, separate generation request/evidence, and disabled unqualified profiles are implemented. Precision is a shared service choice; unsupported request/runtime fields refuse. See [N072](docs/note/N072-qwen21-images-generations.md) and [task checks/audit](tasks/R3_GEN_QI21_TASK.md). Installed WeeLLM remains the earlier build until PM's phase-2 install; no live acceptance is claimed.
+
+## 2026-10-08 R3-PREC attempt 1 (decision 179)
+
+Candidate: explicit compute dtype, independently pinned SDXL file variant and restoring
+TF32 execution policy. BF16/F32 source support is separate from GPU qualification;
+WeeLLM hardware dtype substitution is refused. Embedding defaults stay unchanged.
+Audit, attacks, checks, stale scopes and PM handoff: [R3-PREC](tasks/R3_PREC_TASK.md);
+primary-source findings and boundaries: [N065](docs/note/N065-explicit-model-precision.md).
+
+## 2026-10-08 R3-PREC fix round 1
+
+Accepted review classes: explicit precision identity propagation; selected-device native
+BF16 admission; environment-aware TF32 evidence and exact state restoration; duplicate
+precision YAML refusal; selected SDXL artifact propagation and header-derived cast evidence.
+Canonical acquisition refuses alternate identities. CPU embedding behavior/defaults and
+VAE safety remain unchanged. Historical GGUF artifact preflight is separate from active
+compute identity. [Behavior/research](docs/note/N065-explicit-model-precision.md);
+[dispositions, audit and checks](tasks/R3_PREC_TASK.md#fix-round-1). No live qualification.

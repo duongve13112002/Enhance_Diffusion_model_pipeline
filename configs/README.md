@@ -364,3 +364,41 @@ The bounded smoke command is `python scripts/claude_vlm_smoke.py --project-root 
 Qwen generation settings are explicit under local `images_generations` and root `generation`. Checked-in modes are disabled; external extension maps remain empty until runtime-specific evidence exists. Explicit `generation.server_fixed_fields` binds fields fixed by an external server to their exact configured policy values; overrides refuse. Managed profiles declare `[]`; external templates declare `[precision]` pending effective-value qualification. See [N072](../docs/note/N072-qwen21-images-generations.md).
 
 SQLite store/ledger owners require explicit driver, minimum version and accepted-risk reason (or null). Shipped profiles select pysqlite3 / 3.51.3 / null. See [policy and part-2 gate](../docs/note/sqlite-driver-part1.md).
+
+## Explicit Torch precision (decision 179)
+
+| Configuration | Declared profile default | Validation / behavior |
+|---|---|---|
+| editor.local.dtype and editor.local_services.<id>.dtype | Existing profile values; FLUX/Qwen bfloat16 | SDXL float16/bfloat16/float32; FLUX/Qwen bfloat16/float32, float16 refused as not source-qualified. CPU SDXL requires float32. No automatic dtype substitution. |
+| editor.local.weights_variant and editor.local_services.<id>.weights_variant | fp16 for SDXL; null for other backends | SDXL fp16 or none, required explicitly. none means no filename variant. It must equal manifest weights_variant; no mapping from dtype, inference from a filename, fallback or checkpoint substitution. |
+| editor.local.artifact_manifest_sha256 and editor.local_services.<id>.artifact_manifest_sha256 | Reviewed SDXL variant-metadata manifest digest; null for others | Lowercase SHA-256 binds the configured manifest (artifact_manifest_path); complete exact file closure, casing, sizes and hashes verified before load. The existing fp16 file hashes remain unchanged. A none selection requires its own complete pinned local manifest/files. |
+| segmentation.allow_tf32 | false | Strict boolean; the owned worker establishes cuDNN conv/rnn once from configuration and verifies them. Per-operation scopes write/read/restore only CUDA matmul. External segmentation cannot select a local true policy. |
+| editor.local.allow_tf32 and editor.local_services.<id>.allow_tf32 | false | Same semantics; external bindings cannot select local true. The selected listener and qualification parents initialize before model-class preflight; compute children initialize separately. Candidate provenance contains observed flags and process ownership. |
+| knowledge.embedding.allow_tf32 | false | Same semantics for managed Qwen/Gemma. Other providers cannot select local true. Embedding dtype defaults remain unchanged; Gemma float16 still refuses. |
+
+Changing precision or artifact selection invalidates bound qualification configuration hashes.
+F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
+floating parameter, GGUF F32 conservatively counts the expanded full component closure
+plus the configured reserve. Same-policy scopes may overlap under `allow_tf32: false`.
+Under `true`, a process refuses an overlapping scope (it does not queue it) because the independent legacy
+matmul selector becomes unobservable during a scope. Managed embedding therefore
+requires `knowledge.embedding.worker_count: 1` when `allow_tf32: true`; larger values
+are refused at validation/startup with `unsupported_precision_topology`. One worker
+still accepts concurrent requests and micro-batches them. Multiple embedding workers
+remain supported under `false`. One owned process accepts only one policy for its
+entire lifetime.
+
+| Managed embedding configuration | Supported in-process topology |
+|---|---|
+| `knowledge.embedding.allow_tf32: false` | Validated `worker_count`/`device_ids`, including multiple workers. |
+| `knowledge.embedding.allow_tf32: true` | `worker_count: 1`; multiple workers refuse with `unsupported_precision_topology`. Concurrent admission and one-worker micro-batching remain supported. |
+Mixed hosted policies refuse before Torch/model loading; use independent owned workers
+for different policies. Library processes without verified startup refuse with
+`unsupported_precision_baseline`. SDXL retains Diffusers'
+documented VAE force_upcast behavior, without replacing its VAE or modifying settings.
+See [N065](../docs/note/N065-explicit-model-precision.md) for source evidence and limits.
+
+Managed Images Edit responses disclose the observed policy and compute/cast metadata in
+`x_torch_execution_precision`. Managed embedding run identities require `allow_tf32`
+even when false; older missing-field identities are unqualified. Both false and true
+identity digests need fresh threshold and role evidence.

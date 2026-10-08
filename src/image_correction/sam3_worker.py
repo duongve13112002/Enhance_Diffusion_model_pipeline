@@ -87,6 +87,9 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         # Windows job assignment precedes this frame. EOF here exits before Torch.
         payload = read_frame(source, frame_limit)
         items = parse_batch(payload, generation, config.max_image_bytes)
+        from .resources import initialize_owned_torch_precision
+
+        initialize_owned_torch_precision((config.adapter.allow_tf32,), "sam3_worker")
         import torch
 
         torch.set_num_threads(config.cpu_threads)
@@ -115,7 +118,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         code = getattr(error, "code", "runtime_failed")
         if isinstance(error, MemoryError):
             code = "out_of_memory"
-        if code not in {"setup_required", "out_of_memory"}:
+        if code not in {"setup_required", "out_of_memory", "unsupported_precision_baseline"}:
             code = "runtime_failed"
         with suppress(OSError, RuntimeError, ValueError):
             write_frame(wire, envelope(generation, "error", code=code), frame_limit)

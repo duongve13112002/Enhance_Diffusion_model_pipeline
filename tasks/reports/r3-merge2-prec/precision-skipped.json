@@ -1,0 +1,74 @@
+[
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[sam3_worker-False]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  },
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[sam3_worker-True]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  },
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[editor_worker-False]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  },
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[editor_worker-True]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  },
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[editor_smoke-False]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  },
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[editor_smoke-True]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  },
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[flux2_smoke-False]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  },
+  {
+    "node": {
+      "classname": "tests.unit.test_r3_precision_a2_fix1",
+      "name": "test_real_entrypoint_owned_startup_without_test_baseline[flux2_smoke-True]",
+      "time": "0.001"
+    },
+    "message": "Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround",
+    "trace": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tests\\unit\\test_r3_precision_a2_fix1.py:99: Real owned child requires integrated source and canonical venv in the same root; no source/venv workaround"
+  }
+]

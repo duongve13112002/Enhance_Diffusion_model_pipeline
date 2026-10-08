@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -230,10 +231,12 @@ def test_layout_preflight_matrix(
         selection = selection.model_copy(update={"manifest_sha256": "0" * 64})
     if code is not None:
         with pytest.raises(EditorModelPackageError) as error:
-            loaders.preflight_safetensors_package(tmp_path, selection, backend)
+            loaders.preflight_safetensors_package(tmp_path, selection, backend, dtype="bfloat16")
         assert error.value.code == code
     else:
-        proof = loaders.preflight_safetensors_package(tmp_path, selection, backend)
+        proof = loaders.preflight_safetensors_package(
+            tmp_path, selection, backend, dtype="bfloat16"
+        )
         assert proof.descriptor.adapter.qualification == QualificationStatus.NOT_LIVE_QUALIFIED
         assert proof.descriptor.identity.variant.value in {
             "flux2_klein_4b_distilled",
@@ -247,7 +250,14 @@ def test_layout_preflight_matrix(
 def test_loader_consumes_selected_layout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, layout: str
 ) -> None:
+    import torch
+
     selection = _package(tmp_path, backend, layout, monkeypatch)
+    # Labelled native-support double: this test must never query a host GPU.
+    monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
+    monkeypatch.setattr(
+        torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation
+    )
     calls = []
     component = object()
     original_head = object()
@@ -283,10 +293,28 @@ def test_loader_consumes_selected_layout(
         }
     )
     original = loaders.importlib.import_module
+
+    def convert_tiny_headers(checkpoint):
+        # Labelled converter double for these two synthetic keys; no runtime import/GPU.
+        names = {"img_in.weight": "x_embedder.weight", "txt_in.weight": "context_embedder.weight"}
+        assert set(checkpoint) <= names.keys()
+        return {names[key]: value for key, value in checkpoint.items()}
+
+    converters = SimpleNamespace(
+        convert_flux2_transformer_checkpoint_to_diffusers=convert_tiny_headers
+    )
+
+    def import_double(name):
+        if name == "diffusers":
+            return fake
+        if name == "diffusers.loaders.single_file_utils":
+            return converters
+        return original(name)
+
     monkeypatch.setattr(
-        loaders.importlib,
-        "import_module",
-        lambda name: fake if name == "diffusers" else original(name),
+        loaders,
+        "importlib",
+        SimpleNamespace(import_module=import_double),
     )
     monkeypatch.setattr(loaders, "verify_pinned_diffusers", lambda _: None)
     config = SimpleNamespace(
@@ -297,6 +325,7 @@ def test_loader_consumes_selected_layout(
         vram_reserve_gb=1.0,
         gpu_id=3,
         dtype="bfloat16",
+        allow_tf32=False,
         enable_vae_tiling=True,
         enable_vae_slicing=False,
     )
@@ -509,6 +538,8 @@ def test_materialized_budget_refuses_before_loader(
     backend = "flux2_klein_native_mask"
     selection = _package(tmp_path, backend, "complete_diffusers_snapshot", monkeypatch)
     config = SimpleNamespace(
+        dtype="bfloat16",
+        allow_tf32=False,
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
         ram_budget_gb=0.000000001,
@@ -540,7 +571,9 @@ def test_sharded_component_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
     manifest = _manifest(tmp_path, directory.parent, True)
     selection = selection.model_copy(update={"manifest_sha256": manifest.sha256})
-    assert loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+    assert loaders.preflight_safetensors_package(
+        tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+    )
     _write_json(
         index,
         {
@@ -551,7 +584,9 @@ def test_sharded_component_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         },
     )
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+        loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
     assert error.value.code == "extra_key"
 
 
@@ -705,7 +740,7 @@ def test_direct_diffusers_single_file(
     )
     assert (
         loaders.preflight_safetensors_package(
-            tmp_path, selection, backend
+            tmp_path, selection, backend, dtype="bfloat16"
         ).descriptor.identity.source_key_convention.value
         == "diffusers"
     )
@@ -730,7 +765,9 @@ def test_snapshot_mislabelled_shard_extension(
         },
     )
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+        loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
     assert error.value.code == "layout_format_unsupported"
 
 
@@ -761,7 +798,7 @@ def test_integer_counter_buffer_and_parameter_dtype(
     selection = selection.model_copy(update={"manifest_sha256": manifest.sha256})
     assert (
         loaders.preflight_safetensors_package(
-            tmp_path, selection, "flux2_klein_native_mask"
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
         ).materialized_weight_bytes
         == 40
     )
@@ -770,7 +807,9 @@ def test_integer_counter_buffer_and_parameter_dtype(
         str(directory / "text_encoder/model.safetensors"),
     )
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+        loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
     assert error.value.code == "identity_mismatch"
 
 
@@ -799,7 +838,9 @@ def test_artifact_closure_failure(
     else:
         selection = selection.model_copy(update={"snapshot_path": "../outside"})
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+        loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
     assert error.value.code == code
 
 
@@ -1016,11 +1057,13 @@ def test_real_pinned_tied_serialization(
     selection, expected = _tied_package(tmp_path, monkeypatch, layout, case)
     if code:
         with pytest.raises(EditorModelPackageError) as error:
-            loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+            loaders.preflight_safetensors_package(
+                tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+            )
         assert error.value.code == code
     else:
         proof = loaders.preflight_safetensors_package(
-            tmp_path, selection, "flux2_klein_native_mask"
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
         )
         # An equal stored alias shares storage with its canonical tensor: counted once.
         assert proof.materialized_weight_bytes == _canonical_bytes(expected)
@@ -1043,7 +1086,9 @@ def test_identical_nan_alias_is_refused_for_every_dtype_and_layout(
     nan_index = 0 if position == "first" else 32 * 16 - 1
     selection, _ = _tied_package(tmp_path, monkeypatch, layout, case, dtype, nan_index)
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+        loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
     assert error.value.code == "tied_alias_nan_payload"
 
 
@@ -1053,7 +1098,9 @@ def test_nan_outside_the_tied_tensor_does_not_block_a_shared_alias(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, dtype: str
 ) -> None:
     selection, expected = _tied_package(tmp_path, monkeypatch, layout, "nan_elsewhere", dtype)
-    proof = loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+    proof = loaders.preflight_safetensors_package(
+        tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+    )
     assert proof.materialized_weight_bytes == _canonical_bytes(expected)
 
 
@@ -1168,6 +1215,8 @@ def test_tied_alias_budget_boundary(
 
     def config(budget_bytes: int) -> SimpleNamespace:
         return SimpleNamespace(
+            dtype="bfloat16",
+            allow_tf32=False,
             project_root=tmp_path,
             safetensors_package_json=selection.model_dump_json(),
             # Dyadic ratios are exact, so the budget boundary is exact in GiB floats.
@@ -1261,7 +1310,9 @@ def test_independent_materialized_budgets_before_loader_or_device(
         weellm_vram_reserve_gb=reserve,
     )
     settings = LocalEditorSettings.model_validate(raw)
-    proof = loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+    proof = loaders.preflight_safetensors_package(
+        tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+    )
     # Labelled footprint double: exercise valid deployment budgets without creating
     # GiB fixtures. Real tiny-header byte accounting is tested separately.
     monkeypatch.setattr(
@@ -1270,6 +1321,8 @@ def test_independent_materialized_budgets_before_loader_or_device(
         lambda *_: replace(proof, materialized_weight_bytes=5 << 30),
     )
     config = SimpleNamespace(
+        dtype="bfloat16",
+        allow_tf32=False,
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
         ram_budget_gb=settings.weellm_ram_budget_gb,
@@ -1308,7 +1361,9 @@ def test_unsafe_link_resolution_double(
     original = getattr(Path, method)
     monkeypatch.setattr(Path, method, lambda path: path == link or original(path))
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
+        loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
     assert error.value.code == "artifact_identity_mismatch"
 
 
@@ -1329,7 +1384,7 @@ def test_foreign_manifest_provenance(
     _write_json(snapshot / ".artifact-manifest.json", manifest.as_dict())
     selection = selection.model_copy(update={"manifest_sha256": manifest.sha256})
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(tmp_path, selection, backend)
+        loaders.preflight_safetensors_package(tmp_path, selection, backend, dtype="bfloat16")
     assert error.value.code == "artifact_identity_mismatch"
 
 
@@ -1762,5 +1817,7 @@ def test_qwen_community_convention_is_not_advertised(project_root: Path) -> None
         LocalEditorSettings.model_validate(raw)
     selection = SafetensorsEditorPackageSettings.model_validate(raw["safetensors_package"])
     with pytest.raises(EditorModelPackageError) as error:
-        loaders.preflight_safetensors_package(project_root, selection, "qwen_image_2_1")
+        loaders.preflight_safetensors_package(
+            project_root, selection, "qwen_image_2_1", dtype="bfloat16"
+        )
     assert error.value.code == "unsupported_combination"

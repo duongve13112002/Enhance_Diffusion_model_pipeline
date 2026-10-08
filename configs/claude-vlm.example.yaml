@@ -9,6 +9,7 @@ model_setup: null
 loopback_test_security: null
 # Explicit SAM 3 binding (SAM-declare); same values as vlm-llamacpp.example.yaml.
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:

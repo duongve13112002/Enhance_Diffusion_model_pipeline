@@ -33,6 +33,14 @@ from .resource_envelope import (
     discover_resource_inventory,
     validate_managed_cuda_environment,
 )
+from .resources import (
+    TorchPrecisionError,
+    require_owned_torch_precision,
+    tf32_environment,
+    torch_precision_ownership,
+    torch_tf32_scope,
+    validate_device_dtype,
+)
 
 QWEN3_EMBEDDING_MIN_DIMENSIONS = 32
 QWEN3_EMBEDDING_MAX_DIMENSIONS = 1_024
@@ -128,6 +136,7 @@ class TransformersQwenEmbeddingBackendFactory:
         failure: QwenEmbeddingBackendError | None = None
         try:
             selection = _parse_device(device_id)
+            tf32_environment(settings.allow_tf32)
             snapshot = self._artifact_verifier(settings)
             if selection.inventory_id is not None:
                 self._cuda_environment_validator()
@@ -147,33 +156,34 @@ class TransformersQwenEmbeddingBackendFactory:
                     "Managed embedding dtype is unavailable in the selected runtime.",
                 )
             runtime_load_started = True
-            tokenizer = libraries.auto_tokenizer.from_pretrained(
-                str(snapshot),
-                cache_dir=str(settings.cache_path),
-                local_files_only=True,
-                padding_side="left",
-                trust_remote_code=False,
-                use_fast=True,
-            )
-            model = libraries.auto_model.from_pretrained(
-                str(snapshot),
-                attn_implementation=settings.attention_implementation,
-                cache_dir=str(settings.cache_path),
-                device_map=selection.torch_device,
-                dtype=torch_dtype,
-                local_files_only=True,
-                low_cpu_mem_usage=True,
-                max_memory=_max_memory(settings, selection),
-                offload_folder=str(settings.temp_path),
-                trust_remote_code=False,
-                use_safetensors=True,
-            )
-            evaluator = getattr(model, "eval", None)
-            if not callable(evaluator) or evaluator() is not model:
-                raise QwenEmbeddingBackendError(
-                    "managed_embedding_runtime_incompatible",
-                    "Managed embedding model does not expose the required evaluation mode.",
+            with torch_tf32_scope(libraries.torch, settings.allow_tf32):
+                tokenizer = libraries.auto_tokenizer.from_pretrained(
+                    str(snapshot),
+                    cache_dir=str(settings.cache_path),
+                    local_files_only=True,
+                    padding_side="left",
+                    trust_remote_code=False,
+                    use_fast=True,
                 )
+                model = libraries.auto_model.from_pretrained(
+                    str(snapshot),
+                    attn_implementation=settings.attention_implementation,
+                    cache_dir=str(settings.cache_path),
+                    device_map=selection.torch_device,
+                    dtype=torch_dtype,
+                    local_files_only=True,
+                    low_cpu_mem_usage=True,
+                    max_memory=_max_memory(settings, selection),
+                    offload_folder=str(settings.temp_path),
+                    trust_remote_code=False,
+                    use_safetensors=True,
+                )
+                evaluator = getattr(model, "eval", None)
+                if not callable(evaluator) or evaluator() is not model:
+                    raise QwenEmbeddingBackendError(
+                        "managed_embedding_runtime_incompatible",
+                        "Managed embedding model does not expose the required evaluation mode.",
+                    )
             backend = _TransformersQwenEmbeddingBackend(
                 settings=settings,
                 device=selection,
@@ -183,6 +193,8 @@ class TransformersQwenEmbeddingBackendFactory:
                 host_memory_releaser=self._host_memory_releaser,
             )
             ownership_transferred = True
+        except TorchPrecisionError as error:
+            failure = QwenEmbeddingBackendError(error.code, str(error))
         except QwenEmbeddingBackendError as error:
             failure = QwenEmbeddingBackendError(error.code, str(error))
         except (QwenEmbeddingArtifactError, ResourceProbeError):
@@ -263,74 +275,87 @@ class _TransformersQwenEmbeddingBackend:
         input_texts: tuple[str, ...],
         instruction: str | None,
     ) -> ManagedEmbeddingBackendResult:
-        model = self._model
-        tokenizer = self._tokenizer
-        if self._closed or model is None or tokenizer is None:
-            raise QwenEmbeddingBackendError(
-                "managed_embedding_backend_closed",
-                "Managed embedding backend is closed.",
+        with torch_tf32_scope(self._libraries.torch, self._settings.allow_tf32) as tf32:
+            model = self._model
+            tokenizer = self._tokenizer
+            if self._closed or model is None or tokenizer is None:
+                raise QwenEmbeddingBackendError(
+                    "managed_embedding_backend_closed",
+                    "Managed embedding backend is closed.",
+                )
+            if instruction is not None and not instruction.strip():
+                raise QwenEmbeddingBackendError(
+                    "managed_embedding_instruction_invalid",
+                    "Managed embedding instruction is invalid.",
+                )
+            formatted = (
+                input_texts
+                if instruction is None
+                else tuple(format_qwen_embedding_query(instruction, text) for text in input_texts)
             )
-        if instruction is not None and not instruction.strip():
-            raise QwenEmbeddingBackendError(
-                "managed_embedding_instruction_invalid",
-                "Managed embedding instruction is invalid.",
+            try:
+                tokenized = cast(Any, tokenizer)(
+                    formatted,
+                    max_length=self._settings.max_length_tokens,
+                    padding=True,
+                    return_tensors="pt",
+                    truncation=True,
+                )
+                mover = getattr(tokenized, "to", None)
+                if not callable(mover):
+                    raise TypeError("tokenized batch is not movable")
+                batch = cast(Mapping[str, Any], mover(self._device.torch_device))
+                attention_mask = batch["attention_mask"]
+                token_counts = tuple(
+                    int(value)
+                    for value in attention_mask.detach().to(device="cpu").sum(dim=1).tolist()
+                )
+                inference_mode = self._libraries.torch.inference_mode
+                with inference_mode():
+                    outputs = cast(Any, model)(**batch)
+                hidden = outputs.last_hidden_state
+                pooled = _last_token_pool(hidden, attention_mask, self._libraries.torch)
+                truncated = pooled[:, : self._settings.dimensions].to(
+                    dtype=self._libraries.torch.float32
+                )
+                normalized = self._libraries.torch.nn.functional.normalize(
+                    truncated,
+                    p=2,
+                    dim=1,
+                )
+                cpu = normalized.detach().to(
+                    device="cpu",
+                    dtype=self._libraries.torch.float32,
+                )
+                rows = cpu.tolist()
+                vectors = tuple(tuple(float(value) for value in row) for row in rows)
+            except QwenEmbeddingBackendError:
+                raise
+            except Exception:
+                raise QwenEmbeddingBackendError(
+                    "managed_embedding_inference_failed",
+                    "Managed embedding inference failed.",
+                ) from None
+            _validate_vectors(vectors, len(input_texts), self._settings.dimensions)
+            if len(token_counts) != len(input_texts) or any(
+                not 1 <= value <= self._settings.max_length_tokens for value in token_counts
+            ):
+                raise QwenEmbeddingBackendError(
+                    "managed_embedding_output_invalid",
+                    "Managed embedding tokenizer usage is invalid.",
+                )
+            return ManagedEmbeddingBackendResult(
+                vectors=vectors,
+                token_counts=token_counts,
+                execution_precision={
+                    "compute_dtype": self._settings.dtype,
+                    "tf32": dict(tf32),
+                    "precision_owner": torch_precision_ownership(
+                        self._libraries.torch, self._settings.allow_tf32
+                    ),
+                    "tf32_environment": tf32_environment(self._settings.allow_tf32),
+                },
             )
-        formatted = (
-            input_texts
-            if instruction is None
-            else tuple(format_qwen_embedding_query(instruction, text) for text in input_texts)
-        )
-        try:
-            tokenized = cast(Any, tokenizer)(
-                formatted,
-                max_length=self._settings.max_length_tokens,
-                padding=True,
-                return_tensors="pt",
-                truncation=True,
-            )
-            mover = getattr(tokenized, "to", None)
-            if not callable(mover):
-                raise TypeError("tokenized batch is not movable")
-            batch = cast(Mapping[str, Any], mover(self._device.torch_device))
-            attention_mask = batch["attention_mask"]
-            token_counts = tuple(
-                int(value) for value in attention_mask.detach().to(device="cpu").sum(dim=1).tolist()
-            )
-            inference_mode = self._libraries.torch.inference_mode
-            with inference_mode():
-                outputs = cast(Any, model)(**batch)
-            hidden = outputs.last_hidden_state
-            pooled = _last_token_pool(hidden, attention_mask, self._libraries.torch)
-            truncated = pooled[:, : self._settings.dimensions].to(
-                dtype=self._libraries.torch.float32
-            )
-            normalized = self._libraries.torch.nn.functional.normalize(
-                truncated,
-                p=2,
-                dim=1,
-            )
-            cpu = normalized.detach().to(
-                device="cpu",
-                dtype=self._libraries.torch.float32,
-            )
-            rows = cpu.tolist()
-            vectors = tuple(tuple(float(value) for value in row) for row in rows)
-        except QwenEmbeddingBackendError:
-            raise
-        except Exception:
-            raise QwenEmbeddingBackendError(
-                "managed_embedding_inference_failed",
-                "Managed embedding inference failed.",
-            ) from None
-        _validate_vectors(vectors, len(input_texts), self._settings.dimensions)
-        if len(token_counts) != len(input_texts) or any(
-            not 1 <= value <= self._settings.max_length_tokens for value in token_counts
-        ):
-            raise QwenEmbeddingBackendError(
-                "managed_embedding_output_invalid",
-                "Managed embedding tokenizer usage is invalid.",
-            )
-        return ManagedEmbeddingBackendResult(vectors=vectors, token_counts=token_counts)
 
     async def aclose(self) -> None:
         if self._closed:
@@ -412,6 +437,7 @@ async def _join_owned_future[T](future: asyncio.Future[T]) -> bool:
 def _load_optional_libraries() -> QwenEmbeddingLibraries:
     try:
         torch = importlib.import_module("torch")
+        require_owned_torch_precision(torch)
         transformers = importlib.import_module("transformers")
         auto_model = transformers.AutoModel
         auto_tokenizer = transformers.AutoTokenizer
@@ -517,6 +543,13 @@ def _validate_libraries(
             "managed_embedding_device_unavailable",
             "Managed embedding CUDA device is unavailable in the selected runtime.",
         )
+
+    try:
+        validate_device_dtype(libraries.torch, selection.torch_device, settings.dtype)
+    except RuntimeError as error:
+        raise QwenEmbeddingBackendError(
+            "managed_embedding_dtype_unsupported", str(error)
+        ) from error
 
 
 def _parse_device(device_id: str) -> _DeviceSelection:
