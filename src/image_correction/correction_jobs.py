@@ -28,6 +28,7 @@ from weakref import ref
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from image_correction.admitted_threads import AUTHORITY_LOCK
 from image_correction.commit_identity import (
     CommitCheck,
     CommitHighWater,
@@ -1638,11 +1639,13 @@ class CorrectionJobStore:
                 recheck,
                 use,
             )
-            self._auto_reference_leases.add(lease)
+            with AUTHORITY_LOCK:
+                self._auto_reference_leases.add(lease)
             try:
                 yield lease
             finally:
-                self._auto_reference_leases.discard(lease)
+                with AUTHORITY_LOCK:
+                    self._auto_reference_leases.discard(lease)
 
     def artifact_path(self, artifact_id: str) -> Path:
         """Return a contained artifact path after rechecking immutable bytes."""
@@ -1912,12 +1915,15 @@ class CorrectionJobStore:
             raise ValueError("automatic reference purge reason is invalid")
         _, completed = self._auto_reference_purge_reasons(job_id)
         if reason not in completed and not completed - {"job_ended"}:
-            self.add_artifact(
-                job_id,
-                CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
-                AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
-                _purge_marker(job_id, reason, "started", ()),
-            )
+            # The started marker is the durable revocation: it commits under the
+            # release linearization lock, before or after a handoff, never between.
+            with AUTHORITY_LOCK:
+                self.add_artifact(
+                    job_id,
+                    CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
+                    AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
+                    _purge_marker(job_id, reason, "started", ()),
+                )
         with self._auto_reference_lease(job_id):
             return self._purge_auto_reference_images_locked(job_id, reason=reason)
 
@@ -1951,12 +1957,13 @@ class CorrectionJobStore:
             return AutoReferencePurgeResult(
                 job_id=job_id, reason=reason, removed=0, already_absent=0, already_complete=True
             )
-        self.add_artifact(
-            job_id,
-            CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
-            AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
-            _purge_marker(job_id, reason, "started", ()),
-        )
+        with AUTHORITY_LOCK:
+            self.add_artifact(
+                job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
+                AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
+                _purge_marker(job_id, reason, "started", ()),
+            )
         images = tuple(
             item
             for item in self.artifacts_for_job(job_id)

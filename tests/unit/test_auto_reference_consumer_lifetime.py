@@ -474,8 +474,8 @@ def test_scope_exit_clears_owned_release_containers(tmp_path):
 
     prepared.use.dispatch(consume)
     assert retained[0]._resolved is None and retained[0]._owned == []
-    with pytest.raises(AutoReferenceRevokedError), retained[0].critical_section():
-        pytest.fail("a cleared release passed the gate")
+    with pytest.raises(AutoReferenceRevokedError):
+        retained[0].hand_off()
 
 
 @pytest.mark.parametrize("phase", ["admission", "claim", "dispatch"])

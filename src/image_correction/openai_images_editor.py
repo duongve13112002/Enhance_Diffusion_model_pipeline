@@ -30,7 +30,13 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.admitted_threads import OwnedOperation, submit_ephemeral_cpu_work
+from image_correction.admitted_threads import (
+    AdmittedTask,
+    OperationGroup,
+    OwnedOperation,
+    admit_task,
+    submit_ephemeral_cpu_work,
+)
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     ReferenceWireValue,
@@ -905,6 +911,7 @@ class AsyncOpenAIImagesEditorAdapter:
         self._close_lock = asyncio.Lock()
         self._close_task: asyncio.Task[None] | None = None
         self._detached_operations: set[OwnedOperation] = set()
+        self._operations = OperationGroup()
 
     def __repr__(self) -> str:
         return (
@@ -914,6 +921,9 @@ class AsyncOpenAIImagesEditorAdapter:
         )
 
     async def close(self) -> None:
+        # Revoke release admission for every in-flight operation before any drain;
+        # explicit-input work completes as before (A7 fix, Sol F1).
+        self._operations.revoke_all()
         self._closed = True
         async with self._close_lock:
             if self._transport_closed:
@@ -953,6 +963,15 @@ class AsyncOpenAIImagesEditorAdapter:
             raise TypeError("request must be an EditRequest")
         if not isinstance(instruction, CompiledEditorInstruction):
             return _failed(request, EditorResultStatus.FAILED, "openai_images_instruction_invalid")
+        # One admission covers the whole operation: preflight, transport and parsing.
+        with self._operations.operation():
+            return await self._admitted_edit(request, instruction)
+
+    async def _admitted_edit(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult:
         if self._closed:
             return _failed(request, EditorResultStatus.FAILED, "openai_images_client_closed")
         if self._active_requests >= self._config.max_concurrent_requests:
@@ -960,7 +979,7 @@ class AsyncOpenAIImagesEditorAdapter:
         self._active_requests += 1
         self._idle.clear()
         release_here = True
-        transport_task: asyncio.Task[Any] | None = None
+        transport_task: AdmittedTask[Any] | None = None
         try:
             preflight_future = submit_ephemeral_cpu_work(
                 self._prepare_request,
@@ -968,8 +987,8 @@ class AsyncOpenAIImagesEditorAdapter:
                 instruction,
             )
             try:
-                # Awaiting admitted work is shielded; a cancellation revokes the worker's
-                # admission before this owner drains or closes anything (R2-F1).
+                # The owner blocks on an admission-bound waiter: a cancellation revokes
+                # the worker's admission inside Task.cancel, before any drain (R2-F1).
                 prepared = await preflight_future
             except asyncio.CancelledError:
                 release_here = False
@@ -987,7 +1006,7 @@ class AsyncOpenAIImagesEditorAdapter:
                 return _failed(request, _rejection_status(prepared), prepared)
 
             output_size = prepared.output_size
-            transport_task = asyncio.create_task(
+            transport_task = admit_task(
                 self._invoke_transport(
                     images=prepared.images,
                     prompt=prepared.prompt,
@@ -1000,10 +1019,9 @@ class AsyncOpenAIImagesEditorAdapter:
                 )
             )
             try:
-                done, _ = await asyncio.wait(
-                    (transport_task,),
-                    timeout=self._config.request_timeout_seconds,
-                )
+                # The transport phase runs under its own child admission; the owner's
+                # cancellation or the lapsed timeout revokes it synchronously.
+                done = await transport_task.wait(self._config.request_timeout_seconds)
             except asyncio.CancelledError:
                 if not transport_task.done():
                     release_here = False
@@ -1442,8 +1460,11 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
         self._sync_closed = False
         self._sync_transport_closed = False
         self._sync_active_requests = 0
+        self._sync_operations = OperationGroup()
 
     def close(self) -> None:
+        # Revoke release admission for every in-flight operation before any drain.
+        self._sync_operations.revoke_all()
         with self._sync_close_lock:
             if self._sync_transport_closed:
                 return
@@ -1476,6 +1497,15 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
             raise TypeError("request must be an EditRequest")
         if not isinstance(instruction, CompiledEditorInstruction):
             return _failed(request, EditorResultStatus.FAILED, "openai_images_instruction_invalid")
+        # One admission covers the whole operation: preflight, transport and parsing.
+        with self._sync_operations.operation():
+            return self._admitted_edit(request, instruction)
+
+    def _admitted_edit(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult:
         with self._sync_condition:
             if self._sync_closed:
                 return _failed(request, EditorResultStatus.FAILED, "openai_images_client_closed")

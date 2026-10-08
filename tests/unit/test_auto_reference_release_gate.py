@@ -23,6 +23,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import image_correction.auto_reference_access as access
+from image_correction import admitted_threads as admitted
 from image_correction.admitted_threads import (
     _ADMISSION,
     OperationAdmission,
@@ -548,7 +549,7 @@ def test_gemini_retry_passes_the_gate_again_or_is_refused(tmp_path, expire):
 
 
 @pytest.mark.parametrize("outcome", ["complete", "cancel"])
-def test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting(tmp_path, outcome):
+def test_async_invocation_follows_the_handoff_and_is_cleared_after_awaiting(tmp_path, outcome):
     """ATK-TOC-04 and CON-05: the awaitable sees the bytes; cancellation clears them."""
 
     stored, _, prepared = prepared_at(tmp_path)
@@ -591,44 +592,52 @@ def test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting(t
     assert seen == ([True] if outcome == "complete" else [])
 
 
-def test_sync_invocation_holds_the_scope_lock_and_delays_dispatch_exit(tmp_path):
-    """ATK-TOC-05: no handoff can happen after a scope exit, because exit waits."""
+def test_handoff_commits_under_the_lock_and_a_scope_exit_leaves_handed_releases_owned(tmp_path):
+    """ATK-TOC-05 (A7 fix): the handoff is the ordering point; the transport runs unlocked.
 
-    _stored, _, prepared = prepared_at(tmp_path)
+    A scope exit after the handoff neither waits for the transport nor clears the
+    buffers it still reads; the release clears them when the invocation returns.
+    """
+
+    stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
+    raw = stored.built.blobs[image.blob.sha256]
     in_invoke, release, finished = Event(), Event(), Event()
-    scopes, locks = [], []
+    seen, locks = [], []
 
     def worker():
         def invoke(wire):
             in_invoke.set()
             assert release.wait(WAIT)
-            return len(wire)
+            # The dispatch has exited by now; the handed container is still intact.
+            seen.append(wire["images"] == [raw])
+            return "sent"
 
         try:
-            release_to_transport(ReferenceWireValue(image, "bytes"), invoke)
+            with captured_releases() as releases:
+                plan = {"images": [ReferenceWireValue(image, "bytes")]}
+                seen.append(release_to_transport(plan, invoke))
+            assert_cleared(releases)
         finally:
             finished.set()
 
     async def consume():
-        scopes.append(access._SCOPE.get())
         submit_ephemeral_cpu_work(worker)
         assert await asyncio.to_thread(in_invoke.wait, WAIT)
-        locks.append(scopes[0].lock.acquire(blocking=False))
+        locks.append(admitted.AUTHORITY_LOCK.acquire(blocking=False))
+        if locks[-1]:
+            admitted.AUTHORITY_LOCK.release()
 
     dispatcher = threading.Thread(
         target=lambda: prepared.use.dispatch(lambda: asyncio.run(consume()))
     )
     dispatcher.start()
     assert in_invoke.wait(WAIT)
-    dispatcher.join(timeout=0.2)
-    assert dispatcher.is_alive(), "dispatch exited while a release was in flight"
-    release.set()
     dispatcher.join(WAIT)
-    assert not dispatcher.is_alive() and finished.wait(WAIT)
-    assert locks == [False]
-    assert scopes[0].lock.acquire(blocking=False)
-    scopes[0].lock.release()
+    assert not dispatcher.is_alive(), "dispatch exit waited for an in-flight transport"
+    release.set()
+    assert finished.wait(WAIT)
+    assert locks == [True] and seen == [True, "sent"]
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
@@ -639,16 +648,14 @@ def test_base_exceptions_propagate_unchanged_and_clear_the_release(tmp_path, int
     image = first_image(prepared)
 
     def consume():
-        scope = access._SCOPE.get()
-
         def invoke(wire):
             raise interrupt()
 
         with captured_releases() as releases, pytest.raises(interrupt):
             release_to_transport({"images": [ReferenceWireValue(image, "bytes")]}, invoke)
         assert_cleared(releases)
-        assert scope.lock.acquire(blocking=False)
-        scope.lock.release()
+        assert admitted.AUTHORITY_LOCK.acquire(blocking=False)
+        admitted.AUTHORITY_LOCK.release()
 
     prepared.use.dispatch(consume)
 

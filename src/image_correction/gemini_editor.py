@@ -18,6 +18,7 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
+from image_correction.admitted_threads import OperationGroup
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     ReferenceWireValue,
@@ -315,6 +316,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         self._call_role = call_role
         self._call_ledger = call_ledger
         self._semaphore = asyncio.Semaphore(settings.max_concurrency)
+        self._operations = OperationGroup()
 
     def __repr__(self) -> str:
         return (
@@ -342,7 +344,16 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         admission = self._admission_rejection(request, instruction)
         if admission is not None:
             return _failed(request, *admission)
+        # One admission covers the whole operation, every attempt included.
+        with self._operations.operation():
+            return await self._admitted_edit(request, instruction, pre_dispatch_validate)
 
+    async def _admitted_edit(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+        pre_dispatch_validate: Callable[[], None] | None,
+    ) -> EditorResult:
         async with self._semaphore:
             reservation: GeminiCallReservation | None = None
             transport_claimed = False

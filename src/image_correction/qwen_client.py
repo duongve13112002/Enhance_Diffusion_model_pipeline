@@ -25,6 +25,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
 
+from image_correction.admitted_threads import OperationGroup
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     ReferenceWireValue,
@@ -596,8 +597,11 @@ class QwenClient:
         self._config = config
         self._evidence_sink = evidence_sink
         self._transport = transport or _OfficialOpenAITransport(config, credential_provider)
+        self._operations = OperationGroup()
 
     def close(self) -> None:
+        # Revoke release admission for every in-flight completion before closing.
+        self._operations.revoke_all()
         self._transport.close()
 
     def __enter__(self) -> QwenClient:
@@ -730,6 +734,27 @@ class QwenClient:
     ) -> OwnedRawResponse:
         """Run one no-retry completion over reviewed inline bytes in exact supplied order."""
 
+        # One admission covers the completion; close() revokes it before draining.
+        with self._operations.operation():
+            return self._admitted_inline_completion(
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                stage=stage,
+                response_schema=response_schema,
+            )
+
+    def _admitted_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+    ) -> OwnedRawResponse:
         if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
             raise ValueError("owner_run_id must be a bounded non-empty identifier")
         if (
@@ -909,8 +934,11 @@ class AsyncQwenClient:
         self._async_transport = transport or _OfficialAsyncOpenAITransport(
             config, credential_provider
         )
+        self._operations = OperationGroup()
 
     async def close(self) -> None:
+        # Revoke release admission for every in-flight completion before closing.
+        self._operations.revoke_all()
         await self._async_transport.close()
 
     async def __aenter__(self) -> AsyncQwenClient:
@@ -932,6 +960,29 @@ class AsyncQwenClient:
     ) -> OwnedRawResponse:
         """Run one cancellable no-retry completion with an explicit remaining budget."""
 
+        # One admission covers the completion; cancellation or close() revokes it.
+        with self._operations.operation():
+            return await self._admitted_inline_completion(
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                stage=stage,
+                response_schema=response_schema,
+                timeout_seconds=timeout_seconds,
+            )
+
+    async def _admitted_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+    ) -> OwnedRawResponse:
         if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
             raise ValueError("owner_run_id must be a bounded non-empty identifier")
         if (

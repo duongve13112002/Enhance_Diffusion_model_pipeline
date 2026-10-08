@@ -1582,3 +1582,128 @@ Modified: `src/image_correction/{auto_reference_access,auto_references,composite
   - Focused suites, plus ruff, format, flake8 and mypy once.
   - Scratch removed; one-page handoff.
 - **Next:** round 2 by a fresh Sol, the last round of this chain. Gemini adds a delta review but cannot accept alone on this task.
+
+## Attempt 7 fix (2026-10-08, Claude Fable 5.1, `fable-escalation-high`, tier 4 attempt 2 of 2)
+
+Base `f053381` plus review commits (HEAD `aeadc07` at start). Scope: the four Sol round-1 findings fixed as classes; no central docs (intermediate attempt). Scratch under `.tmp/a7fix/`, removed before handoff.
+
+### Invariant and design
+
+- **One linearization point.** `admitted_threads.AUTHORITY_LOCK` (an `RLock`) orders every change of release authority: the gate's checks and handoff commit (`_Release.hand_off`), `OperationAdmission.revoke/close/live`, `OperationGroup.operation/revoke_all`, `dispatch_scope` exit, store lease add/discard and both durable purge started markers (`correction_jobs.py`). Invariant: a revocation that took the lock before the handoff refuses the release; one that took it afterwards addresses a copy already handed to the transport (declared boundary). Lock order: job use-lease file lock before `AUTHORITY_LOCK` before store or sqlite access; no network I/O is ever performed under the lock.
+- **Handoff point (F2, F3).** `release_to_transport[_async]` builds and encodes the whole plan first, then `hand_off()` takes the lock, runs `_check_release`, marks the release `handed` and returns the resolved plan; the lock is released before the transport is invoked. The resolved buffers stay owned until the invocation returns; `dispatch_scope` exit no longer waits for in-flight transports and skips clearing handed releases. The attempt-7 "sync lock through the transport" design is withdrawn (PM triage).
+- **Synchronous cancellation (F1).** The owner of an admitted operation blocks on `_OperationWaiter`, an `asyncio.Future` whose `cancel()` revokes the admission before cancelling; `Task.cancel()` cancels `_fut_waiter` synchronously (Python 3.12 `tasks.py:241-246`), so the token is revoked before the owner resumes. `_AdmittedOperation.wait(timeout)` revokes on expiry before the owner resumes; a result that settled in the same loop iteration as the due timer is reported done, not lapsed (`base_events.py:1968-1984` runs the due timer before the `call_soon` callback that `set_result` queued; found by the focused run, probe in the checks table). `AdmittedTask`/`admit_task` run a coroutine under its own child admission; the Images Edit transport phase now runs through it. `cancel()` revokes first, then cancels the backing work: thread-backed work settles at once (the thread runs to its end and is refused at the gate, as in `f053381`), task-backed work settles only when the task exits, so a detached Images transport keeps its concurrency slot until the task really ends (`test_async_deadline_returns_while_cancel_suppressing_edit_remains_owned`).
+- **Whole-operation admission (F1).** Each automatic consumer owns an `OperationGroup`; every public operation (`edit`, `request_inline_completion`, visual `__call__`/`complete_inline`) runs inside `operation()`, whose token is the parent of every worker or task it starts; `close()` calls `revoke_all()` before any drain. Explicit-input plans have no scope and complete as before.
+- **Inventory (N1).** `producer_references` counts every reference (name, attribute, import, alias, default) to `_read`, `_encode`, `_transform`, `_Release`, `_resolve`, `hand_off` as an exact `(file, owner, name)` row; the release's private buffers are reachable only from its four methods inside the access module; task-creation seams (`create_task`, `ensure_future`, `gather`, `run_coroutine_threadsafe`) join the thread seams. Twelve negative controls, including the reviewer's typed helper and a redirected Images transport. Reflection and private-state forgery stay outside the declared boundary.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| What does `Task.cancel()` do synchronously | Python 3.12.10 installed `Lib/asyncio/tasks.py` (`Task.cancel`, `__step`) | raw | `cancel()` increments `_num_cancels_requested` and calls `self._fut_waiter.cancel(msg=msg)` immediately; a `Future` subclass overriding `cancel` runs inside the call. `Task.cancelling()` returns the request count only. `_fut_waiter` is the yielded future when `_asyncio_future_blocking` is set, also for Python subclasses of the C `Future`. | documented, verified by `test_task_cancel_revokes_before_the_owner_resumes` |
+| Shield semantics | `Lib/asyncio/tasks.py` `shield` | raw | Outer cancellation cancels the outer future only; the inner future and any revocation run when the owner resumes. Not used any more on the admitted paths. | documented |
+| Thread-safe linearization primitive | `Lib/threading.py` `RLock` | raw | Re-entrant, owned by one thread, blocking acquire orders all takers; `acquire(blocking=False)` for probes. | documented |
+| `concurrent.futures.Future.cancel` | `Lib/concurrent/futures/_base.py` | raw | Returns `False` when RUNNING; the admission revoke is what refuses a running worker. | documented |
+| When the Images Edit request body is built and read | openai 3.13.0 installed `_base_client.py`, httpx 0.28.1 `_multipart.py:242` (`MultipartStream.__init__` builds `self.fields` eagerly, renders lazily on send) | raw | The SDK holds references to the plain bytes it was given; rendering happens during send, after the handoff. Keeping the resolved containers owned until `invoke` returns covers it. | documented |
+| httpcore read timeout semantics | httpcore 1.0.9 `_sync/http11.py` `_receive_event` (same timeout per read), `_backends/sync.py:124-137` (`settimeout` per read) | raw | The configured timeout bounds each socket read, not the call; a lock held through the call is unbounded. Reproduced offline by `test_sync_sdk_receives_span_many_read_timeouts_while_the_lock_stays_free`. | documented, experiment |
+| Context propagation of tasks and threads | `Lib/asyncio/base_events.py:450` (`create_task(context=...)`), `contextvars.copy_context` | raw | A task runs in the given context; `admit_task` sets the child admission inside a copied context before creation. | documented |
+| Hypothesis profiles | `tests/conftest.py:22-29`, Hypothesis 6.168.3 | raw | `ci` is derandomized with no database; the property uses an explicit `max_examples`. | documented |
+| Loop ordering of a due timer versus a `set_result` callback | `Lib/asyncio/base_events.py:1968-1984` (`_run_once`: due timers are appended to `_ready`, then exactly `ntodo` entries run; callbacks queued meanwhile run next iteration) | raw | An expiry handle due in the iteration where the result settles runs before the waiter's `settle` callback; `expire` therefore reports `self._result.done()` instead of a fixed `False`. Reproduced by a scratch timing probe (transport done at the same instant the 0.5 s timer fired, result `timed_out`), fixed, probe rerun `completed`. | code inspection, experiment |
+
+### Configuration impact and audit
+
+Configuration impact: **none**. No setting, schema, profile, example or default changed; the fix adds a process-wide lock and lifecycle protocol only. No new setting was needed, so no stop-and-report.
+
+| Value | Configuration path | Validation | Example or profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| `AUTHORITY_LOCK` (one process-wide `RLock`) | none (safety invariant) | n/a | n/a | `test_revocation_racing_the_final_check_is_linearized`, `test_hand_off_computes_no_encoding_under_the_lock` | safety-bound |
+| Admission states `live`/`revoked`/`closed`, revoked wins | none | n/a | n/a | `test_admission_state_machine_is_thread_safe_and_irreversible`, `test_operation_group_revokes_children_and_marks_normal_completion_closed` | safety-bound |
+| Images transport wait bound | `request_timeout_seconds` (existing) | existing strict finite field | existing profiles unchanged | existing override test in `test_openai_images_editor.py`; `test_lapsed_wait_revokes_before_the_owner_resumes` for the revoke-on-expiry | configurable, unchanged |
+| Qwen SDK timeout | `timeout_seconds` (existing) | existing | unchanged | F3 test documents per-read semantics; no lock depends on it any more | configurable, unchanged |
+| One worker per ephemeral operation (`max_workers=1`) | none | n/a | n/a | `test_admitted_worker_thread_ends_after_its_work` | safety-bound ownership constant |
+| `thread_name_prefix="admitted-cpu-work"` | none | n/a | n/a | same | protocol-bound (diagnostic name) |
+| Test waits (`WAIT = 30`, `WATCHDOG_DELAY = 0.05`, `0.01`/`0.02` socket timings, 30 examples) | tests only | n/a | n/a | n/a | test-only |
+
+### Sibling sweep per class
+
+| Class | Instances fixed and probed |
+|---|---|
+| Operation lifetime and admission (F1) | owner `Task.cancel` on ephemeral work, admitted thread, Images preflight and visual call; lapsed `wait(timeout)`; `close()` without cancel on Images async (preflight and transport phase), Images sync, Qwen sync, Qwen async, visual; Gemini `edit` and visual `complete_inline` run under the same group (no close method on Gemini: per-call clients); parent-chain revocation; `OperationGroup` normal completion closes, exception revokes |
+| Check versus use (F2) | cancel and purge during the paused final check for Images sync and Qwen sync (ordered after the commit, one send); property and pinned sweep over {cancel, close, purge, parent} x {before, check, invoke}; both purge started markers under the lock; lease add/discard under the lock; scope exit under the lock |
+| Lock retention (F3) | handoff releases the lock before the transport; scope exit does not wait for in-flight transports and leaves handed buffers owned; the locked section calls only `_check_release` (AST pinned); offline SDK socket double shows the lock free during multi-timeout receives |
+| Structural inventory (N1) | typed public helper, imported alias, attribute alias, local alias, default-argument alias, reader export, transform export, release accessor method, release-buffer reach, self-handoff consumer, unadmitted task, redirected Images transport |
+
+### Checks
+
+All pytest runs: project `.venv` interpreter, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=<worktree>/src`, `-o pythonpath=<worktree>/src`, `-p no:cacheprovider`, `--basetemp .tmp/a7fix/runs/<name>`, `TEMP`/`TMP`/`HYPOTHESIS_STORAGE_DIRECTORY` under `.tmp/a7fix/`, `CUDA_VISIBLE_DEVICES=-1`, at most `-n 2`, one pytest process at a time. Result class: unit and mock_contract (labelled doubles), no live inference.
+
+| Check | Command (worktree root) | Result |
+|---|---|---|
+| Focused suites, first pass (23 modules) | `pytest -n 2 tests/unit/test_auto_reference_{consumer_lifetime,execution,use_guard,one_door,authority,reader_inventory,atk_table,off_golden,config,release_gate,linearization}.py tests/unit/test_auto_references.py tests/unit/test_gemini_editor.py tests/unit/test_openai_images_editor.py tests/unit/test_qwen_client.py tests/unit/test_visual_verifier.py tests/unit/test_visual_composition.py tests/unit/test_gemini_correction_route.py tests/unit/test_openai_images_correction_route.py tests/unit/test_composite_transforms.py tests/unit/test_reference_downscale.py tests/unit/test_evidence_hash_scopes.py tests/unit/test_openai_embeddings.py` | 1040 passed, 2 failed in 727 s: `test_auto_reference_consumer_lifetime.py::test_real_images_adapter_transports_automatic_input[False]` (expiry raced a settled result, see research row) and `test_openai_images_editor.py::test_async_deadline_returns_while_cancel_suppressing_edit_remains_owned` (task-backed `cancel()` settled the result before the task exited). Both fixed in `admitted_threads.py` (`cancel` per backing kind, `expire` reports a settled result). |
+| Affected modules after the fix | `pytest -n 2 tests/unit/test_openai_images_editor.py tests/unit/test_auto_reference_consumer_lifetime.py tests/unit/test_auto_reference_release_gate.py tests/unit/test_auto_reference_linearization.py tests/unit/test_openai_embeddings.py tests/unit/test_visual_composition.py tests/unit/test_qwen_client.py tests/unit/test_gemini_editor.py` | 363 passed in 214 s (includes the two former failures and the final `release_gate` bytes) |
+| Close sibling sweep after strengthening (liveness observed after close began, in flight) | `pytest -n 2 "tests/unit/test_auto_reference_linearization.py::test_every_consumer_close_revokes_its_live_operation"` | first run 4 passed, 1 failed: `[images-async]` timed out at the fixture's 0.5 s deadline before `close()` began (the carrier encoding inside the transport task consumed the budget), so the three async Images lifetime tests whose subject is cancellation or close now use `request_timeout_seconds=WAIT`; final linearization module run: `pytest -n 2 tests/unit/test_auto_reference_linearization.py` 32 passed in 70 s |
+| The remaining 15 focused modules | unchanged since the first pass (no source edit touches them after it: the later edits are `admitted_threads.py` internals exercised by the eight modules above and one test module) | first-pass result stands; not rerun |
+| ruff check, ruff format --check, flake8 (changed files), `git diff --check` | `python -m ruff check <changed files>`; `python -m ruff format --check <changed files>`; `python -m flake8 <changed files>` | all clean on the final bytes (rerun on `admitted_threads.py` and the linearization module after their last edits) |
+| mypy | `python -m mypy --no-incremental src` | `Success: no issues found in 189 source files` (final bytes) |
+| Timing probe (scratch, deleted) | `python .tmp/a7fix/debug_async.py` | before the fix: `timed_out` with the transport finishing at the instant the 0.5 s timer fired; after: `completed`, `observed=[True]` |
+
+### Mutants (copied source, `-n 0`, focused tests only, import origin asserted)
+
+Each mutant is one exact replacement in a private copy of `src` under `.tmp/a7fix/mutants/<name>/src` (match count asserted, LF), run with `-n 0`, `-p mutant_origin` (an autouse fixture asserting `image_correction.__file__` is under the mutant copy), only its focused tests. Log: `.tmp/a7fix/mutants.log` (deleted with the scratch; results copied here).
+
+| Mutant | Change | Focused tests | Result |
+|---|---|---|---|
+| M1-unsafe-export | add `unsafe_export(recipe) -> bytes \| str: return _encode(recipe)` to `auto_reference_access.py` (Sol N1) | `reader_inventory::test_every_producer_reference_is_inventoried` | killed (1 failed) |
+| M2-waiter-cancel-no-revoke | `_OperationWaiter.cancel` no longer revokes | `linearization::test_task_cancel_revokes_before_the_owner_resumes` (3 cases) | killed (3 failed) |
+| M3-check-outside-lock | `_check_release` runs before taking `AUTHORITY_LOCK` in `hand_off` | `linearization::test_revocation_racing_the_final_check_is_linearized` (4 cases) | killed (4 failed) |
+| M4-revoke-all-noop | `OperationGroup.revoke_all` returns without revoking | `linearization::test_images_close_refuses_release_before_any_drain` (2), `test_visual_lifetime_end_refuses_the_late_qwen_call[close]` | killed (3 failed); rerun with the strengthened close sweep added (5 more cases): 8 failed, 0 passed |
+| M5-expire-no-revoke | `expire` no longer revokes a lapsed wait | `linearization::test_lapsed_wait_revokes_before_the_owner_resumes` | killed (1 failed) |
+| M6-purge-marker-outside-lock | first purge started marker written outside the lock | `linearization::test_revocation_racing_the_final_check_is_linearized[purge-images-sync]`, `[purge-qwen-sync]`, `test_every_lifetime_event_at_every_point_is_pinned[purge-check]` | killed (first run 2 failed, 1 passed; detail rerun 3 failed: the race is real but one scheduling of the pinned case let the marker land after the commit) |
+| M7-exit-clears-handed | `dispatch_scope` exit clears handed releases | `release_gate::test_handoff_commits_under_the_lock_and_a_scope_exit_leaves_handed_releases_owned` | killed (1 failed) |
+| M8-live-ignores-parent | `OperationAdmission.live` ignores the parent chain | `linearization::test_visual_lifetime_end_refuses_the_late_qwen_call[close]`, `test_every_consumer_close_revokes_its_live_operation[visual]`, `test_every_lifetime_event_at_every_point_is_pinned[parent-before]` | killed (2 failed, 1 passed: the `[visual]` sweep case passed because it asserted liveness only after completion; strengthened so each transport observes the token after close began while still in flight; rerun: 3 failed, 0 passed) |
+| M9-images-close-no-revoke | async Images `close()` no longer calls `revoke_all()` | `linearization::test_images_close_refuses_release_before_any_drain` (2) | killed (2 failed) |
+
+Nine mutants, nine killed. Old attempt-7 mutants: `not_run` (targets changed).
+
+### Negative controls on `f053381`
+
+Base tree: `git archive f053381` (`src`, `tests`, `configs`, `contracts`, `prompts`, `models`, `examples`, `scripts`, `deploy`, `pyproject.toml`, `.flake8`; never `.secrets`) under `.tmp/a7fix/base`, the new or changed test modules copied in, run with the base `src` and the import-origin assertion. The whole linearization module plus the handoff release-gate test: **33 failed, 0 passed** (`.tmp/a7fix/base-controls.log`, deleted with the scratch). The three images-async cases were rerun on the final test bytes after the deadline change: 4 failed, 0 passed (`test_every_consumer_close_revokes_its_live_operation[images-async]`, `test_task_cancel_revokes_before_the_owner_resumes[images-async]`, `test_images_close_refuses_release_before_any_drain[preflight|transport]`).
+
+| Sol reproduction | Tracked regression | Failure on `f053381` |
+|---|---|---|
+| Pre-owner-resumption cancel | `test_task_cancel_revokes_before_the_owner_resumes[ephemeral\|admitted-thread\|images-async]` | the worker released after `Task.cancel()` returned (`[True] == []`) |
+| Lapsed wait | `test_lapsed_wait_revokes_before_the_owner_resumes` | `AdmittedWork` has no `wait`: the base cannot revoke on expiry |
+| Close without cancel (Images preflight and transport phase) | `test_images_close_refuses_release_before_any_drain[preflight\|transport]` | `DID NOT RAISE AutoReferenceRevokedError` |
+| Visual lifetime end | `test_visual_lifetime_end_refuses_the_late_qwen_call[cancel-before-resume\|close]` | `DID NOT RAISE` / late read admitted |
+| Close sibling sweep | `test_every_consumer_close_revokes_its_live_operation[5]` | the token is still live after `close()` began (`[] == [False]` or `[True]`); the first version of this test asserted liveness only after completion and passed on the base for `[visual]`, so it was strengthened |
+| Cancel or purge racing the final check | `test_revocation_racing_the_final_check_is_linearized[4]` | event ordered before the check yet one send: `[('event', 0), ('check', 1)]` |
+| Interleaving sweep and property | `test_every_lifetime_event_at_every_point_is_pinned[12]`, `test_handoff_linearization_property`, `test_operation_group_revokes_children_and_marks_normal_completion_closed` | `AttributeError: no attribute 'OperationGroup'` (the base has no per-operation group; a behavioural failure is not reachable without it) |
+| Sync total-duration probe | `test_sync_sdk_receives_span_many_read_timeouts_while_the_lock_stays_free` | `sock.lock_observations == []` versus `[True]`: on the base the lock probe never saw the lock free during the receives (the base held `scope.lock` through the SDK call) |
+| Handoff under the lock, scope exit leaves handed buffers | `release_gate::test_handoff_commits_under_the_lock_and_a_scope_exit_leaves_handed_releases_owned` | `dispatch exit waited for an in-flight transport` (the base scope exit blocks on, then clears, the in-flight release) |
+| Inventory mutant | `reader_inventory::test_every_producer_reference_is_inventoried` | killed by M1 (`unsafe_export`) against the new inventory; Sol reproduced the acceptance on the base inventory in round 1, not rerun here |
+
+### not_run
+
+- Full suite, CI, Linux, GPU, model, provider, network, visual quality, performance: not in scope for this attempt (focused suites only).
+- Old attempt-7 mutants: not replayed; their targets changed and the new mutants cover the changed lines.
+- 6b durable-rights implementation: frozen, untouched.
+- ATK-PRO-05 (minimum margin bound): residual by PM decision, no new setting.
+
+### Cleanup
+
+`.tmp/a7fix/` (scratch: pytest basetemps, OS-temp redirect, ruff/mypy/pip caches, Hypothesis storage, base and nine mutant source copies, patch scripts, logs) removed entirely after this section was appended: 12043 files, 423,301,802 bytes measured before removal, no links or junctions inside, deleted by path without following links. The logs it held (`focused.log`, `refix.log`, `mutants.log`, `base-controls.log`) are summarised above and not retained. No process started by this attempt remains (no `python` process listed at handoff). Other `.tmp/` entries belong to other agents and were not touched.
+
+### Files for one commit (all under the worktree root)
+
+- `src/image_correction/admitted_threads.py` (rewritten: `AUTHORITY_LOCK`, `OperationGroup`, `_OperationWaiter`, `_AdmittedOperation`, `AdmittedWork`, `AdmittedTask`, `admit_task`)
+- `src/image_correction/auto_reference_access.py` (`hand_off`, handed releases, scope exit under the lock)
+- `src/image_correction/correction_jobs.py` (lease add/discard and purge started markers under the lock)
+- `src/image_correction/openai_images_editor.py`, `src/image_correction/gemini_editor.py`, `src/image_correction/qwen_client.py`, `src/image_correction/visual_composition.py` (operation groups, close revokes, Images `admit_task`/`wait`)
+- `tests/unit/test_auto_reference_linearization.py` (new), `tests/unit/test_auto_reference_release_gate.py`, `tests/unit/test_auto_reference_reader_inventory.py`, `tests/unit/test_auto_reference_atk_table.py`, `tests/unit/test_auto_reference_consumer_lifetime.py`
+- `tasks/R3_A3_CORRECTION_AUTO_RETRIEVAL_TASK.md` (this section)
+
+### Handoff labels
+
+- **Current status:** IMPLEMENTED, awaiting review round 2 (fresh Sol, last round of the chain).
+- **What was already done:** F1-F3 and N1 fixed as classes under one invariant; every Sol reproduction is a tracked regression failing on `f053381`; property and pinned sweep added; focused suites, lint, format, flake8, mypy and nine mutants run; scratch removed.
+- **What the next agent must do:** review the delta only (round 2); PM triage; on acceptance update the central docs once (README, `docs/`, `implementation-notes.md`, lessons) and commit the files listed above.
+- **What must not be repeated:** the full suite in the worktree; replaying unchanged mutants; a lock across transport I/O; per-instance fixes; byte accessors on carriers; secrets, GPU, provider or network work; commit or push by the implementer.

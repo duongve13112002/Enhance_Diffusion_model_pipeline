@@ -3,13 +3,21 @@
 Attempt 7 adds the release-gate inventory: the private reader has exactly three callers
 inside the access layer, every transport invocation that can carry automatic material
 runs through ``release_to_transport`` or its async twin, wire recipes are built only by
-the three qualified consumers, and the gate-consumer modules start threads only through
-the admitted seams or on byte-free paths.
+the three qualified consumers, and the gate-consumer modules start threads or tasks only
+through the admitted seams or on byte-free paths.
+
+The attempt-7 fix (A7-SOL-N1) inventories every raw or encoded producer as references,
+not only calls: a name load, an attribute, an import or an alias of ``_read``,
+``_encode``, ``_transform``, ``_Release``, its ``_resolve`` and ``hand_off``, anywhere
+in the package, is an exact ``(file, owner, name)`` row. The release object's private
+buffers are reachable only from its own four methods. Reflection and private-state
+forgery stay outside the declared boundary (ATK-BYP-05).
 """
 
 from __future__ import annotations
 
 import ast
+import copy
 from collections import Counter
 from pathlib import Path
 
@@ -43,10 +51,10 @@ GATE_EXPECTED = Counter(
         ("auto_reference_access.py", "_encode", "_read"): 1,
         ("auto_reference_access.py", "transformed_reference", "_read"): 2,
         ("openai_images_editor.py", "_invoke_transport", "release_to_transport_async"): 1,
-        ("openai_images_editor.py", "edit", "release_to_transport"): 1,
-        ("gemini_editor.py", "edit", "release_to_transport_async"): 1,
-        ("qwen_client.py", "request_inline_completion", "release_to_transport"): 1,
-        ("qwen_client.py", "request_inline_completion", "release_to_transport_async"): 1,
+        ("openai_images_editor.py", "_admitted_edit", "release_to_transport"): 1,
+        ("gemini_editor.py", "_admitted_edit", "release_to_transport_async"): 1,
+        ("qwen_client.py", "_admitted_inline_completion", "release_to_transport"): 1,
+        ("qwen_client.py", "_admitted_inline_completion", "release_to_transport_async"): 1,
         ("openai_images_editor.py", "_multipart_file", "ReferenceWireValue"): 1,
         ("gemini_editor.py", "_image_block", "ReferenceWireValue"): 1,
         ("qwen_client.py", "_build_inline_messages", "ReferenceWireValue"): 1,
@@ -55,7 +63,8 @@ GATE_EXPECTED = Counter(
 GATE_NAMES = {row[2] for row in GATE_EXPECTED}
 
 # Modules that hold automatic material between preparation and transport. They may start
-# threads only through the admitted seams; the listed byte-free seams are the exceptions.
+# threads or tasks only through the admitted seams; the listed byte-free seams are the
+# exceptions (an unadmitted task would inherit its creator's operation token).
 GATE_CONSUMER_MODULES = (
     "auto_reference_access.py",
     "auto_reference_audit.py",
@@ -67,15 +76,69 @@ GATE_CONSUMER_MODULES = (
     "visual_composition.py",
     "visual_verifier.py",
 )
-THREAD_SEAMS = {"to_thread", "run_in_executor", "ThreadPoolExecutor", "Thread", "Timer"}
+THREAD_SEAMS = {
+    "to_thread",
+    "run_in_executor",
+    "ThreadPoolExecutor",
+    "Thread",
+    "Timer",
+    "create_task",
+    "ensure_future",
+    "gather",
+    "run_coroutine_threadsafe",
+}
 EXPECTED_SEAMS = Counter(
     {
         # The managed pool enters and leaves its context off the loop; no bytes cross.
         ("qwen_client.py", "_release", "to_thread"): 1,
         ("qwen_client.py", "lease", "to_thread"): 1,
+        ("qwen_client.py", "lease", "create_task"): 3,
+        ("qwen_client.py", "drain_cleanup", "gather"): 1,
+        # Ledger settlement and transport close carry no automatic material.
+        ("gemini_editor.py", "_admitted_edit", "create_task"): 1,
+        ("openai_images_editor.py", "close", "create_task"): 1,
     }
 )
-ADMITTED_SEAMS = {"submit_ephemeral_cpu_work", "run_admitted_thread", "run_non_abandonable_thread"}
+ADMITTED_SEAMS = {
+    "submit_ephemeral_cpu_work",
+    "run_admitted_thread",
+    "run_non_abandonable_thread",
+    "admit_task",
+}
+
+# A7-SOL-N1: every producer of raw or encoded automatic material and of the resolved
+# plan, inventoried by reference (name, attribute, import, alias), not only by call.
+PRODUCERS = {"_read", "_encode", "_transform", "_Release", "_resolve", "hand_off"}
+PRODUCER_EXPECTED = Counter(
+    {
+        ("auto_reference_access.py", "verify_material", "_read"): 1,
+        ("auto_reference_access.py", "_encode", "_read"): 1,
+        ("auto_reference_access.py", "transformed_reference", "_read"): 2,
+        ("auto_reference_access.py", "_resolve", "_encode"): 1,
+        ("auto_reference_access.py", "_read", "_transform"): 1,
+        ("auto_reference_access.py", "transformed_reference", "_transform"): 1,
+        # The scope's release registry annotation and the two gate constructors.
+        ("auto_reference_access.py", "<module>", "_Release"): 1,
+        ("auto_reference_access.py", "release_to_transport", "_Release"): 1,
+        ("auto_reference_access.py", "release_to_transport_async", "_Release"): 1,
+        ("auto_reference_access.py", "__init__", "_resolve"): 1,
+        ("auto_reference_access.py", "_resolve", "_resolve"): 2,
+        ("auto_reference_access.py", "release_to_transport", "hand_off"): 1,
+        ("auto_reference_access.py", "release_to_transport_async", "hand_off"): 1,
+    }
+)
+RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear"}
+RELEASE_BUFFERS = {"_resolved", "_owned"}
+RELEASE_BUFFER_EXPECTED = Counter(
+    {
+        ("__init__", "_owned"): 1,
+        ("__init__", "_resolved"): 2,
+        ("_resolve", "_owned"): 2,
+        ("hand_off", "_resolved"): 1,
+        ("clear", "_resolved"): 1,
+        ("clear", "_owned"): 2,
+    }
+)
 
 
 def _owner_walk(trees):
@@ -123,6 +186,90 @@ def thread_seams(trees):
         if name in THREAD_SEAMS:
             found[(filename, owner, name)] += 1
     return found
+
+
+def producer_references(trees):
+    """Every reference to a producer: name loads and stores, attributes and imports.
+
+    Counting references rather than calls makes ``export = _encode``, a default
+    argument, a decorator or ``from ... import _encode as other`` an inventory change
+    without resolving the alias chain.
+    """
+
+    found = Counter()
+    for node, filename, owner in _owner_walk(trees):
+        if isinstance(node, ast.Name):
+            names = [node.id]
+        elif isinstance(node, ast.Attribute):
+            names = [node.attr]
+        elif isinstance(node, ast.ImportFrom):
+            names = [alias.name for alias in node.names]
+        else:
+            continue
+        for name in names:
+            if name in PRODUCERS:
+                found[(filename, owner, name)] += 1
+    return found
+
+
+def _release_class(trees):
+    tree = trees["auto_reference_access.py"]
+    return next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "_Release"
+    )
+
+
+def release_buffer_access(trees):
+    """Inside the access module, the release's buffers are touched only by its methods.
+
+    Other modules never hold a release (``_Release`` references are inventoried above
+    and the gate functions return the transport's result), so an attribute of the
+    same name elsewhere is unrelated; reaching a release through ``_Scope.releases``
+    is private-state forgery, outside the declared boundary.
+    """
+
+    found = Counter()
+    inside = set()
+    for method in _release_class(trees).body:
+        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inside.update(id(node) for node in ast.walk(method))
+    access = {"auto_reference_access.py": trees["auto_reference_access.py"]}
+    for node, _filename, owner in _owner_walk(access):
+        if isinstance(node, ast.Attribute) and node.attr in RELEASE_BUFFERS:
+            key = owner if id(node) in inside else f"outside:{owner}"
+            found[(key, node.attr)] += 1
+    return found
+
+
+def release_methods(trees):
+    return {
+        node.name
+        for node in _release_class(trees).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def inventory(trees):
+    """Every structural allowlist of the release gate, compared as one value."""
+
+    return (
+        call_sites(trees),
+        gate_sites(trees),
+        thread_seams(trees),
+        producer_references(trees),
+        release_buffer_access(trees),
+        release_methods(trees),
+    )
+
+
+INVENTORY_EXPECTED = (
+    EXPECTED,
+    GATE_EXPECTED,
+    EXPECTED_SEAMS,
+    PRODUCER_EXPECTED,
+    RELEASE_BUFFER_EXPECTED,
+    RELEASE_METHODS,
+)
 
 
 def package_trees():
@@ -185,22 +332,144 @@ def test_release_recipe_exposes_no_byte_returning_method():
     assert carrier == set()
 
 
-def test_critical_section_computes_no_encoding_after_the_checks():
-    """ATK-TOC-01: encodings happen in the release constructor, never under the gate lock."""
-    tree = package_trees()["auto_reference_access.py"]
-    release = next(
-        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "_Release"
-    )
+def test_hand_off_computes_no_encoding_under_the_lock():
+    """ATK-TOC-01 and A7-SOL-F3: the handoff only checks and commits under the lock.
+
+    Encodings happen in the release constructor; the locked section calls nothing but
+    ``_check_release`` and never invokes a transport.
+    """
+    release = _release_class(package_trees())
     section = next(
         node
         for node in release.body
-        if isinstance(node, ast.FunctionDef) and node.name == "critical_section"
+        if isinstance(node, ast.FunctionDef) and node.name == "hand_off"
     )
     called = {_called_name(node) for node in ast.walk(section)} - {None}
     assert called == {"_check_release"}
+    locked = [node for node in ast.walk(section) if isinstance(node, ast.With)]
+    assert [item.context_expr.id for node in locked for item in node.items] == ["AUTHORITY_LOCK"]
     constructor = next(
         node
         for node in release.body
         if isinstance(node, ast.FunctionDef) and node.name == "__init__"
     )
     assert "_resolve" in {_called_name(node) for node in ast.walk(constructor)}
+
+
+# A7-SOL-N1: the producer inventory and its negative controls.
+
+
+def test_every_producer_reference_is_inventoried():
+    assert inventory(package_trees()) == INVENTORY_EXPECTED
+
+
+def _with_added_source(trees, filename, source):
+    mutated = dict(trees)
+    if filename in mutated:
+        mutated[filename] = copy.deepcopy(mutated[filename])
+        mutated[filename].body.extend(ast.parse(source).body)
+    else:
+        mutated[filename] = ast.parse(source)
+    return mutated
+
+
+def _with_release_method(trees, source):
+    mutated = dict(trees)
+    mutated["auto_reference_access.py"] = copy.deepcopy(trees["auto_reference_access.py"])
+    _release_class(mutated).body.extend(ast.parse(source).body)
+    return mutated
+
+
+def _with_redirected_transport(trees):
+    """The Images transport invoked directly, bypassing the gate inside the consumer."""
+
+    mutated = dict(trees)
+    module = copy.deepcopy(trees["openai_images_editor.py"])
+    mutated["openai_images_editor.py"] = module
+    replacement = ast.parse(
+        "async def _invoke_transport(self, **kwargs):\n"
+        "    return await self._transport.edit_image(**kwargs)\n"
+    ).body[0]
+    replaced = 0
+    for node in ast.walk(module):
+        if isinstance(node, ast.ClassDef):
+            for index, item in enumerate(node.body):
+                if isinstance(item, ast.AsyncFunctionDef) and item.name == "_invoke_transport":
+                    node.body[index] = replacement
+                    replaced += 1
+    assert replaced == 1
+    return mutated
+
+
+NEGATIVE_CONTROLS = {
+    # The reviewer's surviving mutant: a typed public helper exporting an encoding.
+    "typed-public-helper": lambda trees: _with_added_source(
+        trees,
+        "auto_reference_access.py",
+        "def unsafe_export(recipe: ReferenceWireValue) -> bytes | str:\n"
+        "    return _encode(recipe)\n",
+    ),
+    "imported-alias": lambda trees: _with_added_source(
+        trees,
+        "new_consumer.py",
+        "from image_correction.auto_reference_access import _encode as export\n"
+        "def send(recipe, transport):\n    return transport(export(recipe))\n",
+    ),
+    "attribute-alias": lambda trees: _with_added_source(
+        trees,
+        "new_consumer.py",
+        "import image_correction.auto_reference_access as access\n"
+        "def send(recipe, transport):\n    return transport(access._encode(recipe))\n",
+    ),
+    "local-alias": lambda trees: _with_added_source(
+        trees,
+        "auto_reference_access.py",
+        "def export(recipe):\n    encoder = _encode\n    return encoder(recipe)\n",
+    ),
+    "default-argument-alias": lambda trees: _with_added_source(
+        trees,
+        "auto_reference_access.py",
+        "def export(recipe, encoder=_encode):\n    return encoder(recipe)\n",
+    ),
+    "reader-export": lambda trees: _with_added_source(
+        trees,
+        "auto_reference_access.py",
+        "def export(image):\n    return _read(image)\n",
+    ),
+    "transform-export": lambda trees: _with_added_source(
+        trees,
+        "auto_reference_access.py",
+        "def export(image):\n    return _transform(_read(image), algorithm='lanczos', width=1,"
+        " height=1, max_decode_pixels=1, png_compress_level=0)\n",
+    ),
+    "release-accessor": lambda trees: _with_release_method(
+        trees, "def resolved(self):\n    return self._resolved\n"
+    ),
+    "release-buffer-reach": lambda trees: _with_added_source(
+        trees,
+        "auto_reference_access.py",
+        "def peek(release):\n    return list(release._owned)\n",
+    ),
+    "self-handoff-consumer": lambda trees: _with_added_source(
+        trees,
+        "new_consumer.py",
+        "from image_correction.auto_reference_access import _Release\n"
+        "def send(plan, transport):\n    return transport(_Release(plan).hand_off())\n",
+    ),
+    "unadmitted-task": lambda trees: _with_added_source(
+        trees,
+        "visual_composition.py",
+        "import asyncio\nasync def detached(self, call):\n"
+        "    return asyncio.create_task(self._execute_async(call))\n",
+    ),
+    "redirected-transport": _with_redirected_transport,
+}
+
+
+@pytest.mark.parametrize("control", sorted(NEGATIVE_CONTROLS))
+def test_an_added_producer_reference_or_redirected_transport_changes_the_inventory(control):
+    trees = package_trees()
+    mutated = NEGATIVE_CONTROLS[control](trees)
+    assert inventory(mutated) != INVENTORY_EXPECTED, control
+    # The controls never touch the tracked source trees in place.
+    assert inventory(trees) == INVENTORY_EXPECTED

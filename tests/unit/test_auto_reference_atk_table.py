@@ -251,7 +251,7 @@ ROWS.update(
             "test_f2_gemini_transport_is_not_invoked_when_encoding_crosses_the_deadline",
             "release_gate::"
             "test_f2_qwen_transport_is_not_invoked_when_encoding_crosses_the_deadline",
-            "reader_inventory::test_critical_section_computes_no_encoding_after_the_checks",
+            "reader_inventory::test_hand_off_computes_no_encoding_under_the_lock",
         ),
         "A7-ATK-CON-01": (
             "release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains",
@@ -267,8 +267,7 @@ ROWS.update(
         ),
         "A7-ATK-CON-04": ("release_gate::test_gemini_retry_passes_the_gate_again_or_is_refused",),
         "A7-ATK-CON-05": (
-            "release_gate::"
-            "test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting",
+            "release_gate::test_async_invocation_follows_the_handoff_and_is_cleared_after_awaiting",
         ),
         "A7-ATK-CON-06": (
             "release_gate::test_f1_cancelled_images_preflight_is_refused_while_the_owner_drains",
@@ -280,19 +279,19 @@ ROWS.update(
         "A7-ATK-CON-08": ("release_gate::test_admitted_worker_thread_ends_after_its_work",),
         "A7-ATK-TOC-01": (
             "release_gate::test_f2_encoding_that_crosses_the_deadline_is_refused_at_the_gate",
-            "reader_inventory::test_critical_section_computes_no_encoding_after_the_checks",
+            "reader_inventory::test_hand_off_computes_no_encoding_under_the_lock",
         ),
         "A7-ATK-TOC-02": (
             "release_gate::test_multi_field_plan_is_refused_whole_and_partial_material_is_cleared",
         ),
         "A7-ATK-TOC-03": ("release_gate::test_gemini_retry_passes_the_gate_again_or_is_refused",),
         "A7-ATK-TOC-04": (
-            "release_gate::"
-            "test_async_invocation_is_created_in_the_section_and_cleared_after_awaiting",
+            "release_gate::test_async_invocation_follows_the_handoff_and_is_cleared_after_awaiting",
             "consumer_lifetime::test_real_images_adapter_transports_automatic_input",
         ),
         "A7-ATK-TOC-05": (
-            "release_gate::test_sync_invocation_holds_the_scope_lock_and_delays_dispatch_exit",
+            "release_gate::"
+            "test_handoff_commits_under_the_lock_and_a_scope_exit_leaves_handed_releases_owned",
         ),
         "A7-ATK-TOC-06": (
             "release_gate::test_refusal_errors_carry_no_reference_bytes",
@@ -351,6 +350,41 @@ ROWS.update(
         ),
         "A7-ATK-BYP-04": (
             "release_gate::test_no_accessor_outside_the_gate_returns_automatic_bytes",
+        ),
+    }
+)
+
+# Attempt 7 fix: the Sol round-1 findings, fixed as classes (one linearization protocol
+# under AUTHORITY_LOCK, synchronous cancellation and close, no lock across transport I/O,
+# a reference-level producer inventory). Each row's first test is the reviewer's
+# reproduction turned into a tracked regression that fails on f053381.
+ROWS.update(
+    {
+        "A7F-SOL-F1": (
+            "linearization::test_task_cancel_revokes_before_the_owner_resumes",
+            "linearization::test_visual_lifetime_end_refuses_the_late_qwen_call",
+            "linearization::test_images_close_refuses_release_before_any_drain",
+            "linearization::test_lapsed_wait_revokes_before_the_owner_resumes",
+            "linearization::test_every_consumer_close_revokes_its_live_operation",
+            "linearization::"
+            "test_operation_group_revokes_children_and_marks_normal_completion_closed",
+        ),
+        "A7F-SOL-F2": (
+            "linearization::test_revocation_racing_the_final_check_is_linearized",
+            "linearization::test_handoff_linearization_property",
+            "linearization::test_every_lifetime_event_at_every_point_is_pinned",
+        ),
+        "A7F-SOL-F3": (
+            "linearization::"
+            "test_sync_sdk_receives_span_many_read_timeouts_while_the_lock_stays_free",
+            "release_gate::"
+            "test_handoff_commits_under_the_lock_and_a_scope_exit_leaves_handed_releases_owned",
+            "reader_inventory::test_hand_off_computes_no_encoding_under_the_lock",
+        ),
+        "A7F-SOL-N1": (
+            "reader_inventory::test_every_producer_reference_is_inventoried",
+            "reader_inventory::"
+            "test_an_added_producer_reference_or_redirected_transport_changes_the_inventory",
         ),
     }
 )
