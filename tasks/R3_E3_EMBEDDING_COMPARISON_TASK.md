@@ -1637,3 +1637,196 @@ One native PowerShell Remove-Item -LiteralPath request included absolute task-ro
 - **What was already done:** affirmative reaper gate for all private trees; uncertainty retention and truthful process/counter diagnostics; reaching-primary/ordered-secondary controls; four historical deletion regressions, eight added schedules, five killed mutants, full removal/finalizer/field sweep and row-by-row audit.
 - **What the next agent must do:** independently review these exact three paths and scoped evidence; PM owns acceptance/central records, one authorized commit/integration, later CI and separately authorized Windows live command. Eligible scratch cleanup remains policy-blocked.
 - **What must not be repeated:** resource-return-as-process-proof, deletion after unconfirmed launch/reap, presumed byte count after exceptional removal, unsafe shared-name/uncertain-handle cleanup, PM-owned live-record edits, real-secret/provider/model/GPU/network work, historic evidence rebinding, redundant broad checks/mutants or implementer commit/push.
+
+## E3 live run 5 diagnosis
+
+Task template copied and adapted below before runtime edits; PM-owned live records remain untouched. Resumed as e3fix9 on 2026-10-08, including decisions 178a and 179; prior uncommitted CPU/HTTP fixes are the starting point, not validated acceptance.
+
+### Task brief
+
+- **Task name / responsible role / assigned model:** E3 live run 5 diagnosis; implementer; user-assigned GPT-6.1 Sol, high effort for resource admission and safe failure evidence.
+- **Objective / acceptance:** finish the interrupted CPU VRAM and safe HTTP fixes; implement decisions 178a/179 with a selectable reference and explicit child TF32 evidence; E3/service-config/hash regressions, five focused mutants, static checks and one-page handoff.
+- **Current status:** REVIEWING; local CPU/static acceptance complete on r3-a2-digest-v2-20261007, HEAD 00eb3c5. PM independent acceptance and live rerun pending.
+- **What was already done:** prior interrupted job inspected frozen run 20261008T055115.137589Z and its PM log, diagnosing CPU VRAM inheritance. This continuation reused that recorded evidence, verified source admission/child/HTTP contracts and completed its unchecked changes.
+- **Scope / expected output:** seven exact paths listed below; E3 schema/example, runner and regression tests. No production service schema, dependency or existing backend-profile default changes. Central PM files remain read-only under the parent lean-delivery rule.
+- **Constraints / security:** canonical venv read-only; worktree import assertions; .tmp/e3fix9 TEMP/basetemps/tool caches; offline CPU tests with at most two workers; no GPU/model/provider/network/real credential operations; historical runs and PM-owned files immutable; no commit/push.
+- **Preloaded skills:** none; project-owned code and installed library source suffice.
+- **What must not be repeated:** accepted fix-8 lifecycle work, historical runs/rebinding, broad mutants/full suite, CPU batching/input substitutions, credential inspection or PM live-file edits.
+
+### Research required before code
+
+Check whether the first request is a batch or warmup, whether CPU workers start, the exact CPU resource invariant and scheduler/HTTP error mapping, and how installed httpx exposes status/response without persisting arbitrary text. For decisions 178a/179, verify selected-version TF32 setters, explicit child propagation and float32 GPU resource admission. Reuse N060 and fix-8 lifecycle evidence; no external refresh/network needed.
+
+### Research evidence (interrupted diagnosis, reused)
+
+| Question | Source/version | Read raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Where did run 5 stop? | runs/r3-e3/20261008T055115.137589Z CPU profile/failure/lifecycle/service-info; .tmp/pm-state/e3-live-run5.log; HEAD 00eb3c5 | raw | First one-item startup probe failed; configured CPU float32 retained 3,221,225,472 bytes VRAM; admitted/completed=1, observed batch=1, workers=0. Access logging is disabled. Original status/body is unavailable. | experiment (existing immutable live artifacts) |
+| Can this CPU profile load? | embedding_gemma2_backend.py _load/_admit_resources; 00eb3c5 | raw | CPU requires zero VRAM before library/model load. Float32 doubles approved weight bytes; existing RAM budget remains explicit. | source-verified |
+| Do CPU workers start and what error reaches HTTP? | managed_embeddings.py _ensure_workers_locked/_worker; embedding_server.py handler; 00eb3c5 | raw | Worker creation is device-neutral; backend-load exceptions become managed_embedding_backend_unavailable, mapped to HTTP 503. Closed worker_count=0 does not mean no worker started. | source-verified |
+| Are deadline/batch changes justified? | E3 overlay/run_variant; frozen configuration/profile/resource samples; 00eb3c5 | raw | One input failed before latency or eight-item batches; mandatory CPU VRAM refusal precedes compute. Actual CPU inference timing is unmeasured; no deadline/batch change justified by this evidence. | source-verified / inference |
+| Can safe HTTP evidence be extracted? | canonical .venv/Lib/site-packages/httpx/_models.py Response.raise_for_status; httpx 0.28.1 (run child-environment.json) | raw | HTTPStatusError retains response/status; its message can include URL/redirect data. Persist numeric status plus exact allowlisted service code only; never body/message/header/URL. | source-verified |
+
+### Configuration impact
+
+CPU derivation resets knowledge.embedding.max_vram_bytes_per_worker to zero with device_ids=[cpu] and gpu_sharing=None; dtype now comes from reference.dtype. Zero is the backend CPU safety invariant, not a budget choice. Source schemas: KnowledgeEmbeddingSettings/ManagedEmbeddingSettings; profile: configs/services/embedding-gemma2.example.yaml; comparison schema/example: embedding_comparison.py / configs/evaluation/r3-e3.example.yaml. Preserve GPU budget, CPU RAM, workers, concurrency, batch/latency sizes, deadlines, model/artifact/prompt/modalities and frozen datasets. Failure protocol gains http_status_code and service_error_code through bounded exact-code projection, plus the fixed closure-refusal text in SAFE_FAILURE_MESSAGES. The reference schema/default changes are specified below; no dependency or production service-schema change.
+
+### Reference configuration impact (e3fix9, before runtime edits)
+
+Replace ComparisonConfig.gemma_cpu_float32_reference with a required validated reference block: enabled (strict boolean), device (cuda/cpu), dtype (float32/bfloat16; Gemma float16 refused), allow_tf32 (strict boolean). configs/evaluation/r3-e3.example.yaml explicitly selects enabled/cuda/float32/false. Existing backend profiles retain their validated selectable dtype (preferred bfloat16). Reference overlays use the selected dtype, keep GPU budgets and host lease, and reset CPU VRAM to zero. Float32 admission reuses the backend's doubled artifact weight-byte calculation; no implicit budget increase. CUDA references get the existing cooldown, closure and VRAM-return gates. Reference TF32 is passed as an explicit typed child CLI option, set on both PyTorch backends before composition, read back into child/run precision evidence and checked by the parent. Existing non-reference children preserve their runtime policy; no service-schema field or hidden material default is necessary. Result/reference/drift names reflect device and dtype. Disabled references record drift as not_run. No dependency, model, path, endpoint, batching, deadline or lifecycle-budget changes; scope adds embedding_comparison.py, the E3 example and child-contract tests. Central PM files remain read-only.
+
+### Additional research evidence (before runtime edits)
+
+| Question | Source/version | Read raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| How can the child apply TF32 without a new service setting? | scripts/r3_e3_compare_embeddings.py _child; HEAD 00eb3c5 | raw | Child already imports torch before service composition; explicit reference CLI policy can set both flags before any backend request. No source default needed for existing services. | source-verified |
+| Are both selected PyTorch setters available? | canonical .venv torch/version.py, backends/cuda/__init__.py CudaModule and backends/cudnn/__init__.py CudnnModule; torch 2.14.0+cu130 | raw | cuda.matmul.allow_tf32 delegates to cublas getter/setter; cudnn.allow_tf32 is a ContextProp delegating to cudnn getter/setter. Both boolean flags can be set and read without loading models. | source-verified |
+| How is float32 resource admission handled? | embedding_gemma2_backend.py _admit_resources; HEAD 00eb3c5; N060 artifact evidence | raw | Float32 doubles approved text/image weight bytes; CPU requires zero VRAM, GPU rejects budget below weight bytes or unavailable inventory. Existing 3 GiB profile exceeds 1,755,041,888 float32 image/text weight bytes; inference headroom remains live-unqualified. | source-verified |
+| Can unavailable HTTP content mask the original failure? | canonical httpx/_exceptions.py, _models.py; httpx 0.28.1 | raw | ResponseNotRead inherits StreamError/RuntimeError, not HTTPError; projection catches StreamError and retains status without reading the stream. | source-verified |
+| Why did the interrupted TestClient regression miss HTTPStatusError? | canonical starlette/testclient.py imports; installed test environment | raw | TestClient prefers httpx2. A labelled test-only adapter preserves its real HTTP bytes/status in a pinned-httpx response; production E3 stays on httpx. | source-verified / CPU contract experiment |
+
+### Implementation plan
+
+1. Reset the CPU-only derived VRAM reservation; test backend admission and preserve GPU profile/other inputs.
+2. Project HTTP failures to numeric status and allowlisted service code, including chained failures; retain message/body redaction and original exception identity.
+3. Test resource failure through real scheduler/HTTP mapping with labelled resource/model doubles; malformed/hostile/unread responses and fixed closure message; run E3/hash suite and five focused mutants.
+4. Add selectable reference derivation, CUDA cooldown and explicit child TF32 propagation/readback; truthful variant/result precision and disabled-reference evidence. Run Ruff format/check, Flake8 and project-config mypy (including Linux) once on final changed Python; inspect diff, complete audit/handoff and attempt only policy-compliant owned scratch cleanup under .tmp/e3fix9.
+
+### Completion report
+
+**VERDICT: READY for independent CPU/source review. Live qualification remains not_run.** CPU overlays no longer inherit GPU VRAM reservations. The reference profile defaults explicitly to enabled/cuda/float32/TF32=false; enabled, device, dtype and TF32 remain selectable, with Gemma float16 refused even when disabled. Missing fields and the removed legacy boolean fail validation. Regular variants preserve the explicitly selected service-profile dtype (Gemma example bfloat16; existing Qwen example float16), without a source override or fallback.
+
+CUDA references use the same run_variant path, host lease, resource admission (float32 doubled weight bytes), cooldown, process closure, port/VRAM-return and scratch-retention gates. Child --allow-tf32 receives the validated reference value; the CUDA matmul and cuDNN flags are set/read before composition and recorded in child-environment.json, precision.json and successful result.json variants. Parent checks requested/observed flags and served dtype/device before the first request. An inherited TORCH_ALLOW_TF32_CUBLAS_OVERRIDE is removed for reference children so it cannot override the explicit choice. Non-reference child policy is observed without changing it. No new production service setting is needed.
+
+Executed directory names, result keys and cosine-drift keys contain the selected device/dtype; a disabled reference records not_run instead of indexing an absent result. Unsupported preflight retains a generic diagnostic location before any precision is measured. The real-Git regression now explicitly refuses HEAD bindings for changed inputs; it never rebases or rebinds historical evidence.
+
+### Configuration audit
+
+All reference fields are required in the schema; “default” below means the explicit checked-in evaluation profile, not a hidden source default. Tests are in test_embedding_comparison.py unless identified otherwise.
+
+| Changed value or behavior | Configuration path / authority | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Reference enabled=true | reference.enabled | StrictBool, required | r3-e3.example.yaml | test_reference_nondefault_override; disabled schedule | configurable |
+| Reference device=cuda | reference.device | cuda/cpu only, required | Same | CPU/cuda overlay and child matrices; invalid CUDA0 | configurable |
+| Reference dtype=float32 | reference.dtype | float32/bfloat16 only, required; no float16 | Same | nondefault bfloat16; invalid float16; GPU weight admission | configurable |
+| Reference allow_tf32=false | reference.allow_tf32 | StrictBool, required; no integer/string coercion | Same | true override; both-backend/child matrices; parent mismatch refusal | configurable |
+| Removed gemma_cpu_float32_reference | ComparisonConfig extra=forbid | Legacy key refused, no migration fallback | Removed from same example | test_invalid_config_fails legacy-key case; required-reference case | protocol-bound |
+| Selected model dtype preserved | knowledge.embedding.dtype | Existing KnowledgeEmbeddingSettings / ManagedEmbeddingSettings family validation | Existing Qwen/Gemma service profiles | test_regular_variants_preserve_user_selected_model_precision; Gemma config refusal suite | configurable |
+| Reference CPU device_ids=[cpu] | Derived from reference.device | Real service loader/assembler; one worker retained | CPU reference override | reference overlay/child matrices | protocol-bound |
+| CPU max_vram_bytes_per_worker=0 | Derived CPU admission invariant | Existing _admit_resources forbids any nonzero CPU reservation | CPU reference overlay | first-request admission/error mapping at inherited 1 byte and 3 GiB | safety-bound |
+| CPU gpu_sharing=None | Derived from reference.device | CPU owns no device lease; GPU retains host_lease | Reference overlay | CPU/cuda matrices; inherited budgets preserved | safety-bound |
+| Explicit child --allow-tf32 true/false | reference.allow_tf32 -> child CLI | argparse choices; child sets both flags before composition | Reference command.json | reference lifecycle Popen boundary; child pre-composition assertion; M4 | protocol-bound |
+| Non-reference TF32 policy absence | Child option absent | No setter when absent; actual flags recorded | Existing non-reference profiles | tf32_policy None control; no-option lifecycle assertion | protocol-bound |
+| CUDA matmul TF32 flag | reference.allow_tf32 | Setter followed by exact boolean readback | Child precision evidence | both-backend policy tests; child matrix; ineffective setter | configurable |
+| cuDNN TF32 flag | reference.allow_tf32 | Same exact readback and parent gate | Same | same tests; M3 | configurable |
+| Forced TF32 environment override exclusion | Explicit reference child policy | TORCH_ALLOW_TF32_CUBLAS_OVERRIDE removed from child environment | Reference launch | Popen-boundary assertion | safety-bound |
+| CUDA reference cooldown ordinal 4 | Existing cooldown_seconds; derived variant order | Same validated >=300 seconds, no new time default | r3-e3.example.yaml | schedule matrix; nondefault cooldown control; M5 | protocol-bound |
+| Actual variant/result/drift precision keys | Verified profile dtype, served identity and child evidence | Valid dtype vocabulary before names; requested/served equality | precision.json/result.json/paired-summary.json | name property, schedules, unsafe-name refusal and lifecycle matrix | protocol-bound |
+| Reference precision evidence gates | Same reference block and verified overlay | Device, IDs, dtype and all three TF32 evidence fields must agree | child-environment.json | eight parent refusal schedules, exact boolean checks | safety-bound |
+| HTTP status number | Actual httpx.HTTPStatusError.response.status_code | Preserve status at each causal chain node | failure.json | safe-status matrix, real scheduler HTTP 503, causal-chain test | protocol-bound |
+| Allowlisted service error tokens / unknown sentinel | Project managed-embedding HTTP protocol | Exact fixed code set; all other values become unrecognized_service_error | failure.json | malformed/hostile shapes; exact-code Hypothesis property | protocol-bound |
+| Arbitrary payload projection refusal | SAFE_SERVICE_ERROR_CODES membership | No body/message/header/URL fields persisted | failure.json | private-marker redaction, nested HTTP cause and unread stream | safety-bound |
+| Failure parser bound=4096 bytes | MAX_FAILURE_BODY_BYTES | Oversized, malformed, deep or unread response yields unknown sentinel | Existing failure protocol | oversized/deep/malformed/unread controls | safety-bound |
+| Fixed closure/precision/refusal messages | SAFE_FAILURE_MESSAGES | Only project-authored fixed text may be retained | failure.json | closure HTTP-chain case, parent mismatch and unsafe-name cases | safety-bound |
+| Family/variant/task/format/provider/model identity | Existing profiles/manifests, unchanged | Existing family/closure/hash binding | Qwen/Gemma service profiles | Gemma config suite, tracked-input and hash-scope suites | artifact-bound |
+| GPU weight admission/RAM/VRAM and topology | Existing service resource settings, unchanged | Existing float32 weight-byte multiplier and inventory admission | Same profiles | dtype weight-floor test; real schema/assembler overlay matrix | configurable |
+| Workers/concurrency/batches/inference limits | Existing E3/service settings, unchanged | Existing admission/capacity validators | Same profiles | CPU overlay preservation; E3 and service-config suites | configurable |
+| Retries/deadlines/cache/temp/output/lifecycle budgets | Existing E3/service settings, unchanged | Existing contained-path and resource/closure validators | Same profiles | E3 nondefault overrides; both standard/reference lifecycle fault matrices | configurable |
+| Synthetic data, inventories, HTTP/process/library doubles | Tests only | No live backend, GPU, socket or provider inference | Labelled regressions | Entire CPU suite and focused mutants | test-only |
+
+No new editor geometry/steps/guidance/strength or training/seed choice exists in this change; existing calibration seeds remain configured and tested. Changed runtime literals are covered above: schema/device/dtype/flag/evidence vocabulary and internal variant selectors are protocol-bound; root/closure/CPU-VRAM/parser/readback invariants are safety-bound; approved weight identities are artifact-bound; explicit profile values are configurable; fixtures are test-only. No defect or unclassified deployment literal remains.
+
+### Checks and commands
+
+Let WT=`D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2`, PY=`D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`, R=`WT/.tmp/e3fix9`. Python 3.12.10, pip 25.0.1; canonical venv read-only. environment.json records exact origins, versions and environment. Collection asserts WT/src in each E3 worker and mutant run. validation-sources.txt preserves the orchestration; *-commands.json and mutants.json contain every exact subprocess command/exit code.
+
+```powershell
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$WT/src" # forward slashes
+$env:MYPYPATH = $env:PYTHONPATH
+$env:TEMP = "$R/temp"
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+$env:CUDA_VISIBLE_DEVICES = '-1'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$env:HF_HOME = "$R/hf"
+$env:TORCH_HOME = "$R/torch"
+$env:XDG_CACHE_HOME = "$R/cache"
+$env:PIP_CACHE_DIR = "$R/pip-cache"
+$env:RUFF_CACHE_DIR = "$R/ruff-cache"
+$env:HYPOTHESIS_STORAGE_DIRECTORY = "$R/hypothesis"
+$changed = @('scripts/r3_e3_compare_embeddings.py','src/image_correction/embedding_comparison.py','tests/unit/test_embedding_comparison.py','tests/unit/test_embedding_comparison_child.py','tests/unit/test_e3_fix5.py')
+$tests = @('tests/unit/test_embedding_comparison.py','tests/unit/test_embedding_comparison_child.py','tests/unit/test_e3_tracked_inputs.py','tests/unit/test_e3_fix5.py','tests/unit/test_e3_fix6.py','tests/unit/test_e3_fix7.py','tests/unit/test_embedding_gemma2_config.py','tests/unit/test_evidence_hash_scopes.py')
+& $PY -B -s -m pytest @tests -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix9/pytest-cache -n 2 --basetemp=.tmp/e3fix9/pytest-acceptance -q
+& $PY -B -s -m ruff format @changed
+& $PY -B -s -m ruff check --fix @changed
+& $PY -B -s -m flake8 --max-line-length=100 @changed
+& $PY -B -s -m mypy --config-file pyproject.toml --cache-dir .tmp/e3fix9/mypy-cache @changed
+& $PY -B -s -m mypy --config-file pyproject.toml --platform linux --cache-dir .tmp/e3fix9/mypy-linux @changed
+```
+
+| Check | Result / report under R/reports |
+|---|---|
+| Final requested E3 + Gemma service-config + hash suites | **786 passed**, 61.58 s; acceptance.txt, tests-commands.json. One Starlette/AnyIO deprecation warning. |
+| Ruff | **Pass**, five changed Python files; ruff-final.txt. First check fixed import ordering and reported two inherited nested-with lint issues; manual corrections plus a later 102-character test line required scoped lint rechecks. |
+| Format / Flake8 | **Pass**, each invoked once on five files; format.txt (three reformatted), flake8.txt. Subsequent small corrections were manual. No repeated broad formatting or Flake8. |
+| Mypy with project configuration / --platform linux | **Pass**, five files including changed src; mypy-final.txt, mypy-linux-final.txt. Initial callback parameter-name/type-inference and unused-ignore findings were corrected; rechecks were justified by these failures and final name derivation. No dependency or annotation suppression added. |
+| Intermediate acceptance | Initial 11 failures/739 passes: stale Qwen precision double, interrupted httpx2 TestClient mismatch and deliberate example hash drift; acceptance-initial.txt. Corrected pass: 778 tests, acceptance-before-final.txt. Final pass adds unread stream, legacy field, explicit precision overrides and unsafe naming; earlier failures are not acceptance evidence. |
+| Targeted mutants | **5/5 killed**, below; mutants.json and M*.txt. No setup/collection failure counted as a kill. |
+| Self-review | Inspected runtime/schema/profile/test diff, actual source origins, resource formulas, child flag timing/forwarding/readback, causal failure sanitization, path vocabularies, disabled reference, dtype-preservation siblings and existing closure/retention gates. git diff --check passes. accepted-source-hashes.json binds the six runtime/config/test paths. |
+
+### Targeted mutants
+
+Only changed runner lines were copied under R/mutants; package imports remained WT/src, asserted at collection. Each mutant used E3_RUNNER_PATH, -n 0, -o pythonpath=WT/src and --basetemp=R/mutant-test-Mn. Exact commands/changes are in mutants.json; no old/broad mutant replay.
+
+| Mutant | Focused tracked regression | Killing result |
+|---|---|---|
+| M1-cpu-vram: retain inherited VRAM | test_cpu_profile_first_request_admission_and_error_mapping | 2 failures: supposedly repaired CPU request still returns HTTP 503; 2 old-profile controls pass. |
+| M2-reference-dtype: force bfloat16 | test_reference_overlay_reaches_real_service_configuration | 4 failures on selected float32 CPU/cuda; 4 bfloat16 controls pass. |
+| M3-cudnn-tf32: omit cuDNN setter | test_tf32_policy_sets_both_backends_and_records_readback | 1 failure: false reference policy readback remains true and refuses; 2 controls pass. |
+| M4-child-tf32: invert child flag | Reference success lifecycle case | 1 failure at real launch boundary double: command sends true instead of configured false. |
+| M5-reference-cooldown: omit CUDA cooldown | test_reference_variant_schedule_and_result_keys | 1 failure: cooldown sequence lacks ordinal 4; CPU/disabled controls pass. |
+
+### not_run and updated live command
+
+**not_run:** actual GPU/CPU model inference, live E3/service/provider/network calls, hardware/VRAM discovery, model or credential loads/downloads, performance/quality/TF32 numerical qualification, new dependency work, Ubuntu/POSIX execution and CI, full repository suite, independent review, historical rebinding, old mutants, commit and push. CPU doubles and Linux mypy do not qualify hardware or Linux execution.
+
+PM-only rerun after independent acceptance and one commit of all selected source/input changes; **not executed here**. Keep the fix-7 offline canonical-root TEMP/cache environment and operator preflight. The updated example selects CUDA float32/TF32=false; a CPU diagnostic requires a separately committed reference.device override, with names remaining truthful.
+
+```powershell
+Set-Location D:/Project_github/Enhance_Diffusion_model_pipeline
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B -s D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+Inspect fresh source/profile/input hashes, reference-cuda-float32 output, both false TF32 readbacks, actual served dtype, fifth-variant cooldown, float32 resource admission, owned process/worker closure, returned VRAM and sanitized failure fields. A budget refusal is not permission to raise budgets, shorten cooldown, substitute precision or bypass gates. Preserve historical run 5 and retained scratch; never rebind it.
+
+### Exact paths for one PM commit
+
+- configs/evaluation/r3-e3.example.yaml
+- scripts/r3_e3_compare_embeddings.py
+- src/image_correction/embedding_comparison.py
+- tests/unit/test_embedding_comparison.py
+- tests/unit/test_embedding_comparison_child.py
+- tests/unit/test_e3_fix5.py
+- tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md
+
+These are the only seven tracked modifications, including the interrupted job's three starting files. Branch r3-a2-digest-v2-20261007; HEAD remains 00eb3c5ddaafdd68edf08dd8b998ad07fc4e25de. No commit/index write/push; no PM-owned live-file edit. PM owns central records, note/index integration and subsequent independent/live/CI acceptance.
+
+### Scratch disposition
+
+All test/static/mutant subprocesses completed; no real model/service process was started. R/reports retains commands, logs, mutation descriptions, environment, source hashes, orchestration and no-follow scratch-inventory.json. The inventory excludes every protected models/venv/.secrets/runs/ledger subtree and link/junction. Eligible task scratch totals **363,843,211 bytes**; protected test basetemps remain excluded. The shared project_tmp fixture also creates ignored .tmp/tests directories outside the configured basetemp; those are retained, without claiming a timestamp proves ownership.
+
+A native PowerShell cleanup request checked absolute containment and every eligible tree for protected names and reparse points before Remove-Item. **Automatic approval review rejected deletion as “blocked by policy” before execution. Zero bytes reclaimed; all scratch remains.** No retry, escalation, alternate deletion mechanism or policy workaround. Cited reports remain available for review; PM may remove eligible owned scratch only when policy permits.
+
+### Four-label handoff
+
+- **Current status:** REVIEWING; implementation and scoped CPU/static acceptance complete; independent/live/CI acceptance not_run. Scratch cleanup is policy-blocked.
+- **What was already done:** completed CPU VRAM/HTTP diagnosis fixes; required selectable reference; explicit child TF32 setters/readback/evidence; common GPU admission/lease/cooldown/closure gates; truthful precision names/results; 786 passing tests, five killed mutants, final Ruff/Mypy acceptance and configuration audit.
+- **What the next agent must do:** review these seven paths and retained reports; PM accepts/integrates all paths in one commit, updates central records, then runs the separately owned live command and checks real TF32/precision/resource/lifecycle evidence. Cleanup remains subject to policy and ownership.
+- **What must not be repeated:** inherited CPU VRAM, hardcoded/relabelled reference precision, TF32-through-hidden-defaults, GPU reference outside the lease/cooldown/closure gates, raw HTTP payload persistence, historical evidence rebinding, unrelated profile/default edits, PM live-file changes, real-secret/model/GPU/provider/network work in CPU review, broad old mutants or implementer commit/push.

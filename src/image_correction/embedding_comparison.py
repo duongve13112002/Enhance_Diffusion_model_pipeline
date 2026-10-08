@@ -71,6 +71,19 @@ class CalibrationConfig(EvaluationModel):
         return self
 
 
+class ReferenceConfig(EvaluationModel):
+    """Gemma comparison reference; all deployment choices are explicit in the profile."""
+
+    enabled: StrictBool
+    device: Literal["cuda", "cpu"]
+    dtype: Literal["float32", "bfloat16"]
+    allow_tf32: StrictBool
+
+    @property
+    def result_key(self) -> str:
+        return f"gemma-reference-{self.device}-{self.dtype}"
+
+
 class ComparisonConfig(EvaluationModel):
     schema_version: Literal["r3-e3-v1"]
     source_root: str
@@ -86,7 +99,7 @@ class ComparisonConfig(EvaluationModel):
     text_forms: list[Literal["canonical_json_v1", "prose_v1"]] = Field(min_length=2, max_length=2)
     qwen_candidate_instruction: str = Field(min_length=1)
     embedding_passes: StrictInt = Field(ge=2, le=2)
-    gemma_cpu_float32_reference: StrictBool
+    reference: ReferenceConfig
     gemma_mrl_dimensions: list[StrictInt]
     warmup_count: StrictInt = Field(ge=0)
     latency_repetitions: PositiveInt
@@ -109,8 +122,6 @@ class ComparisonConfig(EvaluationModel):
 
     @model_validator(mode="after")
     def consistent(self) -> ComparisonConfig:
-        if not self.gemma_cpu_float32_reference:
-            raise ValueError("N060 comparison requires the CPU float32 reference")
         if [b.family for b in self.backends] != ["qwen3_embedding", "embeddinggemma2"]:
             raise ValueError("run Qwen then Gemma, exactly once each")
         if len({b.port for b in self.backends}) != 2:

@@ -68,7 +68,17 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         def max_memory_reserved(self, device: int) -> int:
             return 0
 
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=CudaDouble()))
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(
+            cuda=CudaDouble(),
+            backends=SimpleNamespace(
+                cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=True)),
+                cudnn=SimpleNamespace(allow_tf32=True),
+            ),
+        ),
+    )
 
     class BackendFactoryDouble:
         async def __call__(self, settings: Any, *, device_id: str) -> Any:
@@ -146,10 +156,14 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(uvicorn, "Server", ServerDouble)
 
-    def arguments(family: str, arm: str, cpu: bool) -> argparse.Namespace:
+    def arguments(
+        family: str, arm: str, cpu: bool, reference: dict[str, Any] | None = None
+    ) -> argparse.Namespace:
         cfg = ComparisonConfig.model_validate(
             yaml.safe_load((ROOT / "configs/evaluation/r3-e3.example.yaml").read_text())
         )
+        if reference is not None:
+            cfg = ComparisonConfig.model_validate(cfg.model_dump() | {"reference": reference})
         backend = next(b for b in cfg.backends if b.family == family)
         owned = SimpleNamespace(
             run=tmp_path / ".tmp/b3-20261008t000000-0000000000000000", root=tmp_path
@@ -161,7 +175,14 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             else "embedding-gemma2.example.yaml"
         )
         raw = runner.overlay(
-            ROOT / "configs/services" / base, tmp_path, owned, cfg, backend, False, cpu
+            ROOT / "configs/services" / base,
+            tmp_path,
+            owned,
+            cfg,
+            backend,
+            False,
+            cpu,
+            reference=reference is not None,
         )
         profile = tmp_path / "configs/evaluation/child-test.local.yaml"
         profile.parent.mkdir(parents=True, exist_ok=True)
@@ -211,6 +232,7 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             arm=arm,
             stop=owned.run / "stop",
             poll=0.001,
+            allow_tf32=str(cfg.reference.allow_tf32).lower() if reference is not None else None,
         )
 
     return SimpleNamespace(
@@ -227,6 +249,41 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 def test_source_origin() -> None:
     assert Path(image_correction.__file__).resolve().parent.parent == EXPECTED_SOURCE
     assert Path(comparison_module.__file__).resolve().parent.parent == EXPECTED_SOURCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
+async def test_reference_child_applies_tf32_before_composition_and_records_precision(
+    child_case: Any, monkeypatch: pytest.MonkeyPatch, device: str, dtype: str, allow_tf32: bool
+) -> None:
+    import image_correction.embedding_server as server
+
+    reference = {"enabled": True, "device": device, "dtype": dtype, "allow_tf32": allow_tf32}
+    args = child_case.arguments("embeddinggemma2", "baseline", device == "cpu", reference)
+    real_compose = server.compose_managed_embedding_service
+
+    def compose_after_policy(*arguments: Any, **kwargs: Any) -> Any:
+        torch: Any = sys.modules["torch"]
+        assert torch.backends.cuda.matmul.allow_tf32 is allow_tf32
+        assert torch.backends.cudnn.allow_tf32 is allow_tf32
+        return real_compose(*arguments, **kwargs)
+
+    monkeypatch.setattr(server, "compose_managed_embedding_service", compose_after_policy)
+    await child_case.runner.child(args)
+    evidence = json.loads((args.output / "child-environment.json").read_bytes())["precision"]
+    assert evidence == {
+        "device": device,
+        "device_ids": ["cpu"] if device == "cpu" else ["CUDA0"],
+        "dtype": dtype,
+        "tf32": {
+            "requested_allow_tf32": allow_tf32,
+            "cuda_matmul_allow_tf32": allow_tf32,
+            "cudnn_allow_tf32": allow_tf32,
+        },
+    }
+    assert child_case.compositions[0].service.snapshot().closed is True
 
 
 @pytest.mark.asyncio

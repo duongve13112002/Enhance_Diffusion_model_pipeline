@@ -74,8 +74,11 @@ SAFE_FAILURE_MESSAGES = frozenset(
         "worktree import origin mismatch",
         "owned evaluation profile identity changed; retained",
         "GPU resource probe returned no boards",
-        "CPU float32 reference still sees CUDA",
+        "CPU reference still sees CUDA",
         "owned descendants remain",
+        "owned process closure evidence missing",
+        "reference TF32 policy was not applied",
+        "served precision mismatch",
         "temporary directory escaped project root",
         "embedding role not acknowledged",
         "embedding response identity or count mismatch",
@@ -86,6 +89,7 @@ SAFE_FAILURE_MESSAGES = frozenset(
         "offline embedding bootstrap failed",
         "titled arm template is not the reviewed Document prompt",
         "profile family mismatch",
+        "profile precision invalid",
         "profile requests unapproved warm residency",
         "this laptop comparison requires one worker on CUDA0",
         "evaluation batch exceeds service capacity",
@@ -108,6 +112,54 @@ SAFE_FAILURE_MESSAGES = frozenset(
     }
 )
 MAX_FAILURE_CHAIN = 16  # Safety-bound cycle/depth limit for diagnostic serialization.
+# Safety-bound: error bodies are untrusted; persist only these project protocol codes.
+SAFE_SERVICE_ERROR_CODES = frozenset(
+    {
+        "managed_embedding_backend_unavailable",
+        "managed_embedding_cleanup_failed",
+        "managed_embedding_closed",
+        "managed_embedding_failed",
+        "managed_embedding_overloaded",
+        "managed_embedding_timeout",
+        "managed_embedding_cancelled",
+        "managed_embedding_invalid_input",
+        "gpu_lease_conflict",
+        "invalid_request",
+        "model_not_supported",
+        "dimensions_not_supported",
+        "input_kind_not_supported",
+        "embedding_identity_unsupported",
+        "embedding_identity_unavailable",
+        "modality_not_supported",
+        "mixed_input_unsupported",
+        "image_invalid",
+        "image_too_large",
+        "request_timeout",
+        "request_too_large",
+        "response_too_large",
+        "service_busy",
+        "usage_unavailable",
+        "internal_error",
+        "not_found",
+        "request_failed",
+    }
+)
+MAX_FAILURE_BODY_BYTES = 4096  # Safety-bound diagnostic parser limit, not request capacity.
+
+
+def http_failure_evidence(error: httpx.HTTPStatusError) -> dict[str, Any]:
+    """Project untrusted HTTP failures without retaining bodies, headers or URLs."""
+    code = "unrecognized_service_error"
+    try:
+        if len(error.response.content) <= MAX_FAILURE_BODY_BYTES:
+            body = error.response.json()
+            detail = body.get("error") if isinstance(body, dict) else None
+            candidate = detail.get("code") if isinstance(detail, dict) else None
+            if isinstance(candidate, str) and candidate in SAFE_SERVICE_ERROR_CODES:
+                code = candidate
+    except (ValueError, RecursionError, httpx.HTTPError, httpx.StreamError):
+        pass
+    return {"http_status_code": error.response.status_code, "service_error_code": code}
 
 
 def assert_origin(source: Path) -> None:
@@ -152,6 +204,8 @@ def failure_reason(error: BaseException) -> dict[str, Any]:
                 ],
             }
         )
+        if isinstance(current, httpx.HTTPStatusError):
+            details[-1].update(http_failure_evidence(current))
         current = current.__cause__ or current.__context__
     if current is not None:
         details[-1]["prior_failure_omitted"] = "cycle or diagnostic depth bound"
@@ -473,12 +527,41 @@ def port_free(port: int) -> bool:
 def prepare_allocator_stats(torch: Any, device: str) -> int | None:
     if device == "cpu":
         if torch.cuda.is_available():
-            raise RuntimeError("CPU float32 reference still sees CUDA")
+            raise RuntimeError("CPU reference still sees CUDA")
         return None
     index = int(device.removeprefix("CUDA"))
     torch.cuda.init()
     torch.cuda.reset_peak_memory_stats(index)
     return index
+
+
+def tf32_policy(torch: Any, allow_tf32: bool | None) -> dict[str, Any]:
+    """Apply an explicit child policy, or observe an unchanged non-reference runtime."""
+    if allow_tf32 is not None:
+        torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+        torch.backends.cudnn.allow_tf32 = allow_tf32
+    observed = {
+        "cuda_matmul_allow_tf32": torch.backends.cuda.matmul.allow_tf32,
+        "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
+    }
+    if allow_tf32 is not None and any(value is not allow_tf32 for value in observed.values()):
+        raise RuntimeError("reference TF32 policy was not applied")
+    return {"requested_allow_tf32": allow_tf32, **observed}
+
+
+def reference_precision_evidence(
+    output: Path, selected: dict[str, Any], allow_tf32: bool
+) -> dict[str, Any]:
+    actual = json.loads((output / "child-environment.json").read_bytes())["precision"]
+    if any(actual[key] != value for key, value in selected.items()):
+        raise RuntimeError("served precision mismatch")
+    policy = actual["tf32"]
+    if any(
+        policy.get(key) is not allow_tf32
+        for key in ("requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32")
+    ):
+        raise RuntimeError("reference TF32 policy was not applied")
+    return {**selected, "tf32": policy}
 
 
 def reap_tree(process: subprocess.Popen[Any], seconds: float) -> dict[str, Any]:
@@ -872,6 +955,13 @@ async def _child(args: argparse.Namespace) -> None:
     assert resolved.settings.knowledge is not None
     assert resolved.settings.knowledge.embedding.device_ids is not None
     device = resolved.settings.knowledge.embedding.device_ids[0]
+    policy = getattr(args, "allow_tf32", None)
+    precision = {
+        "device": "cpu" if device == "cpu" else "cuda",
+        "device_ids": list(resolved.settings.knowledge.embedding.device_ids),
+        "dtype": resolved.settings.knowledge.embedding.dtype,
+        "tf32": tf32_policy(torch, None if policy is None else policy == "true"),
+    }
     gpu_index = prepare_allocator_stats(torch, device)
     prompt_loader = None
     if args.arm == "titled":
@@ -911,6 +1001,7 @@ async def _child(args: argparse.Namespace) -> None:
                 "executable": sys.executable,
                 "prefix": sys.prefix,
                 "import_origin": image_correction.__file__,
+                "precision": precision,
                 "versions": {
                     name: importlib.metadata.version(name)
                     for name in ("torch", "transformers", "httpx", "pydantic", "uvicorn")
@@ -956,6 +1047,8 @@ def overlay(
     backend: Any,
     candidate: bool,
     cpu: bool,
+    *,
+    reference: bool = False,
 ) -> dict[str, Any]:
     raw: dict[str, Any] = yaml.safe_load(
         profile if isinstance(profile, bytes) else profile.read_bytes()
@@ -983,8 +1076,11 @@ def overlay(
         raise RuntimeError("evaluation concurrency exceeds service capacity")
     if candidate:
         embedding["instruction"] = cfg.qwen_candidate_instruction
+    if cpu or reference:
+        embedding["dtype"] = cfg.reference.dtype
     if cpu:
-        embedding.update(device_ids=["cpu"], dtype="float32", gpu_sharing=None)
+        # CPU admission forbids device VRAM; never inherit a GPU profile reservation.
+        embedding.update(device_ids=["cpu"], gpu_sharing=None, max_vram_bytes_per_worker=0)
     else:
         embedding["gpu_sharing"] = {
             "mode": "host_lease",
@@ -1028,7 +1124,8 @@ def run_variant(
     cpu: bool,
     *,
     frozen_inputs: Mapping[str, bytes] | None = None,
-) -> dict[str, list[dict[str, Any]]]:
+    reference: bool = False,
+) -> dict[str, Any]:
     from image_correction.b3_cluster_smoke import OwnedScratch, generate_material
     from image_correction.cli import main as project_main
     from image_correction.config import load_runtime_settings
@@ -1038,16 +1135,30 @@ def run_variant(
         + "-"
         + arm
         + ("-candidate" if candidate else "-current")
-        + ("-cpu-float32" if cpu else "-gpu")
+        + (
+            f"-reference-{cfg.reference.device}-{cfg.reference.dtype}"
+            if reference
+            else f"-cpu-{cfg.reference.dtype}"
+            if cpu
+            else "-gpu"
+        )
     )
-    output = run / name
-    output.mkdir(exist_ok=False)
-    with failure_scope(output, "parent_variant"):
+    # Establish support and frozen input authority before deriving a precision name.
+    # A refused preflight has no measured precision and retains its generic location.
+    with failure_scope(run / name, "parent_variant"):
         require_removal_support(file_owner())
         inputs = (
             frozen_inputs if frozen_inputs is not None else verify_tracked_inputs(root, source, run)
         )
         base_bytes = inputs[paths[backend.family + "_profile"].relative_to(source).as_posix()]
+        if not (reference or cpu):
+            dtype = yaml.safe_load(base_bytes)["knowledge"]["embedding"]["dtype"]
+            if dtype not in ("float32", "float16", "bfloat16"):
+                raise RuntimeError("profile precision invalid")
+            name = name.removesuffix("-gpu") + f"-cuda-{dtype}"
+    output = run / name
+    output.mkdir(exist_ok=False)
+    with failure_scope(output, "parent_variant"):
         dataset_bytes = inputs[paths["dataset"].relative_to(source).as_posix()]
         sanity_bytes = inputs[paths["sanity_dataset"].relative_to(source).as_posix()]
         baseline = gpu_sample(cfg.resource_probe_seconds)
@@ -1059,7 +1170,7 @@ def run_variant(
         if not port_free(backend.port):
             raise RuntimeError("embedding port already owned")
         owned = OwnedScratch.create(root)
-        results: dict[str, list[dict[str, Any]]] = {}
+        results: dict[str, Any] = {}
         samples = []
         sampling_errors = []
         stop_sampling = threading.Event()
@@ -1102,7 +1213,9 @@ def run_variant(
                         base_bytes,
                     )
                 )
-                raw = overlay(base_bytes, root, owned, cfg, backend, candidate, cpu)
+                raw = overlay(
+                    base_bytes, root, owned, cfg, backend, candidate, cpu, reference=reference
+                )
                 frozen = json.loads((run / "tracked-inputs.json").read_bytes())[
                     embedding_manifest_inputs()[backend.family]
                 ]
@@ -1148,6 +1261,10 @@ def run_variant(
                     "--poll",
                     str(cfg.poll_seconds),
                 ]
+                if reference or cpu:
+                    # The E3 profile owns this choice; services outside E3 are unaffected.
+                    command.extend(["--allow-tf32", str(cfg.reference.allow_tf32).lower()])
+                    env.pop("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", None)
                 write_json(output / "command.json", command)
                 sampler.start()
                 sampler_started = True
@@ -1213,6 +1330,20 @@ def run_variant(
                         )
                         if identity["family"] != backend.family:
                             raise RuntimeError("served family mismatch")
+                        selected = raw["knowledge"]["embedding"]
+                        if identity["dtype"] != selected["dtype"]:
+                            raise RuntimeError("served precision mismatch")
+                        precision: dict[str, Any] = {
+                            "device": "cpu" if cpu else "cuda",
+                            "device_ids": selected["device_ids"],
+                            "dtype": identity["dtype"],
+                        }
+                        if reference or cpu:
+                            precision = reference_precision_evidence(
+                                output, precision, cfg.reference.allow_tf32
+                            )
+                        results["precision"] = precision
+                        write_json(output / "precision.json", precision)
                         write_json(output / "service-info.json", info.json())
                         startup = time.perf_counter() - start
                         _, first_request = request_embeddings(
@@ -1396,6 +1527,71 @@ def cooldown(cfg: ComparisonConfig, run_dir: Path, number: int) -> None:
     write_json(run_dir / f"cooldown-{number}-end.json", {"utc": datetime.now(UTC).isoformat()})
 
 
+def measure_variants(
+    root: Path,
+    source: Path,
+    run_dir: Path,
+    cfg: ComparisonConfig,
+    paths: dict[str, Path],
+    inputs: Mapping[str, bytes],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run all selected variants through the same admission and closure boundary."""
+    results: dict[str, Any] = {}
+
+    def measure(label: str, backend: Any, arm: str, candidate: bool, reference: bool) -> str:
+        value = run_variant(
+            root,
+            source,
+            run_dir,
+            cfg,
+            paths,
+            backend,
+            arm,
+            candidate,
+            reference and cfg.reference.device == "cpu",
+            frozen_inputs=inputs,
+            reference=reference,
+        )
+        precision = value["precision"]
+        key = f"{label}-{precision['device']}-{precision['dtype']}"
+        results[key] = value
+        return key
+
+    qwen, gemma = cfg.backends
+    qwen_key = measure("qwen-current", qwen, "baseline", False, False)
+    cooldown(cfg, run_dir, 1)
+    measure("qwen-candidate", qwen, "baseline", True, False)
+    gemma_keys = []
+    for index, arm in enumerate(cfg.gemma_arms):
+        cooldown(cfg, run_dir, index + 2)
+        gemma_keys.append(measure(f"gemma-{arm}", gemma, arm, False, False))
+    if cfg.reference.enabled:
+        if cfg.reference.device == "cuda":
+            cooldown(cfg, run_dir, len(cfg.gemma_arms) + 2)
+        reference_key = measure("gemma-reference", gemma, "baseline", False, True)
+        if reference_key != cfg.reference.result_key:
+            raise RuntimeError("served precision mismatch")
+    paired: dict[str, Any] = {}
+    baseline = results[gemma_keys[0]]
+    for form in cfg.text_forms:
+        a, b = results[qwen_key][form], baseline[form]
+        paired[form] = {
+            "qwen_minus_gemma": bootstrap_ranking(a, cfg.k_values, cfg.calibration, b),
+        }
+        if cfg.reference.enabled:
+            paired[form][
+                f"gemma-{baseline['precision']['dtype']}-vs-"
+                f"{cfg.reference.device}-{cfg.reference.dtype}-max-cosine-drift"
+            ] = max(
+                abs(r["scores"][key] - other["scores"][key])
+                for r, other in zip(b, results[reference_key][form], strict=True)
+                for key in r["scores"]
+            )
+        else:
+            paired[form]["reference_drift"] = "not_run: reference disabled by configuration"
+    return results, paired
+
+
 def run(args: argparse.Namespace) -> Path:
     require_removal_support(file_owner())
     root = args.root.resolve(strict=True)
@@ -1467,65 +1663,13 @@ def run(args: argparse.Namespace) -> Path:
                 )
             results: dict[str, Any] = {}
             try:
-                qwen, gemma = cfg.backends
-                for candidate in (False, True):
-                    if candidate:
-                        cooldown(cfg, run_dir, 1)
-                    results[f"qwen-{'candidate' if candidate else 'current'}"] = run_variant(
-                        root,
-                        source,
-                        run_dir,
-                        cfg,
-                        paths,
-                        qwen,
-                        "baseline",
-                        candidate,
-                        False,
-                        frozen_inputs=inputs,
-                    )
-                for arm_index, arm in enumerate(cfg.gemma_arms):
-                    cooldown(cfg, run_dir, arm_index + 2)
-                    results[f"gemma-{arm}"] = run_variant(
-                        root,
-                        source,
-                        run_dir,
-                        cfg,
-                        paths,
-                        gemma,
-                        arm,
-                        False,
-                        False,
-                        frozen_inputs=inputs,
-                    )
-                if cfg.gemma_cpu_float32_reference:
-                    results["gemma-cpu-float32"] = run_variant(
-                        root,
-                        source,
-                        run_dir,
-                        cfg,
-                        paths,
-                        gemma,
-                        "baseline",
-                        False,
-                        True,
-                        frozen_inputs=inputs,
-                    )
-                paired = {}
-                for form in cfg.text_forms:
-                    a, b = results["qwen-current"][form], results["gemma-baseline"][form]
-                    paired[form] = {
-                        "qwen_minus_gemma": bootstrap_ranking(a, cfg.k_values, cfg.calibration, b),
-                        "gemma_bf16_vs_cpu_fp32_max_cosine_drift": max(
-                            abs(r["scores"][key] - other["scores"][key])
-                            for r, other in zip(b, results["gemma-cpu-float32"][form], strict=True)
-                            for key in r["scores"]
-                        ),
-                    }
+                results, paired = measure_variants(root, source, run_dir, cfg, paths, inputs)
                 write_json(run_dir / "paired-summary.json", paired)
                 write_json(
                     run_dir / "result.json",
                     {
                         "status": "measured",
+                        "variants": {key: value["precision"] for key, value in results.items()},
                         "classes": ["gpu_live", "performance", "quality_review"],
                         "text_to_image": "not_run: A4 rendered references absent",
                         "default_switch": "user decision only",
@@ -1567,6 +1711,7 @@ def main() -> int:
     parser.add_argument("--arm", choices=["baseline", "titled"])
     parser.add_argument("--stop", type=Path)
     parser.add_argument("--poll", type=float)
+    parser.add_argument("--allow-tf32", choices=["true", "false"])
     args = parser.parse_args()
     try:
         if args.child:

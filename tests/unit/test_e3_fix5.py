@@ -384,10 +384,15 @@ def test_real_git_all_eight_input_bindings(runner: Any) -> None:
         data = subprocess.run(
             ["git", "show", f"{commit}:{relative}"], cwd=ROOT, capture_output=True, check=True
         ).stdout
-        assert (
-            TrackedInputBinding(path=relative, sha256=hashlib.sha256(data).hexdigest()).read(ROOT)
-            == data
-        )
+        binding = TrackedInputBinding(path=relative, sha256=hashlib.sha256(data).hexdigest())
+        current = (ROOT / relative).read_bytes()
+        if current != data:
+            # An implementation assignment may change tracked inputs before a PM commit.
+            # The old commit's binding must refuse these new bytes, never rebind them.
+            with pytest.raises(TrackedInputError, match="sha256_mismatch"):
+                binding.read(ROOT)
+        else:
+            assert binding.read(ROOT) == data
 
 
 @pytest.mark.parametrize(

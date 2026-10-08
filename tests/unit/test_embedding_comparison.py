@@ -15,6 +15,8 @@ from typing import Any, ClassVar
 import httpx
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 import image_correction
@@ -24,6 +26,7 @@ from image_correction.embedding_comparison import (
     ComparisonConfig,
     Query,
     Record,
+    ReferenceConfig,
     binomial_upper,
     bootstrap_ranking,
     calibrate,
@@ -211,8 +214,9 @@ def test_calibration_setting_override(config: ComparisonConfig, name: str) -> No
         {"gemma_arms": ["titled", "baseline"]},
         {"text_forms": ["prose_v1"]},
         {"embedding_passes": 1},
-        {"gemma_cpu_float32_reference": False},
-        {"gemma_cpu_float32_reference": 1},
+        {"reference": {"enabled": True, "device": "cuda", "dtype": "float16", "allow_tf32": False}},
+        {"reference": {"enabled": 1, "device": "cuda", "dtype": "float32", "allow_tf32": False}},
+        {"gemma_cpu_float32_reference": True},
         {"gemma_mrl_dimensions": [128]},
         {"poll_seconds": 999.0},
         {"lease_seconds": 601.0},
@@ -605,6 +609,7 @@ def test_latency_consumes_config_with_labelled_request_double(
     assert "not_run" in raw["warm_latency"]
 
 
+@pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize(
     "failure_mode",
     [
@@ -634,11 +639,18 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failure_mode: str,
+    reference: bool,
 ) -> None:
     import image_correction.b3_cluster_smoke as b3
     import image_correction.cli as cli
     import image_correction.config as runtime_config
 
+    backend = config.backends[1 if reference else 0]
+    variant_name = (
+        backend.family
+        + "-baseline-current-"
+        + ("reference-cuda-float32" if reference else "gpu" if runner.retaining else "cuda-float16")
+    )
     events = []
     reaper_faults: dict[str, BaseException] = {
         "reap_runtime": RuntimeError("owned descendants remain"),
@@ -716,14 +728,19 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     if failure_mode == "configuration":
         real_overlay = runner.overlay
 
-        def invalid_overlay(*args: Any) -> dict[str, Any]:
-            raw: dict[str, Any] = real_overlay(*args)
+        def invalid_overlay(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            raw: dict[str, Any] = real_overlay(*args, **kwargs)
             del raw["service_profile"]
             return raw
 
         monkeypatch.setattr(runner, "overlay", invalid_overlay)
     monkeypatch.setattr(runner.ssl, "create_default_context", lambda **kwargs: None)
-    identity = {"family": "qwen3_embedding", "model": "labelled-double", "dimensions": 2}
+    identity = {
+        "family": backend.family,
+        "model": "labelled-double",
+        "dimensions": 2,
+        "dtype": "float32" if reference else "float16",
+    }
     monkeypatch.setattr(
         runner.EmbeddingRunIdentity,
         "from_service_info",
@@ -749,6 +766,27 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         )
         if failure_mode == "start":
             raise PermissionError("labelled start failure")
+        output = Path(command[command.index("--output") + 1])
+        if reference:
+            assert command[command.index("--allow-tf32") + 1] == "false"
+            assert "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE" not in kwargs["env"]
+            runner.write_json(
+                output / "child-environment.json",
+                {
+                    "precision": {
+                        "device": "cuda",
+                        "device_ids": ["CUDA0"],
+                        "dtype": "float32",
+                        "tf32": {
+                            "requested_allow_tf32": False,
+                            "cuda_matmul_allow_tf32": False,
+                            "cudnn_allow_tf32": False,
+                        },
+                    }
+                },
+            )
+        else:
+            assert "--allow-tf32" not in command
         return PopenDouble()
 
     monkeypatch.setattr(runner.subprocess, "Popen", popen_double)
@@ -794,7 +832,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
             return {"forced": False, "exit_code": 0, "descendants_remaining": 1}
         if failure_mode in {"child_exit", "success", "scratch_before", "scratch_after"}:
             # A healthy-looking final snapshot must not override a failed process exit.
-            target = tmp_path / "runs/qwen3_embedding-baseline-current-gpu/child-lifecycle.json"
+            target = tmp_path / "runs" / variant_name / "child-lifecycle.json"
             target.write_text(
                 json.dumps(
                     {
@@ -845,10 +883,14 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     monkeypatch.setattr(runner, "load_dataset", frozen_dataset_loader)
     run_dir = tmp_path / "runs"
     run_dir.mkdir()
-    base_profile = ROOT / "configs/services/embedding-b3-single-gpu.example.yaml"
+    base_profile = (
+        ROOT
+        / "configs/services"
+        / ("embedding-gemma2.example.yaml" if reference else "embedding-b3-single-gpu.example.yaml")
+    )
     paths = {
-        "qwen3_embedding_profile": base_profile,
-        "qwen3_embedding_interpreter": tmp_path / "python",
+        backend.family + "_profile": base_profile,
+        backend.family + "_interpreter": tmp_path / "python",
         "temp_parent": tmp_path / ".tmp/e3",
         "cache_parent": tmp_path / ".cache/e3",
         "dataset": DATA / "synthetic-v1.jsonl",
@@ -888,9 +930,18 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
             runner.CleanupUnsupportedError, match="shared_namespace_binding_unavailable"
         ):
             runner.run_variant(
-                tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
+                tmp_path,
+                ROOT,
+                run_dir,
+                config,
+                paths,
+                backend,
+                "baseline",
+                False,
+                False,
+                reference=reference,
             )
-        directory = run_dir / "qwen3_embedding-baseline-current-gpu"
+        directory = run_dir / variant_name
         assert not events
         assert not (directory / "baseline.json").exists()
         assert json.loads((directory / "failure.json").read_bytes())["reason"] == (
@@ -919,9 +970,18 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         else pytest.raises(expected_error, match=reasons[failure_mode]) as caught,
     ):
         runner.run_variant(
-            tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
+            tmp_path,
+            ROOT,
+            run_dir,
+            config,
+            paths,
+            backend,
+            "baseline",
+            False,
+            False,
+            reference=reference,
         )
-    directory = run_dir / "qwen3_embedding-baseline-current-gpu"
+    directory = run_dir / variant_name
     assert (directory / "failure.json").is_file() == (failure_mode != "success")
     if failure_mode == "configuration":
         failure = json.loads((directory / "failure.json").read_text())
@@ -1230,9 +1290,15 @@ def test_overlay_overrides_reach_validated_service_schema(
         assert embedding.device_ids == ("cpu",)
         assert embedding.dtype == "float32"
         assert embedding.gpu_sharing is None
+        assert embedding.max_vram_bytes_per_worker == 0
     else:
         assert embedding.gpu_sharing is not None
         assert embedding.gpu_sharing.lease_timeout_seconds == 5.0
+        base = yaml.safe_load((ROOT / "configs/services" / name).read_bytes())
+        assert (
+            embedding.max_vram_bytes_per_worker
+            == base["knowledge"]["embedding"]["max_vram_bytes_per_worker"]
+        )
     if position == 0:
         assert embedding.instruction == cfg.qwen_candidate_instruction
 
@@ -1253,3 +1319,607 @@ def test_cooldown_consumes_override_without_real_sleep(
     assert elapsed == [301.0]
     assert json.loads((tmp_path / "cooldown-1-start.json").read_text())["seconds"] == 301.0
     assert (tmp_path / "cooldown-1-end.json").is_file()
+
+
+@pytest.mark.parametrize("inherited_vram", [1, 3_221_225_472])
+@pytest.mark.parametrize("original_profile", [False, True])
+def test_cpu_profile_first_request_admission_and_error_mapping(
+    runner: Any,
+    config: ComparisonConfig,
+    tmp_path: Path,
+    inherited_vram: int,
+    original_profile: bool,
+) -> None:
+    """Real admission/scheduler/HTTP; labelled inventory and model, no live inference."""
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.embedding_gemma2_artifacts import EmbeddingGemma2Prompts
+    from image_correction.embedding_gemma2_backend import (
+        EmbeddingGemma2BackendError,
+        _admit_resources,
+    )
+    from image_correction.embedding_server import create_managed_embedding_app
+    from image_correction.knowledge_runtime import assemble_knowledge_runtime_settings
+    from image_correction.managed_embeddings import (
+        ManagedEmbeddingBackendResult,
+        ManagedEmbeddingService,
+        ManagedEmbeddingSettings,
+    )
+    from image_correction.qwen_embedding_backend import _DeviceSelection
+    from image_correction.resource_envelope import HostMemory, ResourceInventory
+
+    base = yaml.safe_load((ROOT / "configs/services/embedding-gemma2.example.yaml").read_bytes())
+    base["knowledge"]["embedding"]["max_vram_bytes_per_worker"] = inherited_vram
+    owned_run = tmp_path / ".tmp/owned-double"
+    owned_run.mkdir(parents=True)
+    raw = runner.overlay(
+        yaml.safe_dump(base).encode(),
+        tmp_path,
+        SimpleNamespace(run=owned_run),
+        config,
+        config.backends[1],
+        False,
+        True,
+    )
+    # All comparison inputs, budgets and deadlines stay explicit and byte-value equal.
+    expected = base["knowledge"]["embedding"]
+    for key in (
+        "max_batch_inputs",
+        "max_length_tokens",
+        "max_concurrent_requests",
+        "worker_count",
+        "request_timeout_seconds",
+        "max_ram_bytes",
+        "modalities",
+        "snapshot_path",
+    ):
+        assert raw["knowledge"]["embedding"][key] == expected[key]
+    assert raw["knowledge"]["embedding_service"]["request_timeout_seconds"] == 65.0
+    if original_profile:
+        raw["knowledge"]["embedding"]["max_vram_bytes_per_worker"] = inherited_vram
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    runtime = assemble_knowledge_runtime_settings(resolved)
+    settings = runtime.managed_embedding
+    assert settings is not None
+    dimensions = settings.dimensions
+    events: list[str] = []
+
+    class ModelDouble:
+        async def encode_role(self, texts: Any, *, role: str) -> ManagedEmbeddingBackendResult:
+            assert list(texts) == ["startup probe"] and role == "query"
+            events.append("encode")
+            return ManagedEmbeddingBackendResult(
+                vectors=((1.0, *([0.0] * (dimensions - 1))),), token_counts=(3,)
+            )
+
+        async def aclose(self) -> None:
+            events.append("close")
+
+    async def factory(settings: ManagedEmbeddingSettings, *, device_id: str) -> Any:
+        assert device_id == "cpu"
+        events.append("worker-start")
+        try:
+            _admit_resources(
+                settings,
+                _DeviceSelection(torch_device="cpu", inventory_id=None),
+                ResourceInventory(HostMemory(32_000_000_000, 16_000_000_000), ()),
+                images_enabled=True,
+            )
+        except EmbeddingGemma2BackendError as error:
+            events.append(error.code)
+            raise
+        events.append("load-double")
+        return ModelDouble()
+
+    service = ManagedEmbeddingService(settings=settings, backend_factory=factory)
+    app = create_managed_embedding_app(
+        service=service,
+        api_settings=runtime.managed_embedding_api,
+        model=settings.model,
+        dimensions=settings.dimensions,
+        prompts=EmbeddingGemma2Prompts(
+            query_prompt_name="SearchQuery",
+            query="task: search result | query: ",
+            document_prompt_name="Document",
+            document="title: none | text: ",
+        ),
+    )
+    with TestClient(app) as client:
+        identity = client.get("/v1/service-info").json()["identity"]
+
+        class HttpxBoundaryDouble:
+            def post(self, *args: Any, **kwargs: Any) -> httpx.Response:
+                # Installed Starlette's in-process client uses httpx2; production E3
+                # uses pinned httpx. Adapt only that test transport, keeping HTTP bytes.
+                response = client.post(*args, **kwargs)
+                return httpx.Response(
+                    response.status_code,
+                    content=response.content,
+                    headers=response.headers,
+                    request=httpx.Request("POST", "https://127.0.0.1/v1/embeddings"),
+                )
+
+        boundary = HttpxBoundaryDouble()
+        if original_profile:
+            with (
+                pytest.raises(httpx.HTTPStatusError) as caught,
+                runner.failure_scope(tmp_path, "parent_variant"),
+            ):
+                runner.request_embeddings(
+                    boundary, settings.family, identity, ["startup probe"], "query", 1e-5
+                )
+            assert caught.value.response.status_code == 503
+            failure = json.loads((tmp_path / "failure.json").read_text())
+            assert failure["http_status_code"] == 503
+            assert failure["service_error_code"] == "managed_embedding_backend_unavailable"
+            assert events == ["worker-start", "managed_embedding_vram_invalid"]
+        else:
+            vectors, _ = runner.request_embeddings(
+                boundary, settings.family, identity, ["startup probe"], "query", 1e-5
+            )
+            assert len(vectors) == 1
+    assert service.snapshot().closed and service.snapshot().worker_count == 0
+    assert service.snapshot().admitted == service.snapshot().completed == 1
+    if not original_profile:
+        assert events == ["worker-start", "load-double", "encode", "close"]
+
+
+@pytest.mark.parametrize(
+    "status,code",
+    [
+        (400, "invalid_request"),
+        (503, "service_busy"),
+        (504, "managed_embedding_timeout"),
+        (504, "request_timeout"),
+    ],
+)
+def test_http_failure_evidence_persists_status_code_without_payload(
+    runner: Any, tmp_path: Path, status: int, code: str
+) -> None:
+    response = httpx.Response(
+        status,
+        json={"error": {"code": code, "message": "private-body-marker"}},
+        headers={"x-request-id": "private-header-marker"},
+        request=httpx.Request("POST", "https://127.0.0.1/private-url-marker"),
+    )
+    with (
+        pytest.raises(httpx.HTTPStatusError) as caught,
+        runner.failure_scope(tmp_path, "parent_variant"),
+    ):
+        response.raise_for_status()
+    failure = json.loads((tmp_path / "failure.json").read_text())
+    assert failure["http_status_code"] == status
+    assert failure["service_error_code"] == code
+    assert "private-" not in json.dumps(failure)
+    assert failure["reason"] == "exception message redacted; inspect traceback frame locations"
+    outer = RuntimeError("owned process closure evidence missing")
+    outer.__cause__ = caught.value
+    chain = runner.failure_reason(outer)
+    assert chain["reason"] == "owned process closure evidence missing"
+    assert chain["prior_failure"]["http_status_code"] == status
+    assert chain["prior_failure"]["service_error_code"] == code
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not JSON private-marker",
+        b"[]",
+        b"null",
+        b'"text"',
+        b'{"error":null}',
+        b'{"error":[]}',
+        b'{"error":{"code":[]}}',
+        b'{"error":{"code":"private-marker"}}',
+        b'{"error":{"code":"request_timeout "}}',
+        b'{"error":{"code":"request_timeout"},"padding":"' + b"x" * 4096 + b'"}',
+        b"[" * 1000 + b"]" * 1000,
+    ],
+)
+def test_http_failure_evidence_rejects_untrusted_body_shapes(runner: Any, body: bytes) -> None:
+    response = httpx.Response(502, content=body, request=httpx.Request("POST", "https://127.0.0.1"))
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        response.raise_for_status()
+    detail = runner.failure_reason(caught.value)
+    assert detail["http_status_code"] == 502
+    assert detail["service_error_code"] == "unrecognized_service_error"
+    assert "private-marker" not in json.dumps(detail)
+
+
+def test_http_failure_unread_stream_does_not_mask_original_exception(runner: Any) -> None:
+    response = httpx.Response(
+        503,
+        stream=httpx.ByteStream(b"private-body-marker"),
+        request=httpx.Request("POST", "https://127.0.0.1"),
+    )
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        response.raise_for_status()
+    detail = runner.failure_reason(caught.value)
+    assert detail["http_status_code"] == 503
+    assert detail["service_error_code"] == "unrecognized_service_error"
+    assert "private-body-marker" not in json.dumps(detail)
+
+
+@given(code=st.text())
+def test_http_failure_code_projection_is_an_exact_allowlist(code: str) -> None:
+    specification = importlib.util.spec_from_file_location(
+        "e3_failure_property", Path(os.environ.get("E3_RUNNER_PATH", str(SCRIPT)))
+    )
+    assert specification and specification.loader
+    runner = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(runner)
+    response = httpx.Response(
+        503,
+        json={"error": {"code": code, "message": "private-marker"}},
+        request=httpx.Request("POST", "https://127.0.0.1"),
+    )
+    error = httpx.HTTPStatusError("private-marker", request=response.request, response=response)
+    assert runner.http_failure_evidence(error) == {
+        "http_status_code": 503,
+        "service_error_code": code
+        if code in runner.SAFE_SERVICE_ERROR_CODES
+        else "unrecognized_service_error",
+    }
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [("enabled", False), ("device", "cpu"), ("dtype", "bfloat16"), ("allow_tf32", True)],
+)
+def test_reference_nondefault_override(config: ComparisonConfig, name: str, value: Any) -> None:
+    raw = config.model_dump()
+    raw["reference"][name] = value
+    selected = ComparisonConfig.model_validate(raw).reference
+    assert getattr(selected, name) == value
+    assert selected.result_key == f"gemma-reference-{selected.device}-{selected.dtype}"
+
+
+@pytest.mark.parametrize("name", list(ReferenceConfig.model_fields))
+def test_reference_fields_require_explicit_profile_values(
+    config: ComparisonConfig, name: str
+) -> None:
+    raw = config.model_dump()
+    del raw["reference"][name]
+    with pytest.raises(ValidationError):
+        ComparisonConfig.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"dtype": "float16"},
+        {"device": "CUDA0"},
+        {"allow_tf32": 0},
+        {"enabled": "false"},
+        {"extra": 1},
+    ],
+)
+def test_reference_rejects_invalid_values(config: ComparisonConfig, change: dict[str, Any]) -> None:
+    raw = config.model_dump()
+    raw["reference"].update(change)
+    with pytest.raises(ValidationError):
+        ComparisonConfig.model_validate(raw)
+
+
+@given(device=st.sampled_from(["cpu", "cuda"]), dtype=st.sampled_from(["float32", "bfloat16"]))
+def test_reference_names_never_relabel_precision(device: str, dtype: str) -> None:
+    selected = ReferenceConfig.model_validate(
+        {"enabled": True, "device": device, "dtype": dtype, "allow_tf32": False}
+    )
+    assert selected.result_key == f"gemma-reference-{device}-{dtype}"
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+@pytest.mark.parametrize("allow_tf32", [False, True])
+def test_reference_overlay_reaches_real_service_configuration(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, device: str, dtype: str, allow_tf32: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.knowledge_runtime import assemble_knowledge_runtime_settings
+
+    raw_config = config.model_dump()
+    raw_config["reference"] = {
+        "enabled": True,
+        "device": device,
+        "dtype": dtype,
+        "allow_tf32": allow_tf32,
+    }
+    cfg = ComparisonConfig.model_validate(raw_config)
+    profile = ROOT / "configs/services/embedding-gemma2.example.yaml"
+    base = yaml.safe_load(profile.read_bytes())["knowledge"]["embedding"]
+    owned = SimpleNamespace(run=tmp_path / ".tmp/dummy-owner")
+    owned.run.mkdir(parents=True)
+    raw = runner.overlay(
+        profile, tmp_path, owned, cfg, cfg.backends[1], False, device == "cpu", reference=True
+    )
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    managed = assemble_knowledge_runtime_settings(resolved).managed_embedding
+    assert managed is not None
+    assert managed.dtype == dtype
+    assert managed.device_ids == (("cpu",) if device == "cpu" else ("CUDA0",))
+    assert managed.max_ram_bytes == base["max_ram_bytes"]
+    if device == "cpu":
+        assert managed.max_vram_bytes_per_worker == 0
+        assert resolved.settings.knowledge is not None
+        assert resolved.settings.knowledge.embedding.gpu_sharing is None
+    else:
+        assert managed.max_vram_bytes_per_worker == base["max_vram_bytes_per_worker"]
+        assert resolved.settings.knowledge is not None
+        sharing = resolved.settings.knowledge.embedding.gpu_sharing
+        assert sharing is not None and sharing.mode == "host_lease"
+        assert sharing.lease_timeout_seconds == cfg.lease_seconds
+
+
+@pytest.mark.parametrize(
+    "enabled,device,dtype",
+    [(True, "cuda", "float32"), (True, "cpu", "bfloat16"), (False, "cuda", "float32")],
+)
+def test_reference_variant_schedule_and_result_keys(
+    runner: Any,
+    config: ComparisonConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    device: str,
+    dtype: str,
+) -> None:
+    cfg = ComparisonConfig.model_validate(
+        config.model_dump()
+        | {
+            "reference": {
+                "enabled": enabled,
+                "device": device,
+                "dtype": dtype,
+                "allow_tf32": False,
+            }
+        }
+    )
+    calls: list[Any] = []
+
+    def measured(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        is_reference = kwargs["reference"]
+        calls.append(("variant", args[5].family, args[8], is_reference))
+        assert kwargs["frozen_inputs"] == {"frozen": b"input"}
+        assert args[8] is (is_reference and device == "cpu")
+        value: dict[str, Any] = {
+            form: [{"scores": {"record": 0.50 if is_reference else 0.75}}]
+            for form in cfg.text_forms
+        }
+        value["precision"] = {
+            "device": device if is_reference else "cuda",
+            "dtype": dtype if is_reference else "bfloat16",
+        }
+        return value
+
+    monkeypatch.setattr(runner, "run_variant", measured)
+    monkeypatch.setattr(runner, "cooldown", lambda *args: calls.append(("cooldown", args[2])))
+    monkeypatch.setattr(runner, "bootstrap_ranking", lambda *args: {"labelled_double": True})
+    results, paired = runner.measure_variants(
+        tmp_path, ROOT, tmp_path, cfg, {}, {"frozen": b"input"}
+    )
+    assert len(results) == (5 if enabled else 4)
+    assert "qwen-current-cuda-bfloat16" in results
+    assert "gemma-baseline-cuda-bfloat16" in results
+    assert [call[1] for call in calls if call[0] == "cooldown"] == (
+        [1, 2, 3, 4] if enabled and device == "cuda" else [1, 2, 3]
+    )
+    if enabled:
+        assert cfg.reference.result_key in results
+        assert calls[-1] == ("variant", "embeddinggemma2", device == "cpu", True)
+        for row in paired.values():
+            assert row[f"gemma-bfloat16-vs-{device}-{dtype}-max-cosine-drift"] == 0.25
+    else:
+        assert all("reference" not in key for key in results)
+        assert all(row["reference_drift"].startswith("not_run:") for row in paired.values())
+
+
+@pytest.mark.parametrize("allow_tf32", [False, True, None])
+def test_tf32_policy_sets_both_backends_and_records_readback(
+    runner: Any, allow_tf32: bool | None
+) -> None:
+    from types import SimpleNamespace
+
+    torch = SimpleNamespace(
+        backends=SimpleNamespace(
+            cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=True)),
+            cudnn=SimpleNamespace(allow_tf32=True),
+        )
+    )
+    evidence = runner.tf32_policy(torch, allow_tf32)
+    expected = True if allow_tf32 is None else allow_tf32
+    assert evidence == {
+        "requested_allow_tf32": allow_tf32,
+        "cuda_matmul_allow_tf32": expected,
+        "cudnn_allow_tf32": expected,
+    }
+
+
+def test_tf32_policy_refuses_ineffective_setter(runner: Any) -> None:
+    from types import SimpleNamespace
+
+    class RefusingBackend:
+        @property
+        def allow_tf32(self) -> bool:
+            return True
+
+        @allow_tf32.setter
+        def allow_tf32(self, value: bool) -> None:
+            pass  # Labelled runtime double refuses this policy.
+
+    torch = SimpleNamespace(
+        backends=SimpleNamespace(
+            cuda=SimpleNamespace(matmul=RefusingBackend()),
+            cudnn=RefusingBackend(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="reference TF32 policy was not applied"):
+        runner.tf32_policy(torch, False)
+
+
+@pytest.mark.parametrize(
+    "field,value,error",
+    [
+        ("dtype", "bfloat16", "served precision mismatch"),
+        ("device", "cpu", "served precision mismatch"),
+        ("device_ids", ["CUDA1"], "served precision mismatch"),
+        ("requested_allow_tf32", True, "reference TF32 policy was not applied"),
+        ("cuda_matmul_allow_tf32", True, "reference TF32 policy was not applied"),
+        ("cudnn_allow_tf32", True, "reference TF32 policy was not applied"),
+        ("cudnn_allow_tf32", 0, "reference TF32 policy was not applied"),
+        ("cudnn_allow_tf32", None, "reference TF32 policy was not applied"),
+    ],
+)
+def test_parent_reference_precision_evidence_refuses_mismatch(
+    runner: Any, tmp_path: Path, field: str, value: Any, error: str
+) -> None:
+    selected = {"device": "cuda", "device_ids": ["CUDA0"], "dtype": "float32"}
+    actual: dict[str, Any] = {
+        **selected,
+        "tf32": {
+            "requested_allow_tf32": False,
+            "cuda_matmul_allow_tf32": False,
+            "cudnn_allow_tf32": False,
+        },
+    }
+    if field in selected:
+        actual[field] = value
+    else:
+        actual["tf32"][field] = value
+    runner.write_json(tmp_path / "child-environment.json", {"precision": actual})
+    with pytest.raises(RuntimeError, match=error):
+        runner.reference_precision_evidence(tmp_path, selected, False)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_reference_gpu_admission_uses_selected_weight_precision(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, dtype: str
+) -> None:
+    from types import SimpleNamespace
+
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.embedding_gemma2_backend import (
+        EMBEDDINGGEMMA2_TEXT_IMAGE_WEIGHT_BYTES,
+        EmbeddingGemma2BackendError,
+        _admit_resources,
+    )
+    from image_correction.knowledge_runtime import assemble_knowledge_runtime_settings
+    from image_correction.managed_embeddings import ManagedEmbeddingSettings
+    from image_correction.qwen_embedding_backend import _DeviceSelection
+    from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+
+    cfg = ComparisonConfig.model_validate(
+        config.model_dump()
+        | {
+            "reference": {
+                "enabled": True,
+                "device": "cuda",
+                "dtype": dtype,
+                "allow_tf32": False,
+            }
+        }
+    )
+    owned = SimpleNamespace(run=tmp_path / ".tmp/dummy-owner")
+    owned.run.mkdir(parents=True)
+    raw = runner.overlay(
+        ROOT / "configs/services/embedding-gemma2.example.yaml",
+        tmp_path,
+        owned,
+        cfg,
+        cfg.backends[1],
+        False,
+        False,
+        reference=True,
+    )
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    settings = assemble_knowledge_runtime_settings(resolved).managed_embedding
+    assert settings is not None
+    # Labelled inventory only: no discovery, CUDA use or model load.
+    inventory = ResourceInventory(
+        HostMemory(32_000_000_000, 16_000_000_000), (DeviceMemory(0, 8_000_000_000, 8_000_000_000),)
+    )
+    selection = _DeviceSelection(torch_device="cuda:0", inventory_id=0)
+    required = EMBEDDINGGEMMA2_TEXT_IMAGE_WEIGHT_BYTES * (2 if dtype == "float32" else 1)
+    for budget in (required - 1, required):
+        selected = ManagedEmbeddingSettings.model_validate(
+            settings.model_dump() | {"max_vram_bytes_per_worker": budget}
+        )
+        if budget < required:
+            with pytest.raises(EmbeddingGemma2BackendError) as caught:
+                _admit_resources(selected, selection, inventory, images_enabled=True)
+            assert caught.value.code == "managed_embedding_vram_unavailable"
+        else:
+            _admit_resources(selected, selection, inventory, images_enabled=True)
+
+
+@pytest.mark.parametrize(
+    "family,dtype",
+    [
+        ("qwen3_embedding", "float16"),
+        ("qwen3_embedding", "float32"),
+        ("qwen3_embedding", "bfloat16"),
+        ("embeddinggemma2", "float32"),
+        ("embeddinggemma2", "bfloat16"),
+    ],
+)
+def test_regular_variants_preserve_user_selected_model_precision(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, family: str, dtype: str
+) -> None:
+    from types import SimpleNamespace
+
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.knowledge_runtime import assemble_knowledge_runtime_settings
+
+    backend = next(backend for backend in config.backends if backend.family == family)
+    name = "embedding-gemma2" if family == "embeddinggemma2" else "embedding-b3-single-gpu"
+    raw = yaml.safe_load((ROOT / f"configs/services/{name}.example.yaml").read_bytes())
+    raw["knowledge"]["embedding"]["dtype"] = dtype
+    owned = SimpleNamespace(run=tmp_path / ".tmp/dummy-owner")
+    owned.run.mkdir(parents=True)
+    raw = runner.overlay(
+        yaml.safe_dump(raw).encode(), tmp_path, owned, config, backend, False, False
+    )
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    managed = assemble_knowledge_runtime_settings(resolved).managed_embedding
+    assert managed is not None and managed.dtype == dtype
+
+
+def test_unsafe_precision_name_refused_before_resource_or_process_work(
+    runner: Any, config: ComparisonConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = config.backends[0]
+    profile = ROOT / "configs/services/embedding-b3-single-gpu.example.yaml"
+    raw = yaml.safe_load(profile.read_bytes())
+    raw["knowledge"]["embedding"]["dtype"] = "../untrusted-marker"
+    monkeypatch.setattr(runner, "require_removal_support", lambda *args: None)
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Invalid precision must refuse before resource admission or child start")
+
+    monkeypatch.setattr(runner, "gpu_sample", forbidden)
+    monkeypatch.setattr(runner.subprocess, "Popen", forbidden)
+    run_dir = tmp_path / "runs"
+    run_dir.mkdir()
+    with pytest.raises(RuntimeError, match="profile precision invalid"):
+        runner.run_variant(
+            tmp_path,
+            ROOT,
+            run_dir,
+            config,
+            {backend.family + "_profile": profile},
+            backend,
+            "baseline",
+            False,
+            False,
+            frozen_inputs={profile.relative_to(ROOT).as_posix(): yaml.safe_dump(raw).encode()},
+        )
+    failure = json.loads(
+        (run_dir / "qwen3_embedding-baseline-current-gpu/failure.json").read_bytes()
+    )
+    assert failure["reason"] == "profile precision invalid"
+    assert "untrusted-marker" not in json.dumps(failure)

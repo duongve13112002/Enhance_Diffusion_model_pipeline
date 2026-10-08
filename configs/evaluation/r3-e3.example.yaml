@@ -24,7 +24,12 @@ gemma_arms: [baseline, titled]
 text_forms: [canonical_json_v1, prose_v1]
 qwen_candidate_instruction: Given an object keyword and its attributes, retrieve the matching synthetic reference record.
 embedding_passes: 2
-gemma_cpu_float32_reference: true
+# Decision 178a: GPU float32 drift reference with TF32 disabled. CPU remains selectable.
+reference:
+  enabled: true
+  device: cuda
+  dtype: float32
+  allow_tf32: false
 gemma_mrl_dimensions: [512, 256]
 warmup_count: 1
 latency_repetitions: 6
