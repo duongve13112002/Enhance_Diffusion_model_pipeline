@@ -1,0 +1,142 @@
+# Requirements Register (active)
+
+Built 2026-10-09 by an independent requirements audit; decisions through 201. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md) (row = decision number). Gaps and user questions: [REQUIREMENTS_GAP_AUDIT_2026-10-09.md](REQUIREMENTS_GAP_AUDIT_2026-10-09.md). The PM checks this register before every brief and updates a row when its status changes.
+
+- Status values: `met` (evidence path), `in-progress` (task), `planned` (task), `missing` (no task), `superseded (N)`.
+- `INT` = `.tmp/worktrees/r3-integration` at `1173d30` (R3 integration line, not pushed). `main` = `0858dae`. "s10" = CLAUDE.md section 10. Rxx = invariant in [docs/architecture.md](../docs/architecture.md#invariants).
+- `met` means implemented and accepted in its stated scope (CPU/contract unless the evidence says live). It never means quality-qualified.
+
+## Capability parity matrix (decisions 185, 188a, 200b)
+
+| Capability | Qwen-Image-2.1 | FLUX.2 | Gemini (cloud) | SDXL |
+|---|---|---|---|---|
+| Text-to-image (Images Generations) | in-progress: GEN-QI21 merged in INT; `generation.request.mode: disabled` (INT `configs/dev.yaml:1811`); GPU qualification pending | planned R3-FLUX2-GEN (N074 parity research running); no code | not decided (Q-07) | not decided (Q-07) |
+| Mask (local) edit | met via `deterministic_composite` (INT `configs/dev.yaml:1669-1714`); mask-less model, region in words | met, native mask (Klein inpaint) | soft region guide only (s10) | met, native mask |
+| Reference edit (ordered refs) | met, 2 refs on dev (INT `configs/dev.yaml:327`); requalify after R3 merge | missing: dev refs 0 (INT `configs/dev.yaml:270`); 157 qualification has no task | capability advertised 0 until evidence | unsupported (0) |
+| Global / instruction edit | blocked: `allow_global_edit: false`, `pixel_exact` (INT `configs/dev.yaml:1549-1551`); in-progress R3-SEMANTIC-DEFAULT | planned R3-FLUX2-GEN | not qualified | judged bad for relight (169) |
+| Served endpoints | Images Edit + Images Generations | Images Edit only | n/a (cloud SDK) | Images Edit only |
+| 8 GB qualification | Edit: R2 qualified, requalify at R3 batch; Generation: pending | Edit: R2 qualified; Generation/global/refs: none | n/a | Edit: qualified |
+| H200 qualification | missing: no route (INT `configs/linux-h200.yaml:694`) | missing: no route; variant undecided (Q-08) | n/a | placeholder, not qualified (INT `configs/linux-h200.yaml:357-359`) |
+| Multi-pass references (199b) | in-progress R3-A3-MULTIPASS (backend-neutral) | same | same | same |
+
+## Generation
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-001 | Generation is in scope: Qwen-Image-2.1 text-to-image. | 185 | in-progress: INT generation block `configs/dev.yaml:1792-1847`, GPU qualification pending (STATUS) | GEN-QI21 qualification |
+| R-002 | Each image model is one service exposing both OpenAI-compatible Images Generations and Images Edit. | 188a | in-progress (Qwen); planned (FLUX.2) | GEN-QI21, R3-FLUX2-GEN |
+| R-003 | FLUX.2 has the same capabilities as Qwen-Image-2.1: text-to-image, mask edit, reference edit, global edit; required scope, not optional. | 200b | planned | R3-FLUX2-GEN (N074 first) |
+| R-004 | A capability is advertised only after qualification of that exact endpoint and identity. | 13, 200b, s10 | met for existing edit routes | each route task |
+| R-005 | Generation configuration can select among several generation backends (Qwen, FLUX.2) by validated configuration. | 188a, 200b (derived) | missing: single-model `generation:` block (INT `configs/dev.yaml:1792`) | R3-FLUX2-GEN (must add, G-08) |
+| R-006 | Optional prompt enhancement by the configured VLM; generation uses the enhanced prompt when present, else the plain prompt. | 186 | planned | R3-VLM-SELECT |
+| R-007 | The correction ledger comes from the original prompt; enhanced additions are never mandatory requirements. | 187 | met in planner (INT `src/image_correction/requirement_planner.py:909-912`, `contracts.py:248`) | - |
+| R-008 | A generate-then-correct product flow exists (generated image corrected against the original prompt). | 185, s10 scope (derived) | missing: generation client used only by services/scripts in INT | none (G-05, Q-06) |
+| R-009 | Generators of evaluation images stay backend-neutral; R3-E2E images come from the Qwen-Image-2.1 Generations path. | 200a | in-progress | R3-E2E collector |
+
+## Editing
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-020 | Gemini editing adapter and a real local editing adapter with truthful, separate capabilities. | original README, R14, s10 | met (R1/R2) | - |
+| R-021 | Local editing sits behind a versioned provider-neutral service; correction reaches local editors only through `/v1/images/edits`. | 7, 9, s10 | met ([architecture](../docs/architecture.md#scope-and-authority) line 82) | - |
+| R-022 | Editing targets FLUX.2. | 185 | met for Klein mask edit (INT `configs/dev.yaml:232`); see R-003 | R3-FLUX2-GEN |
+| R-023 | Dev local-edit order puts Qwen-Image-2.1 first; H200 needs a Qwen route and live evidence. | 169a | met dev (INT `configs/dev.yaml:1634`); missing H200 | none for H200 (G-01) |
+| R-024 | Qwen and FLUX.2 Klein routes use `native_only`; SDXL keeps `deterministic_composite`. | 153a, 154 | planned/deferred: all three composite (INT `configs/dev.yaml:1669-1714`); interim PM deferral | R3-PRES-REPORT / Q-05 |
+| R-025 | Mixed preservation strategies are allowed in one ordered chain. | 156 | missing: refused at INT `src/image_correction/config.py:5153` | none (G-10) |
+| R-026 | `deterministic_composite` is a narrow visible exception (raw kept, inside approved mask only, hashes bound, zero mismatch outside). | 16, 19, s10 | met | - |
+| R-027 | `policy.allow_global_edit: true` in dev and H200 profiles; source default false; key required. | 198b | in-progress (INT `configs/dev.yaml:1549` still false) | R3-SEMANTIC-DEFAULT |
+| R-028 | An approved global edit may auto-pass only when the verifier confirms the target and structural metrics (edge agreement, largest changed component) show no lost or added object; colour metrics exempt. | 153b | missing from spec and brief (G-03) | R3-SEMANTIC-DEFAULT (must add) |
+| R-029 | FLUX.2 Klein references qualified (2-3 at 1024) on dev. | 157 | missing: dev refs 0 (INT `configs/dev.yaml:270`) | none (G-07) |
+| R-030 | Reference limits about 2 on dev and about 10 on a server. | 156 | met dev; H200 total 4 (INT `configs/linux-h200.yaml:733`) | H200 task (G-01) |
+| R-031 | Optional multi-pass reference editing: split by added object, previous output is next source, preservation against the original, verification per pass plus final, bounded, default off. | 199b | in-progress | R3-A3-MULTIPASS |
+| R-032 | Object whose references exceed one pass: default refuse with precise reason; alternative subsets only non-mandatory references. | 199c | in-progress | R3-A3-MULTIPASS |
+| R-033 | An unverified intermediate pass halts the chain. | 201(i) | in-progress (brief `.tmp/codex-prompts/r3-a3-multipass-sol.md:14`) | R3-A3-MULTIPASS |
+| R-034 | Multi-pass default preservation is semantic; the outside-mask composite rule (pixels outside the union of per-pass masks from the original, zero mismatch) applies only when `deterministic_composite` is selected. | 201(ii) | in-progress | R3-A3-MULTIPASS |
+| R-035 | All passes share one job-level extra-VLM-call budget. | 201(iii) | in-progress | R3-A3-MULTIPASS |
+| R-036 | Editor artifacts: explicit project-local identity (family, variant, task, quantization, format) validated; no substitution. | s10 | met (R2) | - |
+| R-037 | FLUX.2 Klein 4B and 9B are explicit identities; a 9B production route needs the licence acknowledgement. | 12, 13a | met in contracts; H200 variant undecided | Q-08 |
+| R-038 | Pixel integrity: no reference paste, no hidden reinsertion or source copy. | R06, s10 | met | - |
+
+## Correction semantics and retrieval
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-050 | Objects, attributes, counts, identity, relations, events, global context and negation; no clothing-slot or keyword core. | R01-R03, s10 | met in design; quality unmeasured | R3-E2E |
+| R-051 | Missing objects use host-region or placement logic; placement grants insertion only with permission. | s10, 123, 137, 138 | met (F4, C2) | - |
+| R-052 | A valid image yields a no-op without an editor call. | R10 | met | - |
+| R-053 | An unresolved mandatory requirement prevents acceptance; unknown never becomes pass. | R09, original acceptance 13 | met | - |
+| R-054 | Mandatory references and requirements are never dropped silently. | R20, s10, 199a | met (A3) | - |
+| R-055 | Automatic reference retrieval from the prompt (top-k above threshold, image-index naming), also in current correction. | 155 | met (A1-A3 accepted, STATUS) | - |
+| R-056 | A reference dropped by the route cap refuses the ADD; rights expiring within the horizon refuse it. | 199a | met | - |
+| R-057 | Threshold calibration, live qualification, ADD synthesis on/off and `on_vlm_mismatch` versus `always` comparison. | 156, plan A4/A5 | missing from active queue ([IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md) line 21 only) | none (G-06) |
+| R-058 | Default `policy.preservation_mode: semantic`; `pixel_exact` selectable. | 187 | in-progress (INT `configs/dev.yaml:1551` still `pixel_exact`) | R3-SEMANTIC-DEFAULT |
+| R-059 | Per-route preservation `off`/`report`/`gate` (default off, gate only after calibration) plus a label round of about 30 bad rows per route. | 184, 191c | planned | R3-PRES-REPORT |
+| R-060 | Perception-oriented preservation metric redesign, pre-registered, then a small bad-case label round. | 169b | planned | R3-PRES-REPORT |
+| R-061 | SAM 3 through Transformers `Sam3Model`/`Sam3Processor`. | R13, s10 | met | - |
+| R-062 | Claude audit and verification refuse noncanonical EXIF orientation. | 194d | met (Claude provider) | - |
+
+## Automatic mode and verification
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-070 | Fully automatic mode (no plan or candidate review), on/off by validated configuration. | 190a | planned | R3-AUTO-MODE |
+| R-071 | Automatic mode is ON by default in committed profiles. | 199d (conflicts with 192/196, C1) | planned; INT `configs/dev.yaml:1631` `policy_selectable` | R3-AUTO-MODE |
+| R-072 | An unverifiable result returns the best candidate as `completed_unverified` with reasons, never passed; the job never waits for a reviewer. | 192, 199d | planned | R3-AUTO-MODE |
+| R-073 | ADD without a qualified automatic count verifier returns `completed_unverified`. | 194c | planned | R3-AUTO-MODE |
+| R-074 | Every human gate that can block a job (placement, plural approval, route authorization, SAM review, protected-evidence attestation, relation envelope, global evidence) has a defined automatic-mode outcome. | 186 (N068 focus), 191d, 192 | missing: spec maps only placement and global (G-04) | R3-AUTO-MODE (must add) |
+| R-075 | False-pass rate at most 5% on R3-E2E (auto-passed results the user labels not usable). | 192, 195 | planned | R3-AUTO-MODE / R3-E2E |
+| R-076 | Keep the Qwen self-check verifier only if the one-sided 95% Clopper-Pearson upper bound of the false-pass rate is at most 5% (k=0 needs N >= 59); else switch to Haiku by committed configuration (not a per-job cascade). | 191a, 198a | planned | R3-VERIFIER-SELECT |
+| R-077 | Verifier independence setting `trust_all` / `model` / `provider`, `trust_all` default; evidence records the planner-verifier relation. | 196 | met (INT `src/image_correction/config.py:5514`) | - |
+| R-078 | DINO is a production service; family and variant selectable; DINOv3 compared with DINOv2. | 190d, 191d | met on branch `r3-dino-service`; INT merge pending | R3 batch merge |
+| R-079 | DINO standalone service profiles; `max_batch_size: 1` only with 2 or more effective workers. | 198c | met on branch; INT merge pending | R3 batch merge |
+
+## VLM and cloud providers
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-090 | VLM selectable by validated configuration (family, model, artifacts); Qwen3.5-2B GGUF default on 8 GB. | 185, s10 | planned | R3-VLM-SELECT |
+| R-091 | VLM via the `openai` library at the configured endpoint; managed loopback or explicit HTTPS external; no public fallback. | s10 | met | - |
+| R-092 | Claude provider implemented like Gemini; model is a validated value (Haiku 5.5 default), per-model capabilities verified or refused. | 193 | met (Claude provider accepted, STATUS) | - |
+| R-093 | Haiku roles: planner, audit, verification, prompt enhancement, R3-E2E VLM comparison, draft rater (never replaces the human label). | 189 | partial: audit role refused (INT `src/image_correction/claude_audit.py:88-89`) | none for audit (G-09) |
+| R-094 | Haiku budget at most 60 successful calls (errors not counted). | 189 | met in design (ledger); allocation open (C4) | PM |
+| R-095 | Claude call ledger through the configured SQLite driver chokepoint. | 198d | not re-verified by this audit | Claude provider follow-up |
+| R-096 | Qwen versus Gemini planner comparison on R3-E2E with at most 40 successful Gemini calls. | 184 | planned | R3-E2E |
+| R-097 | Stronger-model simulation only as labelled replay after the Qwen attempt. | s10 | met | - |
+
+## Evaluation and quality
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-110 | Generation and editing reach leading-product quality (Nano Banana/Gemini, GPT Image, Seedream as the bar, not a head-to-head baseline) on pre-registered user-judged R3-E2E criteria. | 185, 191d, s10 | planned | R3-E2E + protocol |
+| R-111 | Met first on the 8 GB dev profile, then qualified separately on H200. | 186 | planned (8 GB); missing (H200 task) | G-01 |
+| R-112 | Targets: end-to-end usable >= 80%, generation usable 70%, requirement satisfaction 85%, repair 70%, preservation 85%, no-op 90%; observed rate over 50 prompts. | 186 (PM reading, pending confirmation) | planned; protocol file untracked | Q-09 |
+| R-113 | A shortfall needs a written proof with cause (model, hardware, pipeline); never a relaxed gate. | 185, s10 | planned | R3-E2E report |
+| R-114 | R3-E2E set: 40-60 prompts covering every violation class; 100-300 CC0/CC-BY/CC-BY-SA references from official APIs with a licence manifest; no scraped, identifiable-person, logo or LAION images; data under ignored `data/private/r3-e2e/`. | 182 (generator superseded by 185/200a) | in-progress | R3-E2E collector |
+| R-115 | Downloaded references stay quarantined until a hash-bound review (Haiku batches within budget, else the user). | 200c | in-progress (collector answer 1) | R3-E2E collector |
+| R-116 | Evidence classes stay distinct (unit, contract, replay, CPU/GPU/cloud live, quality, performance). | R18, s7 | met | - |
+| R-117 | Every model precision is a validated configuration value; bfloat16 preferred where supported. | 179 | met (R3-PREC accepted) | - |
+| R-118 | Performance (latency, memory) and H200 SLA are measured separately from quality. | original acceptance (Quality and performance; Completion levels) | missing: no R3 task | none (G-01) |
+
+## Services and platform
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-130 | Each service deploys independently from its own profile; versioned network protocols; HTTPS and receiver-checked keys off loopback. | s8, R23 | met (R2 WP12) | - |
+| R-131 | Every service accepts concurrent requests with non-sequential execution or reports real capacity. | s8 | partial: generation `max_concurrent_requests: 2` (INT `configs/dev.yaml:1845`); measured overlap not verified by this audit | GEN-QI21 qualification |
+| R-132 | 1-to-many GPU dispatch without source edits; never ignore a configured GPU. | s8, R24 | met in design; multi-GPU live `not_run` | H200 task |
+| R-133 | Unload or stop as soon as the owned queue drains. | s8, R22 | met | - |
+| R-134 | H200 profile carries qualified Qwen-Image-2.1 and FLUX.2 routes for generation and editing, plus the H200 VLM. | 169a, 185, 186, 188a | missing (INT `configs/linux-h200.yaml:694,847`) | none (G-01) |
+| R-135 | Windows and Linux supported; platform artifacts never mixed. | s4, R21 | met; Linux live `not_run` | - |
+| R-136 | All artifacts, caches and temp files under the project root. | s6 | met | - |
+
+## Process
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-150 | `tasks/IMPLEMENTATION_PLAN.md` holds the detailed current plan. | s3 | missing: plan stops at decision 162 ([IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md) line 13) | PM (G-02) |
+| R-151 | User decisions, PM proposals and agent findings stay distinct; a proposal never becomes a requirement without the user. | s13 | partial (G-13, G-15) | PM |
+| R-152 | R3 code is pushed once at the R3 batch merge, then CI once. | 166, 175b | planned | PM |
+| R-153 | Every brief ends with the agent brief footer. | 183 | met | - |
+| R-154 | Lean live files and size budgets. | 165 | met | - |
+| R-155 | At most 8 agents; at most 4 test commands (2 during GPU jobs). | 197 | met by limiter; Codex exception enforced by scheduling (PM pending) | PM |
+| R-156 | High-risk reviews use a Claude second reviewer (Opus, Sonnet) instead of Gemini. | 176c | not verified by this audit (note N-04 in the gap audit) | PM |

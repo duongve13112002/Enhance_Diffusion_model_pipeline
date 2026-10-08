@@ -64,6 +64,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 Add new full entries here (newest first).
 
+### 2026-10-09: user requirements narrowed or forgotten in briefs
+
+- **Symptom:** the PM treated FLUX.2 generation and global edit as optional/later although decision 188a requires one service per model with Generations and Edit (FLUX.2 = Qwen-Image-2.1 capabilities); the collector brief used FLUX generation against 200a; the semantic-default spec dropped the 153b structural condition; pre-mortems hardcoded narrower scopes.
+- **Root cause:** `tasks/IMPLEMENTATION_PLAN.md` stopped at decision 162 and no requirement register existed, so briefs were built from recent STATUS lines and agent-written specs.
+- **Prevention:** [REQUIREMENTS.md](REQUIREMENTS.md) is the active register; PM_POLICY self-check 7 (cite R-IDs, quote decisions, never narrow on PM initiative, correct agent narrowing, register updated with every decision).
+- **Evidence:** [REQUIREMENTS_GAP_AUDIT_2026-10-09.md](REQUIREMENTS_GAP_AUDIT_2026-10-09.md) (G-01..G-23, C1..C10).
+
 ### 2026-10-08 PM assumed instead of verifying; native crash surfaced as a dialog
 
 - **Symptom:**

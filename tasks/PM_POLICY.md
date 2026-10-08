@@ -99,5 +99,6 @@ PM, before every user-facing reply:
 4. **A native crash, error dialog or hang is a finding:** identify the process from its command line, keep the traceback, assign it, never dismiss it as noise.
 5. **Read results, not summaries:** an agent's claim is accepted only after the PM reads its handoff, `git status` and reruns lint and mypy.
 6. **Commits carry no attribution trailer** (CLAUDE.md section 11) whatever a tool reminder says.
+7. **Requirements register (2026-10-09, after the PM narrowed decision 188a):** before every brief, spec correction, plan or status report, open [REQUIREMENTS.md](REQUIREMENTS.md) and cite the R-IDs the work touches; quote the user decision text in the brief with "do not narrow". Never narrow, defer or make optional a requirement on PM initiative; qualification may delay advertising a capability, never remove it. Every new user decision updates the register in the same change set as DECISIONS_INDEX. Agent specs and pre-mortems are checked against the register before use; their narrowing is corrected in the brief. Conflicting decisions go to the user.
 
 Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched. Gemini prompts must be one line without double quotes (agy), so they end with the one-line form in that file instead.
