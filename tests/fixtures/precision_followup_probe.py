@@ -5,6 +5,7 @@ from __future__ import annotations
 import faulthandler
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -83,46 +84,52 @@ elif case == "flux2_reference_smoke":
     from tests.unit.test_flux2_smoke import _backend
 
     # This tiny project and its fixtures are test-owned; no real artifacts are read.
-    config = replace(
-        _backend(Path(os.environ["TEMP"]) / ("reference-" + str(os.getpid()))),
-        allow_tf32=policy,
-        reference_evaluation_enabled=True,
-        reference_hard_limit=2,
-    )
-    root = config.project_root
-    output = root / "runs/probe"
-    output.mkdir(parents=True)
-    source = output / "source.png"
-    Image.new("RGB", (64, 64)).save(source)
-    entry = reference._input_image(root, source, 100_000, 4_096)
-    backend = asdict(config)
-    for name, value in backend.items():
-        if isinstance(value, Path):
-            backend[name] = str(value)
-    launch = output / "launch.json"
-    launch.write_text(
-        json.dumps(
-            {
-                "root": str(root),
-                "output": str(output),
-                "backend": backend,
-                "case": "a",
-                "reference_order": ["a"],
-                "source": entry,
-                "references": {"a": entry, "b": entry},
-                "prompt": "labelled CPU startup test",
-                "seed": 1,
-            }
-        ),
-        encoding="utf-8",
-        newline="\n",
-    )
-    # Labelled venv-location double for this scratch project. All other guards run.
-    sys.prefix = str(root / ".venv")
-    reference.Flux2KleinNativeMaskBackend = lambda config: check_startup()
-    assert reference._child(launch, os.getppid()) == 1
-    failure = json.loads((output / "child-a-failure.json").read_text())
-    assert failure["error_type"] == "StopBeforeModelsError", failure
+    # Project-local scratch, removed after the probe (CLAUDE.md s6, decision 109).
+    scratch = Path.cwd() / ".tmp" / "precision-probe" / ("reference-" + str(os.getpid()))
+    try:
+        config = replace(
+            _backend(scratch),
+            allow_tf32=policy,
+            reference_evaluation_enabled=True,
+            reference_hard_limit=2,
+        )
+        root = config.project_root
+        output = root / "runs/probe"
+        output.mkdir(parents=True)
+        source = output / "source.png"
+        Image.new("RGB", (64, 64)).save(source)
+        entry = reference._input_image(root, source, 100_000, 4_096)
+        backend = asdict(config)
+        for name, value in backend.items():
+            if isinstance(value, Path):
+                backend[name] = str(value)
+        launch = output / "launch.json"
+        launch.write_text(
+            json.dumps(
+                {
+                    "root": str(root),
+                    "output": str(output),
+                    "backend": backend,
+                    "case": "a",
+                    "reference_order": ["a"],
+                    "source": entry,
+                    "references": {"a": entry, "b": entry},
+                    "prompt": "labelled CPU startup test",
+                    "seed": 1,
+                }
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        # Labelled venv-location double for this scratch project. All other guards run.
+        sys.prefix = str(root / ".venv")
+        reference.Flux2KleinNativeMaskBackend = lambda config: check_startup()
+        assert reference._child(launch, os.getppid()) == 1
+        failure = json.loads((output / "child-a-failure.json").read_text())
+        assert failure["error_type"] == "StopBeforeModelsError", failure
+    finally:
+        # shutil.rmtree does not follow links or junctions on Python 3.12.
+        shutil.rmtree(scratch, ignore_errors=True)
 elif case == "poisoned":
     r.initialize_owned_torch_precision((True,), "cli", torch=torch)
     try:

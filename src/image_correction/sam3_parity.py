@@ -26,7 +26,7 @@ from PIL import Image, ImageOps
 from .config import ResolvedRuntimeSettings, load_runtime_settings
 from .masking import validate_mask_png
 from .paths import ProjectPathError, resolve_project_path, resolve_project_root
-from .resources import initialize_owned_torch_precision
+from .resources import TorchPrecisionError, initialize_owned_torch_precision
 from .sam3_adapter import Sam3Adapter, Sam3AdapterConfig, sam3_adapter_config_from_settings
 from .sam3_contracts import SamQuery, SamRequest, SamResponse, SamWorkItem
 
@@ -472,7 +472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fixture=arguments.fixture,
             output_directory=arguments.output_dir,
         )
-    except (OSError, ValueError, Sam3ParityError) as error:
+    except (OSError, ValueError, Sam3ParityError, TorchPrecisionError) as error:
         print(f"SAM 3 parity failed: {type(error).__name__}", file=sys.stderr)
         return 2
     print(

@@ -364,7 +364,7 @@ Changing precision or artifact selection invalidates bound qualification configu
 F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
 floating parameter, GGUF F32 conservatively counts the expanded full component closure
 plus the configured reserve. Same-policy scopes may overlap under `allow_tf32: false`.
-Under `true`, each process runs one scope at a time because the independent legacy
+Under `true`, a process refuses an overlapping scope (it does not queue it) because the independent legacy
 matmul selector becomes unobservable during a scope. Managed embedding therefore
 requires `knowledge.embedding.worker_count: 1` when `allow_tf32: true`; larger values
 are refused at validation/startup with `unsupported_precision_topology`. One worker
