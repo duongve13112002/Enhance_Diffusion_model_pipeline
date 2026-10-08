@@ -23,7 +23,7 @@ Authoritative compact snapshot, rewritten 2026-10-08 (documentation release 0.23
 | R3-DINO-SERVICE | 181, 188b, 190d | DINO as a production service: family v2/v3 and variant by config, every DINOv2 field applies to v3, concurrency and micro-batching, all 8 variants vs user labels, v2 vs v3 report; 36 labels (3 bad) cannot rank, needs the 184b label round |
 | R3-SEMANTIC-DEFAULT | 187, N068 | `semantic` default; remove global-edit blockers (`allow_global_edit`, `whole_image`, global region approval) by config |
 | R3-AUTO-MODE | 190a | no plan or candidate review, on/off by config, default off; high-risk, pre-mortem then two reviewers |
-| R3-VERIFIER-SELECT | 190b | Qwen self-verification (labelled not independent), Haiku 5.5 when Qwen is not good enough |
+| R3-VERIFIER-SELECT | 190b, 191a | verifier selectable by config; measure Qwen self-verification vs labels, switch to Haiku 5.5 if short |
 | R3-VLM-SELECT + prompt enhancement | 185, 186 | pre-mortem `.tmp/pm-state/vlm-select-enhance-premortem-gemini-20261008.md` |
 | GEN-QI21 | 185, 188a | add Images Generations to the Qwen-Image service; pre-mortem `gen-qi21-premortem-gemini-20261008.md` |
 | Haiku provider | 189 | research gate; key file name from the user; at most 60 successful calls |
@@ -54,5 +54,5 @@ Authoritative compact snapshot, rewritten 2026-10-08 (documentation release 0.23
 ## Next-agent essentials
 
 - **Do not repeat:** the N=3 Qwen 1536 reference chain on 8 GB; rebinding kept failure directories; re-evaluating R3-P thresholds on the used held-out set; the full suite in a worktree; asking the user for answers already given (check DECISIONS_INDEX first).
-- **Pending user answers:** Claude key file name; decision 190b reading (measure then switch, or per-job cascade).
+- **Settled 191:** verifier = measure Qwen self-check then switch to Haiku by config; Claude key file `.secrets/claude.api-key` (never opened by agents); end state fully automatic with false passes minimised.
 - Evidence produced before a code or dependency change is stale for the changed path.
