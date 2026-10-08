@@ -1,8 +1,8 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.22. Updated: 2026-10-07.
+Documentation release: 0.23. Updated: 2026-10-08.
 
-AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to the other); update and validate both in one change set. Also apply parent-workspace instructions, reconciling and never overwriting another repository's rules. Sections 1-13 keep their release-0.21 numbers. Provenance (decision numbers, dates, trial stories) is in [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); "(decision N)" names a rule's source.
+AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to the other); update and validate both in one change set. Also apply parent-workspace instructions, reconciling and never overwriting another repository's rules. Sections 1-13 keep their numbers. Provenance (decision numbers, dates, trial stories) is in [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); "(decision N)" names a rule's source.
 
 ## Non-negotiable gates
 
@@ -93,8 +93,9 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 
 ## 10. Project-specific correction requirements
 
-- **Scope:** implement [docs/architecture.md](docs/architecture.md) and [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md); keep the existing prompt-enhancement and generation pipeline separate (this phase takes its generated image and original prompt).
-- **VLM:** Qwen3.5-2B GGUF with the correct multimodal projector, called through the `openai` Python library at the configured self-hosted endpoint. Managed-local mode owns a loopback service; an external microservice needs an explicit HTTPS endpoint, an opaque project-local service credential and the same validated protocol. Never assume localhost, fall back to a public provider, or claim ownership of remote artifacts.
+- **Scope:** implement [docs/architecture.md](docs/architecture.md) and [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md); prompt enhancement stays separate. Generation is in scope (decision 185): Qwen-Image-2.1 text-to-image generation; editing targets FLUX.2.
+- **Quality target (decision 185):** on the H200 target deployment, generation and editing must reach the quality of leading products (Seedream, GPT Image, Gemini) under pre-registered, user-judged criteria on the R3-E2E set. A shortfall needs a written proof (evidence; cause: model, hardware or pipeline), never a relaxed gate or a pass to finish; the 8 GB profile is a test deployment.
+- **VLM:** selectable by validated configuration (family, model, artifacts; decision 185); Qwen3.5-2B GGUF with its multimodal projector is the 8 GB default; called through the `openai` Python library at the configured self-hosted endpoint. Managed-local mode owns a loopback service; an external microservice needs an explicit HTTPS endpoint, an opaque project-local service credential and the same validated protocol. Never assume localhost, fall back to a public provider, or claim ownership of remote artifacts.
 - **SAM 3** runs through Hugging Face Transformers `Sam3Model` and `Sam3Processor`, not the original repository API disguised as a Transformers backend.
 - **Editors:** implement Gemini editing and a real local editing adapter with explicit capability differences; the approved initial local backend is SDXL inpainting. Local editing sits behind a versioned, provider-neutral service and capability interface and orchestration never couples to SDXL-specific arguments; FLUX.2, Qwen Image Edit and later backends plug in through adapters with truthful mask, reference and canvas capabilities.
 - **Qwen-Image-2.1** is a separately deployable service behind a configured OpenAI-compatible Images Edit endpoint (managed WeeLLM, external SGLang Diffusion or external vLLM-Omni): no private managed-only protocol, no assumption that runtimes share fields, reference limits, concurrency or loading behaviour. Upload the source and every ordered reference as real image bytes, bind exact provider, runtime and model identity, and qualify each endpoint before advertising capability.
@@ -118,7 +119,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 
 ## 13. Project management and multi-agent policy
 
-Dispatch rules (model table, tier ladder, review routing table, Gemini through `agy`, Claude-scarce mode, advisory consultation, effort and skills selection) are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md); the PM reads it at session start and before every assignment. Digest: tier 1 Luna, Gemini or Haiku 5.5 (implementation only, decision 171), at most 2 attempts; tier 2 Sol 6.1, then Gemini (not high-risk) or Sonnet 5.5 (high-risk), at most 4; tier 3 Opus 5.5, at most 4; tier 4 Astra at most 3 and Fable at most 2; never skip a tier; every delegated change is reviewed by fresh agents that did not write it, a reviewer is never weaker than the implementer, and high-risk work (security, evidence binding, authorization, GPU or process lifecycle, architecture) gets two reviewers. Default: Claude-minimal mode (decision 172: Codex carries most work, Gemini always busy, Claude only when truly needed; Astra takes the Sonnet high-risk tier-2 slot and goes first in tier 3).
+Dispatch rules (model table, tier ladder, review routing table, Gemini through `agy`, Claude-scarce mode, advisory consultation, effort and skills selection) are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md); the PM reads it at session start and before every assignment. Digest (tiers, attempt budgets and modes are owned by PM_POLICY): never skip a tier; every delegated change is reviewed by fresh agents that did not write it, a reviewer is never weaker than the implementer, and high-risk work (security, evidence binding, authorization, GPU or process lifecycle, architecture) gets two reviewers; every brief ends with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183). Default: Claude-minimal mode (decision 172).
 
 ### Role and state
 
