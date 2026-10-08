@@ -2,27 +2,27 @@
   "schema_version": 1,
   "source": "hugging_face",
   "repository": "facebook/dinov2-base",
-  "revision": null,
+  "revision": "f9e44c814b77203eaa57a6bdbbd535f21ede1415",
   "destination": "models/n4/dinov2-base",
   "platform": null,
   "files": [
     {
       "role": "model_config",
       "filename": "config.json",
-      "sha256": null,
-      "size_bytes": null
+      "sha256": "f7ff4cfa73d2f70647dbf6950541ad25d73082d54c2e7e9bded160c7656b2a70",
+      "size_bytes": 548
     },
     {
       "role": "processor",
       "filename": "preprocessor_config.json",
-      "sha256": null,
-      "size_bytes": null
+      "sha256": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+      "size_bytes": 436
     },
     {
       "role": "model",
       "filename": "model.safetensors",
-      "sha256": null,
-      "size_bytes": null
+      "sha256": "d73036b56966966d07975d696bde331762f37297e2f095de8cea0040c3aa0841",
+      "size_bytes": 346345912
     }
   ],
   "archives": []
