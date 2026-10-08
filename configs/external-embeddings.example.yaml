@@ -66,3 +66,8 @@ vlm_diagnostic: null
 # C2: added-object placement is not configured here; null routes every object a
 # requirement adds to review (placement_not_configured).
 placement_planning: null
+
+# Explicit correction policy: semantic does not grant global permission.
+policy:
+  preservation_mode: semantic
+  allow_global_edit: false

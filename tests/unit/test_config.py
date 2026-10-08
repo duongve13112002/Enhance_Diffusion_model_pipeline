@@ -228,7 +228,7 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
 
     assert resolved.settings.schema_version == "0.5"
-    assert resolved.settings.policy.preservation_mode == "pixel_exact"
+    assert resolved.settings.policy.preservation_mode == "semantic"
     assert resolved.settings.execution.resource_residency == "unload_when_idle"
     assert resolved.credential_paths["huggingface"].name == "huggingface.token"
     assert resolved.credential_paths["gemini"].name == "gemini.api-key"

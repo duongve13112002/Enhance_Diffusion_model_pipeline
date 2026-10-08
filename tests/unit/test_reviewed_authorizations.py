@@ -208,7 +208,16 @@ def _stored_review_probe(support=None, *, frozen_references=None):
 
 def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields() -> None:
     """The pre-A3 v2 wire stays exact even though both runtime fields now exist."""
-    _, _, authorization, _ = _stored_review_probe()
+    # This historical pin predates the helper's planner-provider rename.
+    support = _request()
+    replay = support.reviewed_plan.model_copy(
+        update={
+            "provenance": support.reviewed_plan.provenance.model_copy(
+                update={"planner_provider_id": "qwen-local"}
+            )
+        }
+    )
+    _, _, authorization, _ = _stored_review_probe(replace(support, reviewed_plan=replay))
     authorization = replace(authorization, created_at=datetime(2028, 1, 1, tzinfo=UTC))
     support = replace(authorization.support_request, auto_references=None, auto_reference_use=None)
     expected = (

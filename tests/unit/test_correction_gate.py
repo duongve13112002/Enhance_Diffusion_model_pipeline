@@ -285,7 +285,7 @@ def _request() -> CorrectionRequest:
         source_size=ImageSize(width=8, height=8),
         user_selections={},
         explicit_reference_ids=(),
-        policy=CorrectionPolicy(max_extra_vlm_calls=0),
+        policy=CorrectionPolicy(preservation_mode="pixel_exact", max_extra_vlm_calls=0),
         provider_profile_id="test-profile",
         output_dir="runs/gate-job",
         upstream_metadata={"fixture": "gate"},
@@ -553,7 +553,7 @@ def _reviewed_request(bundle) -> SupportAssemblyRequest:  # type: ignore[no-unty
         source_bytes=SOURCE,
         reviewed_plan=replay,
         capabilities=None,
-        policy=CorrectionPolicy(max_extra_vlm_calls=0),
+        policy=CorrectionPolicy(preservation_mode="pixel_exact", max_extra_vlm_calls=0),
         evidence=None,
         expected_sam_provenance=None,
         max_image_pixels=64,
@@ -635,7 +635,10 @@ async def test_forged_bundle_ledger_reconciliation_or_policy_cannot_reach_compos
         gate.compose(
             "execution-1",
             bundle=bundle,
-            request=replace(request, policy=CorrectionPolicy(max_extra_vlm_calls=1)),
+            request=replace(
+                request,
+                policy=CorrectionPolicy(preservation_mode="pixel_exact", max_extra_vlm_calls=1),
+            ),
         )
     assert composer.calls == 0
 

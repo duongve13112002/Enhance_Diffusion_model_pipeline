@@ -245,8 +245,11 @@ class CandidateCoordinatorSettings:
     max_edit_rounds: int
     gpu_ids: tuple[int, ...]
     max_gpu_workers: int
+    allow_global_edit: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.allow_global_edit) is not bool:
+            raise ValueError("deployment global permission must be boolean")
         if not isinstance(self.policy_mode, CandidatePolicyMode):
             raise TypeError("candidate policy mode is invalid")
         if not isinstance(self.review_mode, CandidateReviewMode):
@@ -692,8 +695,9 @@ class CandidateCoordinator:
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
-            if composite_automation and not self._has_automatic_composite_evidence(
-                route, ordinal, result
+            if composite_automation and not (
+                self._has_automatic_composite_evidence(route, ordinal, result)
+                or self._has_automatic_global_evidence(route, ordinal, result)
             ):
                 records = [
                     item
@@ -1081,6 +1085,139 @@ class CandidateCoordinator:
             )
         )
 
+    def _has_automatic_global_evidence(
+        self, route: CandidateRoute, ordinal: int, result: CorrectionPipelineResult
+    ) -> bool:
+        """Allow raw semantic global output only through its durable registered plan."""
+        from image_correction.global_edits import approved_global_regions
+        from image_correction.reviewed_authorizations import (
+            ReviewedAuthorizationError,
+            ReviewedExecutionRegistry,
+        )
+
+        if (
+            self._settings.allow_global_edit is not True
+            or result.composite is not None
+            or result.relation_envelopes
+            or not _has_bound_raw_candidate(result)
+            or result.terminal_stage is not PipelineStage.RESULT_GATE
+            or result.replay_key.capability_id != route.capability_id
+            or result.technical_report is None
+            or result.visual_report is None
+            or result.final_decision is None
+        ):
+            return False
+        try:
+            job = self._store.get_job(result.job_id)
+            if job is None:
+                return False
+            registry = ReviewedExecutionRegistry(
+                self._store, config_sha256=result.replay_key.config_sha256
+            )
+            authorization = registry.for_job_route(result.job_id, route.service_id)
+            if authorization is None or authorization.actor_id != job.actor_id:
+                return False
+            support = authorization.support_request
+            plan = support.reviewed_plan
+            evidence = support.evidence
+            ids = approved_global_regions(
+                plan.plan,
+                request_permission=support.policy.allow_global_edit,
+                deployment_permission=self._settings.allow_global_edit,
+            )
+            if (
+                not ids
+                or any(region.kind.value != "global" for region in plan.plan.regions)
+                or support.policy.preservation_mode != "semantic"
+                or evidence is None
+                or evidence.approved_global_region_ids != ids
+                or authorization.capability_id != route.capability_id
+                or result.replay_key.plan_sha256 != plan.provenance.plan_sha256
+                or result.replay_key.source_sha256 != plan.provenance.source_sha256
+            ):
+                return False
+            technical = result.technical_report
+            visual = result.visual_report
+            decision = result.final_decision
+            assert result.editor_result is not None and result.editor_result.candidate is not None
+            candidate = result.editor_result.candidate
+            if (
+                technical.outcome is not TechnicalOutcome.PASSED
+                or technical.source_sha256 != support.reviewed_plan.provenance.source_sha256
+                or technical.candidate_sha256 != candidate.descriptor.sha256
+                or visual.provenance.source_sha256 != technical.source_sha256
+                or visual.provenance.candidate_sha256 != technical.candidate_sha256
+                or not visual.provenance.is_trusted_verifier
+                or decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+                or not decision.trusted_visual_evidence
+                or decision.candidate_retained_sha256 != candidate.descriptor.sha256
+            ):
+                return False
+            # Reapply the unchanged mandatory coverage/preservation gate to the
+            # registry's frozen goals, rather than trusting a success-shaped status.
+            from image_correction.result_gate import (
+                CandidateExecutionStatus,
+                ResultGateInput,
+                apply_result_gate,
+            )
+            from image_correction.support_assembly import _preservation_bindings
+            from image_correction.verification_contracts import FrozenRequirement
+
+            _, goals, _ = _preservation_bindings(plan.plan)
+            fresh = apply_result_gate(
+                ResultGateInput(
+                    execution_status=CandidateExecutionStatus.READY,
+                    requirements=tuple(
+                        FrozenRequirement(requirement_id=item.id, mandatory=True)
+                        for item in plan.plan.requirements
+                    ),
+                    preservation_goals=goals,
+                    preservation_mode="semantic",
+                    technical_report=technical,
+                    visual_report=visual,
+                )
+            )
+            if fresh != decision:
+                return False
+            records = [
+                item
+                for item in self._store.candidates_for_job(result.job_id)
+                if item.ordinal == ordinal
+            ]
+            if len(records) != 1:
+                return False
+            record = records[0]
+            if record.raw_candidate_artifact_id is None:
+                return False
+            raw = self._store.read_artifact(record.raw_candidate_artifact_id)
+            report = self._store.read_artifact(record.result_artifact_id)
+            expected = json.dumps(
+                _result_summary(result, composite_artifact_id=None),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+            return (
+                raw == candidate.data
+                and report == expected
+                and hashlib.sha256(report).hexdigest() == record.result_sha256
+                and record.service_id == route.service_id
+                and record.pipeline_status == result.status.value
+                and record.reason_codes == result.reason_codes
+                and record.production_eligible == route.production_eligible
+                and record.evaluation_only == route.evaluation_only
+                and record.reviewable
+            )
+        except (
+            ReviewedAuthorizationError,
+            CorrectionJobStoreError,
+            ValueError,
+            TypeError,
+            OSError,
+        ):
+            return False
+
     def _has_automatic_composite_evidence(
         self, route: CandidateRoute, ordinal: int, result: CorrectionPipelineResult
     ) -> bool:
@@ -1327,6 +1464,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_edit_rounds=resolved.settings.execution.max_edit_rounds,
         gpu_ids=resolved.settings.execution.gpu_ids,
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
+        allow_global_edit=resolved.settings.policy.allow_global_edit,
     )
 
 

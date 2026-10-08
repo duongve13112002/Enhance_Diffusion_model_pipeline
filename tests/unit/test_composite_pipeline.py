@@ -107,6 +107,7 @@ def _strategy(
 
 def _profile(strategy: PreservationStrategy) -> TechnicalVerificationProfile:
     return TechnicalVerificationProfile(
+        outside_support_mode="gate",
         max_candidate_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,
         preservation=strategy,
@@ -270,6 +271,7 @@ def _compose(
         technical_profile=_profile(strategy)
         if strategy.is_composite
         else TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXEL_BOUND,
             preservation=strategy,
@@ -779,12 +781,14 @@ def test_technical_verifier_and_profile_guard_the_composite_contract() -> None:
         )
     with pytest.raises(TypeError, match="preservation strategy"):
         TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXEL_BOUND,
             preservation="native_only",  # type: ignore[arg-type]
         )
     with pytest.raises(ValueError, match="technical bounds"):
         TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND - 1,
             max_image_pixels=PIXEL_BOUND,
             preservation=_strategy(),

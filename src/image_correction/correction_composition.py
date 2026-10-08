@@ -6,7 +6,7 @@ import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import Literal, cast
 
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_jobs import CorrectionJobStore
@@ -60,6 +60,7 @@ class TechnicalVerificationProfile:
     max_image_pixels: int
     # The route's explicit ``correction.preservation`` strategy; there is no default.
     preservation: PreservationStrategy
+    outside_support_mode: Literal["off", "report", "gate"]
     max_outside_support_change_ratio: float = 0.0
     max_protected_change_ratio: float = 0.0
     pixel_change_threshold: int = 0
@@ -68,6 +69,8 @@ class TechnicalVerificationProfile:
     protected_mask_png: bytes | None = None
 
     def __post_init__(self) -> None:
+        if self.outside_support_mode not in {"off", "report", "gate"}:
+            raise ValueError("outside-support verification mode is invalid")
         if type(self.max_candidate_bytes) is not int or not 0 < self.max_candidate_bytes <= (
             512 * 1024 * 1024
         ):
@@ -176,6 +179,7 @@ class PipelineTechnicalVerifier:
                 support_mask_png=support_mask,
                 protected_mask_png=self._profile.protected_mask_png,
                 global_edit=global_edit,
+                outside_support_mode=self._profile.outside_support_mode,
                 pixel_change_threshold=self._profile.pixel_change_threshold,
                 max_outside_support_change_ratio=(self._profile.max_outside_support_change_ratio),
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
@@ -213,6 +217,7 @@ class PipelineTechnicalVerifier:
                 support_mask_png=support_mask_png,
                 protected_mask_png=self._profile.protected_mask_png,
                 global_edit=False,
+                outside_support_mode="gate",
                 pixel_change_threshold=0,
                 max_outside_support_change_ratio=0.0,
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
@@ -270,6 +275,7 @@ def technical_profiles_from_runtime(
                 max_final_bytes=profile.max_candidate_bytes,
                 max_image_pixels=profile.max_image_pixels,
             ),
+            outside_support_mode=profile.outside_support_mode,
             max_outside_support_change_ratio=(profile.max_outside_support_change_ratio),
             max_protected_change_ratio=profile.max_protected_change_ratio,
             pixel_change_threshold=profile.pixel_change_threshold,

@@ -234,6 +234,7 @@ def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTranspor
     )
     verifier = PipelineTechnicalVerifier(
         TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=1_000_000,
             max_image_pixels=64,
             fixed_canvas_width=8,
@@ -322,6 +323,7 @@ def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untype
         registry=registry,  # type: ignore[arg-type]
         runtime_loader=lambda: Runtime(),  # type: ignore[arg-type]
         technical_profile=TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=1_000_000,
             max_image_pixels=4_194_304,
             fixed_canvas_width=1536,

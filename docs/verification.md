@@ -6,7 +6,7 @@ Check decodability, canonical geometry, color/alpha handling, suspicious reused 
 
 `technical_verifier.py` implements these checks against the raw candidate. It validates descriptor bytes and headers, canvas policy, source reuse, native-support bounds, reference transmission evidence and exact request/result identities. It calculates changed-pixel diagnostics without modifying either image and yields pass, fail, review or not-applicable evidence per check.
 
-Do not silently align, resize or recolor the candidate to improve a metric. A transformed diagnostic may exist as a separately labeled research measure, not as a replacement for the raw one. Compression or small photometric changes do not automatically establish semantic corruption; calibrate thresholds per preset. For global edits, outside-support metrics are not applicable.
+Do not silently align, resize or recolor the candidate to improve a metric. A transformed diagnostic may exist as a separately labeled research measure, not as a replacement for the raw one. Compression or small photometric changes do not automatically establish semantic corruption; calibrate thresholds per preset. For global edits, outside-support metrics are not applicable. Each route explicitly selects `outside_support_mode`: `off` disables outside-support diagnostics; `report` records them without a ratio-based rejection; uncalibrated deployment `gate` is refused. Composite final verification retains zero decoded-pixel outside mismatch independently of this mode. See [semantic-default scope](note/R3-semantic-default.md).
 
 ## Visual verification
 

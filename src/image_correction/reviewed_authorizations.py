@@ -80,6 +80,7 @@ from image_correction.evaluation_replay import (
     ReviewedPlanReplay,
     canonical_plan_sha256,
 )
+from image_correction.global_edits import AutomaticGlobalRegionApproval
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.immutables import deep_thaw
 from image_correction.placement_authority import (
@@ -504,6 +505,54 @@ class ReviewedExecutionRegistry:
             review_bundle_sha256=binding["sha256"],
             audit_plan_sha256=binding["audit_plan_sha256"],
             _key=_REGISTRY_RESOLUTION_KEY,
+        )
+
+    def automatic_global_region_approval(
+        self,
+        job_id: str,
+        *,
+        actor_id: str,
+        expected_bundle_sha256: str,
+        audit_context: AuditPlanValidationContext,
+    ) -> AutomaticGlobalRegionApproval:
+        """Resolve the exact stored plan; grant global IDs without granting plan admission.
+
+        AUTO-MODE calls after storing its review bundle and before registering route
+        authorization. The returned recipe never supplies protection/placement evidence.
+        """
+        from image_correction.global_edits import approved_global_regions
+
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            raise ReviewedAuthorizationError(
+                "global approval requires resolved deployment settings"
+            )
+        if self._config_sha256 != runtime_config_sha256(self._resolved):
+            raise ReviewedAuthorizationError("global approval deployment configuration changed")
+        self.resolve_review_bundle(
+            job_id,
+            actor_id=actor_id,
+            expected_bundle_sha256=expected_bundle_sha256,
+            audit_context=audit_context,
+        )
+        binding = self._stored_review_binding(job_id, audit_context)
+        if binding["sha256"] != expected_bundle_sha256:
+            raise ReviewedAuthorizationError("global approval review bundle changed")
+        request = binding["request"]
+        ids = approved_global_regions(
+            binding["audit_plan"],
+            request_permission=request.policy.allow_global_edit,
+            deployment_permission=self._resolved.settings.policy.allow_global_edit,
+        )
+        if not ids:
+            raise ReviewedAuthorizationError("global_edit_not_permitted: no global regions")
+        return AutomaticGlobalRegionApproval(
+            job_id=job_id,
+            plan_sha256=binding["audit_plan_sha256"],
+            config_sha256=self._config_sha256,
+            policy_sha256=binding["policy_sha256"],
+            source_image_id=binding["source_image_id"],
+            source_sha256=binding["source_sha256"],
+            approved_global_region_ids=ids,
         )
 
     def resolve_placement(

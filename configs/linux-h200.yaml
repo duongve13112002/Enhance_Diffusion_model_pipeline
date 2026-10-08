@@ -691,6 +691,7 @@ correction:
     sdxl-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -748,6 +749,8 @@ vlm_diagnostic: null
 # The 60 s call and one repair fit this profile's 600 s planning stage. These are
 # configured limits, not measured H200 qualification or placement quality evidence.
 policy:
+  preservation_mode: semantic
+  allow_global_edit: true
   placement_approval: review_required
 placement_planning:
   enabled: true

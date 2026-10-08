@@ -233,7 +233,9 @@ def _reviewed_plan(
         "requirements": [
             {
                 "id": "q1",
-                "kind": "attribute" if reference_subject is None else "entity",
+                "kind": ("global" if kind == "global" else "attribute")
+                if reference_subject is None
+                else "entity",
                 "text": "Fix the target item." if reference_subject is None else reference_subject,
                 "source": {
                     "kind": "user_prompt",
@@ -1297,6 +1299,7 @@ def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None
         capabilities=capability,
         editor=adapt_contract_editor(editor),
         technical_profile=TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=1024 * 1024,
             max_image_pixels=64,
             preservation=NATIVE_ONLY_PRESERVATION,

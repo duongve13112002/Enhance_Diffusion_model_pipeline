@@ -6,6 +6,8 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
+- [R3 semantic default](R3-semantic-default.md): explicit preservation/permission profiles, GL allowlist, M6 AUTO-MODE contract and R8 raw-global acceptance. Used by correction configuration, planning/support and candidate gates. Windows CPU/source evidence; independent/live qualification pending.
+
 - [R2 plural support preview](R2-plural-support-preview.md): pre-debit SAM evidence, v3 exact approvals, envelope geometry, configuration and operator usage. Used by decision 142, correction registry/support and WP8. Accepted and merged 2026-10-05 (`70fee65`) after attempt-2 delta re-reviews (Opus 5.5 PASS, Sol 6.1 READY); live support preview ran on 26 rows in `wp8-final-d` and `wp8-final-e`. Quality and performance gates not established.
 
 - [WP12-B2f definitions-only exemptions: retired](WP12-B2f-definitions-allowlist.md): supersedes the failed AST allowlist after three bypass families; records full entry-root closure equality, historical withdrawn modules, copied-manifest mutation proof and unchanged 13-report GPU handoff. Used by scope tests and B2f review; CPU results in Attempt 4, no live requalification.

@@ -690,6 +690,17 @@ def _preflight(
         return _SupportFailure(SupportStatus.UNSUPPORTED, "pixel_exact_unsupported")
     if placement_ids != evidence.approved_placement_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
+    if global_ids:
+        from image_correction.global_edits import approved_global_regions
+
+        try:
+            approved_global_regions(
+                plan,
+                request_permission=request.policy.allow_global_edit,
+                deployment_permission=True,
+            )
+        except ValueError:
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "global_edit_not_permitted")
     if global_ids != evidence.approved_global_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "global_evidence_missing")
     # R3 invariant I1 (user decision 148): an edit that introduces content (a declared ADD,

@@ -109,6 +109,8 @@ editor:
       resource_domain: remote-openai-images
 # Any enabled third-party Images Edit route requires cloud policy approval at load time.
 policy:
+  preservation_mode: semantic
+  allow_global_edit: false
   allow_cloud: true
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

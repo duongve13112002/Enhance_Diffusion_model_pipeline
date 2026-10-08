@@ -4470,10 +4470,19 @@ class PolicySettings(FrozenConfigModel):
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
-    preservation_mode: Literal["pixel_exact", "semantic"] = "pixel_exact"
+    preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
     generated_region_reinsert: Literal[False] = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_preservation_permissions(cls, value: object) -> object:
+        if isinstance(value, dict):
+            for key in ("preservation_mode", "allow_global_edit"):
+                if key not in value:
+                    raise ValueError(f"policy.{key} is required explicitly")
+        return value
 
     @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
     @classmethod
@@ -4678,6 +4687,7 @@ MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
     max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
+    outside_support_mode: Literal["off", "report", "gate"]
     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
@@ -4686,6 +4696,11 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
+        if self.outside_support_mode == "gate":
+            raise ValueError(
+                "outside_support_mode: gate requires calibration; "
+                "no calibrated profile is available"
+            )
         if not math.isfinite(
             self.max_outside_support_change_ratio + self.max_protected_change_ratio
         ):
@@ -5485,7 +5500,7 @@ class RuntimeSettings(FrozenConfigModel):
     )
     knowledge: KnowledgeSettings | None = None
     retrieval: RetrievalSettings = RetrievalSettings()
-    policy: PolicySettings = PolicySettings()
+    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
     execution: ExecutionSettings = ExecutionSettings()
     correction: CorrectionSettings | None = None
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
@@ -6848,6 +6863,30 @@ def load_runtime_settings(
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):
         raise ConfigurationError("configuration root must be a mapping")
+    # Correction permissions and preservation may never be selected by omission.
+    if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
+        policy_profile = raw.get("policy")
+        for key in ("preservation_mode", "allow_global_edit"):
+            if not isinstance(policy_profile, dict) or key not in policy_profile:
+                raise ConfigurationError(
+                    f"policy.{key} is required explicitly in every policy profile"
+                )
+    correction_profile = raw.get("correction")
+    if isinstance(correction_profile, dict):
+        technical = correction_profile.get("technical_verification")
+        if isinstance(technical, dict):
+            for route, profile in technical.items():
+                for key in ("outside_support_mode", "max_outside_support_change_ratio"):
+                    if not isinstance(profile, dict) or key not in profile:
+                        raise ConfigurationError(
+                            f"correction.technical_verification.{route}.{key} "
+                            "is required explicitly"
+                        )
+                if profile["outside_support_mode"] == "gate":
+                    raise ConfigurationError(
+                        f"correction.technical_verification.{route}.outside_support_mode: "
+                        "gate requires calibration; no calibrated profile is available"
+                    )
     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
     # (null) or one standalone service, and a full profile states its SAM 3 binding.
     # Omission would otherwise silently select the full-profile composition.

@@ -166,6 +166,7 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
 )
 def test_technical_profile_rejects_unsafe_limits(updates: dict[str, object], message: str) -> None:
     values: dict[str, object] = {
+        "outside_support_mode": "gate",
         "max_candidate_bytes": 1_000,
         "max_image_pixels": 1_000,
         "preservation": NATIVE_ONLY_PRESERVATION,
@@ -211,7 +212,10 @@ def test_composition_adapters_preserve_identity_and_deadline() -> None:
 def test_composition_route_and_canvas_fail_closed() -> None:
     request = make_request()
     profile = TechnicalVerificationProfile(
-        max_candidate_bytes=1_000, max_image_pixels=1_000, preservation=NATIVE_ONLY_PRESERVATION
+        outside_support_mode="gate",
+        max_candidate_bytes=1_000,
+        max_image_pixels=1_000,
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
     verifier = PipelineTechnicalVerifier(profile)
     with pytest.raises(ValueError, match="completed raw candidate"):
