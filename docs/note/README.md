@@ -83,6 +83,7 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 
 | N070 | [Claude provider implementation](N070-claude-provider-implementation.md) | Cloud planner/verifier, bounded ledger, canonical identity and configured trust. | Setup, unsupported audit boundary, delta review and bounded smoke. | Fix-round CPU/source evidence; live qualification and independent delta acceptance pending. |
+| N075 | [Automatic-mode human gate map](N075-automatic-mode-gate-map.md) | Map production correction-job human-stop/review gates to decisions, automatic dispositions, required evidence and proving tests; expose unresolved policy gates. | R3-AUTO-MODE implementation, acceptance tests and future decision review. | Source inspection and supplied requirement/decision mapping only; no tests, runtime edits or live evidence. |
 
 [NOTE_TEMPLATE.md](NOTE_TEMPLATE.md) is the required authoring template, not an active research result. New notes must receive a stable ID and an index row with purpose, affected modules and status. Keep superseded rows with replacement links instead of silently deleting history.
 
