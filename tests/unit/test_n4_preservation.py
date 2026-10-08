@@ -447,9 +447,23 @@ def test_strict_csv_and_ranks() -> None:
     assert all(s["metrics"]["D_far"]["pairwise_bad_greater"] is None for s in summary)
 
 
-def test_manifest_metadata_pending_and_prerequisites() -> None:
+def pending_manifest(root: Path, variant: str) -> str:
+    """Test-owned incomplete metadata, independent of PM-completed manifests."""
+    name = f"configs/artifacts/dinov2-{variant}.json"
+    data = json.loads((ROOT / name).read_bytes())
+    data["revision"] = None
+    for entry in data["files"]:
+        entry.update(sha256=None, size_bytes=None)
+    destination = root / name
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(data))
+    return name
+
+
+def test_manifest_metadata_pending_and_prerequisites(tmp_path: Path) -> None:
+    name = pending_manifest(tmp_path, "base")
     with pytest.raises(CalibrationError, match="PM metadata"):
-        metric.approved_manifest(ROOT, "configs/artifacts/dinov2-base.json", None, "base")
+        metric.approved_manifest(tmp_path, name, None, "base")
     reasons = metric.prerequisites(
         ROOT, profile(inference_authorized=False, model_manifest_sha256=None)
     )
@@ -688,7 +702,8 @@ def test_report_missing_prerequisites_no_backend(
     assert all(item["D_far"] is None for item in report["items"])
 
 
-def test_bootstrap_cli_pending_metadata_refuses_without_network() -> None:
+def test_bootstrap_cli_pending_metadata_refuses_without_network(tmp_path: Path) -> None:
+    name = pending_manifest(tmp_path, "base")
     environment = dict(
         os.environ,
         PYTHONPATH=(ROOT / "src").as_posix(),
@@ -702,9 +717,9 @@ def test_bootstrap_cli_pending_metadata_refuses_without_network() -> None:
             "--project-root",
             str(ROOT),
             "--code-root",
-            str(ROOT),
+            str(tmp_path),
             "--manifest",
-            "configs/artifacts/dinov2-base.json",
+            name,
             "--variant",
             "base",
             "--lock-timeout-seconds",
@@ -861,6 +876,7 @@ def test_cuda_lifecycle_and_dtype_double(
     from transformers import Dinov2Model
 
     memory = {"allocated": 0, "reserved": 0}
+    workspace = {"bytes": 0}
     events: list[str] = []
     requested: list[dict[str, Any]] = []
     previous = torch.get_num_threads()
@@ -883,10 +899,21 @@ def test_cuda_lifecycle_and_dtype_double(
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: events.append("sync"))
-    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("empty"))
+
+    def empty_cache() -> None:
+        events.append("empty")
+        memory["reserved"] = memory["allocated"]
+
+    def clear_workspaces() -> None:
+        events.append("workspaces")
+        memory["allocated"] -= workspace["bytes"]
+        workspace["bytes"] = 0
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: memory["allocated"])
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: memory["reserved"])
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (8000 - memory["reserved"], 8000))
+    monkeypatch.setattr(torch._C, "_cuda_clearCublasWorkspaces", clear_workspaces, raising=False)
     monkeypatch.setattr(gc, "collect", lambda: events.append("gc"))
     monkeypatch.setattr(metric, "prerequisites", lambda *args: [])
     monkeypatch.setattr(
@@ -897,11 +924,12 @@ def test_cuda_lifecycle_and_dtype_double(
         def to(self, **kwargs: Any) -> CudaDouble:
             if kwargs["device"] == "cuda":
                 assert kwargs["dtype"] == tensor_dtype
-                memory.update(allocated=100, reserved=200)
+                workspace["bytes"] = 33554432
+                memory.update(allocated=100 + workspace["bytes"], reserved=200 + workspace["bytes"])
                 if failure == "transfer":
                     raise RuntimeError("test transfer failure")
             else:
-                memory.update(allocated=0, reserved=0)
+                memory.update(allocated=workspace["bytes"], reserved=workspace["bytes"])
             return self
 
         def eval(self) -> CudaDouble:
@@ -920,6 +948,8 @@ def test_cuda_lifecycle_and_dtype_double(
     def load(*args: Any, **kwargs: Any) -> CudaDouble:
         assert kwargs["local_files_only"] is True and kwargs["dtype"] == tensor_dtype
         if failure == "load":
+            workspace["bytes"] = 33554432
+            memory.update(allocated=workspace["bytes"], reserved=workspace["bytes"])
             raise RuntimeError("test load failure")
         return CudaDouble()
 
@@ -999,7 +1029,10 @@ def test_gpu_reporting_lifecycle_double(
         gpu,
         "_torch",
         lambda: SimpleNamespace(
-            cuda=cuda, __version__="test", version=SimpleNamespace(cuda="test")
+            cuda=cuda,
+            _C=SimpleNamespace(_cuda_clearCublasWorkspaces=lambda: events.append("workspaces")),
+            __version__="test",
+            version=SimpleNamespace(cuda="test"),
         ),
     )
     monkeypatch.setattr(gc, "collect", lambda: events.append("gc"))
@@ -1100,12 +1133,13 @@ def test_gpu_seal_definitions_and_digest_binding(
 
 
 @pytest.mark.parametrize("variant", ["base", "large", "giant"])
-def test_exploratory_null_manifest_refuses_before_use(variant: str) -> None:
-    data = json.loads((ROOT / f"configs/artifacts/dinov2-{variant}.json").read_bytes())
+def test_exploratory_null_manifest_refuses_before_use(tmp_path: Path, variant: str) -> None:
+    name = pending_manifest(tmp_path, variant)
+    data = json.loads((tmp_path / name).read_bytes())
     assert data["revision"] is None
     assert all(entry["sha256"] is None and entry["size_bytes"] is None for entry in data["files"])
     with pytest.raises(CalibrationError, match="PM metadata"):
-        metric.approved_manifest(ROOT, f"configs/artifacts/dinov2-{variant}.json", None, variant)
+        metric.approved_manifest(tmp_path, name, None, variant)
 
 
 @pytest.mark.parametrize(
@@ -1212,3 +1246,212 @@ def test_exploratory_pilot_identity_and_code_closure_double(
         assert "src/image_correction/n4_gpu.py" in report["code_files_sha256"]
         assert report["selected"] is False and report["promoted"] is False
         assert events == ["load", "close"]
+
+
+@pytest.fixture
+def workspace_double(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Any, dict[str, int], list[str]]:
+    """CPU-only torch double: empty_cache cannot free a live BLAS workspace."""
+    state = {"allocated": 0, "reserved": 0}
+    events: list[str] = []
+
+    def clear() -> None:
+        events.append("workspaces")
+        state["allocated"] = 0
+
+    def empty() -> None:
+        events.append("empty")
+        state["reserved"] = state["allocated"]
+
+    cuda = SimpleNamespace(
+        synchronize=lambda: events.append("sync"),
+        empty_cache=empty,
+        memory_allocated=lambda: state["allocated"],
+        memory_reserved=lambda: state["reserved"],
+        mem_get_info=lambda: (128 * 1024**2 - state["reserved"], 128 * 1024**2),
+        is_available=lambda: True,
+        device_count=lambda: 1,
+        reset_peak_memory_stats=lambda: None,
+        max_memory_allocated=lambda: 64 * 1024**2,
+        max_memory_reserved=lambda: 64 * 1024**2,
+        get_device_name=lambda: "CPU workspace double",
+    )
+    torch = SimpleNamespace(
+        cuda=cuda,
+        _C=SimpleNamespace(_cuda_clearCublasWorkspaces=clear),
+        set_num_threads=lambda count: events.append(f"threads:{count}"),
+        __version__="CPU double",
+        version=SimpleNamespace(cuda="CPU double"),
+    )
+    monkeypatch.setattr(gc, "collect", lambda: events.append("gc"))
+    return torch, state, events
+
+
+@pytest.mark.parametrize("transfer_error", [None, RuntimeError, KeyboardInterrupt])
+def test_close_releases_live_workspace_double(
+    workspace_double: tuple[Any, dict[str, int], list[str]],
+    transfer_error: type[BaseException] | None,
+) -> None:
+    torch, state, events = workspace_double
+    backend = object.__new__(metric.LocalMetrics)
+    backend.torch, backend.settings = torch, profile(device="cuda", dtype="float16")
+    backend.old_threads, backend.closed, backend.release = 8, False, {}
+    backend.vram_before = metric.cuda_memory(torch)
+    state.update(allocated=32 * 1024**2, reserved=32 * 1024**2)
+    torch.cuda.empty_cache()
+    assert state["allocated"] == state["reserved"] == 33554432
+    events.clear()
+
+    class ModelDouble:
+        def to(self, *, device: str) -> None:
+            assert device == "cpu"
+            events.append("model_cpu")
+            if transfer_error is not None:
+                raise transfer_error("test-only transfer error")
+
+    backend.model = ModelDouble()
+    if transfer_error is None:
+        backend.close()
+    else:
+        with pytest.raises(transfer_error, match="test-only transfer error"):
+            backend.close()
+    assert not hasattr(backend, "model")
+    assert state == {"allocated": 0, "reserved": 0}
+    assert events == ["model_cpu", "threads:8", "gc", "sync", "workspaces", "empty", "sync"]
+    assert backend.release["allocator_returned_to_baseline"] is True
+    backend.close()
+    assert events.count("workspaces") == 1
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing_C", "missing_api", "noncallable", "allocated", "reserved"]
+)
+def test_close_workspace_failure_remains_strict_double(
+    workspace_double: tuple[Any, dict[str, int], list[str]], fault: str
+) -> None:
+    torch, state, events = workspace_double
+    backend = object.__new__(metric.LocalMetrics)
+    backend.torch, backend.settings = torch, profile(device="cuda")
+    backend.old_threads, backend.closed, backend.release = 8, False, {}
+    backend.vram_before = metric.cuda_memory(torch)
+    state.update(allocated=33554432, reserved=33554432)
+    if fault == "missing_C":
+        del torch._C
+    elif fault == "missing_api":
+        del torch._C._cuda_clearCublasWorkspaces
+    elif fault == "noncallable":
+        torch._C._cuda_clearCublasWorkspaces = None
+    elif fault == "allocated":
+        torch._C._cuda_clearCublasWorkspaces = lambda: events.append("workspaces")
+    else:
+        torch.cuda.empty_cache = lambda: events.append("empty")
+    api_missing = fault in {"missing_C", "missing_api", "noncallable"}
+    error_type = metric.N4ReleaseError if api_missing else metric.N4ResourceError
+    message = "_cuda_clearCublasWorkspaces" if api_missing else "did not return to baseline"
+    with pytest.raises(error_type, match=message):
+        backend.close()
+    assert "threads:8" in events and "empty" in events
+    if not api_missing:
+        assert backend.release["allocator_returned_to_baseline"] is False
+    else:
+        assert not backend.release
+
+
+@pytest.mark.parametrize("stage", ["collect", "synchronize", "workspaces", "empty_cache"])
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_workspace_release_attempts_all_owners_double(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace_double: tuple[Any, dict[str, int], list[str]],
+    stage: str,
+    error_type: type[BaseException],
+) -> None:
+    torch, _, events = workspace_double
+    interrupt = error_type("test-only release error")
+
+    def fail() -> None:
+        events.append("fault")
+        raise interrupt
+
+    if stage == "collect":
+        monkeypatch.setattr(gc, "collect", fail)
+    elif stage == "workspaces":
+        torch._C._cuda_clearCublasWorkspaces = fail
+    else:
+        setattr(torch.cuda, stage, fail)
+    with pytest.raises(
+        KeyboardInterrupt if error_type is KeyboardInterrupt else metric.N4ReleaseError
+    ) as caught:
+        metric.release_cuda(torch)
+    if error_type is KeyboardInterrupt:
+        assert caught.value is interrupt
+    else:
+        assert caught.value.__cause__ is interrupt
+    expected = ["gc", "sync", "workspaces", "empty"]
+    expected[["collect", "synchronize", "workspaces", "empty_cache"].index(stage)] = "fault"
+    assert events == expected
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "interrupt", "peak_interrupt"])
+@pytest.mark.parametrize("release_fault", [None, "missing", "persist", "interrupt"])
+def test_gpu_finally_releases_workspace_double(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workspace_double: tuple[Any, dict[str, int], list[str]],
+    outcome: str,
+    release_fault: str | None,
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    torch, state, events = workspace_double
+    options = gpu_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(gpu, "_torch", lambda: torch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="test-driver"))
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt("test-only cleanup interrupt")
+
+    def run(**kwargs: Any) -> dict[str, Any]:
+        state.update(allocated=33554432, reserved=33554432)
+        if release_fault == "missing":
+            del torch._C._cuda_clearCublasWorkspaces
+        elif release_fault == "persist":
+            torch._C._cuda_clearCublasWorkspaces = lambda: events.append("workspaces")
+        elif release_fault == "interrupt":
+            torch.cuda.synchronize = interrupt
+        if outcome == "failure":
+            raise RuntimeError("test-only model failure")
+        if outcome == "interrupt":
+            raise KeyboardInterrupt("test-only model interrupt")
+        if outcome == "peak_interrupt":
+            torch.cuda.max_memory_allocated = interrupt
+        report = {"experiment_status": "diagnostics_only", "items": [], "strata": []}
+        kwargs["output"].write_text(json.dumps(report))
+        return report
+
+    monkeypatch.setattr(gpu, "run_pilot", run)
+    report = gpu.run_gpu(**options)
+    assert options["output"].exists() and json.loads(options["output"].read_bytes()) == report
+    assert "gc" in events and "empty" in events
+    if release_fault is not None or outcome == "peak_interrupt":
+        assert report["status"] == "failed_release"
+        if release_fault == "missing":
+            assert report["release_error"] == "N4ReleaseError"
+            assert "_cuda_clearCublasWorkspaces" in report["release_error_reason"]
+        elif release_fault == "persist" and outcome != "peak_interrupt":
+            assert report["allocator_returned_to_baseline"] is False
+            assert report["device_free_returned_to_baseline"] is False
+        else:
+            assert report["release_error"] == "KeyboardInterrupt"
+    else:
+        assert (
+            report["status"]
+            == {"success": "diagnostics_only", "failure": "failed", "interrupt": "interrupted"}[
+                outcome
+            ]
+        )
+        assert report["allocator_returned_to_baseline"] is True
+        assert report["device_free_returned_to_baseline"] is True
+    if release_fault not in {"missing", "persist"}:
+        assert state == {"allocated": 0, "reserved": 0}
+        assert events.index("workspaces") < events.index("empty")

@@ -500,6 +500,46 @@ def cuda_memory(torch: Any) -> dict[str, int]:
     }
 
 
+class N4ReleaseError(N4ResourceError):
+    """An owned CUDA release operation failed or is unavailable."""
+
+
+def release_cuda(torch: Any) -> None:
+    """Release on the inference thread before measuring the strict baseline.
+
+    The pinned torch runtime retains BLAS workspaces independently of tensors.
+    Emptying its allocator cache alone cannot release those live allocations.
+    """
+
+    def clear_workspaces() -> None:
+        clear = getattr(getattr(torch, "_C", None), "_cuda_clearCublasWorkspaces", None)
+        if not callable(clear):
+            raise N4ReleaseError(
+                "CUDA workspace release API unavailable: _cuda_clearCublasWorkspaces"
+            )
+        clear()
+
+    failures: list[tuple[str, BaseException]] = []
+    # Safety-bound lifecycle order; attempt every owner even after an interrupt.
+    for name, operation in (
+        ("collect", gc.collect),
+        ("synchronize", torch.cuda.synchronize),
+        ("_cuda_clearCublasWorkspaces", clear_workspaces),
+        ("empty_cache", torch.cuda.empty_cache),
+    ):
+        try:
+            operation()
+        except BaseException as error:
+            failures.append((name, error))
+    for _, failure in failures:
+        if isinstance(failure, (KeyboardInterrupt, SystemExit)):
+            raise failure
+    if failures:
+        raise N4ReleaseError(
+            "CUDA release failed: " + ", ".join(name for name, _ in failures)
+        ) from failures[0][1]
+
+
 class LocalMetrics:
     """On-demand verified local DINO; MS auxiliary remains registered CPU/FP32."""
 
@@ -630,13 +670,11 @@ class LocalMetrics:
             try:
                 self.torch.set_num_threads(self.old_threads)
             finally:
-                gc.collect()
                 baseline = self.vram_before
-                if baseline is not None:
-                    try:
-                        self.torch.cuda.synchronize()
-                    finally:
-                        self.torch.cuda.empty_cache()
+                if baseline is None:
+                    gc.collect()
+                else:
+                    release_cuda(self.torch)
                     after = cuda_memory(self.torch)
                     released = all(
                         after[name] <= baseline[name]

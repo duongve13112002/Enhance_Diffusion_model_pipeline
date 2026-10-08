@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import gc
 import hashlib
 import json
 import math
@@ -15,7 +14,12 @@ from typing import Any
 from image_correction.bounded_drift_calibration import CalibrationError
 from image_correction.bounded_drift_scoring import _digest, _guard, _object, _read
 from image_correction.n4_pilot import ingest_archive, run_pilot
-from image_correction.n4_preservation import N4PilotSettings, approved_manifest, cuda_memory
+from image_correction.n4_preservation import (
+    N4PilotSettings,
+    approved_manifest,
+    cuda_memory,
+    release_cuda,
+)
 
 # Protocol-bound: computational changes permitted without changing frozen metrics.
 COMPUTE_FIELDS = frozenset(
@@ -232,15 +236,13 @@ def run_gpu(
     finally:
         if available and torch is not None:
             try:
-                report["vram_peak"] = {
-                    "allocated_bytes": int(torch.cuda.max_memory_allocated()),
-                    "reserved_bytes": int(torch.cuda.max_memory_reserved()),
-                }
-                gc.collect()
                 try:
-                    torch.cuda.synchronize()
+                    report["vram_peak"] = {
+                        "allocated_bytes": int(torch.cuda.max_memory_allocated()),
+                        "reserved_bytes": int(torch.cuda.max_memory_reserved()),
+                    }
                 finally:
-                    torch.cuda.empty_cache()
+                    release_cuda(torch)
                 after = cuda_memory(torch)
                 report["vram_after"] = after
                 released = before is not None and all(
@@ -251,9 +253,12 @@ def run_gpu(
                 report["device_free_returned_to_baseline"] = device_released
                 if not released or not device_released:
                     report["status"] = "failed_release"
-            except Exception as error:
+            except (Exception, KeyboardInterrupt) as error:
                 report["status"] = "failed_release"
                 report["release_error"] = type(error).__name__
+                report["release_error_reason"] = (
+                    str(error) if isinstance(error, CalibrationError) else "CUDA release failed"
+                )
     _write(root, output, report)
     return report
 

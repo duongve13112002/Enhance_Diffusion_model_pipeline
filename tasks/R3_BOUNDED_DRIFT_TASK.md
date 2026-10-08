@@ -1891,3 +1891,312 @@ All six earlier central-document diffs were inspected and restored byte-for-byte
 
 
 **Continuation cleanup and final Git state:** Automatic approval review rejected the exact native recursive scratch deletion with the stated reason **"blocked by policy"**; no alternative deletion method was attempted. `.tmp/calibration/r3p-n4-continuation-cleanup-20261008.json` records the read-only, non-link-following inventory: **2,927 files, 914 directories, 187,379,888 logical bytes retained, zero links/reparse or secret-named directories encountered, zero bytes reclaimed**. The exact remaining owned scratch is this worktree `.tmp/n4pilot2/`; PM may remove it when policy permits. The model-cache directory `.cache/n4-pilot` was not created. Keep the cited calibration evidence and CPU source snapshot; never remove canonical models or archive evidence. All agent-started test/static/mutant/CPU subprocesses finished; no service remains owned by this task. Final `git diff --check` passes. The only modified tracked file is this task; the 17 intended implementation/config/requirements paths above remain untracked, alongside the preserved, excluded prior N058 note. No central-document diff, staged change, commit or push is claimed.
+
+## N4 release fix
+
+### Task brief (instantiated from tasks/AGENT_TASK_TEMPLATE.md before runtime edits)
+
+- **Task name:** R3-N4 GPU release residue.
+- **Responsible role:** assigned implementer, GPT-6.1 Sol, high effort; no Claude agent definition; no additional skill applied.
+- **Task difficulty and reason:** high-risk GPU lifecycle; allocator release must remain strict and frozen CPU evidence must remain immutable.
+- **Objective / expected output:** release allocator-held BLAS workspaces before both N4 baseline comparisons, retain named failure and interrupt behavior, CPU double regressions, 3-5 targeted mutants, one changed-file static sweep, exact PM GPU continuation commands.
+- **Current status:** IMPLEMENTING; HEAD `4eece4aa90b21903d000a31c2de9c72916397a4c`, clean assignment start.
+- **What was already done:** read the task/template/lessons/entrypoint docs, parent and worktree rules, all N4 lifecycle/binding paths, embedding release pattern, installed torch declarations and Python source, and PM failed-release report (read-only).
+- **Scope and affected files:** `src/image_correction/n4_preservation.py`, `src/image_correction/n4_gpu.py`, `tests/unit/test_n4_preservation.py`, this task handoff. Central records and acceptance notes remain PM-owned as in the preceding assignment; the detailed plan/research/status are recorded here.
+- **Acceptance criteria:** model references and thread settings restored; collect/synchronize/clear workspaces/empty cache attempted on all owned GPU exits; missing API or persistent residue fails; unchanged allocated/reserved/free-byte checks; fresh GPU evidence honestly identifies changed code; primary CPU freeze/report never rewritten or rerun.
+- **Constraints and security cautions:** canonical venv read-only; no GPU, model load, download, provider/network call, secret inspection, commit or push. Worktree source with explicit import origin; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`; TEMP/basetemp/mutants under `.tmp/n4fix`; at most two test workers.
+- **What must not be repeated:** CPU pilot, frozen metric/row/label edits, old mutants, remaining GPU variants before a successful small release review, deletion of prior evidence/scratch or models.
+
+### Configuration impact
+
+No new user setting, numerical default, environment override, deployment profile or model identity is introduced. `N4PilotSettings.device` (`n4_preservation.py`; CPU archive and four explicit GPU evaluation JSON profiles) still selects whether GPU release is required; all dtype/batch/model/geometry/thread/cache/resource settings remain unchanged. Required workspace release is a **safety-bound lifecycle operation**, using the installed version-bound torch API; its absence is a named release failure, never a configurable bypass. Allocated/reserved baseline and GPU-wrapper device-free baseline comparisons are unchanged. CPU cleanup still avoids accelerator APIs. No workspace-size/environment tuning or extra cache policy is added.
+
+### Implementation plan
+
+1. Verify installed torch version, declarations, CPU-only API behavior and workspace size; separate raw installed-source evidence, experiment, prior repo note and causal inference. Record unavailable upstream C++ source under the no-network constraint.
+2. Add a shared N4 CUDA release routine: collect, synchronize, clear BLAS workspaces, empty cache; attempt later owners after Exception/KeyboardInterrupt and propagate a named release failure (or original interrupt). Reuse from model close and GPU wrapper, including peak-observation failure. Keep strict comparisons intact.
+3. Reproduce held-workspace residue with labelled CPU doubles; cover missing/noncallable API, persistent allocated/reserved/free residue, cleanup failures/interruption and partial load/transfer/forward exits. Preserve existing tests.
+4. Run bounded N4/affected N3 tests, four focused copied-source mutants, then one Ruff/format/flake8/mypy sweep on final changed Python files. Assert origin in every child/copy.
+5. Audit every GPU path in `n4_*.py`; document exact CPU/GPU bindings, a GPU-only continuation deviation/manual code binding, proposed P3 binding redesign and PM commands. Preserve CPU freeze, snapshot/report and failed GPU report. Clean only this assignment's verified scratch if policy permits.
+
+
+### Completion report: cause and research evidence
+
+The missing lifecycle step is explicit BLAS-workspace release before allocator cache release. Both N4 release owners previously only collected, synchronized and emptied the cache. `release_cuda` now uses the same version-bound hook as the embedding backend, on the synchronous inference/cleanup thread. It attempts all four operations even after an Exception or KeyboardInterrupt; an interrupt propagates after the remaining attempts, otherwise operation failures become `N4ReleaseError` with stage names and the original cause. A missing/noncallable `_C._cuda_clearCublasWorkspaces` never passes. The GPU wrapper also attempts cleanup if peak observation fails and seals a `failed_release` report on a cleanup KeyboardInterrupt, with `release_error` and `release_error_reason`. CPU close avoids this hook. No release tolerance or model setting changed.
+
+Research artifact: `.tmp/calibration/r3p-n4-release-research-20261008.json`. All reads/probes were offline; no CUDA context, GPU tensor or model was initialized. The PM report at `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-n4-gpu/.tmp/calibration/r3p-n4-gpu-small-report-20261008-r3.json` remains unchanged, SHA-256 `5c91266a2b6e155754b2d2a868083b9fba1cf359eb481bfc7833cd64c546b3b4`. It names RTX 5070 Laptop, driver 616.92, torch 2.14.0+cu130/CUDA 13.0; allocated/reserved after close are both 33,554,432 bytes, while device free is 73,400,320 bytes below baseline. The latter exceeds the workspace residue and remains an independent strict live acceptance check. Process-exit `nvidia-smi` information was supplied by PM, not measured by this agent.
+
+| Question | Source/version and raw evidence | Finding | Evidence class / limit |
+|---|---|---|---|
+| Exact installed runtime | Canonical `.venv/Scripts/python.exe`, pip 25.0.1; torch metadata/runtime | Python 3.12.10, torch `2.14.0+cu130`, torch Git `08187d9e0fba026dc8217405802ab5381dc88d90`, CUDA build 13.0; no dependency change | Installed runtime inspection; not GPU execution |
+| Private API existence/signature/source boundary | Installed `torch/_C/__init__.pyi:11601`; `include/ATen/cuda/CUDAContextLight.h:90-98`; `_C` callable | `_cuda_clearCublasWorkspaces() -> None`, no device/dtype arguments. C++ header declares `at::cuda::clearCublasWorkspaces`, per-stream clear, and cuBLAS/cuBLASLt handle/stream maps with `DataPtr` and size ownership. This is a private compiled binding, not a public `torch.cuda` method | Raw installed declarations and runtime symbol inspection. Wheel does not ship `torch/csrc/cuda/Module.cpp` or `aten/src/ATen/cuda/CublasHandlePool.cpp`; exact C++ dispatch/body was **not** inspected under the no-network constraint |
+| What release intends to free | Header maps above; existing `qwen_embedding_backend.py` release/preflight and `docs/note/N015-qwen3-embedding-managed-backend.md` | Drop BLAS workspace ownership, then return the now-unused allocator blocks with `empty_cache`. Does not free arbitrary live tensors, unload a CUDA context, or establish physical VRAM release by itself | Current repo implementation/source declaration; prior N015 source research is secondary historical evidence, not a new upstream-source verification |
+| Behavior without initialized CUDA | CPU-only canonical Python probe: check `torch.cuda.is_initialized()`, call hook, check again | Callable returns `None`; initialized stays `False` before/after. No model load, CUDA discovery or tensor allocation | Real CPU runtime experiment (not a torch double) |
+| Default workspace size and empty_cache behavior | Installed `torch/backends/cuda/__init__.py:340-440`, `_cuda_getCublasWorkspaceSize`; raw `torch.cuda.empty_cache` Python source | Query returns cuBLAS **33,554,432** bytes and cuBLASLt **1,048,576** bytes, while CUDA remains uninitialized. `empty_cache` releases unoccupied allocator memory, with an initialized-CUDA guard; it does not drop live map ownership | Raw Python source plus real CPU metadata query. Default size matches PM residue exactly; `:4096:8` sizing arithmetic and causal attribution are an inference, not proof from a GPU snapshot |
+| cuBLASLt workspace | Installed `blas_workspace_size` docstring and the separate header map/accessor | Installed docs describe unified workspace reuse as the default in open-source CUDA builds. Separate Lt maps also exist. Do not assume the hook clears a separate Lt allocation: the exact compiled clear body/build mode was not verified here | Installed-source documented behavior; actual active Lt allocations/clear coverage `not_run`. No size/environment/backend tuning introduced |
+| cuDNN / other caches | Installed cuDNN descriptors, `_C` API declarations and N4/Transformers call paths; cuFFT cache Python class | DINO patch embedding may use CUDA Conv2d; MS-SSIM runs CPU/FP32, not GPU cuDNN. No cuDNN-workspace clear equivalent was established from installed declarations. N4 contains no FFT path, so no speculative cuFFT cache clearing added | Source inspection. Exact cuDNN temporary-workspace/plan retention and native C++ clear bodies unavailable; physical/library residency remains for PM live verification |
+| Retained tensors/model/inference_mode | `n4_preservation.extract_many`, `ms`, `close`; `n4_pilot.run_pilot` and GPU finally | Extraction deletes pixels/mean/std/result in finally, returns copied CPU NumPy features; close moves model to CPU before deleting its field, restores threads, then releases runtime workspace. Partial constructor failure calls close; pilot finally closes on fatal errors/interrupt. No concrete alternative tensor leak found | Code inspection plus labelled CPU failure doubles; no claim that CUDA tensor retention is excluded by live measurement |
+| Original residue cause | Matching default size, missing hook in both N4 release paths, working sibling pattern | BLAS workspace ownership is the strongest supported cause and the fix addresses that class. Remaining device-wide free-byte delta, cuDNN/Lt or other native allocations may still fail the PM run; no release claim until measured | Reasoned causal inference + reproduced CPU double; GPU confirmation `not_run` |
+
+Installed source digests are in the research artifact. Immutable upstream source locators for a later PM-authorized refresh are `https://github.com/pytorch/pytorch/blob/08187d9e0fba026dc8217405802ab5381dc88d90/torch/csrc/cuda/Module.cpp`, the same prefix plus `aten/src/ATen/cuda/CublasHandlePool.cpp`, and `aten/src/ATen/native/cudnn/Conv_v8.cpp`. They were **not fetched**, and may require upstream availability; do not describe them as verified source. No claim is made that the private hook is a stable public API or that this inspection proves cuBLASLt/cuDNN release.
+
+### Configuration audit and retained literals
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Required BLAS workspace release | No bypass setting; owned CUDA lifecycle in `release_cuda` | Required callable, then invoke; failure cannot become success | All four CUDA evaluation profiles | `close_workspace_failure_remains_strict_double` (missing `_C`, missing API, noncallable); `gpu_finally_releases_workspace_double[missing-*]` | safety-bound |
+| `_C._cuda_clearCublasWorkspaces` symbol and `None` absence sentinel | Installed pinned torch version via unchanged `N4PilotSettings.package_versions` | Private symbol lookup explicitly refuses absence | Existing torch 2.14.0+cu130 pin, unchanged | Missing/noncallable cases above | protocol-bound |
+| Collect → synchronize → workspace clear → empty cache, then observe baseline | Lifecycle, no user option | Every operation attempted after Exception/KeyboardInterrupt; original interrupt retained | Same CUDA profiles; no warm pool | `workspace_release_attempts_all_owners_double`, `close_releases_live_workspace_double`, partial-load/transfer/forward/OOM lifecycle double | safety-bound |
+| Existing device selection / CPU cleanup | `N4PilotSettings.device`, enum; CPU archive / four GPU profiles | CPU never enters CUDA helper; single visible CUDA device remains required | Profiles unchanged | `backend_options_cpu_and_cleanup`, `cuda_lifecycle_and_dtype_double` covers both dtypes and partial failures | configurable |
+| CPU move and model/thread/reference release | Existing `device`, `cpu_threads`; restore original thread count | Finally nesting attempts release after CPU transfer failure or interrupt; CPU move is disposal, not inference fallback | Existing profiles | `close_releases_live_workspace_double` transfer RuntimeError/KeyboardInterrupt; existing thread/batch tests | safety-bound |
+| Allocated/reserved baseline comparison | Existing `LocalMetrics.close` and `run_gpu`; no threshold setting | Exact `after <= before`, unchanged | Same GPU profiles | `close_workspace_failure_remains_strict_double[allocated/reserved]`, existing wrapper release case | safety-bound |
+| Device-wide free baseline comparison | Existing `run_gpu`; no threshold setting | Exact `after.free >= before.free`, unchanged | Same GPU profiles | Existing `gpu_reporting_lifecycle_double[device_release]`, persistent workspace wrapper cases | safety-bound |
+| Peak-observation failure cannot skip cleanup | GPU finally; no setting | Cleanup in nested finally; failed observation cannot imply release acceptance | Same GPU profiles | `gpu_finally_releases_workspace_double[*-peak_interrupt]` | safety-bound |
+| Release operation names / error labels / report keys | Additive report diagnostics; no deployment setting | Named `N4ReleaseError`, `release_error_reason`; create-only report still sealed on cleanup interrupt | Existing GPU report-v1 | Missing API/release interrupt wrapper cases and serialized report equality | protocol-bound |
+| 32 MiB / synthetic counters, fake CUDA names, transfer errors, manifest metadata nulls | Labelled tests only | No production fixture substitution; deliberately incomplete test-owned manifests | Tests only | All new CPU double cases and existing metadata-refusal tests | test-only |
+
+Inventory: model family/variant/task/format, providers/endpoints, artifact paths, dtype, RAM/VRAM admission, concurrency/workers/batches, geometry/steps/guidance/strength/seeds, retry/deadline budgets, cache/temp/output directories are **unchanged**; no deployment service is added. Device/thread/profile behavior retains the prior Decision-174 audited settings and override tests. Newly retained runtime literals are only the symbol/stage/report vocabulary and safety absence/lifecycle rules classified above; no operational size, workspace default or tolerance is hardcoded in runtime. No retained literal is classified as defect. There is no configurable release bypass and no ignored new setting.
+
+### Sibling sweep: every GPU ownership/release path in n4_*.py
+
+| Path | Ownership and release evidence | Result |
+|---|---|---|
+| `n4_preservation.LocalMetrics.__init__` | Baseline precedes load; all load/transfer/eval failures call close via BaseException catch | Same new release helper; CPU double now holds a workspace even after a partial-load failure |
+| `extract_many` and `extract` | Source/device temporaries dropped in finally; returned NumPy copies are CPU-owned; OOM stops the invocation | Existing dtype/batch/failure/interrupt/OOM double strengthened with live-workspace state; no independent model owner here |
+| `ms` | Explicit CPU tensors and CPU FP32 MS-SSIM; no CUDA tensor/device conversion | No additional GPU release path; not the observed CUDA cuDNN source |
+| `LocalMetrics.close` | Model CPU transfer/delete, restore threads, shared runtime cleanup, strict allocated/reserved comparison | Covered by 32 MiB residue, move failure/interrupt, missing hook and persistent allocated/reserved doubles; repeated successful close is idempotent |
+| `n4_pilot.run_pilot` | Constructor self-cleans on failure; pilot finally closes after success, resource failure or KeyboardInterrupt | No extra owner or cache-only cleanup remains; existing pilot failure/interrupt tests retained |
+| `n4_gpu.run_gpu` | Setup/driver/model/interrupt outcomes all enter finally once CUDA admitted; even a failed/interrupted peak probe attempts cleanup | Shared helper, strict allocated/reserved/free comparisons unchanged; missing API, residue and cleanup interruption seal failed_release |
+| Other `n4_*.py` | File inventory is exactly preservation/pilot/gpu; bootstrap entrypoint delegates verify/acquire and performs no CUDA inference | No additional GPU owner. No changes to embedding or any other subsystem |
+
+### Exact binding: freeze versus execution code
+
+Binding artifact: `.tmp/calibration/r3p-n4-release-binding-20261008.json`. The CPU freeze SHA-256 remains `bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7`; the immutable CPU report SHA-256 remains `6a292bcfd7335055320245f02cf3fea2ce02f18817fa3b98b05d06c0cbee4ee3`. All thirteen CPU report file hashes were checked against `.tmp/calibration/n4-cpu-source-20261008` and match. No CPU source snapshot, profile, attempt, freeze or report was rewritten.
+
+**Neither the CPU freeze nor the GPU seal contains a code-file hash closure.** The CPU freeze binds its `base_commit=0e83fa6679d652d6f42373d9e86266979da200fe`, old CPU-profile file bytes, artifact-manifest file bytes, preregistration and review bytes, four archive input digests and ordered row digests. `seal_gpu` reads/verifies primary freeze/profile and GPU profile/manifest, permits only `COMPUTE_FIELDS` differences, inherits base/input/row/prereg/review bindings, and adds primary-freeze/GPU-profile/artifact/variant identity and exploratory flags. It does not seal implementation hashes or `n4_gpu.py` bytes. `run_pilot` enforces HEAD against base_commit, hashes the execution closure at start into its attempt record and eventual report, and checks that closure unchanged after successful cleanup. It does not compare that closure with a pre-run seal. A failed release prevents the inner metrics report, as in PM r3; its outer report alone therefore does not prove the execution-code closure.
+
+The CPU **report**, not its freeze, records the thirteen paths below and combined code-state SHA-256 `94a2b4b99c6b878a4e8794b3946ee3390c6c637b6185cebf81c86fdf1373a09f`. GPU execution uses the same twelve `CODE_FILES`, its selected artifact manifest, plus `n4_gpu.py` and `n4_gpu_comparison.py` (fifteen paths). Exact CPU and proposed small-GPU execution hashes:
+
+| File | Frozen CPU report SHA-256 | Proposed small-GPU SHA-256 |
+|---|---|---|
+| `src/image_correction/n4_preservation.py` | `f0c436725a6a626e60727b2486ca729fe0021bff4390423f054ab0d23598544e` | `2eee3335e5dfeef7455a9991f27b610ef64ff6ef2b831bbda1671f679f64cd58` |
+| `src/image_correction/n4_pilot.py` | `a29641f3527722d046c07da48961f28dfaa4615d7311de6fda5ac00e0f50d846` | `5b932c723a4d190f7331b1dbb15d78f9981fafa9f710178db804679f1f482300` |
+| `src/image_correction/bounded_drift_scoring.py` | `be08ee05be5f0207cabe4159d6a292b6a309bcb99b00a58921f6008fb56b751e` | `be08ee05be5f0207cabe4159d6a292b6a309bcb99b00a58921f6008fb56b751e` |
+| `src/image_correction/bounded_drift_calibration.py` | `1c95d33d2900e499fc38ec724ef105f0c8eef5f64c4289423923376dfbb3f70b` | `1c95d33d2900e499fc38ec724ef105f0c8eef5f64c4289423923376dfbb3f70b` |
+| `src/image_correction/bounded_drift_realdata.py` | `6a4545d1947decf155294c3906a41a4c409358864634f74f943c8e3e03cb8527` | `6a4545d1947decf155294c3906a41a4c409358864634f74f943c8e3e03cb8527` |
+| `scripts/n4_preservation_pilot.py` | `f455262778ca1461cf049837e5fbc09b7662a370b077842b12bd3bb8d9133dfc` | `f455262778ca1461cf049837e5fbc09b7662a370b077842b12bd3bb8d9133dfc` |
+| `tests/unit/test_n4_preservation.py` | `446631af3b279ca36886c349e56f189b0d920f0d9bf42ff85fe2a9ae90c97efc` | `80b684b0ba89a5cbce824cccaf878a2e35c780873555d272a3f7700f8f4546ac` |
+| `configs/evaluation/r3-n4-archive-pilot.json` | `80851683dabd2e290924616498aa9a0e3533e28db947bd6a07c23620dff7cc61` | `67ed0648ee50dd687e8643dff35b8012edd6e58d9e1c275d3447aa65783d3215` |
+| `src/image_correction/model_artifacts.py` | `c31c1a46c6fd227a3cc9ce8edcf8ffef0896c8696476d7353dde414b9581f890` | `c31c1a46c6fd227a3cc9ce8edcf8ffef0896c8696476d7353dde414b9581f890` |
+| `src/image_correction/paths.py` | `d9bf32579a8c3895e83614d787e9388e2f5dec84a6fea91132fa307a38f34fdc` | `d9bf32579a8c3895e83614d787e9388e2f5dec84a6fea91132fa307a38f34fdc` |
+| `requirements-n4-cpu.txt` | `45bd8cc1a20e5f41dc2934f1dea7f7cd0b120c69d090d14dadf82406d1dc28e2` | `45bd8cc1a20e5f41dc2934f1dea7f7cd0b120c69d090d14dadf82406d1dc28e2` |
+| `scripts/n4_artifact_bootstrap.py` | `8df82a78ba6265672d64f3642e2466c630e7f0aa9c1b47bbd0f9e18089c86f09` | `6835f6a61468e8e13483311c708488f091f7f9f3bc07282b6a69fb0d85f2d779` |
+| `configs/artifacts/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056.json` | `9166950bdeb6c8829af099ca06327e06cce0af871c64ec107b21f34ff952c92b` | `9166950bdeb6c8829af099ca06327e06cce0af871c64ec107b21f34ff952c92b` |
+| `src/image_correction/n4_gpu.py` | `not in CPU closure` | `944d97d8deeff372e767a13b0948193bd64b968df96a74212d1fd2d2bd22099b` |
+| `scripts/n4_gpu_comparison.py` | `not in CPU closure` | `b7bdb7c2f0210613197dbf5d41f87cf984c24f5120195b2ddaf7f51c52498271` |
+
+
+Proposed small-GPU code-state SHA-256: `42f72ed1e5643d0e9e809238e88b9161e6b221f4ea1da2666029764a9f0b33b7` (SHA-256 of Python `json.dumps(closure, sort_keys=True).encode()`); actual closure is in the binding artifact. GPU profile file hash remains `a05c6e1b990e00d62da8315e271d47532f9b36f88067fec314772d7c60a4b6dd`; CPU profile is `80851683dabd2e290924616498aa9a0e3533e28db947bd6a07c23620dff7cc61`. Preregistration: `b71c024656f8de0032c040469b81060982670232a733bbf8b0e6264cc72e0885`; review: `6614e2ea6da17f0f5490f35e3892d0937821d05c5e2ba0cf0f259c586866954f`. Four archive inputs and all row hashes remain the exact values in the unchanged CPU freeze/binding artifact.
+
+**Minimal honest proposal:** a fresh GPU-only continuation seal with a recorded release-fix deviation, the old CPU-primary identity and failed-GPU-report identity, and an explicit current GPU execution-code hash map. Retain the failed r3 seal/report/attempts. Preserve the inherited base_commit and use a fresh detached copy at 0e83fa6; record the reviewed implementation base separately. Adding this deviation/code map creates a distinct GPU freeze digest and distinct one-attempt identity for the PM-approved post-fix experiment; this is an explicit continuation, not erasure/retry of the old freeze. **No new CPU freeze or CPU pilot is needed or allowed.** Current runtime does not enforce the new manual code fields; PM must verify them immediately before execution and compare successful metrics closure afterward. This is an operator/manual binding, not a claim of new runtime-enforced seal validation. No binding-schema redesign is implemented here.
+
+### P3 design note (proposal only)
+
+The GPU seal inherits the CPU freeze base_commit, while run_pilot demands execution HEAD equal that base. The implementation was then committed at b8507fe and later HEAD 4eece4a, so honest current GPU runs require a detached 0e83fa6 copy with uncommitted execution bytes. This mixes archival data provenance with implementation identity and complicates review/reproducibility. Propose a versioned GPU continuation contract that keeps the immutable `primary_cpu_freeze_sha256` and CPU report/metrics-definition/input identities, but separately requires the **GPU execution commit and full pre-run code closure**. Validate both before any load, record effective implementation commit/closure in success and failure reports, and bind one-attempt identity to an explicitly authorized continuation plus code/profile/artifact identities and prior failed evidence. This would allow committed reviewed GPU code on its own HEAD without rebasing or rewriting CPU evidence. Define/validate schema and failure-report closure in a separate reviewed task; do not change it in this lifecycle fix.
+
+### Exact PM GPU commands (proposal; none executed by implementer)
+
+PM first reviews/authorizes the explicit GPU-only release-fix continuation and its manual binding. Use a **new** run copy; existing r3 failure, seals and both attempt markers remain untouched. This small-only command stops at any failure. No remaining variant is authorized by a successful CPU double or by preparing the seal. After a successful small GPU run, review allocated/reserved/free bytes, process exit, omissions and temperature before scheduling another separately sealed variant. Do not run variants in a loop.
+
+```powershell
+$project = 'D:/Project_github/Enhance_Diffusion_model_pipeline'
+$sourceWt = "$project/.tmp/worktrees/r3-bounded-drift"
+$gpuWt = "$project/.tmp/worktrees/r3-n4-gpu-releasefix"
+$py = "$project/.venv/Scripts/python.exe"
+if (Test-Path -LiteralPath $gpuWt) { throw 'New GPU copy must not already exist' }
+git -C $project worktree add --detach $gpuWt 0e83fa6679d652d6f42373d9e86266979da200fe
+if ($LASTEXITCODE -ne 0) { throw 'Detached run copy creation failed' }
+
+$bindingRelative = '.tmp/calibration/r3p-n4-release-binding-20261008.json'
+$binding = Get-Content -LiteralPath "$sourceWt/$bindingRelative" -Raw | ConvertFrom-Json
+if ($binding.gpu_code_state_sha256 -ne '42f72ed1e5643d0e9e809238e88b9161e6b221f4ea1da2666029764a9f0b33b7') {
+    throw 'Reviewed code binding differs'
+}
+$paths = @($binding.gpu_files_sha256.PSObject.Properties.Name) + @(
+    'tasks/R3_N4_PREREGISTRATION_DRAFT.md',
+    'tasks/R3_N4_PREREG_REVIEW_2_GEMINI.md',
+    'configs/evaluation/r3-n4-gpu-small.json',
+    '.tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json',
+    '.tmp/calibration/r3p-n4-cpu-profile-20261008.json',
+    $bindingRelative
+)
+foreach ($relative in $paths) {
+    $destination = Join-Path $gpuWt $relative
+    New-Item -ItemType Directory -Force (Split-Path -Parent $destination) | Out-Null
+    Copy-Item -LiteralPath "$sourceWt/$relative" -Destination $destination -Force
+}
+Set-Location -LiteralPath $gpuWt
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$gpuWt/src"
+$env:CUDA_VISIBLE_DEVICES = '0'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_HOME = "$gpuWt/.cache/huggingface"
+$env:TORCH_HOME = "$gpuWt/.cache/torch"
+$env:TEMP = "$gpuWt/.tmp/n4fix/temp"
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+if ((git rev-parse HEAD) -ne '0e83fa6679d652d6f42373d9e86266979da200fe') {
+    throw 'Inherited execution base differs'
+}
+if ((Get-FileHash -LiteralPath .tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7') {
+    throw 'Original CPU freeze differs'
+}
+if ((Get-FileHash -LiteralPath .tmp/calibration/r3p-n4-cpu-profile-20261008.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne '80851683dabd2e290924616498aa9a0e3533e28db947bd6a07c23620dff7cc61') {
+    throw 'Original CPU profile differs'
+}
+$profile = 'configs/evaluation/r3-n4-gpu-small.json'
+$profileSha = (Get-FileHash -LiteralPath $profile -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($profileSha -ne 'a05c6e1b990e00d62da8315e271d47532f9b36f88067fec314772d7c60a4b6dd') {
+    throw 'GPU profile differs'
+}
+$seedSeal = '.tmp/calibration/r3p-n4-gpu-small-releasefix-seed-20261008.json'
+$freeze = '.tmp/calibration/r3p-n4-gpu-small-releasefix-freeze-20261008.json'
+& $py -B scripts/n4_gpu_comparison.py seal --code-root $gpuWt --primary-freeze .tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json --primary-freeze-sha256 bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7 --primary-profile .tmp/calibration/r3p-n4-cpu-profile-20261008.json --profile $profile --profile-sha256 $profileSha --output $seedSeal
+if ($LASTEXITCODE -ne 0) { throw 'GPU seed seal refused; stop' }
+# Create a separate final continuation seal; never rewrite either primary or seed.
+@'
+import hashlib, json
+from pathlib import Path
+import image_correction
+from image_correction.n4_pilot import CODE_FILES
+root = Path.cwd()
+assert Path(image_correction.__file__).parent == root / 'src/image_correction'
+binding = json.loads((root / '.tmp/calibration/r3p-n4-release-binding-20261008.json').read_bytes())
+paths = (*CODE_FILES, 'configs/artifacts/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056.json',
+         'src/image_correction/n4_gpu.py', 'scripts/n4_gpu_comparison.py')
+closure = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in paths}
+code_sha = hashlib.sha256(json.dumps(closure, sort_keys=True).encode()).hexdigest()
+assert closure == binding['gpu_files_sha256']
+assert code_sha == '42f72ed1e5643d0e9e809238e88b9161e6b221f4ea1da2666029764a9f0b33b7'
+seal = json.loads((root / '.tmp/calibration/r3p-n4-gpu-small-releasefix-seed-20261008.json').read_bytes())
+seal['gpu_code_files_sha256'] = closure
+seal['gpu_code_state_sha256'] = code_sha
+seal['release_fix_deviation'] = {
+    'reason': 'Explicit post-r3 release-fix continuation; unchanged rows, metrics and CPU primary',
+    'reviewed_implementation_base_commit': '4eece4aa90b21903d000a31c2de9c72916397a4c',
+    'prior_failed_gpu_report_sha256': '5c91266a2b6e155754b2d2a868083b9fba1cf359eb481bfc7833cd64c546b3b4',
+    'primary_cpu_report_sha256': '6a292bcfd7335055320245f02cf3fea2ce02f18817fa3b98b05d06c0cbee4ee3',
+    'binding_class': 'PM manual pre-run check and successful post-run report check'
+}
+with (root / '.tmp/calibration/r3p-n4-gpu-small-releasefix-freeze-20261008.json').open('x', encoding='utf-8', newline='\n') as stream:
+    stream.write(json.dumps(seal, indent=2, sort_keys=True, allow_nan=False) + '\n')
+'@ | & $py -B -
+if ($LASTEXITCODE -ne 0) { throw 'Manual code/deviation binding failed; stop' }
+$freezeSha = (Get-FileHash -LiteralPath $freeze -Algorithm SHA256).Hash.ToLowerInvariant()
+& $py -B scripts/n4_gpu_comparison.py run --project-root $project --code-root $gpuWt --freeze $freeze --freeze-sha256 $freezeSha --profile $profile --profile-sha256 $profileSha --driver-timeout-seconds 10 --output .tmp/calibration/r3p-n4-gpu-small-releasefix-report-20261008.json
+if ($LASTEXITCODE -ne 0) { throw 'GPU release/run failed; preserve all evidence and STOP remaining variants' }
+@'
+import hashlib, json
+from pathlib import Path
+root = Path.cwd()
+seal = json.loads((root / '.tmp/calibration/r3p-n4-gpu-small-releasefix-freeze-20261008.json').read_bytes())
+report = json.loads((root / '.tmp/calibration/r3p-n4-gpu-small-releasefix-report-20261008.json').read_bytes())
+assert report['allocator_returned_to_baseline'] is True
+assert report['device_free_returned_to_baseline'] is True
+assert report['status'] in {'diagnostics_only', 'completed_with_omissions'}
+metrics_path = root / report['pilot_report']
+assert hashlib.sha256(metrics_path.read_bytes()).hexdigest() == report['pilot_report_sha256']
+metrics = json.loads(metrics_path.read_bytes())
+assert metrics['code_files_sha256'] == seal['gpu_code_files_sha256']
+assert metrics['code_state_sha256'] == seal['gpu_code_state_sha256']
+assert metrics['base_commit'] == seal['base_commit']
+assert seal['gpu_code_files_sha256'] == {
+    p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in seal['gpu_code_files_sha256']
+}
+print(json.dumps({k: report[k] for k in ('status', 'vram_before', 'vram_peak', 'vram_after')}))
+'@ | & $py -B -
+if ($LASTEXITCODE -ne 0) { throw 'Post-run manual binding/release check failed; stop' }
+nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader
+# PM reviews process exit, temperature and report omissions; no next-variant invocation here.
+```
+
+The preparation/run commands deliberately keep the inherited base and frozen CPU bytes. The two new `gpu_code_*` fields and deviation are manual evidence: current runtime ignores them. If the PM requires runtime-enforced code binding before this GPU continuation, pause for the separate P3/schema task rather than claim the fields are enforced. The final GPU digest is computed from the actual new seal, never invented. Existing attempt files must not be removed, copied into the fresh run copy or reused to evade run-once checks.
+
+### Checks, mutants and not_run
+
+| Check | Actual result | Evidence under `.tmp/calibration/` |
+|---|---|---|
+| Initial N4 + affected N3 | 265 passed / 6 failed / 1 skipped; five stale tests assumed PM manifests remained incomplete, one new peak-interrupt test expected unavailable measurements | `r3p-n4-release-tests-first-20261008.log` |
+| Second N4 + affected N3 | 270 passed / 1 failed / 1 skipped; workers had imported the transient incorrect peak-interrupt expectation before its correction. No result is claimed for that transient expectation | `r3p-n4-release-tests-second-20261008.log` |
+| Final N4 + affected N3 | **271 passed, 1 skipped**, 46.89 s; symlink privilege unavailable on Windows. Existing metadata-refusal tests now use intentionally incomplete test-owned manifests, while production manifests remain unchanged | `r3p-n4-release-tests-20261008.log` |
+| Focused check after mypy identifier correction | **8 passed**, 1.70 s; only release failure/interrupt-owner cases rerun | `r3p-n4-release-focused-20261008.log` |
+| Ruff | Pass; one sweep on all three changed Python files | `r3p-n4-release-ruff-20261008.log` |
+| Ruff format | Pass; two files reformatted, one unchanged; one invocation | `r3p-n4-release-format-20261008.log` |
+| flake8 | Pass; one sweep on all three changed Python files | `r3p-n4-release-flake8-20261008.log` |
+| mypy | Initial three diagnostics from reusing an except target outside its block; renamed the later iteration variable, then **pass on three files**. `MYPYPATH=<worktree>/src` | `r3p-n4-release-mypy-first-20261008.log`, `r3p-n4-release-mypy-20261008.log` |
+| PM command syntax | PowerShell AST and two Python blocks parse; no preparation, seal, GPU invocation or network executed | `r3p-n4-release-pm-command-check-20261008.json` |
+| Frozen CPU evidence | CPU freeze/report digests unchanged; all thirteen source-snapshot file hashes match original report | `r3p-n4-release-binding-20261008.json` |
+| Diff / self-review | Diff whitespace passes; strict comparisons unchanged, no profile/dependency/editor/permission changes. Reviewed ownership, partial-load/failure/interruption, first-interrupt propagation, cache order, diagnostic naming, evidence class, binding caveat, configuration/literal rows and every scope item. AGENTS/CLAUDE unchanged and byte-identical | Scoped diff and this report |
+
+The single author static sweep was followed only by the concrete mypy failure correction/rerun: `for _, error` became `for _, failure` to avoid Python's deleted exception-target rule. Ruff/format/flake8 were not redundantly repeated for that identifier-only change. The focused eight tests passed after it. Mutated targets below did not change in that correction, so their killed results were retained.
+
+Actual environment and commands (PowerShell; each spawned Python also asserted the package import origin before pytest; script entrypoints assert it themselves):
+
+```powershell
+$wt = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift'
+$py = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$wt/src"
+$env:MYPYPATH = "$wt/src"
+$env:TEMP = "$wt/.tmp/n4fix/temp"
+$env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = "$wt/.tmp/n4fix/hypothesis"
+$env:RUFF_CACHE_DIR = "$wt/.tmp/n4fix/ruff"
+$env:MYPY_CACHE_DIR = "$wt/.tmp/n4fix/mypy"
+$origin = "import sys; from pathlib import Path; import image_correction; assert Path(image_correction.__file__).parent == Path(sys.argv[1]) / 'image_correction'; import pytest; sys.exit(pytest.main(sys.argv[2:]))"
+& $py -B -c $origin "$wt/src" -o "pythonpath=$wt/src" -n 2 --basetemp="$wt/.tmp/n4fix/pytest" -p no:cacheprovider tests/unit/test_n4_preservation.py tests/unit/test_bounded_drift_scoring.py
+& $py -B -c $origin "$wt/src" -o "pythonpath=$wt/src" -n 2 --basetemp="$wt/.tmp/n4fix/focused" -p no:cacheprovider tests/unit/test_n4_preservation.py::test_workspace_release_attempts_all_owners_double
+$targets = @('src/image_correction/n4_preservation.py', 'src/image_correction/n4_gpu.py', 'tests/unit/test_n4_preservation.py')
+& $py -B -m ruff format @targets
+& $py -B -m ruff check @targets
+& $py -B -m flake8 @targets
+& $py -B -m mypy @targets
+```
+
+The checks were launched by `.tmp/n4fix/check.py` using `subprocess.run` with this explicit environment, working directory and absolute canonical interpreter; exact child argv is recorded in each log. Actual first/second/final tests used the same bounded targets but different source bytes; the final suite was not rerun after success. Mypy reran only after its concrete source correction. No install/pip mutation was performed; canonical Python and pip were verified through `sys.executable` and installed metadata.
+
+Four targeted copied-source mutants, sequential with `-n 0`, worktree TEMP and separate basetemps. All children assert origin **in the copied source** and override pytest's configured pythonpath. `.tmp/calibration/r3p-n4-release-mutants-20261008.json` records exact replacements, argv, source/log digests and outcomes; manual log review confirmed regression failures rather than collection/setup errors:
+
+| Mutant | Changed target | Focused tracked tests / observed kill |
+|---|---|---|
+| M1-omit-workspace-clear | Remove `clear()` from new helper | `test_close_releases_live_workspace_double`: 3 failures, strict baseline rejects held 32 MiB |
+| M2-missing-api-pass | Return successfully when release hook absent | `test_close_workspace_failure_remains_strict_double`: 3 failures, missing/noncallable API yields wrong exception class; 2 persistent-residue cases still pass |
+| M3-abandon-later-owners | Re-raise first caught cleanup error rather than attempt later owners | `test_workspace_release_attempts_all_owners_double`: 7 failures / 1 pass; expected owner order and named failures broken |
+| M4-wrapper-cache-only | Replace wrapper's new helper call with `empty_cache()` | `test_gpu_finally_releases_workspace_double`: 16 failures; live workspace, missing hook or interrupts no longer receive required release handling |
+
+Mutant command pattern was `& $py -B -c $origin <worktree>/.tmp/n4fix/mutant-source/src -o pythonpath=<same copied src> -n 0 --basetemp=<worktree>/.tmp/n4fix/<mutant-id> -p no:cacheprovider tests/unit/test_n4_preservation.py::<focused-test>`. The copy was restored between mutants; production source was never mutated. Unchanged old mutants were `not_run` per bounded mutation policy.
+
+**not_run:** live GPU/model inference and all four GPU variants; active cuBLAS/cuBLASLt/cuDNN release, device-wide free-byte/context release, precision/quality/performance; upstream native C++ source retrieval (not shipped locally, network prohibited); CPU pilot repeat/new CPU freeze; held-out/threshold fitting/promotion; provider/editor/network/download/install calls; Linux/CI/full suite; independent fresh high-risk review (PM-owned separate assignment); actual PM preparation/seal/run commands; commit/push. This fix is CPU-verified implementation, **not a GPU release qualification**. Any residual on the PM run fails the unchanged check and stops the remaining variants.
+
+### Exact paths for one commit (PM only)
+
+```text
+src/image_correction/n4_preservation.py
+src/image_correction/n4_gpu.py
+tests/unit/test_n4_preservation.py
+tasks/R3_BOUNDED_DRIFT_TASK.md
+```
+
+No stage, commit or push was performed. Assignment branch `r3-bounded-drift-20261006`; HEAD remains `4eece4aa90b21903d000a31c2de9c72916397a4c`. Only these four tracked files changed, no untracked implementation/config change. Preserve/archive the small cited ignored reports; do not stage scratch, weights, CPU/GPU evidence, caches or unrelated files. Acceptance documentation/indexing and the separate P3 proposal remain PM-owned.
+
+### Cleanup and handoff
+
+Automatic approval review rejected the native recursive deletion of this assignment's verified owned root `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/n4fix` with reason **"blocked by policy"**. No workaround, alternate deletion tool or repeated attempt was used. `.tmp/calibration/r3p-n4-release-cleanup-20261008.json` records **2,422 files, 958 directories, 169,058,863 logical bytes, zero reparse points; zero bytes reclaimed**. That scratch remains for PM cleanup when policy permits. All agent-started test/static/mutant/research children have exited; no service or GPU process was started. Earlier scratch, canonical models, snapshots, secrets and all historical evidence were untouched.
+
+- **Current status:** Fix implemented and CPU/static/mutant verified; GPU release qualification and independent review pending PM. No change to strict release checks, CPU primary, metric definitions or variant promotion.
+- **What was already done:** Verified canonical runtime/API declarations/no-initialization behavior/default size; reproduced workspace residue with CPU doubles; fixed both release owners and interruption handling; updated stale pending-metadata tests with test-owned inputs; 271 passed/1 skipped plus focused eight; four killed mutants; static checks, binding/sibling/configuration audits, proposed PM commands and P3 note.
+- **What the next agent must do:** PM arranges fresh high-risk review, reviews the native-source verification limit and explicit GPU-only continuation/manual binding, archives cited reports, then runs the small command once from the fresh detached copy. Require all unchanged release checks, review post-exit VRAM and cooldown before another separately bound variant. Clean `.tmp/n4fix` when permitted; PM alone commits the four paths. If exact native C++ or runtime-enforced binding is required first, resolve it separately without rewriting CPU evidence.
+- **What must not be repeated:** CPU pilot/freeze/source-snapshot rewrite; existing failed GPU seal/attempt/report deletion; old unchanged mutants/full tests without a new concern; speculative workspace-size/backend/cache tuning; tolerance relaxation; threshold/model promotion; agent GPU/network/provider/secret/install activity; publication or deletion of non-owned data.
