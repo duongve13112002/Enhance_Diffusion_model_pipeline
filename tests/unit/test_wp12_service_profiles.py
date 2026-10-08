@@ -26,6 +26,7 @@ from image_correction.config import (
 )
 
 EXAMPLES = {
+    "dino": "configs/services/dino.example.yaml",
     "sam3": "configs/services/sam3.example.yaml",
     "editor": "configs/services/editor-sdxl.example.yaml",
     "vlm": "configs/services/vlm.example.yaml",

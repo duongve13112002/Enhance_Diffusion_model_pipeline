@@ -54,7 +54,6 @@ from pydantic import (
 from .config import (
     STANDALONE_COMMON_SECTIONS,
     ResolvedRuntimeSettings,
-    ServiceProfileKind,
     load_service_settings,
 )
 from .correction_jobs import CorrectionJobState
@@ -102,7 +101,8 @@ from .windows_acl_adapter import (
 )
 
 # Protocol identities and fixed startup order, not deployment defaults.
-SERVICES: tuple[ServiceProfileKind, ...] = (
+B3ServiceKind = Literal["vlm", "sam3", "editor", "embedding", "knowledge", "correction"]
+SERVICES: tuple[B3ServiceKind, ...] = (
     "vlm",
     "sam3",
     "editor",
@@ -125,7 +125,7 @@ COMMANDS: dict[str, str] = dict(
         strict=True,
     )
 )
-KINDS: dict[str, ServiceProfileKind] = {name: name for name in SERVICES}
+KINDS: dict[str, B3ServiceKind] = {name: name for name in SERVICES}
 REPORT_SCHEMA: Literal["b3-cluster-smoke-v1"] = "b3-cluster-smoke-v1"
 MAX_RESPONSE_BYTES = 16_777_216  # Bounded wire/parser limit.
 TOKEN_BYTES = 48  # Safety-bound entropy for disposable credentials.
@@ -889,7 +889,7 @@ def generate_material(owned: OwnedScratch, host: str) -> None:
 
 @dataclass
 class Overlay:
-    service: ServiceProfileKind
+    service: B3ServiceKind
     path: Path
     raw: dict[str, Any]
     resolved: ResolvedRuntimeSettings
@@ -1387,7 +1387,7 @@ class Process(Protocol):
 
 @dataclass
 class Child:
-    service: ServiceProfileKind
+    service: B3ServiceKind
     process: Process
     stop_file: Path
     job: WindowsJob | None = None

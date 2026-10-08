@@ -1,0 +1,4 @@
+# Standalone DINO runtime. Install a selected CPU/CUDA torch+torchvision profile first.
+# Reuses the existing Transformers/safetensors/base manifest; no separate conflicting pins.
+-r requirements-sam3.txt
+numpy==2.5.3

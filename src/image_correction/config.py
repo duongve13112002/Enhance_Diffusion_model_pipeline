@@ -35,6 +35,7 @@ from .deterministic_composite import (
     MAX_ROUTE_RESOLUTION,
     MIN_ROUTE_RESOLUTION,
 )
+from .dino_identity import approved_dino_identity
 from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
@@ -3950,6 +3951,213 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
         return self
 
 
+class DinoApiSettings(FrozenConfigModel):
+    """Standalone DINO listener; shared TLS and receiver-key policy."""
+
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
+    max_request_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    server_workers: Literal[1]
+    server_backlog: StrictInt = Field(ge=16, le=65_535)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: StrictBool
+    server_header_enabled: StrictBool
+
+    @field_validator("server_workers", mode="before")
+    @classmethod
+    def strict_worker_process(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("DINO requires exactly one integer server process")
+        return value
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> DinoApiSettings:
+        validate_service_listener(
+            label="DINO API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        if not math.isfinite(self.cleanup_timeout_seconds):
+            raise ValueError("DINO cleanup timeout must be finite")
+        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("DINO shutdown must cover cleanup")
+        return self
+
+
+class DinoSettings(FrozenConfigModel):
+    """All operational choices are explicit; identical schema for both families."""
+
+    family: Literal["dinov2", "dinov3"]
+    model_variant: Literal[
+        "small", "base", "large", "giant", "vits16", "vits16plus", "vitb16", "vitl16"
+    ]
+    model: str
+    revision: str
+    dimensions: StrictInt = Field(ge=1, le=1536)
+    modalities: tuple[Literal["image"], ...]
+    snapshot_path: str = Field(min_length=1, max_length=512)
+    manifest_sha256: str
+    dtype: Literal["float32", "bfloat16", "float16"]
+    fp16_proven_safe: StrictBool
+    fp16_evidence_path: str | None
+    fp16_evidence_sha256: str | None
+    allow_tf32: StrictBool
+    attention_implementation: Literal["eager", "sdpa", "flash_attention_2", "flex_attention"]
+    pooling_mode: Literal["cls", "mean"]
+    norm_epsilon: StrictFloat = Field(gt=0.0, le=0.01)
+    output_format: Literal["pooled", "patch_tokens"]
+    preprocessing_mode: Literal["processor", "native"]
+    rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
+    rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
+    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    worker_count: StrictInt = Field(ge=1, le=64)
+    cpu_threads: StrictInt = Field(ge=1, le=128)
+    max_batch_size: StrictInt = Field(ge=1, le=64)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
+    max_queue_depth: StrictInt = Field(ge=2, le=4096)
+    max_images_per_request: StrictInt = Field(ge=1, le=64)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
+    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=0.0)
+    unload_when_idle: StrictBool
+    max_ram_bytes: StrictInt = Field(ge=1)
+    max_staging_bytes_per_worker: StrictInt = Field(ge=1)
+    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
+    max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
+    cache_path: str = Field(min_length=1, max_length=512)
+    temp_path: str = Field(min_length=1, max_length=512)
+    gpu_sharing: GpuSharingSettings | None
+    api: DinoApiSettings
+
+    @model_validator(mode="after")
+    def validate_contract(self) -> DinoSettings:
+        identity = approved_dino_identity(self.family, self.model_variant)
+        if not self.unload_when_idle:
+            raise ValueError("DINO must unload when idle")
+        if (self.model, self.revision, self.dimensions, self.manifest_sha256) != (
+            identity.repository,
+            identity.revision,
+            identity.dimensions,
+            identity.manifest_sha256,
+        ):
+            raise ValueError("DINO approved artifact identity mismatch")
+        if self.modalities != ("image",):
+            raise ValueError("DINO is image-only")
+        if not self.allowed_image_media_types or len(set(self.allowed_image_media_types)) != len(
+            self.allowed_image_media_types
+        ):
+            raise ValueError("DINO media types must be nonempty and unique")
+        if self.rgb_mean != (0.485, 0.456, 0.406) or self.rgb_std != (0.229, 0.224, 0.225):
+            raise ValueError("DINO normalization must match approved artifacts")
+        if len(set(self.device_ids)) != len(self.device_ids) or self.worker_count != len(
+            self.device_ids
+        ):
+            raise ValueError("DINO workers must match unique device IDs")
+        if self.max_batch_size == 1 and self.worker_count < 2:
+            raise ValueError("DINO max_batch_size=1 requires worker_count >= 2; worker_count=1")
+        if any(
+            re.fullmatch(r"cpu|cuda:(?:0|[1-9][0-9]?)", value) is None for value in self.device_ids
+        ):
+            raise ValueError("DINO requires explicit CPU or CUDA devices")
+        cpu = self.device_ids == ("cpu",)
+        if "cpu" in self.device_ids and not cpu:
+            raise ValueError("DINO cannot mix CPU and CUDA workers")
+        if cpu and (
+            self.dtype != "float32" or self.allow_tf32 or self.max_vram_bytes_per_worker != 0
+        ):
+            raise ValueError("DINO CPU requires fp32, TF32 off and zero VRAM")
+        if not cpu and self.max_vram_bytes_per_worker == 0:
+            raise ValueError("DINO CUDA requires an explicit VRAM budget")
+        _validate_gpu_sharing(
+            self.gpu_sharing,
+            uses_gpu=not cpu,
+            deadline_seconds=self.request_timeout_seconds,
+            label="DINO",
+        )
+        if self.gpu_sharing is not None and self.gpu_sharing.mode != "host_lease":
+            raise ValueError("DINO dedicated host-set qualification is unsupported")
+        if self.attention_implementation not in {"eager", "sdpa"}:
+            raise ValueError("DINO attempt 1 qualifies only eager/sdpa")
+        if self.fp16_proven_safe != (self.dtype == "float16"):
+            raise ValueError("DINO fp16 safety flag applies only to float16")
+        if (self.fp16_evidence_path is not None) != (self.dtype == "float16") or (
+            self.fp16_evidence_sha256 is not None
+        ) != (self.dtype == "float16"):
+            raise ValueError("DINO float16 requires recorded drift evidence")
+        if (
+            self.fp16_evidence_sha256 is not None
+            and re.fullmatch(r"[0-9a-f]{64}", self.fp16_evidence_sha256) is None
+        ):
+            raise ValueError("DINO fp16 evidence digest is invalid")
+        for name in (
+            "request_timeout_seconds",
+            "close_timeout_seconds",
+            "batch_window_seconds",
+            "resource_probe_timeout_seconds",
+            "norm_epsilon",
+        ):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError("DINO deadlines must be finite")
+        if self.api.cleanup_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("DINO cleanup must fit inside the request deadline")
+        # Decoded queue + simultaneous HTTP buffers must fit the explicit host budget.
+        if self.admission_ram_bytes() > self.max_ram_bytes:
+            raise ValueError("DINO RAM budget cannot cover configured admission bounds")
+        for name, directory in (
+            ("snapshot_path", "models/n4"),
+            ("cache_path", ".cache"),
+            ("temp_path", ".tmp"),
+            ("fp16_evidence_path", "runs"),
+        ):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            parts = PurePosixPath(value.replace("\\", "/")).parts
+            required = PurePosixPath(directory).parts
+            if (
+                parts[: len(required)] != required
+                or len(parts) <= len(required)
+                or ".." in parts
+                or ":" in value
+            ):
+                raise ValueError(f"DINO {name} requires a project-local {directory} child")
+        return self
+
+    def admission_ram_bytes(self) -> int:
+        # Decoders can hold another request before admission. Processor scratch
+        # bounds uint8 input/stack and float32 conversion/normalization buffers.
+        decoded_slots = (
+            self.max_queue_depth + self.max_images_per_request * self.api.max_concurrent_requests
+        )
+        identity = approved_dino_identity(self.family, self.model_variant)
+        processing_pixels = (
+            max(self.max_image_pixels, 256 * 256)
+            if self.preprocessing_mode == "processor"
+            else min(self.max_image_pixels, self.max_patch_tokens * identity.patch_size**2)
+        )
+        return (
+            decoded_slots * self.max_image_pixels * 3
+            + 10 * self.max_batch_size * self.worker_count * processing_pixels * 3
+            + self.api.max_concurrent_requests
+            * (2 * self.api.max_request_bytes + self.api.max_response_bytes)
+        )
+
+
 class KnowledgeCurationLimits(FrozenConfigModel):
     max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
@@ -4980,7 +5188,9 @@ class CorrectionSettings(FrozenConfigModel):
         return self
 
 
-ServiceProfileKind = Literal["sam3", "editor", "vlm", "knowledge", "embedding", "correction"]
+ServiceProfileKind = Literal[
+    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
+]
 SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "sam3",
     "editor",
@@ -4988,6 +5198,7 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "knowledge",
     "embedding",
     "correction",
+    "dino",
 )
 # Top-level keys every standalone profile may declare: identity plus common paths and
 # model-setup policy. The project has no separate logging section.
@@ -5012,6 +5223,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "vlm": frozenset({"vision"}),
         "knowledge": frozenset({"knowledge"}),
         "embedding": frozenset({"knowledge"}),
+        "dino": frozenset({"dino"}),
         "correction": frozenset(
             {
                 "correction",
@@ -5359,6 +5571,7 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     knowledge: KnowledgeSettings | None = None
+    dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings()
     execution: ExecutionSettings = ExecutionSettings()
@@ -5550,7 +5763,10 @@ class RuntimeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_standalone_roles(self) -> RuntimeSettings:
         kind = self.service_profile
-        if kind == "sam3":
+        if kind == "dino":
+            if self.dino is None:
+                raise ValueError("DINO service requires its explicit settings")
+        elif kind == "sam3":
             if self.require_segmentation().deployment_mode != "managed_local":
                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
         elif kind == "editor":
@@ -6259,6 +6475,21 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    if settings.dino is not None:
+        # Resolve links/junctions as part of configuration loading, before any worker.
+        for name, directories in (
+            ("snapshot_path", {"models"}),
+            ("cache_path", {".cache"}),
+            ("temp_path", {".tmp"}),
+            ("fp16_evidence_path", {"runs"}),
+        ):
+            value = getattr(settings.dino, name)
+            if value is not None:
+                path = project_paths.resolve(value, approved_directories=directories)
+                if name == "snapshot_path" and not path.is_relative_to(
+                    project_paths.root / "models" / "n4"
+                ):
+                    raise ConfigurationError("DINO snapshot must resolve inside models/n4")
     # Reparse durable field values: model_construct and model_copy(update=...) bypass
     # Pydantic validators and cannot grant the temporary credential mode.
     if settings.loopback_test_security is not None:

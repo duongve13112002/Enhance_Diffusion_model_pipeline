@@ -1,5 +1,7 @@
 # Virtual Environments and Dependency Manifests
 
+DINO standalone runtime: install the selected platform Torch/torchvision profile, then `requirements-dino.txt` (shared Transformers 5.17.0/safetensors profile plus NumPy). CUDA reuses `requirements-sam3-cu130.txt`; `requirements-dino-cpu.txt` declares CPU Torch/torchvision counterparts, whose target wheel availability is not qualified by this attempt. No installation was performed. Installed Windows source inspected: torch 2.14.0+cu130, torchvision 0.29.0+cu130, transformers 5.17.0, safetensors 0.8.0. The real processor CPU test explicitly skips if optional torchvision is absent; it is not a successful processor test. See [N065](note/N065-dino-service.md) and the [attempt report](../tasks/R3_DINO_SERVICE_TASK.md).
+
 ## Mandatory isolation
 
 All project implementation and test commands must use a project virtual environment under the project root. A monorepo may use one compatible root environment or explicitly isolated service environments such as `services/<service>/.venv/`. Check interpreter identity before installing anything or running tests. Do not inherit system/user site-packages or install packages into system/base Python, global user site-packages, or another project's environment. Do not use sudo or a package-manager flag to bypass isolation.
