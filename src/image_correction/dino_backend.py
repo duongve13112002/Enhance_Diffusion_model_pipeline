@@ -15,7 +15,6 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from .config import DinoSettings
 from .dino_artifacts import (
     DinoError,
     DinoStagingCleanupError,
@@ -25,6 +24,7 @@ from .dino_artifacts import (
 )
 from .dino_capacity import DinoCapacityError, effective_dino_capacity
 from .dino_identity import approved_dino_identity
+from .dino_settings import DinoSettings
 from .embedding_inputs import EmbeddingImage
 from .gpu_lease import (
     GpuLease,

@@ -18,7 +18,6 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from image_correction.config import DinoSettings
 from image_correction.dino_artifacts import (
     DinoError,
     StagedDino,
@@ -31,6 +30,7 @@ from image_correction.dino_capacity import DinoCapacityError
 from image_correction.dino_environment import dino_environment
 from image_correction.dino_identity import approved_dino_identity
 from image_correction.dino_service import DinoService
+from image_correction.dino_settings import DinoSettings
 from tests.unit.test_dino_service import LabelledBackend, image, profile
 
 

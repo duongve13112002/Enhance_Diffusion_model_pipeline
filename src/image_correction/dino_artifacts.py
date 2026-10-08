@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .config import DinoSettings
 from .dino_identity import approved_dino_identity
+from .dino_settings import DinoSettings
 from .json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from .model_artifacts import ArtifactFile, ArtifactRole
 from .paths import ProjectPaths

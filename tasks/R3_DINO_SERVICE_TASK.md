@@ -16,6 +16,10 @@ Recorded before runtime edits using the task template. Additive `RuntimeSettings
 
 PM triage C-F1..4/G-F4/N1: retain the 43 DINO and 16 listener settings and all values, move dev/H200 blocks to standalone `configs/services/dino-dev-8gb.example.yaml` and `dino-h200.example.yaml`; keep the general example. Correction profiles regain their pre-DINO identity. Validate `max_batch_size` against the worst-case activation estimate using configured preprocessing/patch tokens/family and RAM or per-worker VRAM. Construct only in fp32, then cast to configured dtype; precision, threads and GPU discovery get consumption tests. DINO listener joins owned diagnostics and loopback test-security validation. Immediate drain remains mandatory; N4 migration and evaluation harness remain separate scope. No new deployment setting or external API; research reuses the initial table and rechecks installed Transformers initialization contexts and Torch Module.to before changes. No PM-owned files or rejected APIs change.
 
+## Bounded follow-up — Configuration impact (before runtime edits)
+
+PM F1/R1/RM1/RM2: no value/profile/identity pin changes and no qualified evidence manifest edits. Keep the 43-field shared structural DTO and 16-field listener schema/security, move all DINO semantic validation and RAM/activation helpers into `dino_settings.py`, and use its validated loader in DINO launch/smoke/diagnostics and its class at direct service boundaries. Shared config must import no DINO module, including conditionals/type-only imports. Give DINO a dedicated diagnostic entry; the shared CLI refuses its command while retaining correct listener selection and loopback security. Add exclusive RAM/VRAM budget and processor-mode tests. No new deployment setting; all moved rules retain original profiles, overrides/refusals and literal classes. Research: project import-closure traversal, config/service loader/diagnostic call chain, installed Pydantic model_validate/model_copy and stdlib dataclass replace; retain prior model/precision research and do not repeat the closed dtype probes.
+
 ## Initial completion report (historical; fix round below is authoritative)
 
 Implementation complete and ready for CPU/source independent review; five profile/inventory regressions fixed. Nine inherited failure/teardown cases reproduced on the base and remain PM residuals. No live GPU or quality acceptance.
@@ -83,7 +87,7 @@ All 19 supplied attacks are tracked. Evaluation rows explicitly separate service
 
 ### Configuration audit
 
-D/E/H (after N1 migration) = `configs/services/dino-dev-8gb.example.yaml`, `configs/services/dino.example.yaml`, `configs/services/dino-h200.example.yaml`; every row appears in all three. Required-field deletion is a refusal test per row; approved immutable/single-valued choices have refusal rather than arbitrary override. Combined operational override covers both families. Actual schema below is literal, not a paraphrased invented default.
+D/E/H (after N1 migration) = `configs/services/dino-dev-8gb.example.yaml`, `configs/services/dino.example.yaml`, `configs/services/dino-h200.example.yaml`; every row appears in all three. Required-field deletion is a refusal test per row; approved immutable/single-valued choices have refusal rather than arbitrary override. Combined operational override covers both families. Field bounds remain in shared `config.DinoSettings`; every service semantic `validate_contract`, `activation_bytes` and `admission_ram_bytes` reference below now belongs to `dino_settings.DinoSettings`. `DinoApiSettings`, resolved containment and loopback security remain shared. The bounded follow-up retains this one-row-per-value inventory and all tests. Actual schema below is literal, not a paraphrased invented default.
 
 | Configuration path | Validation | Profiles | Override/refusal test | Literal class |
 |---|---|---|---|---|
@@ -329,8 +333,8 @@ The **59 top-level and nine nested audit rows above now refer to D/E/H standalon
 | dino.dtype | fp32 build; selected parameter cast; native bf16/recorded fp16 rules retained; default-dtype guard | D/E/H | peer-build regression bf16/fp16; existing fp32 and drift record tests | configurable; fp32 preprocessing guard safety-bound |
 | DINOv3 RoPE dtype | installed architecture explicitly fp32; original buffer preserved | D/E/H via family | same peer-build regression, both reduced precisions | artifact-bound |
 | max_batch_size | shared worst-case activation estimate within configured budget | D/E/H | activation budget refusal; explicit smaller-batch acceptance; processor profiles load | configurable |
-| max_patch_tokens / preprocessing_mode | native cap or approved 224 processor geometry used in estimate | D/E/H | both-family native budget rows; existing native/processor override and geometry tests | configurable;224 artifact-bound |
-| max_ram_bytes / max_vram_bytes_per_worker | CPU vs GPU budget selected; pre-allocation typed per-batch refusal | D/E/H | CPU/CUDA budget refusal; later small request/health/close; post-compute fault remains latched | configurable; estimate4/16 safety-bound |
+| max_patch_tokens / preprocessing_mode | owned validation uses native cap or approved 224 processor geometry | D/E/H | `test_activation_refusal_discriminates_budget_and_processor_geometry` (both families, native/processor, CPU/CUDA budgets, exact boundary); existing geometry tests | configurable;224 artifact-bound |
+| max_ram_bytes / max_vram_bytes_per_worker | owned validation selects RAM only on CPU and per-worker VRAM on CUDA; per-batch pre-allocation refusal | D/E/H | `test_activation_refusal_discriminates_budget_and_processor_geometry`: RAM-only or VRAM-only exceeds, admission fits; exact-boundary override; recovery/latch tests retained | configurable; estimate4/16 safety-bound |
 | device_ids / worker_count | exact effective topology after discovery | D/E/H | missing inventory GPU with batch2; discovery2->1+batch1; parallel double overlap | configurable |
 | allow_tf32 / cpu_threads | read back precision flags and thread argument at load consumer | D/E/H | both TF32 values and 3/7 threads; invalid-field tests retained | configurable |
 | dino.api listener / loopback_test_security | correct listener; loopback IP/service TLS/key/no proxy required in test mode | D/E/H | own listener and four refused listener siblings; valid TLS test shape accepted | configurable; test security closure safety-bound |
@@ -415,6 +419,119 @@ Cleanup: removed 28 owned test/copy/cache/temp directories; reclaimed at least 7
 - **What was already done:** C-F1..4/G-F4/N1 fixed as classes with failing-before regressions, own sibling sweeps, unchanged standalone values, restored correction hashes, final292 tests,73 related passes,10 killed mutants, lint/format/selected typing and audit.
 - **What the next agent must do:** review this final17-file delta and three scope residuals; PM handles staging/commit, source qualification scopes and later authorized GPU/evaluator/client work.
 - **What must not be repeated:** rejected G-F1..3 API changes; artifact header/closure qualification or nine baseline triages; historic/no-change mutants or full suite; GPU/real weights/network without authorization; PM-owned file/Git edits.
+
+## Bounded follow-up — completion
+
+**Result: READY for PM acceptance of this CPU/source delta.** F1/R1/RM1/RM2 closed without widening or re-hashing qualified evidence manifests. Review base HEAD `6b0749c739d55aac1f6cfdf35fd52cab50bce065`; branch `r3-dino-service-20261008`; no stage, commit or push.
+
+### Research evidence / design as built
+
+| Source / version (raw source read) | Finding | Evidence class |
+|---|---|---|
+| `test_evidence_hash_scopes.py:156-290,296-302` | Closure visits imports at every AST level, literal importlib calls and module subprocess entries. All five top scopes and six bound scopes must exclude every `dino_*` module. Original scope definitions unchanged. | source + full focused tests |
+| `config.py:3997-4044,5513,6195,6826`; `owned_service_diagnostics.py:144-180,222-308` | Shared schema/path/role/loopback validation and resolved credential context can be retained without importing DINO. Generic loading admits only the structural DINO DTO. Optional explicit diagnostic loader preserves shared defaults by lookup at call time. | source + contract |
+| Pydantic **2.13.5**, installed `main.py:393-426,694-742`; `version.py:11` | model_copy trusts updates; model_validate validates the mapping. Owned loader first validates a dump, then installs only that validated subtype. Config errors stay redacted. | installed source + six refusal rows |
+| CPython **3.12.10** stdlib `dataclasses.py:1540-1590` | replace reconstructs the frozen resolved wrapper, retaining paths, credentials, config path and context. | installed source + equality regression |
+| `dino_settings.py:25-189`; `dino_server.py` main; `dino_smoke.py:59-90`; `dino_service.py:54` | Every existing semantic method moved unchanged; direct service reparses the owned class. Server/smoke/diagnostic load semantics before environment, compute or credential preflight. | source + AST preservation + tracked refusal |
+
+Prior Torch/Transformers research remains applicable; no model-building/precision/lifecycle algorithm changed. No GPU/production-weight evidence added.
+
+### Bug classes and sibling sweep
+
+| Item | Fix / invariant | Regression |
+|---|---|---|
+| F1 | New `dino_diagnostics` depends on shared diagnostics; no shared module imports it. Shared CLI precisely rejects `dino-serve`; DINO entry invokes `dino_server.main` with its own loader. Shared selector still returns dino.api; loopback listener inventory unchanged. | New all-scope isolation test; shared CLI refusal; own launcher/listener tests; invalid identity refuses before preflight; four loopback listener refusal siblings retained. |
+| R1 | Shared config has 43 structural fields and no DINO imports; owned subtype contains all identity, normalization, media, topology, precision/drift, deadlines, resource, paths and unload rules. DINO loader preserves resolved context. Direct service revalidates even a structurally loaded/mutated DTO. | Existing complete field deletion/override/refusal/property tests now exercise owned class; six loader identity/normalization/batch refusals; context equality; server/smoke refuse before environment. |
+| RM1/RM2 | CUDA activation budget tested independently of host admission/RAM; CPU RAM tested independently of admission. Processor geometry tested with models/batch sizes whose real processor envelope exceeds the budget. Same helpers used at load and validation. | Eight rows: two families x native/processor x CPU/CUDA. Refuse below envelope; exact-boundary override accepts. M1/M2 reproduce both review survivors and kill them. |
+
+Sibling sweep covered conditional/function/type imports in all 11 scopes; all DINO settings consumers; direct vs profile admission; listener/TLS/key selection; DTO/model_copy bypass; both families and both preprocessing/budget branches. No evidence membership or immutable artifact identity changed. Preservation receipt confirms the 43 field definitions, 16-field listener class and all three semantic method ASTs equal review HEAD.
+
+### Configuration audit delta
+
+The 59 top-level and nine nested rows in the primary audit above remain the per-value inventory. All profile bytes/values and literal classes are retained; only semantic validation ownership moved. The two activation audit rows above now cite the discriminating eight-row test.
+
+| Moved validation / retained values | Authority / consumer | Profiles | Override / refusal tests | Literal class |
+|---|---|---|---|---|
+| family, variant, model, revision, dimensions, manifest_sha256; modalities/media types; rgb_mean/std | Shared structural fields; owned validate_contract artifact/media binding | D/E/H unchanged | existing all-setting override/refusal/deletion; processor drift; six owned loader refusal rows | artifact-bound; image-only safety-bound |
+| dtype, fp16_proven_safe/evidence path/hash, allow_tf32, attention_implementation | Owned CPU/precision/evidence/attention closure; backend consumes same settings | D/E/H | existing fp16/override/refusal; precision/thread consumption; required-field rows | configurable; supported-mode refusal safety-bound |
+| device_ids, worker_count, max_batch_size, gpu_sharing mode/lease/deadline/host set | Owned explicit topology and lease validation; runtime discovery retained | D/E/H | original batch1/discovery/overlap/missing-GPU tests; override/refusal; owned loader batch1 | configurable; unsupported modes safety-bound |
+| request/close/batch/probe deadlines, norm_epsilon, api.cleanup_timeout_seconds | Owned finiteness and cleanup deadline closure; shared listener bounds | D/E/H | operational override, every-setting deletion/refusal, API value tests | configurable |
+| max_ram_bytes, max_vram_bytes_per_worker, max_batch_size, preprocessing_mode, max_patch_tokens; image/queue/HTTP caps used in admission | Owned admission_ram_bytes + activation_bytes; backend guards share estimate | D/E/H | eight discriminating activation rows plus exact-boundary override; existing decoder/scratch admission refusals and nondefault overrides | configurable; geometry artifact-bound; estimate/scratch factors safety-bound |
+| snapshot_path, cache_path, temp_path, fp16_evidence_path | Owned lexical policy; shared resolved containment retained | D/E/H | existing operational override/path/refusal/escape tests; owned loader unchanged context | configurable; root-only safety-bound |
+| unload_when_idle / idle_timeout_seconds | Owned mandatory unload; shared literal zero | D/E/H | existing required/refusal/drain/failure/cancellation tests | safety-bound |
+| service_profile, optional dino block; dino.api TLS/key/proxy | Shared role/shape/security; owned loader requires dino role and validated subtype | D/E/H | profile tests use owned loader for all three; wrong kind refusal; API override/loopback refusal tests retained | configurable; listener security safety-bound |
+| DINO diagnostic entry / loader callback | Fixed service-kind entry, shared lookup preserved; no deployment value added | same profile passed explicitly | shared CLI refusal, correct own listener/invocation, preflight validation and existing diagnostic tests | protocol-bound entry/error names; safety-bound admission boundary |
+
+Other strict field bounds/settings remain in shared DTO and retain the primary audit tests. New tiny budgets, variants, CLI paths and test sentinels are test-only. No new hidden material default or retained defect literal.
+
+### Checks
+
+Small receipts/scripts are in `.tmp/dino-followup/`; `commands.jsonl` records exact argument arrays, cwd and forward-slash source path. `check.py` asserts original/copied import origins, disables user-site/bytecode, enables faulthandler, sets local TEMP/TMP/basetemp/Hypothesis/Ruff caches and removes ANTHROPIC_BASE_URL by name. Pytest ran sequentially, focused/baseline `-n 2`, mutants `-n 0`. Early mypy checks used the pre-existing worktree cache; helper now redirects future mypy caches into owned scratch. No claim of owning/deleting the prior cache.
+
+| Check | Result | Receipt |
+|---|---|---|
+| Hash scopes before runtime fix, including new invariant | **18 failed,47 passed**; actual author reproduction (review receipt reported19) | before-scopes.txt |
+| Full `eee5738` hash-scope module, explicit git-archive copy | **64 passed in50.24s**; original assertions/probes, only child-origin guard added. Unrelated cases agree with final tree. | baseline-scopes.txt / baseline-binding.json |
+| First focused check | 432 passed,3 failed,1 skipped; captured loader default bypassed existing monkeypatches. Fixed by None/default lookup at call time, then rechecked final bytes. | focused.txt |
+| Final focused run: full hash-scope module, four DINO files, wp12 profiles, loopback without3 socket cases, six related diagnostic test groups | **437 passed,1 skipped in98.13s**; all65 hash-scope tests green; WinError1314 symlink privilege skip | final-focused.txt |
+| Copied current baseline | **22 passed in17.79s**, import origin bound | copy-baseline.txt / copied-binding.json |
+| Targeted copied mutations | **7/7 killed**, normal assertion/refusal failures; no collection error/crash/hang | mutation-results.json / M1..M7.txt |
+| Ruff changed17 Python files | **All checks passed!** | ruff-final-clean.txt |
+| ruff format --check same17 files | Exact output: **`17 files already formatted`** | format-final-clean.txt |
+| Strict selected-file mypy, including all6 changed tests, follow-imports=silent | **Success: no issues found in 17 source files** | mypy-final-clean.txt |
+| Regular-follow mypy all11 changed runtime files | **Success: no issues found in 11 source files** | mypy-runtime.txt |
+| Source/config/scope preservation + diff check | All43/16 fields and3 methods preserved; scope definitions unchanged; profile files unchanged; diff check exit0 | final-source-manifest.json / audit.py |
+
+| Mutant | Change | Tracked result |
+|---|---|---|
+| M1 (review RM1) | CUDA budget always RAM | eight activation rows:4 failed,4 passed; VRAM-only refusals lost |
+| M2 (review RM2) | processor patch tokens=1 | eight activation rows:4 failed,4 passed; processor refusals lost |
+| M3 | owned loader skips semantic validation | six refusal rows failed |
+| M4 | re-add config top-level dino_identity import | all-scope invariant failed |
+| M5 | re-add nested shared diagnostic dino_server import | all-scope invariant failed |
+| M6 | DINO diagnostic uses generic loader | preflight sentinel failed before launcher |
+| M7 | require guard accepts structural DTO | six refusal rows failed |
+
+### not_run / residuals / stale scopes
+
+- GPU smoke/evaluation of all eight variants, real weight loading/downloads/network/provider calls, CUDA numerical/memory/throughput qualification, live HTTPS/listeners and Linux runtime: prohibited/unavailable. Current evidence is Windows CPU, labelled random-model/contract tests and static checks.
+- Three live socket tests deselected: `test_two_loopback_listeners_keep_dummy_keys_isolated_during_overlap`, `test_loopback_tls_verifies_ca_hostname_and_key_without_plaintext`, `test_loopback_tls_rejects_expired_leaf`. `test_run_root_symlink_is_refused` skipped for missing Windows privilege. No other required test skipped.
+- Full suite/other unrelated tests, historical dtype-race/equivalence probes, N1 byte/hash probes, first/fix-round mutants and RM3: not_run, closed unchanged behavior or scope policy. RM1/RM2 replay was expressly requested and targets the moved validation. No new mutant left not_run.
+- Prior G-F5 warm-pool/SPEC conflict, G-F6 N4 migration and G-F7 EV-01..03 evaluator remain recorded in the fix-round residuals; unchanged scope. Imported-test typing debt noted there remains outside this selected delta; runtime regular-follow check is green.
+- Scope membership is restored; qualified manifests were neither widened nor re-hashed. Shared config/diagnostic source bytes changed, so previously hash-bound service/capacity reports remain stale until PM's normal source requalification. Passing closure tests does not certify live qualification. Old author/review receipts are historical; follow-up final source manifest binds this delta. No evidence record rebound.
+
+Cleanup: removed20 owned scratch directories and154501520 file bytes; no links/junctions traversed. Only small reports/reproduction scripts remain in `.tmp/dino-followup/` (`cleanup-report.json`). All command sessions, test workers and diagnostic capture threads finished; no server or detached command was started. Existing prior-attempt scratch/cache was not treated as owned. Final diff check has no output; PM-owned files and profile/evidence membership remain unchanged.
+
+### Exact follow-up files for PM (21)
+
+- `src/image_correction/config.py`
+- `src/image_correction/owned_service_diagnostics.py`
+- `src/image_correction/dino_settings.py` (new)
+- `src/image_correction/dino_diagnostics.py` (new)
+- `src/image_correction/dino_artifacts.py`
+- `src/image_correction/dino_backend.py`
+- `src/image_correction/dino_capacity.py`
+- `src/image_correction/dino_environment.py`
+- `src/image_correction/dino_server.py`
+- `src/image_correction/dino_service.py`
+- `src/image_correction/dino_smoke.py`
+- `tests/unit/test_dino_service.py`
+- `tests/unit/test_dino_artifacts_backend.py`
+- `tests/unit/test_dino_fix_round.py`
+- `tests/unit/test_dino_followup.py` (new)
+- `tests/unit/test_evidence_hash_scopes.py`
+- `tests/unit/test_wp12_service_profiles.py`
+- `docs/note/N065-dino-service.md`
+- `docs/note/README.md`
+- `implementation-notes.md`
+- `tasks/R3_DINO_SERVICE_TASK.md`
+
+### Follow-up handoff
+
+- **Current status:** READY for PM acceptance of bounded CPU/source follow-up; no GPU/live-quality acceptance or commit.
+- **What was already done:** F1/R1 isolated DINO settings/diagnostics; retained all validation/listener rules and profile values; full scopes agree with eee5738;437 focused passes;7 mutants killed; lint/format/typing green; audit and docs updated.
+- **What the next agent must do:** PM inspects/stages the21-file delta and handles source requalification/integration; later separately authorized GPU/evaluator/client tasks retain their existing gates.
+- **What must not be repeated:** closed C-F1/N1 probes, rejected Gemini APIs, unchanged historic mutants/full suite; qualified-manifest widening or DINO evidence rehash; GPU/real weights/network/Git writes without authorization.
 
 # Agent brief footer (append verbatim to every brief; decision 183)
 

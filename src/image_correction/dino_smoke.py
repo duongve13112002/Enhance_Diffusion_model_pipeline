@@ -12,11 +12,11 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .config import DinoSettings, load_runtime_settings
 from .dino_artifacts import DinoError, read_metadata
 from .dino_environment import dino_environment
 from .dino_identity import approved_dino_identity
 from .dino_service import DinoService
+from .dino_settings import DinoSettings, load_dino_service_settings, require_dino_service_settings
 from .embedding_inputs import EmbeddingImageLimits, decode_embedding_images, parse_image_data_uri
 from .paths import ProjectPaths
 
@@ -78,10 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--images", nargs="+", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
-    resolved = load_runtime_settings(args.config, args.project_root)
-    settings = resolved.settings.dino
-    if settings is None:
-        raise DinoError("setup_refused")
+    resolved = load_dino_service_settings(args.config, args.project_root)
+    settings = require_dino_service_settings(resolved)
     paths = ProjectPaths(Path(args.project_root))
     with dino_environment(settings, paths.root):
         return run_smoke(settings, paths, args)

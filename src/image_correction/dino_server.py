@@ -18,13 +18,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 from starlette.types import Message, Receive, Scope, Send
 
-from .config import DinoSettings, ResolvedRuntimeSettings, load_runtime_settings
+from .config import ResolvedRuntimeSettings
 from .dino_artifacts import DinoError
 from .dino_backend import await_owned, effective_geometry
 from .dino_capacity import DinoCapacityError
 from .dino_environment import dino_environment
 from .dino_identity import approved_dino_identity
 from .dino_service import DinoFactory, DinoService
+from .dino_settings import DinoSettings, load_dino_service_settings, require_dino_service_settings
 from .embedding_inputs import (
     EmbeddingImageLimits,
     EmbeddingInputError,
@@ -396,10 +397,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--project-root", required=True)
     args = parser.parse_args(argv)
-    resolved = load_runtime_settings(args.config, args.project_root)
-    settings = resolved.settings.dino
-    if settings is None:
-        raise DinoError("setup_refused")
+    resolved = load_dino_service_settings(args.config, args.project_root)
+    settings = require_dino_service_settings(resolved)
     with dino_environment(settings, resolved.project_paths.root):
         serve(settings, resolved.project_paths.root, credential_context=resolved)
     return 0

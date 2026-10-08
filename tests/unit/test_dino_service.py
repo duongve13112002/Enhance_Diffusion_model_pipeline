@@ -20,9 +20,7 @@ from pydantic import ValidationError
 
 from image_correction.config import (
     DinoApiSettings,
-    DinoSettings,
     RuntimeSettings,
-    load_runtime_settings,
 )
 from image_correction.dino_artifacts import DinoError
 from image_correction.dino_backend import DinoFeatures, effective_geometry, validate_geometry
@@ -30,6 +28,7 @@ from image_correction.dino_capacity import effective_dino_capacity
 from image_correction.dino_identity import approved_dino_identity
 from image_correction.dino_server import DinoRequest, create_dino_app
 from image_correction.dino_service import DinoService
+from image_correction.dino_settings import DinoSettings, load_dino_service_settings
 from image_correction.embedding_inputs import EmbeddingImage
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,7 +136,7 @@ def test_source_origin() -> None:
     ],
 )
 def test_profiles_load(name: str) -> None:
-    settings = load_runtime_settings(name, ROOT).settings
+    settings = load_dino_service_settings(name, ROOT).settings
     assert settings.dino is not None
     assert settings.dino.worker_count == len(settings.dino.device_ids)
 

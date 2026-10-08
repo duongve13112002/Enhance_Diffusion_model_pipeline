@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .config import DinoSettings
 from .dino_artifacts import DinoError
+from .dino_settings import DinoSettings
 
 
 class DinoCapacityError(DinoError):

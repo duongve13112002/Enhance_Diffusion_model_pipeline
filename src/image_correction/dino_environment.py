@@ -9,8 +9,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import DinoSettings
 from .dino_artifacts import dino_paths
+from .dino_settings import DinoSettings
 
 
 @contextmanager

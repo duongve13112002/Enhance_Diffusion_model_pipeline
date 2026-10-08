@@ -293,6 +293,14 @@ def _closure(seed: set[str]) -> set[str]:
     return seen
 
 
+def test_qualified_scopes_do_not_import_any_dino_module() -> None:
+    """DINO never widens any qualified scope, even through nested imports."""
+    scopes = {**TOP_SCOPES, **{name: values[0] for name, values in BOUND_SCOPES.items()}}
+    for name, files in scopes.items():
+        reached = _closure(_stems(files))
+        assert not {stem for stem in reached if stem.startswith("dino_")}, name
+
+
 @pytest.mark.parametrize(
     ("scope", "required"),
     [
@@ -528,7 +536,14 @@ _IMPORT_BLOCK_PROBE = """
 import importlib
 import importlib.abc
 import json
+import os
+import pathlib
 import sys
+import image_correction
+
+assert pathlib.Path(image_correction.__file__).resolve().parent == (
+    pathlib.Path(os.environ["PYTHONPATH"]) / "image_correction"
+)
 
 results = {}
 for entry in sys.argv[1].split(","):

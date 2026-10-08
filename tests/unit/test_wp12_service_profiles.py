@@ -60,9 +60,15 @@ def _service_tls() -> dict[str, object]:
 
 
 def test_every_service_kind_has_a_loadable_standalone_example(project_root: Path) -> None:
+    from image_correction.dino_settings import load_dino_service_settings
+
     assert set(EXAMPLES) == set(SERVICE_PROFILE_KINDS)
     for kind, name in EXAMPLES.items():
-        resolved = load_service_settings(name, project_root, kind)  # type: ignore[arg-type]
+        resolved = (
+            load_dino_service_settings(name, project_root)
+            if kind == "dino"
+            else load_service_settings(name, project_root, kind)  # type: ignore[arg-type]
+        )
         assert resolved.settings.service_profile == kind
         assert resolved.config_path == (project_root / name).resolve()
 

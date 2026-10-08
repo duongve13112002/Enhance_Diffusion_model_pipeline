@@ -14,7 +14,6 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from .config import DinoSettings
 from .dino_artifacts import DinoError, dino_paths
 from .dino_backend import (
     DinoBatchRefusalError,
@@ -25,6 +24,7 @@ from .dino_backend import (
 )
 from .dino_capacity import DinoCapacityError
 from .dino_identity import approved_dino_identity
+from .dino_settings import DinoSettings
 from .gpu_lease import GpuLeaseConflictError, GpuLeaseTimeoutError
 
 logger = logging.getLogger(__name__)

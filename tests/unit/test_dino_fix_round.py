@@ -17,12 +17,13 @@ import yaml
 from PIL import Image
 from pydantic import ValidationError
 
-from image_correction.config import DinoSettings, RuntimeSettings, load_service_settings
+from image_correction.config import RuntimeSettings, load_service_settings
 from image_correction.dino_artifacts import DinoError, StagedDino, stage_dino_snapshot
 from image_correction.dino_backend import TransformersDinoBackend
 from image_correction.dino_capacity import DinoCapacityError
 from image_correction.dino_server import create_dino_app
 from image_correction.dino_service import DinoService
+from image_correction.dino_settings import DinoSettings
 from tests.unit.test_dino_artifacts_backend import closure, synthetic_snapshot, variant_settings
 from tests.unit.test_dino_service import ROOT, LabelledBackend, image, profile
 
@@ -373,8 +374,8 @@ def test_dino_diagnostic_selects_own_listener() -> None:
 def test_dino_diagnostic_invokes_module_launcher(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from image_correction import cli, dino_server
-    from image_correction import owned_service_diagnostics as module
+    from image_correction import cli
+    from image_correction import dino_diagnostics as module
 
     calls: list[Any] = []
     monkeypatch.setattr(
@@ -384,7 +385,6 @@ def test_dino_diagnostic_invokes_module_launcher(
             "diagnostic",
             "--log",
             str(tmp_path / "log"),
-            "dino-serve",
             "--project-root",
             str(ROOT),
             "--config",
@@ -401,7 +401,7 @@ def test_dino_diagnostic_invokes_module_launcher(
         calls.append(argv)
         return 0
 
-    monkeypatch.setattr(dino_server, "main", launch)
+    monkeypatch.setattr(module, "serve_main", launch)
     monkeypatch.setattr(
         cli, "main", lambda *_: pytest.fail("DINO must use its own module launcher")
     )

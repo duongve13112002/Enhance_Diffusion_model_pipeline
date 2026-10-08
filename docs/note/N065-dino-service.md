@@ -1,6 +1,6 @@
 # N065 DINO service
 
-Purpose: standalone DINOv2/v3 service for decisions 179, 181, 190d and 194b. Usage and full audit: [task report](../../tasks/R3_DINO_SERVICE_TASK.md). Verification: attempt 1 fix round 1 CPU/source scope; detailed tests and copied-tree mutant results are in the task report; independent review pending. Real weights, Windows/Linux CUDA release, quality and eight-variant GPU evaluation `not_run`.
+Purpose: standalone DINOv2/v3 service for decisions 179, 181, 190d and 194b. Usage and full audit: [task report](../../tasks/R3_DINO_SERVICE_TASK.md). Verification: attempt 1 bounded follow-up CPU/source checks; detailed tests and copied-tree mutant results are in the task report; PM acceptance pending. Real weights, Windows/Linux CUDA release, quality and eight-variant GPU evaluation `not_run`.
 
 The service mirrors `managed_embeddings.py` (lazy admission/batch windows), `embedding_server.py` (bounded ASGI capture), `embedding_gemma2_backend.py` (per-device executor), `gpu_lease.py` (host-local OS locks), `service_boundary.py` (receiver key/TLS) and `owned_service_events.py` (listener ownership). It runs independently; a client transmits image bytes, never shared paths. This attempt does not connect the N4 pilot or the knowledge embedding client to DINO, or migrate frozen preservation evidence.
 
@@ -11,6 +11,16 @@ Start with the canonical project interpreter:
 ```text
 python -B -m image_correction.dino_server --project-root <project> --config configs/services/dino.example.yaml
 ```
+
+`dino_settings.load_dino_service_settings` validates the shared structural profile and then every DINO identity, precision, topology, resource and lifecycle rule. Direct embedders use `dino_settings.DinoSettings`; the structural DTO in `config.py` alone does not admit a DINO service. Server, smoke and diagnostics use the owned loader before entering their runtime environment. DINO imports shared infrastructure in one direction; no qualified evidence scope imports a DINO module. Evidence manifests retain their original membership.
+
+For owned startup diagnostics, use the separate DINO entry (the shared diagnostic CLI refuses `dino-serve`):
+
+```text
+python -B -m image_correction.dino_diagnostics --project-root <project> --config configs/services/dino.example.yaml --log runs/dino-startup.log
+```
+
+Add `--require-test-security` for an explicitly configured loopback test profile. DINO selects its own `api` listener and retains the shared loopback key/TLS validation.
 
 Use the project environment with user-site and bytecode disabled and `PYTHONPATH` at the checkout's `src`. The standalone profile accepts only `dino` plus common sections. Standalone `configs/services/dino-dev-8gb.example.yaml` and `dino-h200.example.yaml` contain the unchanged dev/H200 settings. Correction profiles do not bind DINO or change when its model is selected. Initial DINOv2-small is a **PM decision pending user review**, not a quality winner. H200 selects two explicit devices; set the actual compatible topology before deployment. Every selected device is checked at first load. Batch size 1 is accepted only with at least two effective concurrent workers; one effective worker refuses with both field names. Discovery cannot silently reduce configured topology. Capacity reports configured/effective device IDs, worker counts and maximum parallel images. Committed profiles use batch size at least 2. Models are constructed exclusively in fp32, then cast to the selected precision while preserving DINOv3’s explicitly fp32 RoPE frequencies. Owned builds keep the process default dtype at fp32, so parallel preprocessing cannot cache rounded normalization constants. A construction lock serializes the remaining temporary initialization hooks; per-device inference remains parallel. One process owns its torch CPU-thread and precision settings; other heavy runtimes belong to their own service processes.
 
