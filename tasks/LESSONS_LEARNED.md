@@ -67,7 +67,7 @@ Add new full entries here (newest first).
 ### 2026-10-08 PM assumed instead of verifying; native crash surfaced as a dialog
 
 - **Symptom:**
-  - A Windows "python.exe - Application Error" dialog (read of address 0x50) appeared on the user's screen. Its source was a native access violation in pytest xdist workers inside `sqlite3` execution, during a merge test run that included the A3 two-process peer-purge tests.
+  - A Windows "python.exe - Application Error" dialog (read of address 0x50) appeared on the user's screen. Its source was a native access violation in pytest xdist workers inside `sqlite3` execution, during a merge test run that included the A3 two-process peer-purge tests. Later diagnosis (R3-SQLITE-P2 reviews): the access violations correlated with a temporary repeating `faulthandler.dump_traceback_later(repeat=True)` watchdog; the Claude reviewer crashed CPython 3.12.10 with 0xC0000005 using that watchdog alone (no project code, no SQLite), and the complete run without it had zero crashes. Rule: never run a repeating faulthandler timer during suites; use `faulthandler.enable()` and pytest timeouts.
   - The PM asked the user to fill N4 preservation labels they had already returned two days earlier.
   - Several replies ended without telling the user what they had to do.
   - A `codex-companion cancel` plus `status` background shell hung for 4 hours unnoticed.
