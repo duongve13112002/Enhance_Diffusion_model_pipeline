@@ -9,10 +9,11 @@ Attempt 2 of R3-A3 replaces the attempt-1 limit L1 ("no plan synthesis"):
 * **T1, absent objects** (user decision 162b). An ``absent`` keyword without a planned
   ADD edit gets one synthesized ADD edit when ``synthesize_absent_add`` is on. The
   footprint comes only from the existing placement pipeline
-  (``observation_audit.placement_groups``, ``render_placement_prompt``,
+  (``observation_audit.placement_proposal_groups``, ``render_placement_prompt``,
   ``parse_placement_reply``, ``validate_placement``, ``finalize_placements`` and
-  ``_append_placement_edit``) with the request's ``approved_scope`` permission and the
-  configured placement limits; nothing here invents a box. A refusal of that pipeline
+  ``assemble_audit_plan``) with ``review_required`` and the configured placement limits.
+  It produces non-executable F4 proposal data; only attestation and registry resolution
+  authorize the exact single ADD in a claimed child. A refusal of that pipeline
   caps the job at NEEDS_REVIEW with the placement code as the recorded detail.
 * **T3, system-composed instructions.** A reference-carrying edit's instruction is a
   system template naming the keyword's subject (the ENTITY text; A2 has no curator
@@ -24,10 +25,11 @@ Attempt 2 of R3-A3 replaces the attempt-1 limit L1 ("no plan synthesis"):
 Fail-closed invariant (an allowlist): synthesis runs only for a keyword whose ENTITY and
 transitive dependents are all SATISFIED, none NEGATIVE, in an EDIT or UNCHANGED plan,
 and whose subject is safe. Negated, removed and count-untrusted ENTITY requirements
-never become keywords (I2), so they are never synthesized. Every change is recorded in
+never become keywords (I2), so they are never synthesized. Mismatch changes are recorded in
 ``AutoPlanSynthesis`` and reversed when the review bundle is validated
 (``verify_plan_synthesis``): the Qwen audit receipt stays bound to the audited plan,
-and the reviewed plan is the final one.
+and the reviewed plan is the final one. Absent ADD leaves that plan intact and freezes
+proposal evidence for the separate F4 child.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    PlacementPlanData,
     RegionKind,
     RequirementKind,
     RequirementStatus,
@@ -77,11 +80,12 @@ from image_correction.observation_audit import (
     ObservationVerdict,
     PlacementCode,
     PlacementLimits,
+    PlacementProposalEvidence,
     PlacementReply,
-    _append_placement_edit,
+    assemble_audit_plan,
     finalize_placements,
     parse_placement_reply,
-    placement_groups,
+    placement_proposal_groups,
     render_placement_prompt,
     validate_placement,
 )
@@ -241,6 +245,8 @@ class PlannedReferences:
     plan: AuditPlan
     synthesis: AutoPlanSynthesis | None
     placement_replies: tuple[OwnedRawResponse, ...] = ()
+    placement_proposal: PlacementProposalEvidence | None = None
+    placement_prompt: RenderedVlmPrompt | None = None
 
 
 @dataclass(slots=True)
@@ -281,7 +287,7 @@ def instruction_for(operation: EditOperationKind, subject: str) -> str:
     return INSTRUCTION_TEMPLATES[operation].format(subject=subject_noun(subject))
 
 
-def keyword_subject(plan: AuditPlan, requirement_id: str) -> str | None:
+def keyword_subject(plan: AuditPlan | PlacementPlanData, requirement_id: str) -> str | None:
     return reference_subject(plan.requirements, (requirement_id,))
 
 
@@ -306,6 +312,8 @@ def plan_reference_edits(
     ]
     changes = _Changes(plan.model_dump(mode="json"))
     replies: list[OwnedRawResponse] = []
+    proposal: PlacementProposalEvidence | None = None
+    placement_prompt: RenderedVlmPrompt | None = None
     if any(item.decision == "reference_edit" for item in intents):
         blocked = (
             _PLAN_NOT_EDITABLE
@@ -331,11 +339,10 @@ def plan_reference_edits(
                 for item in absent:
                     item.refuse("placement_rejected", PlacementCode.TARGET_AMBIGUOUS.value)
             elif absent:
-                replies.extend(
-                    _synthesize_absent(
-                        absent[0], plan, ledger, changes, policy, placement, cancelled
-                    )
+                received, proposal, placement_prompt = _synthesize_absent(
+                    absent[0], plan, ledger, changes, policy, placement, cancelled
                 )
+                replies.extend(received)
     final_plan: AuditPlan = plan
     record: AutoPlanSynthesis | None = None
     if changes.changed:
@@ -348,8 +355,10 @@ def plan_reference_edits(
     if final_plan is plan:
         _refuse_changed(intents, changes.rewritten, _PLAN_INVALID)
         record = None
-    if any(item.decision == "reference_edit" for item in intents) and not _prompt_texts_safe(
-        final_plan, intents
+    if (
+        proposal is None
+        and any(item.decision == "reference_edit" for item in intents)
+        and not _prompt_texts_safe(final_plan, intents)
     ):
         # T3: any doubt keeps every automatic reference out of the call.
         for item in intents:
@@ -361,6 +370,8 @@ def plan_reference_edits(
         plan=final_plan,
         synthesis=record,
         placement_replies=tuple(replies),
+        placement_proposal=proposal,
+        placement_prompt=placement_prompt,
     )
 
 
@@ -588,7 +599,7 @@ def _rewrite_covering(intents: Sequence[_Intent], plan: AuditPlan, changes: _Cha
             changes.rewrite_instruction(edit_id, instruction_for(edits[edit_id].operation, subject))
 
 
-def _closure(plan: AuditPlan, requirement_id: str) -> set[str]:
+def _closure(plan: AuditPlan | PlacementPlanData, requirement_id: str) -> set[str]:
     """Every requirement that depends on ``requirement_id``, transitively."""
 
     closure: set[str] = set()
@@ -720,24 +731,26 @@ def _synthesize_absent(
     policy: CorrectionPolicy,
     placement: PlacementSupport | None,
     cancelled: Callable[[], bool],
-) -> tuple[OwnedRawResponse, ...]:
-    """Place the absent object through the existing placement pipeline, or refuse."""
+) -> tuple[
+    tuple[OwnedRawResponse, ...], PlacementProposalEvidence | None, RenderedVlmPrompt | None
+]:
+    """Publishable data only: one ADD, no autonomous permission or plan mutation."""
 
+    if policy.placement_approval != "review_required":
+        # Decision 148/180a: approved_scope spends no placement call.
+        item.refuse("placement_not_permitted", PlacementCode.NOT_PERMITTED.value)
+        return (), None, None
     if placement is None:
         item.refuse("placement_not_permitted", PlacementCode.NOT_CONFIGURED.value)
-        return ()
-    if policy.placement_approval != "approved_scope":
-        # Never widen placement permission to save a review.
-        item.refuse("placement_not_permitted", PlacementCode.NOT_PERMITTED.value)
-        return ()
-    if any(region.kind is RegionKind.PLACEMENT for region in plan.regions):
-        # I1 of placement: the audited plan already places one object.
+        return (), None, None
+    if plan.edits or changes.changed:
+        # F4 authority can authorize exactly one ADD, never a mixed edit plan.
         item.refuse("placement_rejected", PlacementCode.LIMIT_EXCEEDED.value)
-        return ()
+        return (), None, None
     eligible = _eligible(item, plan, changes)
     if isinstance(eligible, str):
         item.refuse("synthesis_refused", eligible)
-        return ()
+        return (), None, None
     keyword_id = item.keyword.candidate.keyword_id.lower()
     prefixes = (
         f"edit_autoref_{keyword_id}",
@@ -749,17 +762,17 @@ def _synthesize_absent(
     )
     if any(identifier.startswith(prefixes) for identifier in changes.ids()):
         item.refuse("synthesis_refused", "identifier_taken")
-        return ()
+        return (), None, None
     subject = keyword_subject(plan, eligible[0])
     if subject is None:
         item.refuse("subject_unsupported")
-        return ()
+        return (), None, None
     if [entry.id for entry in ledger.requirements] != [
         entry["id"] for entry in changes.payload["requirements"]
     ]:
         item.refuse("synthesis_refused", "plan_ledger_mismatch")
-        return ()
-    # Work on a copy; the plan changes only when the placement is accepted.
+        return (), None, None
+    # Work on a copy; the parent plan stays intact even when F4 accepts the child.
     trial = _Changes(json.loads(json.dumps(changes.payload)))
     trial.flipped = dict(changes.flipped)
     for position, requirement_id in enumerate(eligible):
@@ -779,9 +792,9 @@ def _synthesize_absent(
     proposals = _placement_proposals(ledger, trial.payload, set(eligible), subject)
     if proposals is None:
         item.refuse("synthesis_refused", "violated_requirement_unplanned")
-        return ()
+        return (), None, None
     limits = placement.limits
-    grouped = placement_groups(
+    grouped = placement_proposal_groups(
         ledger=ledger, verdicts=verdicts, proposals=proposals, policy=policy, limits=limits
     )
     flipped_indices = {
@@ -797,11 +810,11 @@ def _synthesize_absent(
             PlacementCode.NOT_ATTEMPTED,
         )
         item.refuse("placement_rejected", code.value)
-        return ()
+        return (), None, None
     group = grouped.groups[0]
     if cancelled():
         item.refuse("placement_rejected", PlacementCode.NOT_ATTEMPTED.value)
-        return ()
+        return (), None, None
     prompt, schema = render_placement_prompt(
         ledger=ledger,
         verdicts=verdicts,
@@ -811,12 +824,20 @@ def _synthesize_absent(
         original_prompt=placement.original_prompt,
         source=placement.source.manifest,
     )
+    captured: Mapping[str, Any] | None = None
+
+    def capture(payload: Mapping[str, Any]) -> PlacementReply:
+        nonlocal captured
+        reply = parse_placement_reply(ledger, group, limits, payload)
+        captured = json.loads(json.dumps(payload))
+        return reply
+
     try:
         placed = placement.transport(
             prompt=prompt,
             images=(placement.source,),
             owner_run_id=placement.owner_run_id,
-            validator=lambda payload: parse_placement_reply(ledger, group, limits, payload),
+            validator=capture,
             expected_schema=schema,
             # The request policy may lower, never raise, the configured repairs.
             extra_call_budget=min(limits.max_schema_repairs, placement.max_extra_calls),
@@ -834,63 +855,49 @@ def _synthesize_absent(
             else _PLACEMENT_CALL_FAILED
         )
         item.refuse("placement_rejected", detail)
-        return received
+        return received, None, None
     except Exception:
         # A lease or transport failure: the keyword is capped, never silently dropped.
         item.refuse("placement_rejected", _PLACEMENT_CALL_FAILED)
-        return ()
+        return (), None, None
     received = tuple(entry for entry in placed.raw_responses if isinstance(entry, OwnedRawResponse))
+    if cancelled():
+        item.refuse("placement_rejected", PlacementCode.NOT_ATTEMPTED.value)
+        return received, None, None
     decision = validate_placement(ledger, group, placed.value, limits)
-    accepted = finalize_placements(grouped, (decision,), limits).accepted()
+    outcome = finalize_placements(grouped, (decision,), limits)
+    accepted = outcome.accepted()
     if len(accepted) != 1 or not received:
         item.refuse(
             "placement_rejected",
             (decision.code or PlacementCode.RESPONSE_INVALID).value,
         )
-        return received
-    entities: list[dict[str, Any]] = []
-    regions: list[dict[str, Any]] = []
-    edits: list[dict[str, Any]] = []
-    _append_placement_edit(
-        accepted[0],
+        return received, None, None
+    candidate = assemble_audit_plan(
         ledger=ledger,
+        verdicts=verdicts,
         proposals=proposals,
-        # Settled by ``_Changes.finish`` once every edit exists.
-        preserve=(_DEFAULT_PRESERVE,),
-        entities=entities,
-        regions=regions,
-        edits=edits,
+        placements=outcome,
     )
-    if len(edits) != 1 or not _rename_placement(entities, regions, edits, keyword_id):
-        item.refuse("placement_rejected", _PLACEMENT_SHAPE_UNEXPECTED)
-        return received
-    edit = edits[0]
-    if edit["change_instruction"] != instruction_for(EditOperationKind.ADD, subject) or set(
-        edit["requirement_ids"]
-    ) != set(eligible):
-        item.refuse("placement_rejected", _PLACEMENT_SHAPE_UNEXPECTED)
-        return received
-    trial.payload["entities"].extend(entities)
-    trial.payload["regions"].extend(regions)
-    trial.payload["edits"].extend(edits)
-    # Commit the trial.
-    changes.payload.clear()
-    changes.payload.update(trial.payload)
-    changes.flipped = trial.flipped
-    changes.synthesized.append(
-        AutoSynthesizedEdit(
-            keyword_id=item.keyword.candidate.keyword_id,
-            requirement_id=eligible[0],
-            edit_id=edit["id"],
-            operation="add",
-            requirement_ids=tuple(edit["requirement_ids"]),
-            entity_ids=tuple(entity["id"] for entity in entities),
-            region_ids=tuple(region["id"] for region in regions),
-            placement_reply_sha256=received[-1].sha256,
+    try:
+        data = PlacementPlanData.validate_payload(
+            candidate,
+            context=AuditPlanValidationContext(
+                original_prompt=placement.original_prompt, policy=policy
+            ),
         )
+    except ValueError:
+        item.refuse("placement_rejected", _PLACEMENT_SHAPE_UNEXPECTED)
+        return received, None, None
+    item.edit_ids, item.synthesize, item.reason = (data.edits[0].id,), None, "covered_edit"
+    if captured is None or not _prompt_texts_safe(data, (item,)):
+        item.refuse("prompt_names_image")
+        return received, None, None
+    return (
+        received,
+        PlacementProposalEvidence(verdicts, proposals, (captured,), candidate),
+        prompt,
     )
-    item.edit_ids, item.synthesize = (edit["id"],), None
-    return received
 
 
 def _placement_proposals(
@@ -939,42 +946,6 @@ def _placement_proposals(
     return proposals
 
 
-def _rename_placement(
-    entities: list[dict[str, Any]],
-    regions: list[dict[str, Any]],
-    edits: list[dict[str, Any]],
-    keyword_id: str,
-) -> bool:
-    """Give the placement's slot-0 identifiers this keyword's synthesized names."""
-
-    mapping = {
-        "entity_added_0": f"entity_autoref_{keyword_id}",
-        "entity_host_0": f"entity_autoref_host_{keyword_id}",
-        "region_host_0": f"region_autoref_host_{keyword_id}",
-        "edit_add_0": f"edit_autoref_{keyword_id}",
-    }
-    for region in regions:
-        identifier = region["id"]
-        if identifier.startswith("region_place_0_"):
-            suffix = identifier.removeprefix("region_place_0_")
-            mapping[identifier] = f"region_autoref_place_{keyword_id}_{suffix}"
-    known = {item["id"] for item in (*entities, *regions, *edits)}
-    if not known <= mapping.keys():
-        return False
-    for entity in entities:
-        entity["id"] = mapping[entity["id"]]
-    for region in regions:
-        region["id"] = mapping[region["id"]]
-        region["target_entity_ids"] = [mapping[value] for value in region["target_entity_ids"]]
-        if region["parent_region_id"] is not None:
-            region["parent_region_id"] = mapping[region["parent_region_id"]]
-    for edit in edits:
-        edit["id"] = mapping[edit["id"]]
-        edit["target_entity_ids"] = [mapping[value] for value in edit["target_entity_ids"]]
-        edit["region_ids"] = [mapping[value] for value in edit["region_ids"]]
-    return True
-
-
 def _validated(payload: Mapping[str, Any], context: AuditPlanValidationContext) -> AuditPlan | None:
     try:
         return AuditPlan.validate_payload(payload, context=context)
@@ -982,7 +953,7 @@ def _validated(payload: Mapping[str, Any], context: AuditPlanValidationContext) 
         return None
 
 
-def _prompt_texts_safe(plan: AuditPlan, intents: Sequence[_Intent]) -> bool:
+def _prompt_texts_safe(plan: AuditPlan | PlacementPlanData, intents: Sequence[_Intent]) -> bool:
     """T3: every editor-bound plan text other than a system template is checked."""
 
     owners: dict[str, list[str]] = {}
@@ -993,7 +964,9 @@ def _prompt_texts_safe(plan: AuditPlan, intents: Sequence[_Intent]) -> bool:
     return _plan_texts_safe(plan, owners)
 
 
-def _plan_texts_safe(plan: AuditPlan, owners: Mapping[str, Sequence[str]]) -> bool:
+def _plan_texts_safe(
+    plan: AuditPlan | PlacementPlanData, owners: Mapping[str, Sequence[str]]
+) -> bool:
     """Each owned edit has one safe subject and its exact template; all else is checked.
 
     ``owners`` maps a reference-carrying edit id to the ENTITY requirement ids of the
@@ -1156,7 +1129,7 @@ def verify_plan_synthesis(evidence: AutoReferenceEvidence, plan: AuditPlan) -> s
     return record.base_plan_sha256
 
 
-def verify_auto_plan(evidence: AutoReferenceEvidence, plan: AuditPlan) -> str:
+def verify_auto_plan(evidence: AutoReferenceEvidence, plan: AuditPlan | PlacementPlanData) -> str:
     """Check a frozen plan against its automatic evidence; return the audited plan digest.
 
     Without a synthesis record the frozen plan is the audited plan. Either way, every
@@ -1166,11 +1139,16 @@ def verify_auto_plan(evidence: AutoReferenceEvidence, plan: AuditPlan) -> str:
     image-naming check. Raises ValueError otherwise.
     """
 
-    base = (
-        canonical_plan_sha256(plan)
-        if evidence.plan_synthesis is None
-        else verify_plan_synthesis(evidence, plan)
-    )
+    if isinstance(plan, PlacementPlanData):
+        if evidence.plan_synthesis is not None:
+            raise ValueError("placement proposal cannot carry executable synthesis")
+        base = canonical_sha256(plan.model_dump(mode="json"))
+    else:
+        base = (
+            canonical_plan_sha256(plan)
+            if evidence.plan_synthesis is None
+            else verify_plan_synthesis(evidence, plan)
+        )
     edits = {edit.id: edit for edit in plan.edits}
     owners: dict[str, list[str]] = {}
     synthesized = (

@@ -22,6 +22,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     ObservationType,
+    PlacementPlanData,
     Recommendation,
     RegionKind,
     RequirementStatus,
@@ -70,7 +71,9 @@ from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _setti
 
 LEDGER = cat_ledger()
 BENCH_ID, PARK_ID, CAT_ID, DOG_ID = (item.id for item in LEDGER.requirements)
-POLICY = approved()
+POLICY = CorrectionPolicy.model_validate(
+    {**approved().model_dump(mode="json"), "placement_approval": "review_required"}
+)
 CONTEXT = AuditPlanValidationContext(original_prompt=CAT_PROMPT, policy=POLICY)
 BUNDLE = build_bundle([(BENCH_ID, "bench", [Ref("bench-1")]), (CAT_ID, "cat", [Ref("cat-1")])])
 ON_MISMATCH = SynthesisSettings("on_vlm_mismatch", True, EditOperationKind.REPLACE, False)
@@ -342,8 +345,12 @@ def test_an_absent_keyword_gets_one_add_edit_from_the_placement_pipeline_162b() 
         settings=settings,
         placement=_placement(transport, max_extra_calls=0),
     )
-    assert _outcomes(result) == [("reference_edit", "synthesized_edit", None)]
-    plan = result.plan
+    assert _outcomes(result) == [("reference_edit", "covered_edit", None)]
+    assert result.plan is UNCHANGED and result.synthesis is None
+    assert result.placement_proposal is not None
+    plan = PlacementPlanData.validate_payload(
+        result.placement_proposal.candidate_plan_payload, context=CONTEXT
+    )
     cat = _requirement(plan, CAT_ID)
     assert (cat.status, cat.observation_type) == (
         RequirementStatus.VIOLATED,
@@ -351,12 +358,12 @@ def test_an_absent_keyword_gets_one_add_edit_from_the_placement_pipeline_162b() 
     )
     (edit,) = plan.edits
     assert (edit.id, edit.operation, edit.change_instruction) == (
-        "edit_autoref_k1",
+        "edit_add_0",
         EditOperationKind.ADD,
         ADD_TEXT,
     )
-    (region,) = plan.regions
-    assert region.id == "region_autoref_place_k1_0" and region.kind is RegionKind.PLACEMENT
+    region = next(item for item in plan.regions if item.kind is RegionKind.PLACEMENT)
+    assert region.id == "region_place_0_0"
     # The footprint is the validated reply's box, never one the stage invented.
     assert region.box_xyxy_norm == (0.6, 0.55, 0.8, 0.8)
     (call,) = transport.calls
@@ -364,11 +371,8 @@ def test_an_absent_keyword_gets_one_add_edit_from_the_placement_pipeline_162b() 
     assert call["extra_call_budget"] == 0
     assert call["timeout_seconds"] == LIMITS.request_timeout_seconds
     assert [image.manifest.label for image in call["images"]] == ["SOURCE"]
-    (reply,) = result.placement_replies
-    record = result.synthesis
-    assert record is not None
-    assert record.synthesized_edits[0].placement_reply_sha256 == reply.sha256
-    assert verify_auto_plan(_evidence(result), plan) == canonical_plan_sha256(UNCHANGED)
+    assert len(result.placement_replies) == 1
+    assert verify_auto_plan(_evidence(result), plan)
 
 
 @pytest.mark.parametrize("trigger", ["on_vlm_mismatch", "always"])
@@ -386,24 +390,23 @@ def test_both_switches_in_both_triggers(
     )
     expected = [
         ("reference_edit", "synthesized_edit", None)
-        if flag
-        else ("text_only", "edit_unplanned", None)
-        for flag in (mismatch_flag, absent_flag)
+        if mismatch_flag
+        else ("text_only", "edit_unplanned", None),
+        ("text_only", "placement_rejected", PlacementCode.LIMIT_EXCEEDED.value)
+        if absent_flag and mismatch_flag
+        else ("reference_edit", "covered_edit", None)
+        if absent_flag
+        else ("text_only", "edit_unplanned", None),
     ]
     assert _outcomes(result) == expected
     assert [edit.operation for edit in result.plan.edits] == [
-        operation
-        for operation, flag in (
-            (EditOperationKind.REPLACE, mismatch_flag),
-            (EditOperationKind.ADD, absent_flag),
-        )
-        if flag
+        operation for operation, flag in ((EditOperationKind.REPLACE, mismatch_flag),) if flag
     ]
-    assert len(transport.calls) == int(absent_flag)
-    if mismatch_flag or absent_flag:
+    assert len(transport.calls) == int(absent_flag and not mismatch_flag)
+    if mismatch_flag:
         evidence = _evidence(result, trigger=trigger)
         assert verify_auto_plan(evidence, result.plan) == canonical_plan_sha256(UNCHANGED)
-    else:
+    elif not absent_flag:
         # Off: the audited plan is frozen unchanged, and the job is capped for review.
         assert result.plan is UNCHANGED and result.synthesis is None
         assert cap_reasons_for(result.outcomes, retrieval_failure=None, excluded=()) == (
@@ -451,7 +454,7 @@ def test_no_placement_path_or_permission_refuses_without_a_call_162b() -> None:
     _refused(_absent(placement=None), "placement_not_permitted", "placement_not_configured")
     transport = ScriptedPlacement(reply=cat_reply())
     unapproved = CorrectionPolicy.model_validate(
-        {**POLICY.model_dump(mode="json"), "placement_approval": "review_required"}
+        {**POLICY.model_dump(mode="json"), "placement_approval": "approved_scope"}
     )
     _refused(
         _absent(placement=_placement(transport), policy=unapproved),
@@ -505,13 +508,34 @@ def test_one_audit_places_one_object_162b() -> None:
     assert transport.calls == [] and result.plan is UNCHANGED
 
 
+def test_cancellation_during_placement_retains_reply_but_publishes_no_proposal() -> None:
+    cancelled = False
+    transport = ScriptedPlacement(reply=cat_reply())
+
+    def cancel_after_reply(**kwargs: Any) -> Any:
+        nonlocal cancelled
+        result = transport(**kwargs)
+        cancelled = True
+        return result
+
+    from dataclasses import replace
+
+    result = _absent(
+        placement=replace(_placement(transport), transport=cancel_after_reply),
+        cancelled=lambda: cancelled,
+    )
+    assert result.placement_proposal is None and result.plan is UNCHANGED
+    assert result.outcomes[0].detail == PlacementCode.NOT_ATTEMPTED.value
+    assert len(result.placement_replies) == 1
+
+
 def test_a_plan_that_already_places_an_object_refuses_another_162b() -> None:
     from tests.unit.test_missing_object_placement import MISSING, add, decide
 
     pairs = verdicts(SAT, SAT, MISSING, ABSENT)
     proposals = {2: add("cat")}
     outcome = decide(LEDGER, pairs, proposals, cat_reply())
-    placed = AuditPlan.validate_payload(
+    placed = PlacementPlanData.validate_payload(
         assemble_audit_plan(ledger=LEDGER, verdicts=pairs, proposals=proposals, placements=outcome),
         context=CONTEXT,
     )
@@ -1080,25 +1104,13 @@ def test_a_placement_reply_double_is_bound_by_its_digest() -> None:
     result = _absent(placement=_placement())
     (reply,) = result.placement_replies
     assert isinstance(reply, OwnedRawResponse) and reply.stage == "placement"
-    evidence = _evidence(result)
-    record = evidence.plan_synthesis
-    assert record is not None
-    payload = evidence.model_dump(mode="python")
-    payload["placement_response_sha256s"] = ["0" * 64]
-    with pytest.raises(ValueError, match="placement reply"):
-        AutoReferenceEvidence.model_validate(payload)
+    assert _evidence(result).placement_response_sha256s == (reply.sha256,)
+    assert result.placement_proposal is not None
+    assert result.placement_proposal.placement_reply_payloads
 
 
-def test_observation_verdicts_are_restored_exactly() -> None:
+def test_absent_proposal_never_changes_the_receipt_bound_observation_plan() -> None:
     result = _absent(placement=_placement())
-    record = result.synthesis
-    assert record is not None
-    (restore,) = record.requirement_restores
-    base_cat = _requirement(UNCHANGED, CAT_ID)
-    assert (restore.observation_type, restore.evidence) == (
-        base_cat.observation_type.value,
-        base_cat.evidence,
-    )
-    # Reversal restores the audited plan byte-for-byte (the receipt-bound digest).
-    evidence = _evidence(result)
-    assert verify_auto_plan(evidence, result.plan) == canonical_plan_sha256(UNCHANGED)
+    assert result.plan is UNCHANGED and result.synthesis is None
+    assert result.placement_proposal is not None
+    assert canonical_plan_sha256(result.plan) == canonical_plan_sha256(UNCHANGED)

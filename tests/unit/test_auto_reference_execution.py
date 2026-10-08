@@ -635,13 +635,16 @@ def test_automatic_references_never_repeat_or_replace_reviewed_ones(tmp_path: Pa
         _prepare(stored, replace(support, evidence=None), _resolved())
 
 
-def test_a_stored_authorization_never_carries_an_overlay(tmp_path: Path) -> None:
+@pytest.mark.parametrize("field", ["auto_references", "auto_reference_use"])
+def test_a_stored_authorization_never_carries_an_overlay(tmp_path: Path, field: str) -> None:
     from image_correction.reviewed_authorizations import _encode_authorization
 
     support = _support()
     stored = Stored(tmp_path, support)
     routed, prepared = _prepare(stored, support, _resolved())
     assert prepared is not None
+    other = "auto_reference_use" if field == "auto_references" else "auto_references"
+    routed = replace(routed, **{other: None})
     authorization = cast(Any, SimpleNamespace(support_request=routed))
     with pytest.raises(ReviewedAuthorizationError, match="route overlay"):
         _encode_authorization(authorization)

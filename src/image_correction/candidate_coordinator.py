@@ -390,6 +390,17 @@ class CandidateCoordinator:
             raise CorrectionJobConflictError("candidate job ETag is stale")
         if job.state is not CorrectionJobState.CANDIDATE_QUEUED:
             raise CandidateCoordinatorError("candidate job is not queued")
+        try:
+            parent_reference_refused = self._store.placement_parent_reference_revoked(job_id)
+        except AutoReferenceRevokedError:
+            parent_reference_refused = True
+        if parent_reference_refused:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.FAILED,
+                expected_etag=job.etag,
+                reason_code="auto_reference_authority_revoked",
+            )
         routes = self._eligible_routes(job_id)
         prior = self._store.candidates_for_job(job_id)
         if any(item.ordinal >= job.candidate_index for item in prior):
@@ -531,6 +542,7 @@ class CandidateCoordinator:
             )
             result: CorrectionPipelineResult | None = None
             execution_error = False
+            authority_refused = False
             cleanup_ok = True
             domain_gate = self._domain_gates.setdefault(
                 route.resource_domain,
@@ -580,6 +592,9 @@ class CandidateCoordinator:
             except asyncio.CancelledError:
                 cancel_event.set()
                 raise
+            except AutoReferenceRevokedError:
+                execution_error = True
+                authority_refused = True
             except Exception:
                 execution_error = True
             finally:
@@ -617,7 +632,7 @@ class CandidateCoordinator:
                     reason_code="candidate_cleanup_failed",
                 )
             if execution_error or not isinstance(result, CorrectionPipelineResult):
-                if self._store.auto_reference_purge_state(job_id) != "none":
+                if authority_refused or self._store.auto_reference_purge_state(job_id) != "none":
                     return self._store.transition(
                         job_id,
                         CorrectionJobState.FAILED,

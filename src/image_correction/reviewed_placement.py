@@ -40,6 +40,7 @@ from image_correction.audit_plan import (
     PlacementPlanData,
     RequirementStatus,
 )
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.config import PlacementPlanningSettings, PlacementSemanticGuardSettings
 from image_correction.contracts import (
     CorrectionRequest,
@@ -211,6 +212,10 @@ class PlacementProposal(_PlacementData):
     semantic_guard: PlacementSemanticGuardSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 190c: metadata only; reference bytes remain owned by the parent.
+    auto_references: AutoReferenceEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     config_sha256: Sha256Digest
     implementation_sha256: Sha256Digest
     service_id: RegistryId
@@ -244,6 +249,14 @@ class PlacementProposal(_PlacementData):
     def validate_binding(self) -> Self:
         if self.schema_version == PLACEMENT_PROPOSAL_V1 and self.semantic_guard is not None:
             raise ValueError("a v1 placement proposal cannot carry a semantic guard")
+        if self.auto_references is not None and (
+            self.schema_version != PLACEMENT_PROPOSAL_V2
+            or self.semantic_guard is None
+            or self.auto_references.ledger_sha256 != self.ledger.sha256
+            or self.auto_references.bundle_sha256 is None
+            or self.auto_references.plan_synthesis is not None
+        ):
+            raise ValueError("automatic placement needs guarded v2 parent reference evidence")
         if self.created_at >= self.deadline_at:
             raise ValueError("placement proposal has expired")
         if len(self.response_artifact_ids) != len(self.response_sha256s):
@@ -359,7 +372,22 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
         original_prompt=proposal.parent_request.original_prompt,
         policy=proposal.parent_request.policy,
     )
-    return PlacementPlanData.validate_payload(regenerated, context=context)
+    data = PlacementPlanData.validate_payload(regenerated, context=context)
+    if proposal.auto_references is not None:
+        from image_correction.auto_reference_synthesis import verify_auto_plan
+
+        owners = [
+            item for item in proposal.auto_references.keywords if item.decision == "reference_edit"
+        ]
+        if (
+            len(owners) != 1
+            or owners[0].audit_verdict != "absent"
+            or owners[0].decision_reason != "covered_edit"
+            or owners[0].edit_ids != (data.edits[0].id,)
+        ):
+            raise ValueError("automatic placement requires exactly its absent reference edit")
+        verify_auto_plan(proposal.auto_references, data)
+    return data
 
 
 def strict_placement_json(payload: bytes, *, max_bytes: int) -> Any:
@@ -664,6 +692,12 @@ def validate_stored_proposal(
         raw.get("audit_plan_sha256") != proposal.stopped_plan_sha256
         or raw.get("ledger") != proposal.ledger.model_dump(mode="json")
         or raw.get("placement_proposal") != proposal.evidence.model_dump(mode="json")
+        or raw.get("auto_references")
+        != (
+            None
+            if proposal.auto_references is None
+            else proposal.auto_references.model_dump(mode="json")
+        )
     ):
         raise ValueError("placement planning payload differs from the proposal")
     from image_correction.audit_service import QwenAuditExecutionReceipt
@@ -765,22 +799,43 @@ def publish_pending_placement(
     ]
     if len(evidence_records) != 1:
         raise ValueError("placement parent planning evidence is ambiguous")
-    if len(outcome.placement_response_paths) != len(outcome.placement_response_sha256s):
+    automatic = outcome.auto_reference_payload
+    if automatic is None and len(outcome.placement_response_paths) != len(
+        outcome.placement_response_sha256s
+    ):
         raise ValueError("placement response path inventory is incomplete")
     response_ids: list[str] = []
     run_root = resolved.project_paths.resolve(
         parent_request.output_dir, approved_directories={"runs"}, require_exists=True
     )
-    for response_path, digest in zip(
-        outcome.placement_response_paths, outcome.placement_response_sha256s, strict=True
-    ):
-        path = resolved.project_paths.resolve(
-            response_path, approved_directories={"runs"}, require_exists=True
+    response_inputs: list[tuple[str | None, str, bytes | None]] = []
+    if automatic is not None:
+        from image_correction.auto_reference_artifacts import verify_stored_replies
+
+        verify_stored_replies(
+            runtime.store, job.job_id, {"placement": outcome.placement_response_sha256s}
         )
-        if not path.is_relative_to(run_root):
-            raise ValueError("placement response belongs to another run")
-        with path.open("rb") as response_file:
-            response_bytes = response_file.read(correction.service.max_metadata_bytes + 1)
+        responses = tuple(item for item in automatic.replies if item.stage == "placement")
+        if tuple(item.sha256 for item in responses) != outcome.placement_response_sha256s:
+            raise ValueError("automatic placement response inventory changed")
+        response_inputs = [(None, item.sha256, item.content.encode("utf-8")) for item in responses]
+    else:
+        response_inputs = [
+            (path, digest, None)
+            for path, digest in zip(
+                outcome.placement_response_paths, outcome.placement_response_sha256s, strict=True
+            )
+        ]
+    for response_path, digest, response_bytes in response_inputs:
+        if response_bytes is None:
+            assert response_path is not None
+            path = resolved.project_paths.resolve(
+                response_path, approved_directories={"runs"}, require_exists=True
+            )
+            if not path.is_relative_to(run_root):
+                raise ValueError("placement response belongs to another run")
+            with path.open("rb") as response_file:
+                response_bytes = response_file.read(correction.service.max_metadata_bytes + 1)
         if (
             len(response_bytes) > correction.service.max_metadata_bytes
             or hashlib.sha256(response_bytes).hexdigest() != digest
@@ -812,6 +867,7 @@ def publish_pending_placement(
         plan_sha256=plan_digest,
         placement_settings=planning,
         semantic_guard=settings.placement_semantic_guard,
+        auto_references=outcome.auto_references,
         config_sha256=runtime_config_sha256(resolved),
         implementation_sha256=placement_implementation_sha256(),
         service_id=service_id,

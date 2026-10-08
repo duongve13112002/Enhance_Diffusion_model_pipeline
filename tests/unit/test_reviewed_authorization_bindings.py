@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import fields, replace
+from dataclasses import fields, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -701,6 +701,18 @@ def test_context_metadata_without_independent_counterpart_cannot_change_reviewed
     )
 
 
+def test_unknown_support_field_still_fails_the_exact_inventory(monkeypatch):
+    extended = make_dataclass(
+        "UnclassifiedSupportRequest",
+        [("unknown_authority", object, None)],
+        bases=(SupportAssemblyRequest,),
+        frozen=True,
+    )
+    monkeypatch.setitem(globals(), "SupportAssemblyRequest", extended)
+    with pytest.raises(AssertionError):
+        test_cross_artifact_inventory_covers_every_support_evidence_and_reference_field()
+
+
 def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_field():
     # Exact inventories make new runtime fields require an explicit binding decision.
     assert {field.name for field in fields(SupportAssemblyRequest)} == {
@@ -718,6 +730,12 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "deadline_monotonic",
         "frozen_support_preview",
         "support_preview_settings",
+        # A3 route overlays are ephemeral: nonempty values cannot be persisted,
+        # and empty values are omitted from the v2/v3 authorization bytes.
+        "auto_references",
+        # Registry-minted use authority is nonserializable and dispatch-bound;
+        # it is never durable authorization evidence.
+        "auto_reference_use",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",

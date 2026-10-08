@@ -37,6 +37,7 @@ from image_correction.auto_references import (
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
+    CorrectionJobStoreError,
     dispatch_auto_reference_use,
     validate_auto_reference_subject,
 )
@@ -44,6 +45,7 @@ from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.editor_contracts import EditorCapabilities
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.reviewed_authorizations import (
+    ReviewedAuthorizationError,
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
 )
@@ -69,7 +71,14 @@ def prepare_auto_reference_support(
         # Off: no registry read and no change. The configuration digest binds the mode,
         # so an authorization made under ``auto`` is already stale here.
         return support, None
-    material = registry.auto_reference_material(authorization)
+    try:
+        material = registry.auto_reference_material(authorization)
+    except AutoReferenceRevokedError:
+        raise
+    except (ReviewedAuthorizationError, CorrectionJobStoreError, ValueError) as error:
+        raise AutoReferenceRevokedError(
+            "automatic reference material is no longer current"
+        ) from error
     if material is None:
         return support, None
     if support.job_id != authorization.job_id:
@@ -96,6 +105,13 @@ def prepare_auto_reference_support(
         cloud_route=resolved.settings.editor.route_uses_cloud_boundary(service_id),
         horizon=horizon,
     )
+    if (
+        material.bundle is not None
+        and material.bundle.job_id != authorization.job_id
+        and any(item.outcome != "sent" for item in prepared.overlay.allocations)
+    ):
+        # Decision 190c: inherited references cannot silently become a text-only ADD.
+        raise AutoReferenceRevokedError("parent automatic reference allocation refused")
     prepared = replace(prepared, use=registry.auto_reference_use(authorization, material))
     if prepared.use is not None:
         registry.bind_auto_reference_allocation(prepared.use, prepared)

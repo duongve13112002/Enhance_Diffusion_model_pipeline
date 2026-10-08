@@ -363,9 +363,14 @@ def auto_reference_stage_from_settings(
             resolved.settings.placement_planning, resolved.settings.placement_semantic_guard
         )
         if references.synthesize_absent_add
+        and resolved.settings.placement_semantic_guard is not None
         else None
     )
-    if references.synthesize_absent_add and placement_limits is None:
+    if (
+        references.synthesize_absent_add
+        and resolved.settings.placement_semantic_guard is not None
+        and placement_limits is None
+    ):
         raise ValueError("absent-object ADD synthesis requires enabled placement planning")
 
     def configured_client() -> AutoReferenceKnowledgeClient:

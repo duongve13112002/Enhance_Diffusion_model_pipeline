@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -199,6 +200,23 @@ def _stored_review_probe(support=None, *, frozen_references=None):
         created_at=datetime.now(UTC),
     )
     return store, registry, store.bind(authorization, raw_bundle), json.loads(raw_bundle)
+
+
+def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields() -> None:
+    """The pre-A3 v2 wire stays exact even though both runtime fields now exist."""
+    _, _, authorization, _ = _stored_review_probe()
+    authorization = replace(authorization, created_at=datetime(2028, 1, 1, tzinfo=UTC))
+    support = replace(authorization.support_request, auto_references=None, auto_reference_use=None)
+    expected = (
+        (Path(__file__).parents[1] / "fixtures/reviewed-authorization-v2-a3-pin.json")
+        .read_bytes()
+        .removesuffix(b"\n")
+    )
+    assert encode_reviewed_execution_authorization(authorization) == expected
+    assert (
+        encode_reviewed_execution_authorization(replace(authorization, support_request=support))
+        == expected
+    )
 
 
 def test_stored_review_current_bundle_resolves_authority() -> None:

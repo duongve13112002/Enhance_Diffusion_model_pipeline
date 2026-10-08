@@ -84,6 +84,17 @@
     "upstream": "_synthesize_absent receives _Changes(plan.model_dump(mode='json')) from synthesize_edits; plan already passed bounded audit/review admission."
   },
   {
+    "file": "auto_reference_synthesis.py",
+    "function": "_synthesize_absent.capture",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(json.dumps(payload))",
+    "bounded": false,
+    "class": "GENERATED-from-bounded-source",
+    "reason": "Snapshot of the strict validated placement reply; no new wire decoder.",
+    "upstream": "Qwen placement validator runs parse_placement_reply before this generated JSON copy; client input has the existing request depth bound."
+  },
+  {
     "file": "b3_cluster_smoke.py",
     "function": "load_launcher_profiles",
     "parser": "yaml.safe_load",
@@ -223,6 +234,26 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "retain_placement_parent_references",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.read_artifact(records[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Existing stored depth bound covers the planning evidence and its strict proposal JSON boundary; metadata size is checked first."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "retain_placement_parent_references",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(PendingPlacementEvidence, json.dumps(payload['placement_proposal']), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Existing stored depth bound covers the planning evidence and its strict proposal JSON boundary; metadata size is checked first."
   },
   {
     "file": "correction_jobs.py",

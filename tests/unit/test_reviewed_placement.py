@@ -548,7 +548,9 @@ async def test_t02_every_rehashed_field_change_refuses_original_acceptance(
         original = fixture.proposal.model_dump(mode="json")
         for field in PlacementProposal.model_fields:
             changed = dict(original)
-            changed[field] = ["attacker-rehashed", original[field]]
+            # Optional parent metadata is omitted while null, but an attempted value
+            # still changes the exact acceptance identity.
+            changed[field] = ["attacker-rehashed", original.get(field)]
             forged_hash = hashlib.sha256(
                 b"reviewed-placement-proposal-v1\0" + canonical_data(changed)
             ).hexdigest()

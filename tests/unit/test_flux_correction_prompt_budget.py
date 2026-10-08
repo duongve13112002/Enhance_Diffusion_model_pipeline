@@ -307,7 +307,6 @@ def test_reference_plan_uses_its_own_exact_compiler_and_budget() -> None:
     from prompt_token_fakes import fake_counter
 
     from image_correction.correction_production import (
-        _candidate_flux_budget_fits,
         _flux_route_budget_fits,
     )
 
@@ -339,12 +338,6 @@ def test_reference_plan_uses_its_own_exact_compiler_and_budget() -> None:
     }
     assert _flux_route_budget_fits(plan, "reference", context, routes)  # type: ignore[arg-type]
     assert not _flux_route_budget_fits(plan, "compact", context, routes)  # type: ignore[arg-type]
-    assert _candidate_flux_budget_fits(
-        plan,  # type: ignore[arg-type]
-        ("compact", "reference"),
-        lambda _service: context,  # type: ignore[arg-type]
-        routes,
-    )
 
 
 @pytest.mark.parametrize("projection", ["flux_correction_compact_v1", "flux_reference_compact_v2"])
@@ -352,7 +345,6 @@ def test_character_cap_is_checked_at_review_and_exact_boundary(projection: str) 
     from prompt_token_fakes import fake_counter
 
     from image_correction.correction_production import (
-        _candidate_flux_budget_fits,
         _flux_route_budget_fits,
     )
 
@@ -374,28 +366,10 @@ def test_character_cap_is_checked_at_review_and_exact_boundary(projection: str) 
     at_limit = {"selected": (counter, projection, mask, len(prompt))}
     below_limit = {"selected": (counter, projection, mask, len(prompt) - 1)}
     assert _flux_route_budget_fits(plan, "selected", context, at_limit)  # type: ignore[arg-type]
-    assert _candidate_flux_budget_fits(
-        plan,
-        ("selected",),
-        lambda _service: context,
-        at_limit,  # type: ignore[arg-type]
-    )
     assert not _flux_route_budget_fits(
         plan,
         "selected",
         context,
-        below_limit,  # type: ignore[arg-type]
-    )
-    assert not _candidate_flux_budget_fits(
-        plan,
-        ("selected",),
-        lambda _service: context,
-        below_limit,  # type: ignore[arg-type]
-    )
-    assert _candidate_flux_budget_fits(
-        plan,
-        ("selected", "other"),
-        lambda _service: context,
         below_limit,  # type: ignore[arg-type]
     )
 
@@ -628,36 +602,8 @@ def test_reference_compile_failure_is_refused_at_check_a() -> None:
     assert raised.value.code == "prompt_index_token_in_plan_text"
 
 
-@pytest.mark.parametrize("later", ["absent", "compiler", "budget", "fits"])
-def test_candidate_budget_helper_preserves_compiler_reason_without_budget_masking(
-    monkeypatch: pytest.MonkeyPatch, later: str
-) -> None:
-    import image_correction.correction_production as production
-    from image_correction.reference_prompt_compiler import ReferencePromptError
-
-    error = ReferencePromptError("reference_subject_missing", "test-owned compiler refusal")
-
-    def check_double(_plan, service_id, _references, _routes):
-        if service_id == "first" or later == "compiler":
-            raise error
-        return later == "fits"
-
-    monkeypatch.setattr(production, "_flux_route_budget_fits", check_double)
-    services = ("first",) if later == "absent" else ("first", "second")
-    routes = dict.fromkeys(services, object())
-    if later in {"absent", "compiler", "budget"}:
-        with pytest.raises(ReferencePromptError) as raised:
-            production._candidate_flux_budget_fits(None, services, lambda _service: None, routes)
-        assert raised.value is error
-    else:
-        assert production._candidate_flux_budget_fits(
-            None, services, lambda _service: None, routes
-        ) is (later == "fits")
-
-
 def test_overlong_validated_reference_plan_is_refused_before_authorization() -> None:
     from image_correction.correction_production import (
-        _candidate_flux_budget_fits,
         _flux_route_budget_fits,
     )
 
@@ -688,12 +634,6 @@ def test_overlong_validated_reference_plan_is_refused_before_authorization() -> 
         "reference",
         context,
         routes,  # type: ignore[arg-type]
-    )
-    assert not _candidate_flux_budget_fits(
-        long_plan,
-        ("reference",),
-        lambda _service: context,  # type: ignore[arg-type]
-        routes,
     )
 
 

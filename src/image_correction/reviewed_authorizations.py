@@ -47,6 +47,7 @@ from image_correction.auto_reference_access import (
     AutoReferenceBlob,
     dispatch_scope,
 )
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.config import (
     CorrectionReferenceSettings,
     ResolvedRuntimeSettings,
@@ -332,6 +333,12 @@ class _AutoReferenceGrant:
     dispatch_owner: list[object] = dataclass_field(default_factory=list)
     origin_pid: int = dataclass_field(default_factory=os.getpid)
 
+    @property
+    def reference_job_id(self) -> str:
+        """Storage owner; consumer authority stays bound to authorization.job_id."""
+        assert self.material.bundle is not None
+        return self.material.bundle.job_id
+
 
 class ReviewedExecutionRegistry:
     """Persist and reload typed authorizations without trusting SkipValidation JSON."""
@@ -580,6 +587,38 @@ class ReviewedExecutionRegistry:
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
 
+    def _auto_reference_owner(
+        self, authorization: ReviewedExecutionAuthorization, evidence: AutoReferenceEvidence | None
+    ) -> str:
+        """Resolve the parent only through the exact attested, claimed F4 child."""
+        publication = self._store.placement_for_child(authorization.job_id)
+        if publication is None:
+            return authorization.job_id
+        from image_correction.reviewed_placement import validate_stored_proposal
+
+        if (
+            not isinstance(self._resolved, ResolvedRuntimeSettings)
+            or self._resolved.settings.correction is None
+        ):
+            raise AutoReferenceRevokedError("parent automatic references require resolved settings")
+        proposal = validate_stored_proposal(
+            self._store,
+            publication.proposal_id,
+            config_sha256=self._config_sha256,
+            evaluated_at=self.auto_reference_now(),
+            max_metadata_bytes=self._resolved.settings.correction.service.max_metadata_bytes,
+        )
+        if proposal.auto_references is None:
+            return authorization.job_id
+        if (
+            proposal.auto_references != evidence
+            or proposal.parent_actor_id != authorization.actor_id
+            or proposal.child_request.request_id != authorization.job_id
+            or self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id) is None
+        ):
+            raise AutoReferenceRevokedError("parent automatic reference placement binding changed")
+        return proposal.parent_job_id
+
     def auto_reference_material(
         self, authorization: ReviewedExecutionAuthorization
     ) -> AutoReferenceMaterial | None:
@@ -587,7 +626,10 @@ class ReviewedExecutionRegistry:
 
         The evidence comes only from the hash-bound review bundle; the bundle, every
         member locator and every audit and placement reply the evidence names come
-        from this job's stored artifacts. Metadata is rechecked here (self-hash, owner,
+        from this job's stored artifacts, or the attested F4 parent's artifacts (190c).
+        Parent identity, immutable proposal and child claim are re-resolved each time;
+        there is no alternate bundle source or text-only fallback. Metadata is rechecked
+        (self-hash, owner,
         ledger, member set, sizes and media types; T9). Actual image bytes are read and
         hash-checked only inside dispatch. None means the job has no automatic evidence
         (references off). Purged images (T11) fail closed, and a bundle whose rights
@@ -610,6 +652,7 @@ class ReviewedExecutionRegistry:
         if binding["sha256"] != authorization.review_bundle_sha256:
             raise ReviewedAuthorizationError("authorization review bundle hash changed")
         evidence = binding["auto_references"]
+        job_id = self._auto_reference_owner(authorization, evidence)
         if evidence is None:
             return None
         try:
@@ -729,7 +772,7 @@ class ReviewedExecutionRegistry:
             raise AutoReferenceRevokedError("automatic reference mint evidence differs")
         records = [
             item
-            for item in self._store.artifacts_for_job(authorization.job_id)
+            for item in self._store.artifacts_for_job(material.bundle.job_id)
             if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
         ]
         if len(records) != 1:
@@ -756,30 +799,22 @@ class ReviewedExecutionRegistry:
 
     def _check_auto_reference_grant(self, use: AutoReferenceUse) -> datetime:
         """Read lifetime and digest from verified registry evidence on every check."""
-        from image_correction.auto_reference_client import (
-            AutoReferenceClientError,
-            parse_stored_bundle,
-        )
+        from image_correction.auto_reference_client import AutoReferenceClientError
 
         grant = self._auto_reference_grant(use)
         authorization = self._fresh_auto_reference_authorization(grant.authorization)
         try:
             self.require_auto_reference_current(authorization.job_id)
-            binding = self._stored_review_binding(authorization.job_id, authorization.audit_context)
-            if binding["sha256"] != authorization.review_bundle_sha256:
-                raise ValueError("review binding changed")
-            evidence = binding["auto_references"]
+            current = self.auto_reference_material(authorization)
+            if current is None or current != grant.material or current.bundle is None:
+                raise ValueError("automatic reference material or parent binding changed")
             data, media_type = self._artifact_bytes(
-                authorization.job_id, CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
+                grant.reference_job_id, CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
             )
-            bundle = parse_stored_bundle(data)
+            bundle = current.bundle
             if (
                 media_type != "application/json"
                 or hashlib.sha256(data).hexdigest() != grant.bundle_sha256
-                or evidence is None
-                or bundle.bundle_sha256 != evidence.bundle_sha256
-                or bundle.job_id != authorization.job_id
-                or bundle.ledger_sha256 != binding["ledger_sha256"]
                 or bundle.expires_at <= self.auto_reference_now()
             ):
                 raise ValueError("automatic reference evidence changed or expired")
@@ -820,7 +855,7 @@ class ReviewedExecutionRegistry:
         with (
             self._store.bound_auto_reference_lease(
                 use=use,
-                job_id=grant.authorization.job_id,
+                job_id=grant.reference_job_id,
                 bundle_id=grant.material.bundle.bundle_id,
                 blob_sha256s=frozenset(grant.material.blobs),
                 consumer=consumer,

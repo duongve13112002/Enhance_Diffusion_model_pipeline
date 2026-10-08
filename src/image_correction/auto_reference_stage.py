@@ -42,6 +42,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
 )
+from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_artifacts import StoredReply
 from image_correction.auto_reference_audit import (
     JudgeCallable,
@@ -77,6 +78,7 @@ from image_correction.auto_references import (
 )
 from image_correction.config import CorrectionReferenceSettings, RequirementPlannerSettings
 from image_correction.contracts import CorrectionRequest
+from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import (
     AutoBundleFacet,
@@ -92,6 +94,7 @@ from image_correction.qwen_client import (
     QwenClientError,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.reviewed_placement import PendingPlacementEvidence
 
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
 EXPLICIT_REFERENCES_PRESENT = "explicit_references_present"
@@ -115,6 +118,9 @@ class AutoReferenceStageResult:
     # blob_id -> (media type, bytes); persisted as content-addressed job artifacts.
     blobs: Mapping[str, tuple[str, bytes]] = field(default_factory=lambda: MappingProxyType({}))
     replies: tuple[StoredReply, ...] = ()
+    placement_proposal: PendingPlacementEvidence | None = None
+    placement_receipt: QwenAuditExecutionReceipt | None = None
+    placement_prompt_sha256: str | None = None
 
 
 class AutoReferenceStage:
@@ -139,10 +145,8 @@ class AutoReferenceStage:
             raise ValueError("the automatic reference source bound must be positive")
         if (placement_limits is None) != (placement_transport is None):
             raise ValueError("placement limits and transport are supplied together")
-        if settings.synthesize_absent_add and placement_limits is None:
-            # Configuration already refuses this; the stage never runs ADD synthesis
-            # without the placement path it reuses.
-            raise ValueError("absent-object ADD synthesis needs the placement path")
+        # S8: an absent semantic guard deliberately leaves both values unset. The
+        # keyword records placement_not_configured without spending a placement call.
         self._settings = settings
         self._synthesis = SynthesisSettings(
             trigger=settings.trigger,
@@ -319,6 +323,34 @@ class AutoReferenceStage:
             ),
         )
         stored = (*replies, *placement_replies)
+        pending = (
+            None
+            if decided.placement_proposal is None
+            else PendingPlacementEvidence.from_execution(decided.placement_proposal)
+        )
+        receipt = None
+        prompt_digest = None
+        if pending is not None:
+            assert decided.placement_prompt is not None and decided.placement_replies
+            response = decided.placement_replies[-1]
+            receipt = QwenAuditExecutionReceipt(
+                request_id=request.request_id,
+                source_sha256=request.source_sha256,
+                original_prompt_sha256=ledger.original_prompt_sha256,
+                plan_sha256=canonical_plan_sha256(plan),
+                model_id=response.model,
+                response_stage="schema_repair"
+                if response.stage == "schema_repair"
+                else "audit_plan",
+                response_sha256=response.sha256,
+                # Protocol-bound locator of the exact stored reply, not a filesystem path.
+                response_artifact_relative_path="auto-reference-reply/" + response.sha256,
+            )
+            prompt_digest = hashlib.sha256(
+                (
+                    decided.placement_prompt.system_text + "\0" + decided.placement_prompt.user_text
+                ).encode()
+            ).hexdigest()
         if retrieved is None:
             return AutoReferenceStageResult(evidence=evidence, plan=decided.plan, replies=stored)
         media = {
@@ -334,6 +366,9 @@ class AutoReferenceStage:
                 {blob_id: (media[blob_id], data) for blob_id, data in retrieved.blobs.items()}
             ),
             replies=stored,
+            placement_proposal=pending,
+            placement_receipt=receipt,
+            placement_prompt_sha256=prompt_digest,
         )
 
     def _retrieve(

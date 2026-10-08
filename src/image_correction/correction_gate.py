@@ -317,6 +317,8 @@ class RequirementAuditCoordinator:
             auto = await self._run_auto_references(invocation, ledger, execution.plan)
             if isinstance(auto, PreEditorOutcome):
                 return auto
+            if auto is not None and auto.placement_proposal is not None:
+                return self._automatic_placement_review(invocation, ledger, execution, auto)
             if auto is not None and auto.plan is not execution.plan:
                 # T1: the stage synthesized an edit into the audited no-op plan; the
                 # frozen plan passes every gate an audited EDIT plan passes.
@@ -412,10 +414,35 @@ class RequirementAuditCoordinator:
         auto = await self._run_auto_references(invocation, ledger, execution.plan)
         if isinstance(auto, PreEditorOutcome):
             return auto
+        if auto is not None and auto.placement_proposal is not None:
+            return self._automatic_placement_review(invocation, ledger, execution, auto)
         if auto is not None and auto.plan is not execution.plan:
             return self._synthesized_review(invocation, ledger, execution, auto)
         return self._review_outcome(
             invocation, ledger, execution, reconciliation, plan=execution.plan, auto=auto
+        )
+
+    def _automatic_placement_review(
+        self,
+        invocation: CorrectionGateInvocation,
+        ledger: RequirementLedger,
+        execution: AuditExecution,
+        auto: AutoReferenceStageResult,
+    ) -> PreEditorOutcome:
+        """Stop the parent; publication and F4 supply all subsequent ADD authority."""
+        return PreEditorOutcome(
+            status=PreEditorStatus.NEEDS_REVIEW,
+            reason_codes=("placement_attestation_required",),
+            request_id=invocation.request.request_id,
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=canonical_plan_sha256(execution.plan),
+            placement_proposal=auto.placement_proposal,
+            placement_receipt=auto.placement_receipt,
+            placement_prompt_sha256=auto.placement_prompt_sha256,
+            placement_response_sha256s=auto.evidence.placement_response_sha256s,
+            auto_references=auto.evidence,
+            auto_reference_payload=auto,
         )
 
     def _synthesized_review(

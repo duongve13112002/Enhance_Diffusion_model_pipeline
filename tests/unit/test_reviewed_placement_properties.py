@@ -109,10 +109,19 @@ def test_t02_every_schema_field_or_nested_value_is_rejected_or_changes_exact_has
 ) -> None:
     proposal = placement_fixture().proposal
     raw = proposal.model_dump(mode="json")
-    assert set(raw) == set(PlacementProposal.model_fields)
+    # Only this named null field is omitted; populated parent metadata is bound by
+    # the synthesized-placement tests. Any future schema field still fails here.
+    assert proposal.auto_references is None
+    wire_fields = set(PlacementProposal.model_fields) - {"auto_references"}
+    assert set(raw) == wire_fields
     original_hash = proposal_sha256(proposal)
     paths = _paths(raw)
-    assert {path[0] for path in paths} == set(PlacementProposal.model_fields)
+    assert {path[0] for path in paths} == wire_fields
+    with pytest.raises(ValueError):
+        decode_proposal(
+            canonical_data({**raw, "auto_references": "foreign-field"}),
+            max_bytes=PROPOSAL_MAX_BYTES,
+        )
     for path in paths:
         changed = copy.deepcopy(raw)
         replacement = _change(_get(raw, path), variant)

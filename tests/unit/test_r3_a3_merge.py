@@ -12,12 +12,9 @@ import pytest
 from test_auto_reference_config import ROOT, _references, _with_references
 from test_openai_embeddings import FakeTransport, client, config, response
 
-from image_correction import correction_production as production
 from image_correction import openai_embeddings as embeddings
 from image_correction.admitted_threads import OperationAdmission, current_admission
 from image_correction.config import RuntimeSettings, load_runtime_settings
-from image_correction.correction_runtime import CorrectionRuntimeError
-from image_correction.reference_prompt_compiler import ReferencePromptError
 from image_correction.requirement_runtime import auto_reference_stage_from_settings
 
 
@@ -95,34 +92,32 @@ def test_automatic_add_synthesis_preserves_configured_semantic_veto_override() -
     assert stage._placement_limits.semantic_vetoes.related_terms("doll") == {"toy", "doll"}
 
 
-@pytest.mark.parametrize("later", ["budget", "input", "compiler", "fits"])
-def test_candidate_input_refusal_survives_budget_with_compiler_and_fitting_precedence(
-    monkeypatch: pytest.MonkeyPatch, later: str
-) -> None:
-    first = CorrectionRuntimeError("test-owned input refusal")
-    compiler = ReferencePromptError("reference_subject_missing", "test-owned compiler refusal")
+def test_automatic_add_without_semantic_guard_spends_no_placement_call() -> None:
+    from tests.unit.auto_reference_doubles import ScriptedPlacement
+    from tests.unit.test_auto_reference_synthesis import _absent, _placement
+    from tests.unit.test_missing_object_placement import cat_reply
 
-    def check(_plan: Any, service: str, *_args: Any) -> bool:
-        if service == "first":
-            raise first
-        if later == "input":
-            raise CorrectionRuntimeError("later test-owned input refusal")
-        if later == "compiler":
-            raise compiler
-        return later == "fits"
+    resolved = load_runtime_settings("configs/dev.yaml", ROOT)
+    payload = _with_references(_references(synthesize_absent_add=True))
+    payload.pop("placement_semantic_guard")
+    settings = RuntimeSettings.model_validate(payload)
 
-    monkeypatch.setattr(production, "_flux_route_budget_fits", check)
-    if later == "fits":
-        assert production._candidate_flux_budget_fits(
-            None, ("first", "second"), lambda _: None, dict.fromkeys(("first", "second"))
-        )
-    else:
-        expected = compiler if later == "compiler" else first
-        with pytest.raises(type(expected)) as caught:
-            production._candidate_flux_budget_fits(
-                None, ("first", "second"), lambda _: None, dict.fromkeys(("first", "second"))
-            )
-        assert caught.value is expected
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("stage construction cannot call a model or knowledge service")
+
+    stage = auto_reference_stage_from_settings(
+        replace(resolved, settings=settings),
+        planner_settings=settings.requirement_planner,
+        client_context=forbidden,
+        client_factory=forbidden,
+    )
+    assert (
+        stage is not None and stage._placement_limits is None and stage._placement_transport is None
+    )
+    transport = ScriptedPlacement(reply=cat_reply())
+    result = _absent(placement=None if stage._placement_limits is None else _placement(transport))
+    assert transport.calls == [] and result.placement_proposal is None
+    assert result.outcomes[0].detail == "placement_not_configured"
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])

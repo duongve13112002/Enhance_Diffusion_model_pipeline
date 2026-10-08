@@ -2269,6 +2269,7 @@ def _fork_accepted_placement(
             audit_plan=plan,
             reconciliation=reconcile_audit_plan(ledger, plan),
             qwen_live_receipt=None,
+            auto_references=proposal.auto_references,
         )
         parent_records = store.artifacts_for_job(proposal.parent_job_id)
         stopped_record = next(

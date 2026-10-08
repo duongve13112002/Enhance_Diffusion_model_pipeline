@@ -44,6 +44,7 @@ from image_correction.json_depth import (
     JsonDepthError,
     JsonEncodingError,
     loads_bounded,
+    validate_json_bounded,
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
@@ -1594,7 +1595,7 @@ class CorrectionJobStore:
         record = _artifact_from_row(row)
         if record.kind in _AUTO_REFERENCE_DERIVED_KINDS:
             started, _ = self._auto_reference_purge_reasons(record.job_id)
-            if started - {"job_ended"}:
+            if started - {"job_ended"} or self.placement_parent_reference_revoked(record.job_id):
                 raise AutoReferenceRevokedError(
                     "automatic reference derived artifacts were revoked"
                 )
@@ -1650,7 +1651,7 @@ class CorrectionJobStore:
             raise AutoReferenceRevokedError("automatic reference lease binding differs or expired")
         # The callback is not authority. Resolve the issuer and durable grant afresh
         # at the store boundary as well, including for callers of the lease API.
-        validate_auto_reference_subject(lease.use, job_id, self)
+        self._validate_auto_reference_storage_owner(lease.use, job_id)
         issuer = AutoReferenceUse._registry(lease.use)
         grant = issuer._auto_reference_grant(lease.use)
         if (
@@ -1672,7 +1673,12 @@ class CorrectionJobStore:
             or records[0].sha256 != blob_sha256
         ):
             raise AutoReferenceRevokedError("automatic reference artifact binding differs")
-        data = self._read_artifact_record(records[0])
+        try:
+            data = self._read_artifact_record(records[0])
+        except CorrectionJobStoreError as error:
+            raise AutoReferenceRevokedError(
+                "automatic reference artifact integrity changed"
+            ) from error
         lease.recheck()
         if lease.now() >= lease.deadline:
             raise AutoReferenceRevokedError("automatic reference lease expired during read")
@@ -1692,7 +1698,7 @@ class CorrectionJobStore:
         deadline: datetime,
         use: AutoReferenceUse,
     ) -> Iterator[AutoReferenceLease]:
-        validate_auto_reference_subject(use, job_id, self)
+        self._validate_auto_reference_storage_owner(use, job_id)
         issuer = AutoReferenceUse._registry(use)
         grant = issuer._auto_reference_grant(use)
         current_expiry = issuer._check_auto_reference_grant(use)
@@ -1746,6 +1752,14 @@ class CorrectionJobStore:
             finally:
                 with AUTHORITY_LOCK:
                     self._auto_reference_leases.discard(lease)
+
+    def _validate_auto_reference_storage_owner(self, use: AutoReferenceUse, job_id: str) -> None:
+        """Parent storage never changes the use's independently checked child subject."""
+        issuer = AutoReferenceUse._registry(use)
+        grant = issuer._auto_reference_grant(use)
+        if issuer.store is not self or grant.reference_job_id != job_id:
+            raise AutoReferenceRevokedError("automatic reference storage owner differs")
+        AutoReferenceUse.require_current(use)
 
     def artifact_path(self, artifact_id: str) -> Path:
         """Return a contained artifact path after rechecking immutable bytes."""
@@ -2028,6 +2042,17 @@ class CorrectionJobStore:
         if reason not in AUTO_REFERENCE_PURGE_REASONS:
             raise ValueError("automatic reference purge reason is invalid")
         self._mark_auto_reference_purge(job_id, reason)
+        if reason != "job_ended":
+            # T11 follows the reference owner into the exact F4 child. Establish its
+            # durable refusal and drain derived outputs before completing the parent.
+            try:
+                child_id = self._placement_reference_child(job_id)
+                if child_id is not None:
+                    self.purge_auto_reference_images(child_id, reason=reason)
+            except (CorrectionJobStoreError, ValueError) as error:
+                raise AutoReferencePurgeError(
+                    "parent reference child drain is incomplete"
+                ) from error
         interrupt: BaseException | None = None
         try:
             with self._revoked_auto_reference_drain(), self._auto_reference_lease(job_id):
@@ -2040,6 +2065,71 @@ class CorrectionJobStore:
             if interrupt is not None and error is not interrupt:
                 raise interrupt from error
             raise
+
+    def placement_parent_reference_revoked(self, child_job_id: str) -> bool:
+        """Both an explicit revocation event and durable purge D invalidate the child."""
+        publication = self.placement_for_child(child_job_id)
+        if publication is None:
+            return False
+        try:
+            parent = self.get_job(publication.parent_job_id)
+            started, _ = self._auto_reference_purge_reasons(publication.parent_job_id)
+            if parent is not None and (
+                parent.reason_code == "auto_reference_authority_revoked" or started - {"job_ended"}
+            ):
+                return self._placement_reference_child(publication.parent_job_id) == child_job_id
+            return False
+        except (CorrectionJobStoreError, ValueError) as error:
+            raise AutoReferenceRevokedError(
+                "parent automatic reference ownership is unverifiable"
+            ) from error
+
+    def _placement_reference_child(self, parent_job_id: str) -> str | None:
+        """Resolve cleanup ownership from frozen F4 data, never mutable caller input."""
+        from image_correction.reviewed_placement import (
+            PROPOSAL_MAX_BYTES,
+            decode_proposal,
+            proposal_sha256,
+        )
+
+        publication = self.placement_for_parent(parent_job_id)
+        if publication is None:
+            return None
+        records = [
+            item
+            for item in self.artifacts_for_job(parent_job_id)
+            if item.artifact_id == publication.proposal_artifact_id
+            and item.kind is CorrectionArtifactKind.PLACEMENT_PROPOSAL
+            and item.size_bytes <= PROPOSAL_MAX_BYTES
+        ]
+        if len(records) != 1:
+            raise AutoReferencePurgeError("parent reference proposal ownership is unverifiable")
+        proposal = decode_proposal(
+            self.read_artifact(records[0].artifact_id), max_bytes=PROPOSAL_MAX_BYTES
+        )
+        if (
+            proposal_sha256(proposal) != publication.proposal_sha256
+            or proposal.proposal_id != publication.proposal_id
+            or proposal.parent_job_id != parent_job_id
+            or proposal.parent_actor_id != publication.parent_actor_id
+            or proposal.child_request.request_id != publication.child_job_id
+            or publication.child_job_id == parent_job_id
+        ):
+            raise AutoReferencePurgeError("parent reference child ownership changed")
+        if proposal.auto_references is None:
+            return None
+        parent = self.get_job(parent_job_id)
+        child = self.get_job(publication.child_job_id)
+        if child is None:
+            return None
+        if (
+            parent is None
+            or parent.actor_id != publication.parent_actor_id
+            or child.actor_id != publication.parent_actor_id
+            or child.request_sha256 != publication.child_request_sha256
+        ):
+            raise AutoReferencePurgeError("parent reference child subject changed")
+        return child.job_id
 
     @contextmanager
     def _revoked_auto_reference_drain(self) -> Iterator[None]:
@@ -2212,6 +2302,70 @@ class CorrectionJobStore:
             is not None
         )
 
+    def retain_placement_parent_references(self, job_id: str, *, now: datetime) -> bool:
+        """Bounded F4 parent lifetime; metadata only, never a grant or byte copy.
+
+        Planning evidence precedes the terminal transition, covering the small gap
+        before proposal publication. Rejection, child termination, cancellation and
+        the existing job/proposal deadline end retention. Rights purges are unaffected.
+        """
+        from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+        from image_correction.requirement_ledger import RequirementLedger
+        from image_correction.reviewed_placement import PROPOSAL_MAX_BYTES, PendingPlacementEvidence
+
+        job = self.get_job(job_id)
+        if (
+            job is None
+            or job.state is not CorrectionJobState.NEEDS_REVIEW
+            or job.cancel_requested
+            or now >= job.deadline_at
+        ):
+            return False
+        records = [
+            item
+            for item in self.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        ]
+        if len(records) != 1 or records[0].size_bytes > PROPOSAL_MAX_BYTES:
+            return False
+        try:
+            payload = loads_bounded(
+                self.read_artifact(records[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+            )
+            if not isinstance(payload, dict) or payload.get("placement_proposal") is None:
+                return False
+            # The outcome deliberately skips in-process ledger validation. Rebuild it
+            # explicitly, and decode strict tuple-based proposal data as JSON.
+            payload["ledger"] = RequirementLedger.model_validate(payload.get("ledger"))
+            payload["placement_proposal"] = validate_json_bounded(
+                PendingPlacementEvidence,
+                json.dumps(payload["placement_proposal"]),
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            pending = PreEditorOutcome.model_validate(payload)
+        except (ValueError, CorrectionJobStoreError):
+            return False
+        if (
+            pending.status is not PreEditorStatus.NEEDS_REVIEW
+            or pending.request_id != job_id
+            or pending.placement_proposal is None
+            or pending.auto_references is None
+            or pending.auto_references.bundle_sha256 is None
+        ):
+            return False
+        publication = self.placement_for_parent(job_id)
+        if publication is None:
+            return True
+        if publication.parent_etag != job.etag or now >= publication.deadline_at:
+            return False
+        decision = self.placement_decision(publication.proposal_id)
+        if decision is not None and decision.decision != "accept":
+            return False
+        child = self.get_job(publication.child_job_id)
+        return child is None or (
+            not child.state.is_terminal and not child.cancel_requested and now < child.deadline_at
+        )
+
     def _purge_auto_references_at_job_end(self, job_id: str) -> None:
         """Purge after a committed terminal transition; report, never swallow, a failure.
 
@@ -2223,6 +2377,8 @@ class CorrectionJobStore:
         """
 
         try:
+            if self.retain_placement_parent_references(job_id, now=datetime.now(UTC)):
+                return
             with self._connection() as connection:
                 pending = connection.execute(
                     """

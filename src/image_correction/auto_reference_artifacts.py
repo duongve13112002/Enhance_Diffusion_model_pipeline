@@ -9,7 +9,10 @@ digest the client computed over the UTF-8 reply text, and that exact text.
 stored with the same job, so a digest never stands without its reply.
 
 T11 (decision 161e): the automatic reference image bytes of a job are purged when the
-job ends, or when the bundle's rights expire or are revoked, whichever comes first. The
+job ends, or when the bundle's rights expire or are revoked, whichever comes first.
+Decision 190c keeps a synthesized F4 parent's images while its bounded proposal or
+claimed child is active; expiry, rejection, child termination or any rights purge
+ends that lifetime. Child requests carry parent locators, never copied image bytes. The
 store primitive (``CorrectionJobStore.purge_auto_reference_images``) keeps the bundle
 bytes (record ids and rights metadata), every image artifact row (digest, size and
 media type) and every evidence digest, and refuses a new automatic image afterwards.
@@ -281,7 +284,7 @@ def sweep_auto_reference_retention(
             except CorrectionJobStoreError as error:
                 failure = failure or error
             continue
-        if job.state.is_terminal:
+        if job.state.is_terminal and not store.retain_placement_parent_references(job_id, now=now):
             reason = "job_ended"
         else:
             try:

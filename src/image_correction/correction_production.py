@@ -741,39 +741,6 @@ def _qwen_reference_sizes(
     return tuple(sizes)
 
 
-def _candidate_flux_budget_fits(
-    plan: AuditPlan,
-    service_ids: tuple[str, ...],
-    references_for_service: Callable[[str], BoundReferenceContext],
-    routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]],
-) -> bool:
-    """Allow review when one candidate can fit; registration checks its chosen route."""
-
-    compiler_refusal: ReferencePromptError | None = None
-    input_refusal: CorrectionRuntimeError | None = None
-    for service_id in service_ids:
-        if service_id not in routes:
-            return True
-        try:
-            if _flux_route_budget_fits(
-                plan, service_id, references_for_service(service_id), routes
-            ):
-                return True
-        except ReferencePromptError as error:
-            if compiler_refusal is None:
-                compiler_refusal = error
-        except CorrectionRuntimeError as error:
-            if input_refusal is None:
-                input_refusal = error
-        except Exception:
-            continue
-    if compiler_refusal is not None:
-        raise compiler_refusal
-    if input_refusal is not None:
-        raise input_refusal
-    return False
-
-
 def serve_correction_jobs(
     resolved: ResolvedRuntimeSettings,
     *,
