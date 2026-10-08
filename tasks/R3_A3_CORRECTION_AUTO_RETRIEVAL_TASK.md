@@ -1,4 +1,4 @@
-﻿# R3-A3: correction-side automatic reference retrieval
+# R3-A3: correction-side automatic reference retrieval
 
 ## Task brief
 
