@@ -164,8 +164,12 @@ def test_pre_d_api_failures_never_claim_revoked(tmp_path, failure):
             "missing-job" if failure == "missing" else "job-1",
         )
     )
-    assert response.status_code == 409
-    assert response.json() == {"error": "auto_reference_revocation_not_committed"}
+    assert response.status_code == (503 if failure == "unreadable" else 409)
+    assert response.json() == {
+        "error": "auto_reference_revocation_state_unknown"
+        if failure == "unreadable"
+        else "auto_reference_revocation_not_committed"
+    }
     if failure == "unreadable":
         with pytest.raises(CorrectionJobStoreError):
             store.auto_reference_purge_state("job-1")

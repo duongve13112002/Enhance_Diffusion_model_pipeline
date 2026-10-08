@@ -103,9 +103,21 @@ class AutoReferencePurgeNotCommittedError(CorrectionJobStoreError):
 
 
 class AutoReferencePurgeStateUnknownError(CorrectionJobStoreError):
-    """Marker publication failed and its commit outcome cannot be read safely."""
+    """The requested marker cannot be inspected, so its durable phase is unknown.
+
+    Restore readable marker storage and retry the same reason. Never infer that
+    revocation did not commit, or that draining completed, from this refusal.
+    """
 
     reason_code = "commit_state_unknown"
+
+
+class _AutoReferencePurgeInspectionError(CorrectionJobStoreError):
+    """A later unreadable marker cannot erase reasons already durably observed."""
+
+    def __init__(self, message: str, observed_reasons: frozenset[str]) -> None:
+        super().__init__(message)
+        self.observed_reasons = observed_reasons
 
 
 class AutoReferenceRevokedError(CorrectionJobStoreError):
@@ -1737,9 +1749,10 @@ class CorrectionJobStore:
                     completed.add(reason)
                 else:
                     raise ValueError("invalid marker media type")
-            except (ValueError, KeyError, TypeError) as error:
-                raise CorrectionJobStoreError(
-                    "automatic reference purge marker is invalid"
+            except Exception as error:
+                raise _AutoReferencePurgeInspectionError(
+                    "automatic reference purge marker is invalid or unreadable",
+                    frozenset(started | completed),
                 ) from error
         return started, completed
 
@@ -2081,8 +2094,8 @@ class CorrectionJobStore:
         try:
             started, completed = self._auto_reference_purge_reasons(job_id)
             inspected = True
-            durable = bool(started or completed)
-            if reason in started or reason in completed or completed - {"job_ended"}:
+            durable = reason in started or reason in completed
+            if durable:
                 return
             # Capacity and subject validation precede publication, so failure here
             # never needs to guess whether add_artifact reached COMMIT.
@@ -2096,16 +2109,28 @@ class CorrectionJobStore:
                 _purge_marker(job_id, reason, "started", ()),
             )
         except Exception as error:
+            if isinstance(error, _AutoReferencePurgeInspectionError):
+                durable = durable or reason in error.observed_reasons
+            if not inspected and not durable:
+                raise AutoReferencePurgeStateUnknownError(
+                    "automatic reference marker state is unreadable; restore storage and retry"
+                ) from error
             if not durable and inspected:
                 # add_artifact can raise during cleanup after COMMIT. Reconcile
                 # from durable state rather than classifying its failing statement.
                 try:
                     started, completed = self._auto_reference_purge_reasons(job_id)
-                    durable = bool(started or completed)
+                    durable = reason in started or reason in completed
                 except Exception as observation:
-                    raise AutoReferencePurgeStateUnknownError(
-                        "automatic reference marker commit state is unreadable"
-                    ) from observation
+                    if (
+                        isinstance(observation, _AutoReferencePurgeInspectionError)
+                        and reason in observation.observed_reasons
+                    ):
+                        durable = True
+                    else:
+                        raise AutoReferencePurgeStateUnknownError(
+                            "automatic reference marker commit state is unreadable"
+                        ) from observation
             failure = AutoReferencePurgeError if durable else AutoReferencePurgeNotCommittedError
             raise failure(failure.reason_code) from error
 

@@ -28,6 +28,7 @@ from image_correction.auto_reference_artifacts import (
 )
 from image_correction.correction_jobs import (
     AutoReferencePurgeError,
+    AutoReferencePurgeNotCommittedError,
     CorrectionJobConflictError,
     CorrectionJobState,
     CorrectionJobStoreError,
@@ -231,8 +232,9 @@ def test_revocation_endpoint_owner_and_etag_guards(project_tmp: Path) -> None:
     job, _, blob = populate(job_store)
     with pytest.raises(CorrectionAuthenticationError):
         _revoke_owned_auto_references(job_store, job.job_id, "other-owner", job.etag)
-    with pytest.raises(CorrectionJobConflictError):
+    with pytest.raises(AutoReferencePurgeNotCommittedError) as refusal:
         _revoke_owned_auto_references(job_store, job.job_id, job.actor_id, "0" * 64)
+    assert refusal.value.reason_code == "not_committed"
     assert (job_store._artifact_root / blob.relative_path).is_file()
     _revoke_owned_auto_references(job_store, job.job_id, job.actor_id, job.etag)
     with pytest.raises(CorrectionJobStoreError, match="purged"):

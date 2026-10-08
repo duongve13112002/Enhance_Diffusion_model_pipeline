@@ -186,8 +186,8 @@ def test_cancel_racing_the_gate_never_admits_after_cancel_returned(tmp_path, mon
     passed: list[int] = []
     original_check = access._check_release
 
-    def check(scope):
-        original_check(scope)
+    def check(scope, retry_deadline=None):
+        original_check(scope, retry_deadline)
         passed.append(next(sequence))
 
     monkeypatch.setattr(access, "_check_release", check)
@@ -864,6 +864,9 @@ def test_release_boundary_is_exactly_the_lease_deadline(tmp_path, monkeypatch, o
     clock = clock_for(stored)
     observed = []
     real_read = access._read
+    # Isolate the aware-clock boundary from elapsed validation time. A9 separately
+    # advances monotonic time during validation and proves that cap refuses H.
+    monkeypatch.setattr(access.time, "monotonic", lambda: 100.0)
 
     def read(carrier):
         # The clock lands after the store door's own checks, so only the gate decides.

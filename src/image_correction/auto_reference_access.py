@@ -186,7 +186,7 @@ def _admitted(scope: _Scope) -> bool:
     )
 
 
-def _check_release(scope: _Scope) -> None:
+def _check_release(scope: _Scope, retry_deadline: float | None = None) -> None:
     """Local leaf checks under L after durable validation under B.
 
     The lease deadline already carries the configured safety margin
@@ -220,9 +220,14 @@ def _check_release(scope: _Scope) -> None:
     # Normalize comparison before the last local check: an aware datetime subclass
     # or tzinfo can execute Python during comparison, just like the injected clock.
     expired = bool(now >= scope.lease.deadline)
+    # Sample the monotonic cap after durable validation too. Both clocks and their
+    # comparisons precede the last local check, since either can reenter L.
+    retry_expired = bool(retry_deadline is not None and time.monotonic() >= retry_deadline)
     # The injected clock can reenter L. Nothing callback-bearing follows this check.
     if not local() or expired:
         raise AutoReferenceRevokedError("automatic reference release refused")
+    if retry_expired:
+        raise AutoReferenceRevokedError("automatic reference retry deadline expired")
 
 
 @contextmanager
@@ -392,7 +397,7 @@ class _Release:
         with scope.registry.store._handoff_reservation():
             scope.use.require_current()
             with AUTHORITY_LOCK:
-                _check_release(scope)
+                _check_release(scope, self._retry_deadline)
                 if self.handed:
                     raise AutoReferenceRevokedError(
                         "automatic reference release was already handed"

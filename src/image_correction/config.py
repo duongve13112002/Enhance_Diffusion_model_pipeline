@@ -4806,6 +4806,18 @@ class CorrectionSettings(FrozenConfigModel):
         default=None, exclude_if=_omit_off_references
     )
 
+    @model_serializer(mode="wrap", when_used="json")
+    def omit_off_handoff_policy(self, handler: SerializerFunctionWrapHandler) -> Any:
+        # Runtime evidence uses JSON. Inert retry settings must preserve off-mode
+        # identity; Python dumps retain required fields for config reconstruction.
+        data = handler(self)
+        if _omit_off_references(self.references) and isinstance(data, dict):
+            store = data.get("store")
+            if isinstance(store, dict):
+                store.pop("handoff_max_attempts", None)
+                store.pop("handoff_retry_backoff_seconds", None)
+        return data
+
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:

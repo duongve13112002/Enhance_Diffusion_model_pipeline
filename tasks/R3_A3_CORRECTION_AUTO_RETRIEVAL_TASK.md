@@ -2168,3 +2168,206 @@ Cleanup succeeded with native PowerShell after resolving every target below `W/.
 - **What must not be repeated:** reclassifying by the failing SQL statement, redundant marker writes, SQL under L, validation outside B, proxy completion as ownership completion, pre-H Gemini budget consumption, SDK-entry/remote-recall reinterpretation of 176a, treating doubles as live inference, broad unchanged-suite/mutant replay, touching PM live files or secrets, or publishing this worktree.
 
 Lessons for PM consolidation: archive a baseline's profiles with its source before running new tests; use a guarded Python launcher or flake8 `--jobs=1` on Windows; make new private helper inventory entries explicit; preserve unrelated post-claim destination/debug guards while moving accounting across H. These lessons are recorded here because PM-owned central lessons/status files are prohibited in this assignment.
+
+## Attempt 9 (2026-10-08)
+
+### Task brief
+
+- **Task name:** R3-A3 attempt 9, Astra tier-4 attempt 2 of 3.
+- **Responsible role:** implementer under the user's PM triage.
+- **Task difficulty and assigned model:** high-risk authorization/evidence/lifecycle; GPT-6 Astra as requested, Codex host.
+- **Reasoning effort and reason:** high, as assigned; preserve irreversible phase evidence and callback-safe final authority.
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md`, `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** close both round-2 reviews as classes, preserving attempt-8 invariants 1-10, D1-D8 (with fix-1's explicitly assigned bounded pre-H retry), decision 176a and confirmed fix-1 behavior.
+- **Current status:** IMPLEMENTING.
+- **What was already done:** read both complete review reports/probes, prior handoffs/design evidence, startup indexes, local/parent rules and lessons; verified clean branch `r3-a3-20261007`, HEAD `e6cf9d7` (PM review commits present).
+- **Scope and affected files:** `correction_jobs.py`, `auto_reference_access.py`, `config.py`, focused tracked tests, this task file. API mapping is exercised without changing its wire codes. No YAML policy change is planned.
+- **Expected output:** uncommitted candidate, tracked negative controls against `f4864d3`, randomized real two-process outcomes, 3-6 focused mutants, scoped checks and audit.
+- **Acceptance criteria:** exact reason-specific durable phase or explicit unknown; known D preserved; final-H monotonic cap; unchanged off goldens; on-mode digest delta explained; non-BUSY refusal never retried; all assigned checks pass.
+- **Constraints and security cautions:** no GPU/model/provider/network/secrets/install/commit/push; canonical venv read-only; source and scratch under this worktree, scratch `.tmp/a9/`, maximum two workers. PM-owned live files stay untouched; this task-local plan is authoritative for the attempt.
+- **What must not be repeated:** inferring revocation from any marker, inferring absence from read failure, checking cap only before validation, SQL/I/O or callbacks after final local recheck, off-mode digest re-pins, unowned cleanup.
+
+### Research required before code
+
+Reuse versioned primary-source SQLite/clock research; inspect exact marker consumers, both purge paths and API mapping, final-H callback ordering, installed Pydantic wrap serializer and existing omit-when-off pattern. No new external API, network research or provider integration is required.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Durable D versus observation and recovery | `R3_A3_A8_DESIGN_RESEARCH_ASTRA.md` E11/E12/E20/E22; both round-2 reports; `correction_jobs.py` at e6cf9d7 | Reused primary-source research; raw current code/reports | Committed marker rows plus validated payload establish the requested reason; failed observation cannot establish absence. `job_ended` retains derived outputs. Recovery must follow outstanding rights reasons. | documented / source-verified |
+| Clock at H, local reentrancy, order | Same research E13/E16; current access layer, attempt-8 D6 | Reused research and raw code | Monotonic cap must be sampled and compared after durable validation and before the final local allowlist, inside B/L; no callback follows final local check. | documented / source-verified |
+| Off-mode serialization and binding | Pydantic 2.13.5 installed `functional_serializers.model_serializer` source/signature; current R3-A1 wrap serializers; `runtime_config_sha256` | Raw installed library and project source | Wrap handler returns normal dump; serializer may omit inert keys. Runtime identity uses JSON-mode dump. Python-mode reconstruction must keep required settings; JSON omission preserves off-mode evidence. | source-verified |
+| Environment | Canonical venv probe | Executed | CPython 3.12.10, SQLite 3.49.1, Pydantic 2.13.5, pip 25.0.1; exact worktree import origin asserted. SQLite fixed-runtime release gate remains pending. | experiment |
+
+### Configuration impact
+
+Existing `CorrectionStoreSettings` / `CorrectionStoreLimits` fields `correction.store.handoff_max_attempts` and `handoff_retry_backoff_seconds` retain validation, explicit profile values (3 / 0.05), factory wiring and semantics. Change only their evidence serialization: omit from JSON when references are absent/off, retain when on; Python configuration reconstruction retains both required fields. The existing R3-A1 omit-when-off pattern is applied at the parent `CorrectionSettings`, which knows the reference mode. No profile or default changes and no golden re-pin.
+
+Existing request `deadline_at` and reference lease deadline remain configurable inputs; their monotonic minimum is now checked at H as well as before B/backoff. Phase classification and exact-reason marker identity are safety/protocol invariants, not deployment choices. Models/families/variants/tasks/formats, providers/paths/endpoints, devices/dtype/RAM/VRAM, workers/concurrency/batches, geometry/steps/guidance/strength/seed, provider retry budgets, cache/temp/output directories and retention cadence remain unchanged. No new lifecycle setting; unknown outcomes require repair/read recovery and retry of the same reason, never an assumption that revocation failed or completed.
+
+### Implementation plan and stated invariants
+
+1. Make the marker helper track only a successfully inspected marker for the requested reason. Initial or reconciliation inspection failure without known D reports `commit_state_unknown`; unrelated reasons do not establish D. Already known D survives later read/publication/drain failures through the outer entry-point guard. Preserve interrupts and nonwriting same-reason idempotence.
+2. Sample/compare the captured monotonic cap in the final local gate after durable validation, before the last local allowlist. Both transport helpers use this gate; rollback of wall time cannot extend it.
+3. Add the mode-aware serializer with JSON omission only, preserving required-field Python round trips and on-mode binding.
+4. Track all four blocking probes, siblings (public/locked/API, all other reasons, missing payload, later failed observation), exact retry count on non-BUSY refusals and random peer recovery. Prove blocking regressions against f4864d3, then 3-6 changed-line mutants.
+5. Run the authorized CPU selection, single Ruff/format/flake8 pass and project-config mypy; self-review, complete phase/sweep/audit/check records, and attempt contained owned-scratch cleanup.
+
+### Completion report
+
+Implementation and implementer checks complete; ready for independent review, not release-qualified. All four blocking probe families fail on f4864d3 and pass with this candidate. The requested selection is accounted for as 1,527 passing cases and two platform skips after focused test updates; the main invocation itself had two failures, recorded below rather than described as a clean run. Six targeted mutants were killed. No commit or push. Cleanup was rejected by automatic approval review; see the receipt below.
+
+### Outcome phase table and operational retry guidance
+
+D in this table is evidence for the **requested reason**, not a marker-kind bit. A different rights reason can prove that the same closed artifact set was drained, but cannot certify that this requested revocation committed. The marker helper publishes the requested reason before delegating to the unchanged common drain logic. A validated completion for another rights reason may still establish that deletion is already complete (same closed set); it never replaces the requested D.
+
+| Entry phase | Evidence | Outcome / HTTP | Retry guidance |
+|---|---|---|---|
+| Owner/schema/ETag validation | No mutation attempted by this entry | Existing 403/422 or 409 `auto_reference_revocation_not_committed` | Fix request/ownership/ETag before retry; this outcome says nothing about a separate owner's operation. |
+| Initial marker inspection fails before requested reason is observed, including missing payload or malformed marker | Unknown; neither absence nor D proven | `commit_state_unknown`; 503 `auto_reference_revocation_state_unknown` | Restore readable/integrity-valid storage, inspect and retry the same reason. Never assume absence, completion or safe reuse. |
+| Initial inspection validates this D, then a later marker read fails | D remains known | `revoked_drain_incomplete`; 409 `auto_reference_revocation_incomplete` | Restore storage and retry drain; never downgrade to unknown/not committed. |
+| Only unrelated markers exist; first requested-marker write fails; reconciliation proves requested marker absent | This D absent (including earlier completed `job_ended`) | `not_committed`; 409 `auto_reference_revocation_not_committed` | Retry the requested revocation after contention/capacity/storage recovery. A retention sweep alone cannot invent the missing rights notice. |
+| First publication fails; reconciliation cannot observe requested reason | Unknown | 503 unknown | Same unknown guidance, including failure after an unacknowledged COMMIT. |
+| First publication fails; reconciliation validates requested reason, even if a subsequent marker fails | D known | 409 incomplete | Retry drain after repair; publication cleanup cannot undo observed D. |
+| Same-reason marker already validated | D known; read-only idempotence | Continue without another marker write | Completion still depends on U and successful drain. |
+| After successful marker helper: U, second helper inspection, enumeration, unlink, completion or lease cleanup fails ordinarily | D preserved by outer entry-point guard | 409 incomplete | Resume drain; all derived artifacts remain in recovery's closed set. |
+| No remaining artifacts / validated prior rights completion | Requested D established, closed set already drained | 204 / already_complete | Does not recall handed buffers or remote copies. |
+| First interrupt / cancellation | Not converted into an ordinary phase result | Original interrupt propagated | Inspect durable state on retry. |
+| API request deadline while non-abandonable thread still runs | Existing timeout; background D may still commit | Existing 408 `correction_request_timeout` (unchanged residual) | Reconcile/retry; 408 is not a not-committed assertion. |
+| Sync/async H: request/lease monotonic cap expires during durable validation, even after wall rollback | H not committed | Existing typed deadline refusal, zero sends | No generic refusal retry; no provider budget consumed. |
+
+### Marker and gate sibling sweep
+
+| Path | Audit / regression evidence |
+|---|---|
+| `_mark_auto_reference_purge`: initial and reconciliation reads, reason membership, publication success/error | Both durability assignments now require the requested reason. No `bool(started or completed)` remains. `test_unrelated_marker_never_establishes_this_revocation`: public/locked/API x job_ended/rights_expired/rights_unverifiable. First-read and post-publication read failures covered. |
+| `_auto_reference_purge_reasons`: complete versus partial evidence | Private inspection error carries only reasons validated before the later failure, never failed payload fields. `test_partial_inspection_preserves_observed_d`: public/locked/API x initial/reconcile x observed-before/after-failure. Invalid/missing payload never grants authority. Interrupts remain outside `Exception`. |
+| Public entry, locked entry, `_revoked_auto_reference_drain`, API | Known D survives the second marker inspection, U/drain/cleanup errors. Existing mapping distinguishes 409 absent, 409 incomplete and 503 unknown; no API code change. `test_observed_d_survives_later_inspection_failure`, fix1 post-D/interrupt matrix. |
+| `auto_reference_purge_state`, `auto_reference_purge_targets`, `_drain_auto_reference_images`, retention/revocation/job-end callers | These reason sets answer aggregate storage/drain questions, not whether this revocation committed. Their job-ended versus rights distinction remains valid. Tracked interrupted/missing-payload tests repair test storage then execute the real `sweep_auto_reference_retention`, proving derived outputs drain. Random peer test covers six shuffled before/after-D public/locked/API schedules. |
+| `_auto_reference_purge_marked` SQL callers: terminal publication, new images/derived artifacts, candidate commit | Marker existence is intentionally a conservative **deny** predicate; it is not proof of successful rights revocation. Unchanged. No any-marker **success** classifier retained. |
+| `read_artifact`, leased reads, authority validators | These deny use on purge/malformed/unreadable state. Partial-observation error remains a `CorrectionJobStoreError`; it never exposes partial authority or lets use proceed. Existing full automatic-reference suites cover these paths. |
+| `_Release.hand_off`, `_check_release`, both release loops and consumer sites | Same U -> B -> L, fresh durable validation under B, rollback before invocation. New cap sample/comparison/boolean coercion precede final local allowlist; no SQL/I/O under L. Deadline rollback probes cover both helpers; reentrant sample/comparison probes cover D6. Non-BUSY refusal-count test covers both retry loops. |
+| Cancellation/ownership and Gemini accounting | Runtime untouched in this attempt. A8/fix1/consumer tests preserve confirmed MR1-MR3, owner-loop cancellation, backing termination, and pre-H zero-cost accounting; decision 176a unchanged. |
+
+### Configuration audit
+
+No YAML, model identity, selected provider, directory or policy default changed. The existing 3-attempt / 0.05-second policy remains the fix1 PM choice pending user review. Every retained runtime literal in the delta is classified below; there are no artifact-bound additions or known retained defects.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Handoff attempt count; JSON omitted only when inert | `correction.store.handoff_max_attempts`; CorrectionStoreSettings/Limits | Existing strict integer 1..100; required production input | All ten unchanged correction profiles, 3 | A9 per-profile 7 override; fix1 actual 4 attempts and factory 7; invalid 0/bool/101 | configurable |
+| Handoff backoff; JSON omitted only when inert | `correction.store.handoff_retry_backoff_seconds` | Existing finite strict float >0, <=60; required input | All ten unchanged profiles, 0.05 | A9 per-profile 0.123 override; fix1 0.012 sleep/factory 0.123; zero/NaN/inf refusals | configurable |
+| Feature mode and absent feature behavior | `correction.references.mode`; optional references block | Existing auto/off schema; absent means off | Nine loadable profiles plus unchanged known-refusing SGLang example | A9 absent/off/auto digest matrix; unchanged off golden module | configurable |
+| `wrap`, `json`, serialized key names and `None` removal sentinel | CorrectionSettings serializer | Installed Pydantic 2.13.5 wrap handler; Python dumps retain required keys; include/exclude-safe dict lookup | Parent mode controls inert nested fields | A9 Python reconstruction and JSON comparison; nine baseline/candidate on dumps identical | protocol-bound |
+| Request deadline and lease expiry (with existing safety margin) | Durable job `deadline_at`; reference TTL/margin settings | Earlier bound deadline captured before retries; no new timeout | Existing request/reference settings | Real 0.02-second durable request deadline, controlled monotonic 100.0 -> 100.03 and aware rollback in both helpers; fix1 capped backoff | configurable |
+| Final monotonic cap / boolean normalization / no callbacks after final local check | Internal H protocol | Check after durable validation under existing B/L; all local predicates rechecked after clock/comparison | Shared automatic consumers | A9 sync/async cap probes and reentrant clock/comparison probes; A8 D6 matrix | safety-bound |
+| Exact reason evidence and same-reason idempotence | Existing marker schema; no deployment override | Requested reason must be present in validated started/completed evidence | Shared public/locked/API paths | A9 unrelated-reason matrix, partial-inspection matrix; fix1 read-only idempotence | safety-bound |
+| Marker reason names, phase error codes, retained 409/503 mappings | Existing correction store/API protocol | Unknown observation distinct from absence and known D; no new success response | All correction stores | First inspection/missing payload/public/locked/API and reconciliation cases | protocol-bound |
+| Partial inspection evidence, monotone known D, first-interrupt precedence | Internal irreversible marker lifecycle | Frozen observed-reason set carries only validated evidence; no interrupt conversion | Both purge entry points | Twelve partial-order cases; known-D reinspection controls; fix1 interrupt/drain tests | safety-bound |
+| Only pre-H BUSY retries | Existing bounded handoff policy | `AutoReferenceHandoffBusyError` only; no generic refusal loop | Sync/async shared helpers | A9 exact one-reservation/non-BUSY outcome tests, M5 | safety-bound |
+| Ordinary writer wait | Existing `correction.store.busy_timeout_ms` | Unchanged ordinary writer timeout; B stays timeout zero | Existing ten profiles | Real peer tests override ordinary writer timeout to 20 ms; a8/fix1 storage tests | configurable |
+| Model family/variant/task/format; provider/path/endpoint | Existing validated schemas, unchanged | No model/provider/interface change | Existing profiles | Configuration and route-profile selection; no live claim | configurable |
+| Device/dtype/RAM/VRAM; workers/concurrency/batch | Existing validated schemas, unchanged | No residency/topology setting change; two pytest workers maximum | Existing profiles | Config/service-profile suite; CPU only | configurable |
+| Geometry/steps/guidance/strength/seed; provider retry budgets | Existing validated schemas, unchanged | No inference/quality/budget policy change | Existing profiles | Config and consumer tests; no inference claim | configurable |
+| Cache/temp/output and retention cadence/lifecycle | Existing contained settings, unchanged | Task-owned scratch `.tmp/a9`; production recovery uses same targets/closed set | Existing profiles | Real retention recovery tests and cleanup receipt | configurable |
+| Fixture bytes, faults, 20 ms request, 20 ms writer wait, clock values, seed 1769, async switches | Tests only | Causal peer acknowledgements; inherited 30 s hang guard, not a latency claim | None | A9 tracked tests and source-isolated controls/mutants | test-only |
+
+### Evidence identity impact
+
+`runtime_config_sha256` still hashes the complete JSON runtime profile, except the two inert fields now follow the existing omit-when-off convention. The unchanged golden module pins all nine loadable profiles to pre-A3 identities; no pin was edited. On-mode profiles retain both retry fields and are **byte-for-byte JSON identical to f4864d3** (nine profiles enabled using the existing validated test reference block). Changing either active retry field changes on-mode identity; changes to these fields while absent/off do not. Python-mode dumps retain explicit validated values for reconstruction; off-mode JSON is evidence projection, not a complete startup profile.
+
+`.tmp/a9/digests.json` records exact before/after/off/on hashes. The existing fix1 on-mode evidence impact is retained: profiles predating those two active fields require requalification. A9 itself adds no on-mode runtime-config invalidation. Source-bound evidence whose scopes include these changed modules still becomes stale normally; the evidence hash-scope tests are required. This is a profile comparison, not a claim that ignored live profiles or historical GPU reports were requalified. The known SGLang profile remains refused for its registered pre-existing prompt-contract defect.
+
+### Checks, baseline controls and targeted mutants
+
+Aliases: `W=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3`, `S=W/.tmp/a9`, `P=D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`.
+
+Every test command runs `P -s -B S/runner.py`, which sets `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, forward-slash `PYTHONPATH` and `-o pythonpath` to W/src (or exact copied source), TEMP/TMP=S/env, local Hypothesis/pytest caches and `CUDA_VISIBLE_DEVICES=-1`. The runner asserts controller import origin/flags; existing authority tests assert source origin, and real spawned peers independently assert their source and flags. The initial plugin name `runner` collided with pytest's built-in plugin, so its intended worker/fixture hook was not loaded in the main run: some `project_tmp` fixtures used W/.tmp/tests. Basetemp and TEMP/TMP were under S throughout. The uniquely named `a9_guard` plugin loads the origin/flag assertion and fixture hook for later follow-ups and all mutants. Its final fixture layout is an owned `<basetemp>/projectN/.tmp/tests/owned`, preserving the existing fixture helpers' root/approved-directory assumptions. No install or dependency mutation. Copied-source controls contain only `src/image_correction`, never credentials or models.
+
+- First draft tests: **25 harness failures, 18 passes** (`first.xml`); new fixture wrongly treated the existing `(record, created)` return as a record, and supplied an off-mode knowledge client. Fixed the tests; no product failure/mutant kill claimed.
+- Corrected A9 module: **32 passed** (`corrected.xml`).
+- Delta A9 + fix1: **77 passed, 2 harness failures** (`delta.xml`); new callback test dropped the strong registry owner before dispatch, correctly triggering dead-issuer refusal before its intended clock seam. Retained the issuer; both callback cases then passed (`callback.xml`).
+- Added class-sweep partial-inspection matrix: **12 passed** (`partial.xml`). This exposed the need to retain evidence already validated within an interrupted multi-marker read. The final runtime carries a frozen observed-reason set solely for outcome classification; it is never use authority.
+- Base control `P -s -B S/controls.py base`: `git archive --format=zip f4864d3 src`, scoped extraction under S, exact copied-source origin; unrelated-reason, initial-read/missing-payload and sync/async cap regressions plus unchanged off goldens: **26 behavioral failures, 2 unaffected passing controls** (`base.log`, `base.xml`, `base.json`). This reproduces every blocking review probe without mocked outcome exceptions. The added partial-inspection tests were not part of this earlier base run.
+- Single initial static pass: Ruff format (one new test file formatted), Ruff check, flake8 all passed; `P -s -B -m mypy --config-file pyproject.toml --cache-dir S/mypy-cache` passed **189 source files**. The later partial-inspection source/test change required one further pass on those changed bytes only: format, Ruff, flake8 passed; project-config mypy again passed 189 files. No unchanged-byte repetition is used as evidence.
+
+Main selection and mutant outcomes are recorded below. Counts above overlap and are not additive. The new malformed-marker expectation in the fix1 test is deliberately 503 unknown, as required by this attempt; every other fix1 behavior stays pinned.
+
+### Self-review and scope limits
+
+Self-review (implementer, not independent acceptance) covered correctness of both marker reads, partial-order evidence, exact reason binding, API outcomes, retention recovery, interrupts, source/destination identity, callback reentrancy, U/B/L order, provider accounting separation, Python/JSON configuration behavior, strict bounds, literal classifications, fixture ownership, secrets exclusion and unchanged PM files. The runtime diff contains no provider/client construction, new writer under L, cached authority, source-pixel operation, GPU/model work or secret access. Only the shared gate signature changed; an existing cancellation-race test wrapper was updated to forward its optional cap argument without weakening its assertion.
+
+| Acceptance dimension | Evidence / residual |
+|---|---|
+| Authorization phase and wrong-reason markers | Exact-reason membership in both reads; initial/partial/reconcile unknown-vs-D matrix; public/locked/API; negative controls on f4864d3. |
+| Revoked output retention | Actual derived artifact file checked after real retention sweep and peer recovery; metadata rows remain immutable; no success claim from a missing rights marker. |
+| Attempt-8 allowlist and D1-D8 | Same validators inside B, leaf L, originating-process binding, final local recheck, single H owner and rollback-before-invoke. A8/fix1/reader/consumer tests included. D8 prior occupancy measurement reused because durable validator work is unchanged; no new fairness/throughput claim. |
+| Deadline and callback safety | Captured monotonic cap checked after durable validation; both release helpers; wall rollback; reentrant sample and comparison coercion; no callback after final local check. |
+| Evidence/configuration identity | Off goldens untouched; on-mode baseline/candidate dumps compared; required-field Python reconstruction retained; source-bound evidence scopes remain subject to their existing hashes. |
+| Lifecycle and provider budget | No runtime lifecycle/accounting changes; confirmed fix1 tests retained. Detached/remote copies are not recalled; 176a remains H-time authority. |
+| Platform/storage release | Native Windows CPU evidence only. SQLite 3.49.1 is not fixed-runtime release qualification; Linux fork/CI and power-loss behavior remain separately unverified. |
+| Documentation and Git | Attempt-local handoff only; public-doc consolidation belongs to PM after acceptance. No commit/push. Protected PM files, configs and golden tests verified unchanged. |
+
+Lessons for PM consolidation: new regressions must unpack the actual artifact API result and retain the registry issuer when testing a weakly held use token; otherwise a harness failure can occur before the intended seam. More generally, classify a failed multi-record observation using every already-validated irreversible fact, while never turning unvalidated fields into evidence. No lesson/decision/status file was edited.
+
+### Final executed checks
+
+Main command (25 automatic-reference modules, including all A8, fix1, A9 and unchanged off goldens; six additional modules):
+
+```powershell
+$a9tests = @(Get-ChildItem -LiteralPath tests/unit -Filter 'test_auto_reference_*.py' | ForEach-Object { $_.FullName })
+$a9tests += @('tests/unit/test_correction_jobs.py','tests/unit/test_config.py','tests/unit/test_config_r1_edges.py','tests/unit/test_editor_route_profiles.py','tests/unit/test_wp12_service_profiles.py','tests/unit/test_evidence_hash_scopes.py')
+& P -s -B S/runner.py -q -n 2 --basetemp=S/pytest-main --junitxml=S/main.xml @a9tests
+```
+
+| Command/check | Actual result | Class / receipt |
+|---|---|---|
+| Main command above | **1,525 passed, 2 failed, 2 skipped**, 1057.22 s | Windows CPU unit/contract/ASGI doubles/real spawned store; `S/main.log`, `S/main.xml` |
+| `P -s -B S/runner.py -q -n 0 --basetemp=S/pytest-legacy-base --junitxml=S/legacy-base.xml tests/unit/test_auto_reference_artifacts.py::test_revocation_endpoint_owner_and_etag_guards tests/unit/test_auto_reference_release_gate.py::test_release_boundary_is_exactly_the_lease_deadline[-1]` with `A9_SOURCE=S/base/src` | **1 failed, 1 passed**: stale-ETag test already fails on f4864d3; wall-boundary control can pass there because it lacks the final-H cap | `S/legacy-base.log`, `S/legacy-base.xml` |
+| `P -s -B S/runner.py -q -n 2 --basetemp=S/pytest-followup --junitxml=S/followup.xml tests/unit/test_auto_reference_artifacts.py tests/unit/test_auto_reference_release_gate.py::test_release_boundary_is_exactly_the_lease_deadline tests/unit/test_auto_reference_release_gate.py::test_cancel_racing_the_gate_never_admits_after_cancel_returned` | **14 passed, 2 harness failures**. Both original main failures pass after updates. A removed import still needed by a sibling was restored; the fixture hook was corrected to preserve the root/.tmp/tests layout. | `S/followup.xml` |
+| `P -s -B S/runner.py -q -n 0 --basetemp=S/pytest-followup2 --junitxml=S/followup2.xml tests/unit/test_auto_reference_artifacts.py::test_terminal_purge_keeps_metadata_and_other_artifacts tests/unit/test_auto_reference_artifacts.py::test_revocation_route_authenticates_owner_and_purges` | **2 passed**, 2.50 s; final fixture layout stays under S | `S/followup2.xml` |
+| `P -s -B S/controls.py mutants` | **6/6 killed**, nine focused behavioral assertions failed as intended; zero collection/setup errors | `S/mutants.json`, `S/M1-reason.log` through `S/M6-callback.log`, matching XML |
+| `P -s -B S/digests.py` with base/current source, then `S/compare_digests.py` | Nine auto-on JSON dumps and hashes equal f4864d3; nine off hashes restored to existing goldens | `S/digests.json` |
+| `P -s -B -m ruff format` / `ruff check` / `flake8` on changed runtime/tests; later `ruff format --check`, `ruff check`, `flake8` on the two adapted legacy test modules | Pass on final bytes. Additional checks were only after actual source/test changes, not a repeated unchanged sweep. | Tool output; changed paths listed below |
+| `P -s -B -m mypy --config-file pyproject.toml --cache-dir S/mypy-cache` | **Success, 189 source files** after final runtime change | Project configuration, not a relaxed standalone check |
+| `git diff --check`; protected/golden/profile `git diff --quiet`; branch/HEAD; source hashes | Pass; PM files, profiles and both required unchanged golden/evidence modules remain untouched; HEAD e6cf9d76047c19cd5d518667859ea9165eeff6e5 | `S/candidate-files.json`; Git tool output |
+
+The main's two failed assertions were corrected without a runtime workaround: (1) stale ETag now expects fix1's `AutoReferencePurgeNotCommittedError` and pins `reason_code`; (2) the microsecond aware-clock boundary now holds monotonic time fixed, while A9's separate slow-validation tests advance it and require refusal. The gate-race wrapper forwards the new optional cap argument. The entire selection is therefore accounted for as **1,527 passing cases / 2 skipped** across the main and focused follow-ups, **not** a claim that the main command was green. `S/results.json` preserves per-run, non-additive counts. Both required modules, `test_evidence_hash_scopes.py` and the unchanged `test_auto_reference_off_golden.py`, passed in the main selection. No full-suite rerun was performed.
+
+| Mutant | Deliberate defect | Focused killing test | Result |
+|---|---|---|---|
+| M1 | Replace both exact-reason durability assignments with any-marker truth | A9 unrelated job_ended marker, public entry | Killed: claims incomplete instead of not_committed, 8.26 s |
+| M2 | Initial unknown observation reports not_committed | A9 interrupted D / read failure / public entry | Killed: wrong typed phase, 7.75 s |
+| M3 | Omit captured cap at final local gate | A9 cap expires during validation, sync and async | Killed: transport succeeds instead of deadline refusal, 9.78 s |
+| M4 | Disable inert-field JSON omission | Unchanged dev off-mode golden | Killed: cb68f6b9... versus pinned 7014ea22..., 2.76 s |
+| M5 | Both loops retry every AutoReferenceRevokedError | A9 non-BUSY refusal, sync and async | Killed: generic refusal retried/relabelled handoff_busy, 9.88 s |
+| M6 | Delay boolean coercion of monotonic comparison until after final local check | A9 reentrant comparison callback | Killed: dead scope reaches transport, 8.35 s |
+
+### Cleanup, not_run and remaining gates
+
+All owned test and mutant subprocess commands completed; peer context managers joined their children, and the recorded main controller/worker PIDs no longer exist. No server, GPU process or provider request was started by this attempt.
+
+**Cleanup blocked by automatic approval review.** A contained PowerShell traversal-and-delete request for S was rejected before execution with **`blocked by policy`**. No deletion occurred, and no alternative deletion mechanism or escalation was attempted. A subsequent read-only traversal verified S's resolved containment, found **zero reparse points**, and measured **375,817,264 logical bytes (358.4 MiB), 9,492 files** before adding the cleanup receipt. **Zero bytes reclaimed.** Basetemps, copied baseline/mutants, caches, tool scripts and reports remain under S; `S/cleanup.json` is the receipt. Some early/main `project_tmp` fixtures used shared W/.tmp/tests due to the plugin-name collision; their complete ownership was not recorded, so no shared tree is deleted by age or guessed ownership. PM must consolidate shared fixture cleanup and remove S when authorized. The temporary plugin collision and root-shape correction are harness lessons, not product findings.
+
+**not_run:** GPU, model, provider, network/socket/live inference, visual quality and performance qualification; full repository suite; Linux/Ubuntu CI and native Linux fork (skip); directory-link test where host permissions disallow it (skip); fixed-SQLite release qualification and power-loss durability; ignored live-profile/report requalification; independent reviewer runs; unchanged historical mutants/MR1-MR3 mutant replay (their tracked behavior tests ran); commit and push. No secrets were opened, searched, copied, hashed or staged. SQLite 3.49.1 and the existing 408-with-running-purge residual remain separately recorded, not claimed repaired here. The fix1 retry policy still awaits the prior PM/user review decision.
+
+### Exact paths for one PM commit
+
+1. `src/image_correction/auto_reference_access.py`
+2. `src/image_correction/config.py`
+3. `src/image_correction/correction_jobs.py`
+4. `tests/unit/test_auto_reference_a9.py`
+5. `tests/unit/test_auto_reference_a8_fix1.py`
+6. `tests/unit/test_auto_reference_artifacts.py`
+7. `tests/unit/test_auto_reference_release_gate.py`
+8. `tasks/R3_A3_CORRECTION_AUTO_RETRIEVAL_TASK.md`
+
+No profile, golden, public documentation, dependency or PM-owned live file is included. Scratch/evidence under `.tmp/a9` is ignored and is not part of the commit. Branch: **r3-a3-20261007**; unchanged HEAD: **e6cf9d76047c19cd5d518667859ea9165eeff6e5**; no commit/push attempted.
+
+### Handoff
+
+- **Current status:** REVIEWING. Implementation and scoped self-review/checks complete; ready for fresh independent review, not release-qualified. Cleanup is policy-blocked and retained as an explicit operational residual.
+- **What was already done:** both round-2 reviews triaged as four probe families plus the non-BUSY mutant gap; exact-reason/unknown/partial-observation phase handling, final-H cap and off-mode serialization implemented; tracked negative controls fail on f4864d3; requested selection covered with 1,527 passing cases and two platform skips across main/follow-ups; six mutants killed; full configuration audit and profile identity evidence recorded. Eight exact commit paths, no publication.
+- **What the next agent must do:** PM commissions fresh delta review of Attempt 9, including exact-reason evidence, partial inspection and JSON-only omission; review `S/results.json`, logs/XML and source hashes instead of repeating the broad run. At acceptance, consolidate public docs/unknown retry guidance and lessons, resolve the pre-existing retry-policy decision, arrange Linux/fixed-SQLite release evidence, and clean retained S/shared fixtures with proven ownership and permission. PM owns commit/publication.
+- **What must not be repeated:** counting job_ended or another reason as this D; inferring absence from unreadable storage; discarding a D already validated during a partial read; assuming wall-clock rollback extends the monotonic cap; generic-refusal retry; off-mode golden re-pin; validation outside B or SQL/callbacks after final local allowlist; changing 176a into socket-time authority/remote recall; weakening production deadlines to satisfy a real-time microsecond test; confusing harness/collection failures with product findings or mutant kills; reusing pytest's built-in plugin name; deleting shared fixtures by age; accessing secrets, committing or pushing this attempt.
