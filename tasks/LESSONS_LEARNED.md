@@ -64,6 +64,25 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 Add new full entries here (newest first).
 
+### 2026-10-08 PM assumed instead of verifying; native crash surfaced as a dialog
+
+- **Symptom:**
+  - A Windows "python.exe - Application Error" dialog (read of address 0x50) appeared on the user's screen. Its source was a native access violation in pytest xdist workers inside `sqlite3` execution, during a merge test run that included the A3 two-process peer-purge tests.
+  - The PM asked the user to fill N4 preservation labels they had already returned two days earlier.
+  - Several replies ended without telling the user what they had to do.
+  - A `codex-companion cancel` plus `status` background shell hung for 4 hours unnoticed.
+  - A second reviewer's in-place mutants paused a parallel reviewer ("another writer").
+- **Root cause:**
+  - The PM answered from memory and conversation summaries instead of reading `tasks/STATUS.md`, the returned-file path and job results.
+  - There was no end-of-turn checklist.
+  - Background commands had no bound, and orphan shells were not listed on wake.
+  - Agent briefs restated rules inconsistently, so an agent missed one (copied-tree mutants, crash handling).
+  - Native crashes were not treated as findings, and subprocess tests had no `faulthandler`, so the cause was visible only as a dialog.
+- **Prevention:** decision 183.
+  - PM self-checks in [PM_POLICY.md](PM_POLICY.md) "Self-checks against recurring violations": verify before stating; end every reply with the user action list; bound every background command and list orphan shells on every wake; a crash, dialog or hang is a finding; read results, not summaries.
+  - Every brief ends with the verbatim [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md).
+- **Evidence:** `.tmp/worktrees/r3-sqlite-p2/.tmp/sqlmerge/reports/instrumented-interrupted.txt`; STATUS line 19 correction (commit a1f8bd4); hung shell `byk5586l7` stopped 2026-10-08.
+
 ### 2026-10-08 PM repeated two recorded tooling mistakes
 
 - **Symptom:** a Gemini review (`review-qcs-a3-g`) exited at once with `agy.exe: unexpected argument "triage"` because its prompt quoted section names in double quotes. In the same session the PM appended sections to tracked task files with `[IO.File]::WriteAllText`, which the digest forbids. Earlier the PM ran `codex-companion.mjs task --help`, which started a real Codex turn with `--help` as the prompt.

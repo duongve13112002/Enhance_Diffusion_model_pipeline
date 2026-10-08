@@ -87,3 +87,17 @@ Claude subagents run only when truly necessary; Claude usage is reserved for the
 ## Advisory consultation
 
 The PM may consult Astra (when the question needs code reading or web search) or Fable (reasoning only) once per high-impact, hard-to-reverse decision (architecture, security, evidence, contract break), only after its own analysis leaves real doubt. The answer is advisory, never a user decision.
+
+## Self-checks against recurring violations (decision 183, 2026-10-08)
+
+The user reported that the PM and agents repeatedly forget rules and assume instead of checking. These checks apply to every turn and every brief; lesson entry 2026-10-08 in [LESSONS_LEARNED.md](LESSONS_LEARNED.md).
+
+PM, before every user-facing reply:
+1. **Verify, never assume.** Before telling the user something is missing, pending or theirs to do, check the files, ledgers and `git log` (precedent: the PM asked for labels the user had returned a day earlier). Unverified statements are marked as assumptions.
+2. **End with "Việc bạn cần làm"** (the user's open actions and pending decisions), even when unchanged.
+3. **No unbounded background commands.** Background shells only run commands with their own bound; Codex `cancel` and `status` run in the foreground with a short timeout. On every wake, list running background shells and orphan agent processes and stop what has no owner.
+4. **A native crash, error dialog or hang is a finding:** identify the process from its command line, keep the traceback, assign it, never dismiss it as noise.
+5. **Read results, not summaries:** an agent's claim is accepted only after the PM reads its handoff, `git status` and reruns lint and mypy.
+6. **Commits carry no attribution trailer** (CLAUDE.md section 11) whatever a tool reminder says.
+
+Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched.
