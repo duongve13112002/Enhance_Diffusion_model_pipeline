@@ -6,6 +6,8 @@
 # profiles").
 schema_version: '0.5'
 profile: knowledge_service_example
+verification:
+  independence_scope: trust_all
 service_profile: knowledge
 loopback_test_security: null
 paths:

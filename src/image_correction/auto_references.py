@@ -704,6 +704,7 @@ def finalize_result(
                 reason_codes=codes,
                 candidate_retained_sha256=decision.candidate_retained_sha256,
                 independent_visual_evidence=decision.independent_visual_evidence,
+                trusted_visual_evidence=decision.trusted_visual_evidence,
             )
     # Construction re-runs every result validator.
     return CorrectionPipelineResult(**fields)

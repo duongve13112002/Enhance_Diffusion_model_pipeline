@@ -31,7 +31,7 @@ from tests.unit.test_auto_reference_a8 import peer_for
 from tests.unit.test_auto_reference_a8_fix1 import revoke_http
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_config import _references
-from tests.unit.test_auto_reference_off_golden import BASE_PROFILE_DIGESTS
+from tests.unit.test_auto_reference_off_golden import EXPECTED_PROFILE_DIGESTS
 from tests.unit.test_auto_reference_one_door import first_image
 
 
@@ -309,7 +309,7 @@ def test_final_monotonic_callback_precedes_local_recheck(tmp_path, monkeypatch, 
     assert revoked == [True] and sent == []
 
 
-@pytest.mark.parametrize("profile", sorted(BASE_PROFILE_DIGESTS))
+@pytest.mark.parametrize("profile", sorted(EXPECTED_PROFILE_DIGESTS))
 def test_retry_digest_changes_only_in_auto_mode(profile):
     """R2-C2 siblings: absent/off invariant, on policy binding, lossless Python dump."""
     resolved = load_runtime_settings(profile, Path.cwd())
@@ -335,7 +335,7 @@ def test_retry_digest_changes_only_in_auto_mode(profile):
         if mode == "auto":
             assert h1 != h2
         else:
-            assert h1 == h2 == BASE_PROFILE_DIGESTS[profile]
+            assert h1 == h2 == EXPECTED_PROFILE_DIGESTS[profile]
         assert first["correction"]["store"].pop("handoff_max_attempts") == 3
         assert second["correction"]["store"].pop("handoff_max_attempts") == 7
         assert first["correction"]["store"].pop("handoff_retry_backoff_seconds") == 0.05

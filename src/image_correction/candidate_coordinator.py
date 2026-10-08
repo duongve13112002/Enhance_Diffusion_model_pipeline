@@ -1099,9 +1099,10 @@ class CandidateCoordinator:
             )
             or visual.provenance.source_sha256 != provenance.source_sha256
             or visual.provenance.candidate_sha256 != provenance.final_sha256
-            or not visual.provenance.is_independent_from_planner
+            or not visual.provenance.is_trusted_verifier
+            or not decision.trusted_visual_evidence
             or decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
-            or not decision.independent_visual_evidence
+            or decision.independent_visual_evidence != visual.provenance.is_independent_from_planner
         ):
             return False
         try:

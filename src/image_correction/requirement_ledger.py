@@ -88,6 +88,7 @@ class ExtractionMethod(StrEnum):
     STRUCTURED = "structured"
     QWEN = "qwen"
     GEMINI_FLASH_LITE = "gemini_flash_lite"
+    CLAUDE = "claude"
     REVIEWED_REPLAY = "reviewed_replay"
 
 
@@ -132,6 +133,9 @@ class PlannerAttemptEvidence(LedgerModel):
 
     provider_id: RegistryId
     model_id: RegistryId
+    runtime_revision: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     attempt: PlannerAttemptKind
     outcome: PlannerAttemptOutcome
     response_sha256: Sha256Digest | None = None

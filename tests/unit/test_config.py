@@ -133,6 +133,7 @@ def test_sdxl_route_identity_matches_live_artifact_and_rejects_legacy_alias() ->
 
 def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> None:
     payload = RuntimeSettings(
+        verification={"independence_scope": "model"},
         profile="qwen-topology",
         segmentation=managed_segmentation_settings(),
         vision=config_module.VisionSettings.model_validate(managed_vision_payload()),
@@ -170,6 +171,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
     with pytest.raises(ValueError, match="main GPU"):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "tensor-main-gpu",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vision": managed_vision_payload()
@@ -187,6 +189,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         with pytest.raises(ValueError, match="device topology"):
             RuntimeSettings.model_validate(
                 {
+                    "verification": {"independence_scope": "model"},
                     "profile": "invalid-device-selector",
                     "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                     "vision": managed_vision_payload()
@@ -196,6 +199,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
     with pytest.raises(ValueError, match="execution GPU IDs"):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "device-mismatch",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
@@ -204,6 +208,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
     with pytest.raises(ValueError, match="collides"):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "port-collision",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vision": managed_vision_payload()
@@ -387,6 +392,7 @@ def test_qwen_image_profiles_bind_only_the_approved_weellm_commit(
 
 def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
     defaults = RuntimeSettings(
+        verification={"independence_scope": "model"},
         profile="no-editor-selected",
         segmentation=managed_segmentation_settings(),
     )
@@ -554,6 +560,7 @@ def test_sdxl_manifest_pin_describes_only_the_fp16_diffusers_snapshot(
 
 def test_config_rejects_path_outside_project(project_root: Path) -> None:
     settings = RuntimeSettings(
+        verification={"independence_scope": "model"},
         profile="bad",
         paths=PathSettings(model_root="C:/outside"),
         segmentation=managed_segmentation_settings(),
@@ -566,6 +573,7 @@ def test_config_rejects_path_outside_project(project_root: Path) -> None:
 def test_config_rejects_component_model_path_outside_project(project_root: Path) -> None:
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "bad-component",
             "segmentation": {
                 **managed_segmentation_settings().model_dump(mode="python"),
@@ -598,7 +606,12 @@ def test_config_rejects_warm_pool() -> None:
 def test_model_rejects_unknown_fields() -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
-            {"schema_version": "0.5", "profile": "test", "unknown": True}
+            {
+                "verification": {"independence_scope": "model"},
+                "schema_version": "0.5",
+                "profile": "test",
+                "unknown": True,
+            }
         )
 
 
@@ -631,12 +644,36 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        {"profile": "strict", "policy": {"allow_cloud": "yes"}},
-        {"profile": "strict", "policy": {"allow_global_edit": 1}},
-        {"profile": "strict", "execution": {"gpu_count": True}},
-        {"profile": "strict", "execution": {"allow_warm_pool": 0}},
-        {"profile": "strict", "vision": {"thinking": 0}},
-        {"profile": "strict", "segmentation": {"local_files_only": 1}},
+        {
+            "verification": {"independence_scope": "model"},
+            "profile": "strict",
+            "policy": {"allow_cloud": "yes"},
+        },
+        {
+            "verification": {"independence_scope": "model"},
+            "profile": "strict",
+            "policy": {"allow_global_edit": 1},
+        },
+        {
+            "verification": {"independence_scope": "model"},
+            "profile": "strict",
+            "execution": {"gpu_count": True},
+        },
+        {
+            "verification": {"independence_scope": "model"},
+            "profile": "strict",
+            "execution": {"allow_warm_pool": 0},
+        },
+        {
+            "verification": {"independence_scope": "model"},
+            "profile": "strict",
+            "vision": {"thinking": 0},
+        },
+        {
+            "verification": {"independence_scope": "model"},
+            "profile": "strict",
+            "segmentation": {"local_files_only": 1},
+        },
     ],
 )
 def test_configuration_rejects_policy_type_coercion(payload: dict[str, object]) -> None:
@@ -867,6 +904,7 @@ def test_direct_settings_cannot_materialize_hidden_qwen_inference_defaults() -> 
         with pytest.raises(ValueError, match="declare every setting explicitly"):
             VisionSettings.model_validate(incomplete)
     no_qwen = RuntimeSettings(
+        verification={"independence_scope": "model"},
         profile="no-qwen",
         segmentation=managed_segmentation_settings(),
     )
@@ -924,6 +962,7 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
     )
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "sam3-frame-boundary",
             "segmentation": {
                 **managed_segmentation_settings().model_dump(mode="python"),
@@ -936,6 +975,7 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
     with pytest.raises(ValueError, match="maximum micro-batch"):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "sam3-frame-unsafe",
                 "segmentation": {
                     **managed_segmentation_settings().model_dump(mode="python"),
@@ -949,6 +989,7 @@ def test_segmentation_rejects_unsafe_batch_growth_without_lowering_concurrency()
     with pytest.raises(ValueError, match="maximum micro-batch"):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "sam3-unsafe-batch",
                 "segmentation": {
                     **managed_segmentation_settings().model_dump(mode="python"),
@@ -963,6 +1004,7 @@ def test_segmentation_rejects_response_budget_larger_than_its_frame() -> None:
     with pytest.raises(ValueError, match="response budget exceeds"):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "sam3-response-frame-conflict",
                 "segmentation": {
                     **managed_segmentation_settings().model_dump(mode="python"),
@@ -997,6 +1039,7 @@ def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> No
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "bad-external",
                 "vision": vision
                 | {
@@ -1061,7 +1104,13 @@ def test_external_editor_profile_requires_https_and_never_claims_local_artifacts
 @pytest.mark.parametrize("section", ["gemini", "local"])
 def test_editor_profiles_reject_implicit_operational_defaults(section: str) -> None:
     with pytest.raises(ValueError, match="declare every setting explicitly"):
-        RuntimeSettings.model_validate({"profile": "implicit-editor", "editor": {section: {}}})
+        RuntimeSettings.model_validate(
+            {
+                "verification": {"independence_scope": "model"},
+                "profile": "implicit-editor",
+                "editor": {section: {}},
+            }
+        )
 
 
 @pytest.mark.parametrize(
@@ -1093,13 +1142,20 @@ def test_editor_profiles_reject_unapproved_or_sequential_settings(
     editor: dict[str, object],
 ) -> None:
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate({"profile": "invalid-editor", "editor": editor})
+        RuntimeSettings.model_validate(
+            {
+                "verification": {"independence_scope": "model"},
+                "profile": "invalid-editor",
+                "editor": editor,
+            }
+        )
 
 
 def test_external_editor_rejects_local_execution_claims() -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "invalid-external-editor",
                 "editor": {
                     "local": {
@@ -1129,7 +1185,11 @@ def test_requirement_planner_rejects_sequential_or_unbounded_settings(
 ) -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
-            {"profile": "invalid-planner", "requirement_planner": planner}
+            {
+                "verification": {"independence_scope": "model"},
+                "profile": "invalid-planner",
+                "requirement_planner": planner,
+            }
         )
 
 
@@ -1290,7 +1350,13 @@ def test_segmentation_rejects_insecure_or_sequential_profiles(
     segmentation: dict[str, object],
 ) -> None:
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate({"profile": "invalid-sam3", "segmentation": segmentation})
+        RuntimeSettings.model_validate(
+            {
+                "verification": {"independence_scope": "model"},
+                "profile": "invalid-sam3",
+                "segmentation": segmentation,
+            }
+        )
 
 
 @pytest.mark.parametrize(
@@ -1314,7 +1380,11 @@ def test_segmentation_rejects_invalid_local_worker_limits(
 ) -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
-            {"profile": "invalid-sam3-worker", "segmentation": segmentation}
+            {
+                "verification": {"independence_scope": "model"},
+                "profile": "invalid-sam3-worker",
+                "segmentation": segmentation,
+            }
         )
 
 
@@ -1331,13 +1401,18 @@ def test_vision_profile_rejects_invalid_runtime_invariants(
 ) -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
-            {"profile": "invalid-vision", "vision": managed_vision_payload() | vision}
+            {
+                "verification": {"independence_scope": "model"},
+                "profile": "invalid-vision",
+                "vision": managed_vision_payload() | vision,
+            }
         )
 
 
 def test_cpu_vision_placement_is_authoritative() -> None:
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "cpu-qwen",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": managed_vision_payload()
@@ -1358,6 +1433,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
     with pytest.raises(ValueError, match="cannot allocate GPU"):
         RuntimeSettings.model_validate(
             {
+                "verification": {"independence_scope": "model"},
                 "profile": "bad-cpu-qwen",
                 "vision": managed_vision_payload() | {"placement": "cpu"},
             }

@@ -62,6 +62,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
+### 2026-10-09: partial edit scripts must be idempotent
+
+- **Symptom:** a helper rerun after a later failure duplicated imports and profile entries.
+- **Root cause:** the helper had already applied its early replacements before failing.
+- **Prevention:** assert source match counts, make every step independently restartable, and inspect the resulting diff before rerunning.
+- **Evidence:** [Claude attempt 1](R3_CLAUDE_PROVIDER_TASK.md), corrected static checks and fixtures.
+
 Add new full entries here (newest first).
 
 ### 2026-10-08 R3 integration fixture and tooling assumptions

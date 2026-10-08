@@ -1,0 +1,147 @@
+{
+  "schema_version": "claude-capabilities-v1",
+  "models": [
+    {
+      "model_id": "claude-haiku-5-5",
+      "lifecycle": "active",
+      "vision": true,
+      "structured_output": true,
+      "thinking_types": [
+        "adaptive",
+        "disabled"
+      ],
+      "effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default_effort": "medium",
+      "max_input_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "max_images": 600,
+      "max_base64_image_bytes": 10000000,
+      "max_request_bytes": 32000000,
+      "max_image_edge": 8000,
+      "many_images_threshold": 20,
+      "many_images_max_edge": 2000,
+      "allowed_temperatures": [
+        1.0
+      ],
+      "retirement_not_before": "2027-10-07",
+      "source_urls": [
+        "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "https://platform.claude.com/docs/en/build-with-claude/vision",
+        "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+        "https://platform.claude.com/docs/en/build-with-claude/effort"
+      ],
+      "checked_on": "2026-10-08",
+      "evidence_class": "primary_documentation_summary",
+      "qualification": "not_live_qualified",
+      "unconfirmed": [
+        "adaptive thinking with structured output runtime combination",
+        "maxItems support; omitted from wire",
+        "alias response model exactness",
+        "billing of typed API errors",
+        "high resolution token tier",
+        "xhigh/max effort coverage not admitted",
+        "per-request grammar compile latency"
+      ]
+    },
+    {
+      "model_id": "claude-sonnet-5-5",
+      "lifecycle": "active",
+      "vision": true,
+      "structured_output": true,
+      "thinking_types": [
+        "adaptive"
+      ],
+      "effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default_effort": "high",
+      "max_input_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "max_images": 600,
+      "max_base64_image_bytes": 10000000,
+      "max_request_bytes": 32000000,
+      "max_image_edge": 8000,
+      "many_images_threshold": 20,
+      "many_images_max_edge": 2000,
+      "allowed_temperatures": [],
+      "retirement_not_before": null,
+      "source_urls": [
+        "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "https://platform.claude.com/docs/en/build-with-claude/vision",
+        "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+        "https://platform.claude.com/docs/en/build-with-claude/effort"
+      ],
+      "checked_on": "2026-10-08",
+      "evidence_class": "primary_documentation_summary",
+      "qualification": "not_live_qualified",
+      "unconfirmed": [
+        "adaptive thinking with structured output runtime combination",
+        "maxItems support; omitted from wire",
+        "alias response model exactness",
+        "billing of typed API errors",
+        "high resolution token tier",
+        "xhigh/max effort coverage not admitted",
+        "per-request grammar compile latency"
+      ]
+    },
+    {
+      "model_id": "claude-opus-5-5",
+      "lifecycle": "active",
+      "vision": true,
+      "structured_output": true,
+      "thinking_types": [
+        "adaptive"
+      ],
+      "effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default_effort": "medium",
+      "max_input_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "max_images": 600,
+      "max_base64_image_bytes": 10000000,
+      "max_request_bytes": 32000000,
+      "max_image_edge": 8000,
+      "many_images_threshold": 20,
+      "many_images_max_edge": 2000,
+      "allowed_temperatures": [],
+      "retirement_not_before": null,
+      "source_urls": [
+        "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "https://platform.claude.com/docs/en/build-with-claude/vision",
+        "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+        "https://platform.claude.com/docs/en/build-with-claude/effort"
+      ],
+      "checked_on": "2026-10-08",
+      "evidence_class": "primary_documentation_summary",
+      "qualification": "not_live_qualified",
+      "unconfirmed": [
+        "adaptive thinking with structured output runtime combination",
+        "maxItems support; omitted from wire",
+        "alias response model exactness",
+        "billing of typed API errors",
+        "high resolution token tier",
+        "xhigh/max effort coverage not admitted",
+        "per-request grammar compile latency"
+      ]
+    }
+  ],
+  "documented_exclusions": [
+    {
+      "model_id": "claude-fable-5-1",
+      "thinking_always_on": true,
+      "reason": "Thinking is documented as always on; complete token/image limits were not supplied for this snapshot, so this model is not admitted.",
+      "source_url": "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "checked_on": "2026-10-08",
+      "evidence_class": "primary_documentation_summary"
+    }
+  ]
+}

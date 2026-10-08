@@ -201,7 +201,10 @@ def test_no_spoon_maps_absence_to_satisfied_and_presence_to_violated(
 
 def _observation_settings(**changes: Any) -> VisualVerifierSettings:
     return VisualVerifierSettings(
-        protocol="observation_first_v1", verifier_model_id="qwen-model", **changes
+        independence_scope="model",
+        protocol="observation_first_v1",
+        verifier_model_id="qwen-model",
+        **changes,
     )
 
 
@@ -252,7 +255,9 @@ def test_verification_protocol_is_explicit_validated_and_overridable(project_roo
     with pytest.raises(ValidationError):
         managed_vision_settings(verification_protocol="model_decides")
     with pytest.raises(ValidationError):
-        VisualVerifierSettings(verifier_model_id="qwen-model")  # type: ignore[call-arg]
+        VisualVerifierSettings(  # type: ignore[call-arg]
+            independence_scope="model", verifier_model_id="qwen-model"
+        )
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     assert resolved.settings.vision is not None
     assert resolved.settings.vision.verification_protocol == "observation_first_v1"

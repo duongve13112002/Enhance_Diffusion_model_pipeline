@@ -1,0 +1,51 @@
+schema_version: '0.5'
+profile: claude-vlm-example
+verification:
+  independence_scope: trust_all
+service_profile: null
+segmentation: null
+placement_planning: null
+vlm_diagnostic: null
+claude:
+  enabled: false
+  model_id: claude-haiku-5-5
+  api_key_file: ./.secrets/claude.api-key
+  base_url: null
+  request_timeout_seconds: 120.0
+  sdk_max_retries: 0
+  max_attempts_per_call: 1
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_output_tokens: 4096
+  thinking_mode: adaptive
+  thinking_budget_tokens: null
+  thinking_display: omitted
+  effort: null
+  sampling_temperature: null
+  response_format_mode: json_schema
+  max_images: 20
+  max_total_image_bytes: 16000000
+  inference_geo: null
+  prompt_cache: 'off'
+  prompt_cache_ttl: null
+  capability_snapshot_path: ./configs/providers/claude-capabilities-20261008.json
+  capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+  ledger:
+    path: ./runs/claude-provider/call-ledger.sqlite3
+    busy_timeout_ms: 5000
+    max_successful_calls: 60
+    max_api_errors: 20
+    role_limits:
+      planner: 60
+      audit: 60
+      verification: 60
+  roles:
+    planner_primary:
+      enabled: false
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+  evidence_directory: ./runs/claude-provider/evidence

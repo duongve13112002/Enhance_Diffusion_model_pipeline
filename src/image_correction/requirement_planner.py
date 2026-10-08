@@ -69,6 +69,7 @@ class PlannerModel(BaseModel):
 class PlannerProviderKind(StrEnum):
     QWEN = "qwen"
     GEMINI_FLASH_LITE = "gemini_flash_lite"
+    CLAUDE = "claude"
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
 
 
@@ -86,6 +87,9 @@ class PlannerProviderDescriptor(PlannerModel):
     provider_id: RegistryId
     provider_kind: PlannerProviderKind
     model_id: RegistryId
+    runtime_revision: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     deployment_mode: PlannerDeploymentMode
     production_eligible: StrictBool
     endpoint: str | None = Field(default=None, min_length=1, max_length=2_048, repr=False)
@@ -304,15 +308,20 @@ class RequirementPlannerService:
         min_blocking_uncovered_run_units: int,
         max_uncovered_unit_fraction: float,
     ) -> None:
-        if qwen.descriptor.provider_kind is not PlannerProviderKind.QWEN:
-            raise ValueError("the primary requirement planner must be Qwen")
+        if qwen.descriptor.provider_kind not in {
+            PlannerProviderKind.QWEN,
+            PlannerProviderKind.CLAUDE,
+        }:
+            raise ValueError("the primary requirement planner must be Qwen or configured Claude")
         if not qwen.descriptor.production_eligible:
             raise ValueError("the primary Qwen planner must be production eligible")
-        if (
-            fallback is not None
-            and fallback.descriptor.provider_kind is not PlannerProviderKind.GEMINI_FLASH_LITE
-        ):
-            raise ValueError("the production fallback must be Gemini Flash-Lite")
+        if fallback is not None and fallback.descriptor.provider_kind not in {
+            PlannerProviderKind.GEMINI_FLASH_LITE,
+            PlannerProviderKind.CLAUDE,
+        }:
+            raise ValueError(
+                "the production fallback must be configured Gemini Flash-Lite or Claude"
+            )
         if fallback is not None and not fallback.descriptor.production_eligible:
             raise ValueError("the configured fallback must be production eligible")
         if fallback_enabled and fallback is None:
@@ -502,7 +511,7 @@ class RequirementPlannerService:
             provider=self._qwen,
             invocation=invocation,
             attempt=PlannerAttemptKind.NORMAL,
-            extraction_method=ExtractionMethod.QWEN,
+            extraction_method=ExtractionMethod(self._qwen.descriptor.provider_kind.value),
             previous_content=None,
             feedback=(),
             attempts=attempts,
@@ -521,12 +530,15 @@ class RequirementPlannerService:
             if previous_content is not None and outcome in _QWEN_REPAIR_OUTCOMES
             else PlannerAttemptKind.REEVALUATION
         )
-        if outcome in _QWEN_RETRY_OUTCOMES:
+        if (
+            self._qwen.descriptor.provider_kind is PlannerProviderKind.QWEN
+            and outcome in _QWEN_RETRY_OUTCOMES
+        ):
             outcome, retry_ledger, previous_content, feedback = await self._attempt(
                 provider=self._qwen,
                 invocation=invocation,
                 attempt=retry_kind,
-                extraction_method=ExtractionMethod.QWEN,
+                extraction_method=ExtractionMethod(self._qwen.descriptor.provider_kind.value),
                 previous_content=(
                     previous_content if retry_kind is PlannerAttemptKind.REPAIR else None
                 ),
@@ -557,7 +569,7 @@ class RequirementPlannerService:
                 provider=self._fallback,
                 invocation=invocation,
                 attempt=PlannerAttemptKind.FALLBACK,
-                extraction_method=ExtractionMethod.GEMINI_FLASH_LITE,
+                extraction_method=ExtractionMethod(self._fallback.descriptor.provider_kind.value),
                 previous_content=None,
                 feedback=(),
                 attempts=attempts,
@@ -610,6 +622,7 @@ class RequirementPlannerService:
                 PlannerAttemptEvidence(
                     provider_id=provider.descriptor.provider_id,
                     model_id=provider.descriptor.model_id,
+                    runtime_revision=provider.descriptor.runtime_revision,
                     attempt=attempt,
                     outcome=outcome,
                     response_sha256=None,
@@ -641,6 +654,7 @@ class RequirementPlannerService:
             evidence = PlannerAttemptEvidence(
                 provider_id=provider.descriptor.provider_id,
                 model_id=provider.descriptor.model_id,
+                runtime_revision=provider.descriptor.runtime_revision,
                 attempt=attempt,
                 outcome=error.outcome,
                 response_sha256=error.response_sha256,
@@ -663,6 +677,7 @@ class RequirementPlannerService:
                 PlannerAttemptEvidence(
                     provider_id=provider.descriptor.provider_id,
                     model_id=provider.descriptor.model_id,
+                    runtime_revision=provider.descriptor.runtime_revision,
                     attempt=attempt,
                     outcome=outcome,
                     response_sha256=completion.sha256,
@@ -701,6 +716,7 @@ class RequirementPlannerService:
                 PlannerAttemptEvidence(
                     provider_id=provider.descriptor.provider_id,
                     model_id=provider.descriptor.model_id,
+                    runtime_revision=provider.descriptor.runtime_revision,
                     attempt=attempt,
                     outcome=outcome,
                     response_sha256=completion.sha256,
@@ -729,6 +745,7 @@ class RequirementPlannerService:
         evidence = PlannerAttemptEvidence(
             provider_id=provider.descriptor.provider_id,
             model_id=provider.descriptor.model_id,
+            runtime_revision=provider.descriptor.runtime_revision,
             attempt=attempt,
             outcome=outcome,
             response_sha256=completion.sha256,

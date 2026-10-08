@@ -398,6 +398,7 @@ def test_runtime_factories_reject_invalid_resolved_settings() -> None:
 def test_runtime_factories_reject_an_unconfigured_planner(project_tmp: Path) -> None:
     resolved = resolve_runtime_settings(
         RuntimeSettings(
+            verification={"independence_scope": "model"},
             profile="no-planner",
             segmentation=managed_segmentation_settings(),
         ),

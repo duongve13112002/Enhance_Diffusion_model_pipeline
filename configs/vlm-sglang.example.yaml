@@ -36,6 +36,8 @@ segmentation:
     server_header_enabled: false
 
 profile: vlm_sglang_external_example
+verification:
+  independence_scope: trust_all
 service_profile: null
 vision:
   provider: openai_compatible

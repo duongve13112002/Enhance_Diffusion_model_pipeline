@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 
+import pytest
 from PIL import Image, ImageDraw
 
 from image_correction.masking import encode_binary_mask
@@ -118,6 +119,7 @@ def visual_report(
         ),
     )
     provenance = VerificationProvenance(
+        independence_scope="model",
         verifier_provider_id="qwen" if same_model else "judge",
         verifier_model_id="planner-model" if same_model else "judge-model",
         planner_provider_id="qwen",
@@ -174,7 +176,7 @@ def test_same_planner_and_verifier_is_not_independent_acceptance_evidence() -> N
     decision = apply_result_gate(gate(visual_report(same_model=True)))
     assert decision.status is FinalResultStatus.NEEDS_REVIEW
     assert not decision.independent_visual_evidence
-    assert "visual_evidence_not_independent" in decision.reason_codes
+    assert "visual_evidence_not_trusted" in decision.reason_codes
 
 
 def test_pixel_exact_without_exact_evidence_is_unsupported() -> None:
@@ -205,3 +207,21 @@ def test_upstream_unsupported_and_failed_remain_distinct() -> None:
 
     assert apply_result_gate(unsupported).status is FinalResultStatus.UNSUPPORTED
     assert apply_result_gate(failed).status is FinalResultStatus.FAILED
+
+
+@pytest.mark.parametrize(
+    "scope,passes", [("trust_all", True), ("model", False), ("provider", False)]
+)
+def test_same_model_trust_policy_never_claims_independent_evidence(
+    scope: str, passes: bool
+) -> None:
+    report = visual_report(same_model=True)
+    provenance = report.provenance.model_validate(
+        report.provenance.model_dump() | {"independence_scope": scope}
+    )
+    report = report.model_copy(update={"provenance": provenance})
+    decision = apply_result_gate(gate(report))
+    assert (decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS) == passes
+    assert not decision.independent_visual_evidence
+    assert decision.trusted_visual_evidence == passes
+    assert provenance.relation == "same_model"

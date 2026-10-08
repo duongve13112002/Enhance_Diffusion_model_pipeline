@@ -28,6 +28,11 @@ from image_correction.auto_reference_access import (
     refuse_direct_read,
     verify_material,
 )
+from image_correction.claude_capabilities import (
+    ClaudeSetupError,
+    ClaudeSpatialEvidenceError,
+    refuse_noncanonical_spatial_exif,
+)
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
@@ -46,11 +51,13 @@ from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
     VerificationEvidenceSource,
+    VerificationIndependenceScope,
     VerificationModel,
     VerificationPayload,
     VerificationProvenance,
     VerificationReport,
     VerificationValidationContext,
+    verification_relation,
 )
 
 _PROMPT_REVISION: Literal["V06"] = "V06"
@@ -211,7 +218,9 @@ class VisualVerificationRequest(VerificationModel):
 class VisualVerifierSettings(VerificationModel):
     """Finite Qwen live-call and prompt/image budgets."""
 
-    verifier_provider_id: Literal["qwen"] = "qwen"
+    independence_scope: VerificationIndependenceScope
+    verifier_provider_id: Literal["qwen", "claude-api"] = "qwen"
+    verifier_runtime_revision: Literal["anthropic-1.12.1"] | None = None
     verifier_model_id: RegistryId
     # Live-call protocol: app-assembled observations, or the model-authored V06 payload.
     protocol: Literal["observation_first_v1", "full_payload_v06"]
@@ -301,7 +310,7 @@ class VisualVerifierCall:
     """Dependency-injected live Qwen request with no service ownership assumptions."""
 
     request_id: str
-    evidence_source: Literal["qwen_live"]
+    evidence_source: Literal["qwen_live", "claude_live"]
     model_id: str
     system_text: str
     user_text: str
@@ -309,6 +318,7 @@ class VisualVerifierCall:
     image_manifest_sha256: str
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
+    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02"] = "V06"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "response_schema", deep_freeze(self.response_schema))
@@ -371,8 +381,30 @@ class VisualVerifier:
         self._verify_user = verify_blocks[1]
 
     async def verify_live(self, request: VisualVerificationRequest) -> VerificationReport:
-        """Run one bounded Qwen verify call with no fallback or automatic retry."""
+        """Run one bounded configured-provider call with no automatic retry."""
 
+        if self._settings.verifier_provider_id == "claude-api":
+            # Claude must reject before the common header reader computes oriented
+            # geometry; no spatial evidence is rotated or read through an A3 bypass.
+            try:
+                spatial_images = [request.source, request.candidate]
+                for reference in request.references:
+                    if isinstance(reference.image, AutomaticReferenceImage):
+                        raise VisualVerifierError(
+                            "claude_automatic_reference_not_qualified",
+                            "Claude automatic-reference verification is not qualified.",
+                        )
+                    spatial_images.append(reference.image)
+                for spatial in spatial_images:
+                    if len(spatial.data) > self._settings.max_image_bytes:
+                        raise ClaudeSetupError("Claude spatial image bytes exceed their bound")
+                    refuse_noncanonical_spatial_exif(spatial.data)
+            except ClaudeSpatialEvidenceError as error:
+                raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+            except ClaudeSetupError:
+                raise VisualVerifierError(
+                    "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
+                ) from None
         observation_first = self._settings.protocol == "observation_first_v1"
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
@@ -384,6 +416,8 @@ class VisualVerifier:
             )
         except asyncio.CancelledError:
             raise
+        except ClaudeSpatialEvidenceError as error:
+            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
         except TimeoutError as error:
             raise VisualVerifierError(
                 "visual_verifier_timeout",
@@ -407,8 +441,16 @@ class VisualVerifier:
         return VerificationReport(
             payload=payload,
             provenance=VerificationProvenance(
+                independence_scope=self._settings.independence_scope,
+                relation=verification_relation(
+                    request.planner_provider_id,
+                    request.planner_model_id,
+                    self._settings.verifier_provider_id,
+                    self._settings.verifier_model_id,
+                ),
                 verifier_provider_id=self._settings.verifier_provider_id,
                 verifier_model_id=self._settings.verifier_model_id,
+                verifier_runtime_revision=self._settings.verifier_runtime_revision,
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
@@ -485,7 +527,10 @@ class VisualVerifier:
         ).hexdigest()
         return VisualVerifierCall(
             request_id=request.request_id,
-            evidence_source="qwen_live",
+            prompt_revision=OBSERVATION_VERIFY_REVISION,
+            evidence_source="claude_live"
+            if self._settings.verifier_provider_id == "claude-api"
+            else "qwen_live",
             model_id=self._settings.verifier_model_id,
             system_text=system_text,
             user_text=user_text,
@@ -535,7 +580,9 @@ class VisualVerifier:
         ).hexdigest()
         return VisualVerifierCall(
             request_id=request.request_id,
-            evidence_source="qwen_live",
+            evidence_source="claude_live"
+            if self._settings.verifier_provider_id == "claude-api"
+            else "qwen_live",
             model_id=self._settings.verifier_model_id,
             system_text=system_text,
             user_text=user_text,
@@ -586,6 +633,10 @@ def import_reviewed_luna_replay(
     return VerificationReport(
         payload=payload,
         provenance=VerificationProvenance(
+            independence_scope=verifier._settings.independence_scope,
+            relation=verification_relation(
+                request.planner_provider_id, request.planner_model_id, "codex", "gpt-5.6-luna"
+            ),
             verifier_provider_id="codex",
             verifier_model_id="gpt-5.6-luna",
             planner_provider_id=request.planner_provider_id,

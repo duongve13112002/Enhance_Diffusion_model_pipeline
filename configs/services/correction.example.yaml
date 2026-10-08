@@ -6,6 +6,8 @@
 # profiles").
 schema_version: '0.5'
 profile: correction_service_example
+verification:
+  independence_scope: trust_all
 service_profile: correction
 loopback_test_security: null
 # B3 consumer override (docs/deployment.md section 10): select its own owned .tmp run.

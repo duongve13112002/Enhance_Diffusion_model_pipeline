@@ -1279,6 +1279,7 @@ def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None
         return VerificationReport(
             payload=payload,
             provenance=VerificationProvenance(
+                independence_scope="model",
                 verifier_provider_id="independent-verifier",
                 verifier_model_id="verifier-model",
                 planner_provider_id="qwen-local",

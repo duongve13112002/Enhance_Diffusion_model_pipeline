@@ -28,6 +28,8 @@ from pydantic import (
     model_validator,
 )
 
+from .claude_capabilities import load_capabilities, resolve_claude_storage
+from .claude_settings import ClaudeSettings
 from .deterministic_composite import (
     MAX_INNER_FEATHER_PX,
     MAX_MASK_DILATION_PX,
@@ -4999,6 +5001,7 @@ STANDALONE_COMMON_SECTIONS = frozenset(
         "paths",
         "model_setup",
         "loopback_test_security",
+        "verification",
     }
 )
 # The only service sections each standalone profile may (and must) declare. The
@@ -5027,7 +5030,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 # Sections a standalone profile may declare but need not; absence keeps the feature off.
 STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {"correction": frozenset({"placement_planning", "placement_semantic_guard"})}
+    {"correction": frozenset({"placement_planning", "placement_semantic_guard", "claude"})}
 )
 
 
@@ -5333,6 +5336,10 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
         return self
 
 
+class VerificationSettings(FrozenConfigModel):
+    independence_scope: Literal["trust_all", "model", "provider"]
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -5344,9 +5351,11 @@ class RuntimeSettings(FrozenConfigModel):
     # Null when the profile acquires no model artifact (bootstrap commands refuse it).
     model_setup: ModelSetupSettings | None = None
     vision: VisionSettings | None = None
+    verification: VerificationSettings
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
     requirement_planner: RequirementPlannerSettings | None = None
+    claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
     # settings hash of every profile that does not declare it unchanged.
@@ -5366,6 +5375,40 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+
+    @model_validator(mode="after")
+    def validate_claude_boundary(self) -> RuntimeSettings:
+        claude = self.claude
+        if claude is None:
+            return self
+        if claude.enabled and (
+            not self.policy.allow_cloud or self.loopback_test_security is not None
+        ):
+            raise ValueError(
+                "Claude requires policy.allow_cloud and excludes loopback test security"
+            )
+        planner = self.requirement_planner
+        if claude.roles.allows("planner") and planner is None:
+            raise ValueError("Claude planner role requires requirement_planner")
+        if claude.roles.audit.enabled and planner is None:
+            raise ValueError("Claude audit role requires requirement_planner")
+        if (
+            planner is not None
+            and claude.roles.planner_fallback.enabled
+            and planner.gemini_fallback.enabled
+        ):
+            raise ValueError("only one configured cloud planner fallback may be enabled")
+        gemini_paths = []
+        if planner is not None:
+            gemini_paths.append(planner.gemini_call_ledger_path)
+        if self.vlm_diagnostic is not None:
+            gemini_paths.append(self.vlm_diagnostic.call_ledger_path)
+        if any(
+            _normalized_project_path(claude.ledger.path) == _normalized_project_path(path)
+            for path in gemini_paths
+        ):
+            raise ValueError("Claude requires its own durable call ledger")
+        return self
 
     @model_validator(mode="after")
     def validate_loopback_test_security(self) -> RuntimeSettings:
@@ -5918,6 +5961,8 @@ class RuntimeSettings(FrozenConfigModel):
         if self.vlm_diagnostic is not None:
             # The diagnostic uses the same Gemini provider credential role (R2 WP9).
             owned.append((self.vlm_diagnostic.api_key_file, ("provider", "gemini")))
+        if self.claude is not None:
+            owned.append((self.claude.api_key_file, ("provider", "claude")))
         owners: dict[str, tuple[object, ...]] = {}
         for key_file, owner in owned:
             if key_file is None:
@@ -6343,6 +6388,11 @@ def resolve_runtime_settings(
                 embedding.capability_evidence_path,
                 approved_directories={"configs", "runs"},
             )
+    if settings.claude is not None:
+        credentials["claude"] = _resolve_direct_secret(project_paths, settings.claude.api_key_file)
+        components.update(resolve_claude_storage(project_paths, settings.claude))
+        if settings.claude.enabled:
+            load_capabilities(project_paths, settings.claude)
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,

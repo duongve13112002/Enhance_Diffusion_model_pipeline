@@ -9,6 +9,8 @@
 # profiles").
 schema_version: '0.5'
 profile: sam3_service_example
+verification:
+  independence_scope: trust_all
 service_profile: sam3
 loopback_test_security: null
 paths:

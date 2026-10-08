@@ -109,6 +109,7 @@ def test_payload_cannot_spoof_application_provenance() -> None:
 
 def test_provenance_derives_independence_and_labels_luna_as_reviewed_replay() -> None:
     common = {
+        "independence_scope": "model",
         "verifier_provider_id": "codex",
         "verifier_model_id": "gpt-5.6-luna",
         "planner_provider_id": "codex",

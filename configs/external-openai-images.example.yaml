@@ -28,6 +28,8 @@ segmentation:
     server_header_enabled: false
 
 profile: external_openai_images_example
+verification:
+  independence_scope: trust_all
 service_profile: null
 editor:
   gemini: null

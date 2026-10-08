@@ -404,6 +404,7 @@ def test_managed_factory_selects_current_windows_runtime(
     root = project_tmp / "managed-factory"
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings(
+        verification={"independence_scope": "model"},
         profile="managed-factory",
         segmentation=managed_segmentation_settings(),
         vision=managed_vision_settings(server_failure_cooldown_seconds=2.5),
@@ -432,6 +433,7 @@ def test_managed_factory_honors_cpu_placement(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "managed-cpu-factory",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": managed_vision_payload()
@@ -468,6 +470,7 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "managed-replicas",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": managed_vision_payload()
@@ -517,6 +520,7 @@ def test_managed_factory_rejects_external_and_cross_os_profiles(
 
     resolved = resolve_runtime_settings(
         RuntimeSettings(
+            verification={"independence_scope": "model"},
             profile="cross-os",
             segmentation=managed_segmentation_settings(),
             vision=managed_vision_settings(),
@@ -564,6 +568,7 @@ def test_managed_factory_rejects_unknown_os_and_missing_components(
     root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
         RuntimeSettings(
+            verification={"independence_scope": "model"},
             profile="invalid-host",
             segmentation=managed_segmentation_settings(),
             vision=managed_vision_settings(),

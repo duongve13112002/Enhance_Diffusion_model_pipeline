@@ -150,6 +150,7 @@ def test_managed_pool_binds_each_replica_to_its_device_group(
     root.mkdir()
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "managed-replica-leases",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
@@ -446,6 +447,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
     }
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "vlm-gateway-serve",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": payload,
@@ -497,6 +499,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
 def test_serve_gateway_requires_a_managed_gateway_profile(project_root: Path) -> None:
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "vlm-without-gateway",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": managed_vision_payload(),
@@ -870,6 +873,7 @@ def test_gateway_policy_comes_from_the_vision_profile(project_root: Path) -> Non
     }
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "vlm-gateway-policy",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": payload,

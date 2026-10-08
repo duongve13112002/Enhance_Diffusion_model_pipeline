@@ -341,6 +341,16 @@ IMPLEMENTATION_FILES = (
     "service_contracts.py",
     "vlm_gateway.py",
     "json_depth.py",
+    # R3 Claude: retain the complete project import closure.
+    "claude_audit.py",
+    "claude_call_ledger.py",
+    "claude_capabilities.py",
+    "claude_client.py",
+    "claude_requirement_provider.py",
+    "claude_runtime.py",
+    "claude_schema.py",
+    "claude_settings.py",
+    "claude_visual_transport.py",
 )
 
 

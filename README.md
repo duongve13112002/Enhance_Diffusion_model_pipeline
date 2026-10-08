@@ -259,3 +259,5 @@ D3 CPU/source candidate (2026-10-01): managed Klein 4B distilled and Qwen-Image-
 ## D5 Attempt 2 lifecycle boundary
 
 Failed launches retain ownership and cannot restore adapter health without done/reaped proof and guardian exit zero. Initial TERM/KILL escalation uses the configured absolute cleanup window. After unverified reporting the guardian stays alive and continues SIGKILL/adoption/reaping until ECHILD. Linux live execution remains not_run locally. Other Linux paths still use process groups: base FLUX qualification (`flux2_smoke`), `editor_smoke`, `sam3_process` and Qwen acquisition (`qwen21_acquisition`). D5 does not claim containment proof for those paths.
+
+Claude is available as an explicitly enabled cloud VLM for planner primary/fallback, audit and verification. It uses a hash-bound capability snapshot and a separate durable call budget. All runtime profiles now declare configurable verifier trust; self-verification remains explicitly labelled. Setup and qualification limits: [Claude configuration](configs/README.md#claude-vlm-roles-and-verifier-trust), [N070](docs/note/N070-claude-provider-implementation.md).

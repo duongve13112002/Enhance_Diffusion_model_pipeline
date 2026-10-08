@@ -341,6 +341,16 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "service_contracts.py",
     "vlm_gateway.py",
     "json_depth.py",
+    # R3 Claude: retain the complete project import closure.
+    "claude_audit.py",
+    "claude_call_ledger.py",
+    "claude_capabilities.py",
+    "claude_client.py",
+    "claude_requirement_provider.py",
+    "claude_runtime.py",
+    "claude_schema.py",
+    "claude_settings.py",
+    "claude_visual_transport.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's
 # (whose import closure already names qwen21_capacity_one.py).

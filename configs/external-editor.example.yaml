@@ -28,6 +28,8 @@ segmentation:
     server_header_enabled: false
 
 profile: external_editor_example
+verification:
+  independence_scope: trust_all
 service_profile: null
 vision:
   provider: openai_compatible

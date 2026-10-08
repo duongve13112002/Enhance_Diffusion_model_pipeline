@@ -1,0 +1,220 @@
+"""Real SQLite reservation accounting, concurrency and Hypothesis sequences."""
+
+from __future__ import annotations
+
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from hypothesis import HealthCheck, given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
+
+from image_correction.claude_call_ledger import (
+    ClaudeBudgetExhaustedError,
+    ClaudeCallLedger,
+    ClaudeLedgerError,
+)
+from tests.unit.claude_fixtures import paths, settings
+
+
+def ledger(root: Path, *, limit: int = 3, errors: int = 20) -> ClaudeCallLedger:
+    configured = settings().ledger.model_dump()
+    configured.update(
+        max_successful_calls=limit,
+        max_api_errors=errors,
+        role_limits={"planner": limit, "audit": limit, "verification": limit},
+    )
+    return ClaudeCallLedger(paths(root), settings(ledger=configured).ledger)
+
+
+def reserve(store: ClaudeCallLedger, identifier: str, role: str = "planner"):
+    return store.reserve(identifier, hashlib.sha256(identifier.encode()).hexdigest(), role)
+
+
+def test_single_dispatch_identity_binding_idempotent_settlement(tmp_path: Path) -> None:
+    store = ledger(tmp_path)
+    reservation = reserve(store, "one")
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, "one")
+    with pytest.raises(ClaudeLedgerError):
+        store.dispatch(replace(reservation, request_sha256="b" * 64))
+    with pytest.raises(ClaudeLedgerError):
+        store.dispatch(replace(reservation, commit_token=uuid4().hex))
+    store.dispatch(reservation)
+    with pytest.raises(ClaudeLedgerError):
+        store.dispatch(reservation)
+    store.settle(reservation, "succeeded")
+    store.settle(reservation, "succeeded")
+    with pytest.raises(ClaudeLedgerError):
+        store.settle(reservation, "api_error")
+    assert store.counts()["successful"] == 1
+
+
+def test_crash_after_dispatch_and_before_dispatch_remain_charged(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=2)
+    first = reserve(store, "dispatch-crash")
+    store.dispatch(first)
+    reserve(store, "reservation-crash")
+    reopened = ledger(tmp_path, limit=2)
+    assert reopened.counts()["in_flight"] == 2
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(reopened, "third")
+
+
+def test_errors_do_not_consume_success_but_stop_at_configured_ceiling(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=1, errors=2)
+    for index in range(2):
+        item = reserve(store, f"error-{index}")
+        store.dispatch(item)
+        store.settle(item, "api_error")
+    assert store.counts()["consumed_or_held"] == 0 and store.counts()["api_errors"] == 2
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, "after-stop")
+
+
+def test_ambiguous_consumes_success_and_cancelled_cannot_undo_dispatch(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=1)
+    item = reserve(store, "ambiguous")
+    store.dispatch(item)
+    with pytest.raises(ClaudeLedgerError):
+        store.settle(item, "cancelled")
+    store.settle(item, "ambiguous")
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, "second")
+    assert store.counts()["ambiguous"] == 1
+
+
+def test_pre_dispatch_cancel_releases_both_holds(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=1, errors=1)
+    store.settle(reserve(store, "cancel"), "cancelled")
+    store.dispatch(reserve(store, "replacement"))
+    assert store.counts()["cancelled"] == 1 and store.counts()["in_flight"] == 1
+
+
+def test_concurrent_last_slot_reservation_is_atomic(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=1)
+
+    def enter(identifier: str) -> bool:
+        try:
+            reserve(store, identifier)
+        except ClaudeBudgetExhaustedError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        accepted = list(workers.map(enter, ("one", "two")))
+    assert sum(accepted) == 1 and store.counts()["consumed_or_held"] == 1
+
+
+def test_global_budget_shared_across_roles_and_role_limit_independent(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=2)
+    for index, role in enumerate(("audit", "verification")):
+        item = reserve(store, f"role-{index}", role)
+        store.dispatch(item)
+        store.settle(item, "succeeded")
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, "planner")
+    configured = settings().ledger.model_dump()
+    configured.update(
+        max_successful_calls=3, role_limits={"planner": 1, "audit": 3, "verification": 3}
+    )
+    other = ClaudeCallLedger(paths(tmp_path / "role-only"), settings(ledger=configured).ledger)
+    item = reserve(other, "p")
+    other.dispatch(item)
+    other.settle(item, "succeeded")
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(other, "p2")
+    other.dispatch(reserve(other, "audit", "audit"))
+
+
+def test_budget_changes_cannot_reset_history(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=2)
+    reserve(store, "one")
+    with pytest.raises(ClaudeLedgerError):
+        ledger(tmp_path, limit=3)
+
+
+@given(
+    st.lists(
+        st.sampled_from(["succeeded", "api_error", "ambiguous", "cancelled"]),
+        min_size=1,
+        max_size=12,
+    )
+)
+@hypothesis_settings(
+    max_examples=30, derandomize=True, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+def test_accounting_property(tmp_path: Path, outcomes: list[str]) -> None:
+    store = ledger(tmp_path / uuid4().hex, limit=12)
+    for index, outcome in enumerate(outcomes):
+        item = reserve(store, f"call-{index}")
+        if outcome != "cancelled":
+            store.dispatch(item)
+        store.settle(item, outcome)
+    counts = store.counts()
+    assert counts["consumed_or_held"] == sum(
+        outcome in {"succeeded", "ambiguous"} for outcome in outcomes
+    )
+    assert counts["api_errors"] == outcomes.count("api_error") and counts["in_flight"] == 0
+
+
+def test_global_sixty_success_and_twenty_api_error_ceilings(tmp_path: Path) -> None:
+    store = ledger(tmp_path, limit=60, errors=20)
+    for index in range(60):
+        item = reserve(store, f"success-{index}")
+        store.dispatch(item)
+        store.settle(item, "succeeded")
+    assert store.counts()["successful"] == 60
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, "sixty-one")
+    errors = ledger(tmp_path / "errors", limit=60, errors=20)
+    for index in range(20):
+        item = reserve(errors, f"error-{index}")
+        errors.dispatch(item)
+        errors.settle(item, "api_error")
+    assert errors.counts()["consumed_or_held"] == 0
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(errors, "twenty-one")
+
+
+def test_child_exit_after_dispatch_claim_is_durably_charged(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    store = ledger(tmp_path, limit=1)
+    configured = settings().ledger.model_dump()
+    configured.update(
+        max_successful_calls=1, role_limits={"planner": 1, "audit": 1, "verification": 1}
+    )
+    script = """
+import faulthandler, hashlib, json, os, sys
+from pathlib import Path
+import image_correction
+from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_settings import ClaudeLedgerSettings
+from image_correction.paths import ProjectPaths
+faulthandler.enable()
+assert (Path(image_correction.__file__).resolve().parent.parent
+        == Path(os.environ['PYTHONPATH']).resolve())
+store = ClaudeCallLedger(
+    ProjectPaths(Path(sys.argv[1])),
+    ClaudeLedgerSettings.model_validate(json.loads(sys.argv[2])))
+slot = store.reserve('child-crash', hashlib.sha256(b'child-crash').hexdigest(), 'planner')
+store.dispatch(slot)
+os._exit(7)
+"""
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", script, str(tmp_path), json.dumps(configured)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 7, result.stderr
+    assert store.counts()["in_flight"] == 1
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(ledger(tmp_path, limit=1), "after-crash")

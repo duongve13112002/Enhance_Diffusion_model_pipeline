@@ -225,6 +225,7 @@ class Visual:
         return VerificationReport(
             payload=payload,
             provenance=VerificationProvenance(
+                independence_scope="model",
                 verifier_provider_id="independent-verifier",
                 verifier_model_id="verifier-model",
                 planner_provider_id="qwen-local",

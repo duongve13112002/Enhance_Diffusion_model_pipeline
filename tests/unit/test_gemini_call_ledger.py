@@ -116,7 +116,7 @@ def _claim_then_crash_worker(project_root: str, ledger_path: str, logical_call_i
 
 
 def _seed_legacy_three_planner_four_image_calls(path: Path) -> None:
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute(
             "CREATE TABLE gemini_call_reservations ("
             "role TEXT NOT NULL, logical_call_sha256 TEXT NOT NULL, "
@@ -180,7 +180,7 @@ async def test_explicit_eleven_planner_limit_preserves_nine_call_history_and_ima
         assert reservation.sequence_number == index
     for index in range(1, 5):
         await initial.reserve(GeminiCallRole.IMAGE_EDIT, f"sprint5-image-{index}")
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         original_planner_rows = connection.execute(
             "SELECT logical_call_sha256, sequence_number, state, attempt_count "
             "FROM gemini_call_reservations WHERE role = 'planner' "
@@ -209,7 +209,7 @@ async def test_explicit_eleven_planner_limit_preserves_nine_call_history_and_ima
     reopened = GeminiCallLedger(project_root, path, planner_limit=11)
     assert await reopened.used(GeminiCallRole.PLANNER) == 11
     assert await reopened.used(GeminiCallRole.IMAGE_EDIT) == 5
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         final_planner_rows = connection.execute(
             "SELECT logical_call_sha256, sequence_number, state, attempt_count "
             "FROM gemini_call_reservations WHERE role = 'planner' "
@@ -263,7 +263,7 @@ async def test_one_approved_twelfth_planner_slot_preserves_eleven_call_history(
         image = await initial.reserve(GeminiCallRole.IMAGE_EDIT, f"prior-image-{index}")
         assert await initial.claim_transport_attempt(image)
         await initial.settle(image, "completed")
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         old_rows = connection.execute(
             "SELECT logical_call_sha256, sequence_number, state, attempt_count "
             "FROM gemini_call_reservations WHERE role = 'planner' ORDER BY sequence_number"
@@ -290,7 +290,7 @@ async def test_one_approved_twelfth_planner_slot_preserves_eleven_call_history(
     reopened = GeminiCallLedger(project_root, path, planner_limit=12)
     assert await reopened.used(GeminiCallRole.PLANNER) == 12
     assert await reopened.used(GeminiCallRole.IMAGE_EDIT) == 4
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         final_rows = connection.execute(
             "SELECT logical_call_sha256, sequence_number, state, attempt_count "
             "FROM gemini_call_reservations WHERE role = 'planner' ORDER BY sequence_number"
@@ -344,7 +344,7 @@ async def test_inactive_planner_history_rejects_more_than_approved_global_maximu
     extended = GeminiCallLedger(project_root, path, planner_limit=12)
     for index in range(1, 13):
         await extended.reserve(GeminiCallRole.PLANNER, f"history-{index}")
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute(
             "INSERT INTO gemini_call_reservations "
             "(role, logical_call_sha256, sequence_number, state, attempt_count) "
@@ -434,7 +434,7 @@ async def test_schema_one_ledger_migrates_without_reopening_ambiguous_dispatch(
 ) -> None:
     path = project_tmp / "gemini-schema-one.sqlite3"
     digest = "a" * 64
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute(
             """
             CREATE TABLE gemini_call_reservations (
@@ -467,7 +467,7 @@ async def test_schema_one_ledger_migrates_without_reopening_ambiguous_dispatch(
 
     assert await ledger.attempts_used(reservation) == 1
     assert not await ledger.claim_transport_attempt(reservation, max_attempts=3)
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation "
             "FROM gemini_call_ledger_meta"
@@ -505,7 +505,7 @@ async def test_legacy_three_plus_four_history_survives_six_planner_ceiling(
     with pytest.raises(GeminiBudgetExhaustedError):
         await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "new-image-6")
 
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation "
             "FROM gemini_call_ledger_meta"
@@ -530,7 +530,7 @@ def test_legacy_usage_above_configured_limit_rejects_without_migration(
 
     with pytest.raises(GeminiCallLedgerError, match="planner durable usage"):
         GeminiCallLedger(project_root, path, planner_limit=2)
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         assert connection.execute(
             "SELECT schema_version FROM gemini_call_ledger_meta"
         ).fetchone() == (1,)
@@ -556,7 +556,7 @@ def test_legacy_wal_bootstrap_respects_nondefault_busy_deadline(
     finally:
         blocker.rollback()
         blocker.close()
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         assert connection.execute(
             "SELECT schema_version FROM gemini_call_ledger_meta"
         ).fetchone() == (1,)
@@ -657,7 +657,7 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
     path = project_tmp / "gemini-schema-two.sqlite3"
     ledger = GeminiCallLedger(project_tmp.parents[2], path)
     await ledger.reserve(GeminiCallRole.PLANNER, "schema-two-budget")
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         _drop_commit_tokens(connection)
         connection.execute(
             "UPDATE gemini_call_ledger_meta "
@@ -666,7 +666,7 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
 
     migrated = GeminiCallLedger(project_tmp.parents[2], path)
     assert await migrated.used(GeminiCallRole.PLANNER) == 1
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation "
             "FROM gemini_call_ledger_meta"
@@ -755,7 +755,7 @@ def test_spawned_processes_migrate_legacy_budget_and_fill_only_three_new_slots(
     assert outcomes.count("reserved") == 3
     assert outcomes.count("exhausted") == 2
     assert not any(outcome.startswith("error:") for outcome in outcomes), outcomes
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         assert connection.execute(
             "SELECT schema_version FROM gemini_call_ledger_meta"
         ).fetchone() == (4,)
@@ -858,7 +858,7 @@ def test_ledger_rejects_newer_schema_and_missing_live_database(project_tmp) -> N
     root.mkdir()
     newer_path = root / "runs" / "gemini-newer.sqlite3"
     newer = GeminiCallLedger(root, newer_path)
-    with sqlite3.connect(newer.path) as connection:
+    with closing(sqlite3.connect(newer.path)) as connection, connection:
         connection.execute("UPDATE gemini_call_ledger_meta SET schema_version = 5")
     with pytest.raises(GeminiCallLedgerError, match="schema is incompatible"):
         GeminiCallLedger(root, newer_path)
@@ -897,7 +897,8 @@ def test_ledger_instance_is_revalidated_after_each_use(project_tmp) -> None:
     with (
         pytest.raises(GeminiCallLedgerError, match="instance changed"),
         ledger._connection(),
-        sqlite3.connect(ledger.path) as external,
+        closing(sqlite3.connect(ledger.path)) as external,
+        external,
     ):
         external.execute(
             "UPDATE gemini_call_ledger_meta SET store_instance_id = ?",
@@ -913,16 +914,20 @@ async def test_same_inode_same_instance_ledger_snapshot_rollback_is_rejected(
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "generation-budget")
     snapshot = project_tmp / "gemini-generation-snapshot.sqlite3"
     with (
-        sqlite3.connect(ledger.path) as source,
-        sqlite3.connect(snapshot) as destination,
+        closing(sqlite3.connect(ledger.path)) as source,
+        source,
+        closing(sqlite3.connect(snapshot)) as destination,
+        destination,
     ):
         source.backup(destination)
     assert await ledger.claim_transport_attempt(reservation)
     identity_before = ledger.path.lstat()
 
     with (
-        sqlite3.connect(snapshot) as source,
-        sqlite3.connect(ledger.path) as destination,
+        closing(sqlite3.connect(snapshot)) as source,
+        source,
+        closing(sqlite3.connect(ledger.path)) as destination,
+        destination,
     ):
         source.backup(destination)
     identity_after = ledger.path.lstat()
@@ -949,7 +954,7 @@ async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
 ) -> None:
     ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-schema-three.sqlite3")
     await ledger.reserve(GeminiCallRole.PLANNER, "schema-three-budget")
-    with sqlite3.connect(ledger.path) as connection:
+    with closing(sqlite3.connect(ledger.path)) as connection, connection:
         _drop_commit_tokens(connection)
         connection.execute("UPDATE gemini_call_ledger_meta SET schema_version = 3")
         before = connection.execute(
@@ -958,7 +963,7 @@ async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
 
     migrated = GeminiCallLedger(project_tmp, ledger.path)
     assert await migrated.used(GeminiCallRole.PLANNER) == 1
-    with sqlite3.connect(ledger.path) as connection:
+    with closing(sqlite3.connect(ledger.path)) as connection, connection:
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation "
             "FROM gemini_call_ledger_meta"
@@ -972,7 +977,7 @@ async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
     assert (meta[1], meta[2]) == (before[0], before[1] + 1)
     assert tokens == [(before[1] + 1,)]
     await migrated.reserve(GeminiCallRole.PLANNER, "schema-three-next")
-    with sqlite3.connect(ledger.path) as connection:
+    with closing(sqlite3.connect(ledger.path)) as connection, connection:
         tokens = connection.execute(
             "SELECT generation FROM gemini_call_ledger_commit_tokens ORDER BY generation"
         ).fetchall()
@@ -983,7 +988,7 @@ async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
 async def test_schema_four_ledger_without_its_current_token_fails_closed(project_tmp) -> None:
     ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-token-missing.sqlite3")
     await ledger.reserve(GeminiCallRole.PLANNER, "token-missing")
-    with sqlite3.connect(ledger.path) as connection:
+    with closing(sqlite3.connect(ledger.path)) as connection, connection:
         _drop_commit_tokens(connection)
         for statement in commit_token_table_statements("gemini_call_ledger_commit_tokens"):
             connection.execute(statement)
@@ -1014,7 +1019,7 @@ def test_older_build_ledger_write_without_a_token_is_named_by_generation(project
 def test_ledger_commit_tokens_are_immutable(project_tmp) -> None:
     ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-token-immutable.sqlite3")
     asyncio.run(ledger.reserve(GeminiCallRole.PLANNER, "token-immutable"))
-    with sqlite3.connect(ledger.path) as connection:
+    with closing(sqlite3.connect(ledger.path)) as connection, connection:
         for statement in (
             "UPDATE gemini_call_ledger_commit_tokens SET token = token",
             "DELETE FROM gemini_call_ledger_commit_tokens",

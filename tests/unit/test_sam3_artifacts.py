@@ -70,6 +70,7 @@ def _manifest() -> tuple[ArtifactManifest, dict[str, bytes]]:
 def _resolved(root: Path):
     return resolve_runtime_settings(
         RuntimeSettings(
+            verification={"independence_scope": "model"},
             profile="sam3-artifact-test",
             segmentation=managed_segmentation_settings(),
         ),

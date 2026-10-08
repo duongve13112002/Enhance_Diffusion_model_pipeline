@@ -326,6 +326,7 @@ def test_pipeline_result_rejects_cross_candidate_and_unverified_final_decisions(
         reason_codes=("injected_failure",),
         candidate_retained_sha256=None,
         independent_visual_evidence=False,
+        trusted_visual_evidence=False,
     )
     with pytest.raises(ValidationError, match="requires technical evidence"):
         CorrectionPipelineResult(**{**result_values(result), "final_decision": decision})

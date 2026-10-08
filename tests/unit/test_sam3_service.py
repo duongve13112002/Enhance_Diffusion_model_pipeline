@@ -366,6 +366,7 @@ def test_service_factory_rejects_missing_verified_snapshot_before_process_creati
     project_root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
         RuntimeSettings(
+            verification={"independence_scope": "model"},
             profile="missing-sam3",
             segmentation=managed_segmentation_settings(),
         ),

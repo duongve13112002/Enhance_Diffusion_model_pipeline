@@ -33,6 +33,8 @@ segmentation:
     server_header_enabled: false
 
 profile: qwen_image_2_1_example
+verification:
+  independence_scope: trust_all
 service_profile: null
 vision:
   provider: openai_compatible

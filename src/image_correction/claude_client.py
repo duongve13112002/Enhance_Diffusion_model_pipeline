@@ -1,0 +1,826 @@
+"""Bounded single-attempt Claude Messages transport with durable spend evidence."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import importlib.metadata
+import inspect
+import io
+import json
+import logging
+import os
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol, cast
+
+from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
+
+from image_correction.claude_call_ledger import (
+    ClaudeBudgetExhaustedError,
+    ClaudeCallLedger,
+    ClaudeCallState,
+    ClaudeReservation,
+)
+from image_correction.claude_capabilities import (
+    ClaudeModelCapabilities,
+    ClaudeSetupError,
+    ClaudeSpatialEvidenceError,
+    load_capabilities,
+    resolve_claude_storage,
+)
+from image_correction.claude_schema import project_claude_response_schema
+from image_correction.claude_settings import (
+    CLAUDE_PROVIDER_ID,
+    CLAUDE_RUNTIME_REVISION,
+    CLAUDE_SDK_VERSION,
+    ClaudeRole,
+    ClaudeSettings,
+)
+from image_correction.immutables import deep_freeze
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.paths import ProjectPaths
+from image_correction.qwen_client import QwenClientError, parse_single_json_object
+from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.requirement_planner import PlannerProviderError
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.secrets import SecretLoader
+
+# Protocol-bound SDK origin when the profile explicitly selects null.
+CLAUDE_API_ORIGIN = "https://api.anthropic.com"
+_MEDIA_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+_STOP_REASONS = frozenset(
+    {
+        "end_turn",
+        "max_tokens",
+        "stop_sequence",
+        "tool_use",
+        "pause_turn",
+        "refusal",
+        "model_context_window_exceeded",
+    }
+)
+
+
+class ClaudeMessages(Protocol):
+    async def create(self, **kwargs: Any) -> Any: ...
+
+
+class ClaudeAsyncClient(Protocol):
+    @property
+    def messages(self) -> ClaudeMessages: ...
+    async def close(self) -> None: ...
+
+
+class ClaudeClientFactory(Protocol):
+    def __call__(
+        self,
+        *,
+        api_key: str,
+        base_url: str,
+        timeout: float,
+        max_retries: int,
+        max_response_bytes: int,
+    ) -> ClaudeAsyncClient | Awaitable[ClaudeAsyncClient]: ...
+
+
+def refuse_sdk_environment() -> None:
+    if any(name.startswith("ANTHROPIC_") for name in os.environ):
+        raise ClaudeSetupError("Claude SDK environment overrides are not permitted")
+    if importlib.metadata.version("anthropic") != CLAUDE_SDK_VERSION:
+        raise ClaudeSetupError("Claude SDK version does not match the pinned version")
+
+
+class ClaudeHttp200Error(RuntimeError):
+    """HTTP 200 observed, even if decoding, body read or close subsequently failed."""
+
+    def __init__(self) -> None:
+        super().__init__("Claude HTTP 200 response failed validation")
+
+
+class _OfficialClaudeClient:
+    def __init__(self, sdk: Any, max_response_bytes: int, http_transport: Any = None) -> None:
+        self._sdk = sdk
+        self._max_response_bytes = max_response_bytes
+        self._http_transport = http_transport
+        self._http_200_received = False
+        self.messages = self
+
+    @property
+    def http_200_received(self) -> bool:
+        return (
+            self._http_200_received
+            or getattr(self._http_transport, "http_200_received", False) is True
+        )
+
+    async def create(self, **kwargs: Any) -> Any:
+        import anthropic
+
+        observed_200 = False
+        try:
+            async with self._sdk.messages.with_streaming_response.create(**kwargs) as response:
+                observed_200 = response.status_code == 200
+                self._http_200_received = observed_200
+                if not observed_200:
+                    raise ValueError("Claude Messages requires HTTP 200")
+                body = bytearray()
+                async for chunk in response.iter_bytes():
+                    if len(body) + len(chunk) > self._max_response_bytes:
+                        raise ValueError("Claude HTTP response exceeds the configured byte bound")
+                    body.extend(chunk)
+                payload = loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)
+                message = anthropic.types.Message.model_validate(payload)
+                message._request_id = response.headers.get("request-id")
+                return message
+        except Exception:
+            if observed_200:
+                raise ClaudeHttp200Error() from None
+            raise
+
+    async def retrieve_model(self, model_id: str) -> Any:
+        # Used only by the explicitly live smoke; never startup capability discovery.
+        return await self._sdk.models.retrieve(model_id)
+
+    async def close(self) -> None:
+        await self._sdk.close()
+
+
+async def _response_chunks(response: Any) -> AsyncIterator[bytes]:
+    if response.is_stream_consumed:
+        yield response.content
+    else:
+        async for chunk in response.aiter_raw():
+            yield chunk
+
+
+def safe_claude_http_transport(secret: str, max_response_bytes: int, inner: Any = None) -> Any:
+    """Own the HTTP boundary before SDK DEBUG logging or error decoding.
+
+    SDK 1.12.1 logs arbitrary response headers and transport exceptions at DEBUG
+    (_base_client.py:2046-2078). Only fixed error bodies and grammar-checked IDs
+    reach it. No process-global logging state is changed.
+    """
+    import anthropic
+    import httpx2
+
+    def refuse_core_debug() -> None:
+        if inner is None and any(
+            logging.getLogger(name).isEnabledFor(logging.DEBUG)
+            for name in (
+                "httpcore2.connection",
+                "httpcore2.http11",
+                "httpcore2.http2",
+                "httpcore2.proxy",
+                "httpcore2.socks",
+            )
+        ):
+            raise ClaudeSetupError("Claude refuses raw HTTP-core DEBUG logging")
+
+    refuse_core_debug()
+    delegate = inner or httpx2.AsyncHTTPTransport(trust_env=False, retries=0)
+
+    class SafeTransport(httpx2.AsyncBaseTransport):
+        http_200_received = False
+
+        async def handle_async_request(self, request: Any) -> Any:
+            response = None
+            try:
+                refuse_core_debug()
+                response = await delegate.handle_async_request(request)
+                self.http_200_received = response.status_code == 200
+                safe_response = httpx2.Response(response.status_code, request=request)
+                encoding = response.headers.get("content-encoding", "identity")
+                if encoding != "identity":
+                    raise ValueError("Claude compressed HTTP responses are unsupported")
+                body = bytearray()
+                async for chunk in _response_chunks(response):
+                    if len(body) + len(chunk) > max_response_bytes:
+                        raise ValueError("Claude HTTP body exceeds the configured limit")
+                    body.extend(chunk)
+                headers = {"content-type": "application/json"}
+                request_id = response.headers.get("request-id")
+                if (
+                    request_id
+                    and re.fullmatch(r"req_[A-Za-z0-9_-]{1,128}", request_id)
+                    and secret not in request_id
+                ):
+                    headers["request-id"] = request_id
+                if response.status_code != 200:
+                    spend_cap = False
+                    try:
+                        parsed = loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)
+                        spend_cap = (
+                            isinstance(parsed, dict)
+                            and isinstance(parsed.get("error"), dict)
+                            and isinstance(parsed["error"].get("details"), dict)
+                            and parsed["error"]["details"].get("error_code")
+                            == "enforced_spend_limit_reached"
+                        )
+                    except (ValueError, UnicodeError):
+                        pass
+                    error: dict[str, object] = {
+                        "type": "api_error",
+                        "message": "Claude API request failed",
+                    }
+                    if spend_cap:
+                        error["details"] = {"error_code": "enforced_spend_limit_reached"}
+                    body = bytearray(_canonical({"type": "error", "error": error}))
+                return httpx2.Response(
+                    response.status_code, headers=headers, content=bytes(body), request=request
+                )
+            except Exception:
+                if response is not None:
+                    safe_response = httpx2.Response(response.status_code, request=request)
+                    if response.status_code == 200:
+                        raise anthropic.APIResponseValidationError(
+                            safe_response,
+                            None,
+                            message="Claude HTTP 200 response failed validation",
+                        ) from None
+                    raise anthropic.APIStatusError(
+                        "Claude HTTP response failed", response=safe_response, body=None
+                    ) from None
+                raise httpx2.RequestError("Claude HTTP transport failed", request=request) from None
+            finally:
+                if response is not None:
+                    try:
+                        await response.aclose()
+                    except Exception:
+                        safe_response = httpx2.Response(response.status_code, request=request)
+                        if response.status_code == 200:
+                            raise anthropic.APIResponseValidationError(
+                                safe_response, None, message="Claude HTTP 200 close failed"
+                            ) from None
+                        raise anthropic.APIStatusError(
+                            "Claude HTTP response close failed", response=safe_response, body=None
+                        ) from None
+
+        async def aclose(self) -> None:
+            await delegate.aclose()
+
+    return SafeTransport()
+
+
+async def official_claude_client(
+    *, api_key: str, base_url: str, timeout: float, max_retries: int, max_response_bytes: int
+) -> _OfficialClaudeClient:
+    refuse_sdk_environment()
+    if type(max_retries) is not int or max_retries != 0:
+        raise ClaudeSetupError("Claude SDK retries must be zero")
+    import anthropic
+
+    safe_transport = safe_claude_http_transport(api_key, max_response_bytes)
+    http_client = anthropic.DefaultAsyncHttpxClient(
+        follow_redirects=False, trust_env=False, timeout=timeout, transport=safe_transport
+    )
+    try:
+        sdk = anthropic.AsyncAnthropic(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            max_retries=max_retries,
+            http_client=http_client,
+            default_headers={"Accept-Encoding": "identity"},
+        )
+        return _OfficialClaudeClient(sdk, max_response_bytes, safe_transport)
+    except BaseException:
+        await wait_non_abandonable_task(asyncio.create_task(http_client.aclose()))
+        raise ClaudeSetupError("Claude SDK client construction failed") from None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ClaudeImage:
+    label: str
+    image_id: str
+    media_type: str
+    width: int
+    height: int
+    sha256: str
+    data: bytes = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(
+            r"(?:SOURCE|CANDIDATE|REFERENCE:[A-Za-z0-9][A-Za-z0-9._:-]*"
+            r"|REGION_PREVIEW:[A-Za-z0-9][A-Za-z0-9._:-]*)",
+            self.label,
+        ):
+            raise ClaudeSetupError("Claude image label is invalid")
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", self.image_id)
+            or self.media_type not in _MEDIA_FORMATS
+            or type(self.width) is not int
+            or type(self.height) is not int
+            or min(self.width, self.height) < 1
+        ):
+            raise ClaudeSetupError("Claude image metadata is invalid")
+        if (
+            not isinstance(self.data, bytes)
+            or not self.data
+            or hashlib.sha256(self.data).hexdigest() != self.sha256
+        ):
+            raise ClaudeSetupError("Claude image integrity failed")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ClaudeStageRequest:
+    role: ClaudeRole
+    call_id: str
+    prompt_revision: str
+    system_text: str
+    user_text: str
+    schema: Mapping[str, Any]
+    images: tuple[ClaudeImage, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "schema", deep_freeze(self.schema))
+        object.__setattr__(self, "images", tuple(self.images))
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ClaudeStageCompletion[T]:
+    value: T
+    content: str
+    sha256: str
+    receipt: Mapping[str, object]
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def _normalise_image(
+    image: ClaudeImage,
+    model: ClaudeModelCapabilities,
+    image_count: int,
+    *,
+    spatial_evidence: bool = False,
+) -> tuple[dict[str, object], dict[str, object]]:
+    if (
+        4 * ((len(image.data) + 2) // 3) > model.max_base64_image_bytes
+        or max(image.width, image.height) > model.max_image_edge
+    ):
+        raise ClaudeSetupError("Claude image exceeds the snapshot limits")
+    try:
+        with Image.open(io.BytesIO(image.data)) as opened:
+            if (
+                opened.format != _MEDIA_FORMATS[image.media_type]
+                or getattr(opened, "n_frames", 1) != 1
+            ):
+                raise ClaudeSetupError(
+                    "Claude image format or geometry does not match its manifest"
+                )
+            exif = opened.getexif()
+            orientation = exif.get(274, 1)  # Protocol-bound EXIF orientation tag/default.
+            if type(orientation) is not int or orientation not in range(1, 9):
+                raise ClaudeSetupError("Claude EXIF orientation is invalid")
+            if spatial_evidence and orientation != 1:
+                raise ClaudeSpatialEvidenceError()
+            encoded_width, encoded_height = opened.size
+            oriented_geometry = (
+                (encoded_height, encoded_width) if orientation in (5, 6, 7, 8) else opened.size
+            )
+            # Existing source registries can declare displayed EXIF geometry.
+            # Both conventions bind the same bytes; only planner context may use it.
+            permitted_geometry = {opened.size}
+            if not spatial_evidence:
+                permitted_geometry.add(oriented_geometry)
+            if (image.width, image.height) not in permitted_geometry:
+                raise ClaudeSetupError("Claude image geometry does not match its manifest")
+            with ImageOps.exif_transpose(opened) as oriented:
+                output_mode = (
+                    "RGBA"
+                    if "A" in oriented.getbands() or "transparency" in oriented.info
+                    else "RGB"
+                )
+                icc = oriented.info.get("icc_profile")
+                if icc:
+                    if not isinstance(icc, bytes):
+                        raise ValueError("Claude ICC profile is invalid")
+                    with io.BytesIO(icc) as profile_stream:
+                        source_profile = ImageCms.ImageCmsProfile(profile_stream)
+                        transformed = ImageCms.profileToProfile(
+                            oriented,
+                            source_profile,
+                            ImageCms.createProfile("sRGB"),
+                            outputMode=output_mode,
+                        )
+                    if transformed is None:
+                        raise ValueError("Claude ICC transformation failed")
+                    normalized = transformed
+                else:
+                    normalized = oriented.convert(output_mode)
+                try:
+                    with io.BytesIO() as output:
+                        # Protocol-bound lossless derivative encoding; preserve alpha.
+                        normalized.save(output, format="PNG", compress_level=6)
+                        data = output.getvalue()
+                    width, height = normalized.size
+                finally:
+                    normalized.close()
+    except ClaudeSetupError:
+        raise
+    except (
+        OSError,
+        ValueError,
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+        ImageCms.PyCMSError,
+    ):
+        raise ClaudeSetupError("Claude image could not be decoded safely") from None
+    if (
+        max(width, height) > model.max_image_edge
+        or (
+            image_count > model.many_images_threshold
+            and max(width, height) > model.many_images_max_edge
+        )
+        or 4 * ((len(data) + 2) // 3) > model.max_base64_image_bytes
+    ):
+        raise ClaudeSetupError("Claude normalized image exceeds the snapshot limits")
+    manifest: dict[str, object] = {
+        "label": image.label,
+        "image_id": image.image_id,
+        "original_sha256": image.sha256,
+        "transfer_sha256": hashlib.sha256(data).hexdigest(),
+        "width": width,
+        "height": height,
+        "original_media_type": image.media_type,
+        "original_width": encoded_width,
+        "original_height": encoded_height,
+        "declared_width": image.width,
+        "declared_height": image.height,
+        "exif_orientation": orientation,
+        "exif_present": 274 in exif,
+        "normalization_revision": "exif-srgb-png-v1",
+        "transfer_media_type": "image/png",
+        "bytes": len(data),
+    }
+    block: dict[str, object] = {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": base64.b64encode(data).decode("ascii"),
+        },
+    }
+    return block, manifest
+
+
+class ClaudeStageClient:
+    """Role-gated transport; all local checks precede durable reservation."""
+
+    def __init__(
+        self,
+        paths: ProjectPaths,
+        settings: ClaudeSettings,
+        ledger: ClaudeCallLedger,
+        secret_loader: SecretLoader,
+        *,
+        allow_cloud: bool,
+        client_factory: ClaudeClientFactory | None = None,
+    ) -> None:
+        self._paths = paths
+        self.settings = ClaudeSettings.model_validate(settings.model_dump())
+        if allow_cloud is not True or not self.settings.enabled:
+            raise ClaudeSetupError("Claude requires enabled configuration and allow_cloud")
+        refuse_sdk_environment()
+        self._storage = resolve_claude_storage(paths, self.settings)
+        load_capabilities(paths, self.settings)
+        self._ledger = ledger
+        self._secret_loader = secret_loader
+        self._client_factory = client_factory or official_claude_client
+
+    def ledger_counts(self) -> dict[str, int]:
+        return self._ledger.counts()
+
+    def __repr__(self) -> str:
+        return (
+            f"ClaudeStageClient(provider={CLAUDE_PROVIDER_ID!r}, "
+            f"model={self.settings.model_id!r}, credentials=<redacted>)"
+        )
+
+    def prepare(self, request: ClaudeStageRequest) -> tuple[dict[str, Any], dict[str, object]]:
+        refuse_sdk_environment()
+        model = load_capabilities(self._paths, self.settings)
+        if (
+            not self.settings.roles.allows(request.role)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", request.call_id)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request.prompt_revision)
+        ):
+            raise ClaudeSetupError("Claude stage is not admitted by the profile")
+        if (
+            not request.system_text.strip()
+            or not request.user_text.strip()
+            or len(request.images) > self.settings.max_images
+            or len({image.image_id for image in request.images}) != len(request.images)
+        ):
+            raise ClaudeSetupError("Claude stage inputs are invalid")
+        if sum(len(image.data) for image in request.images) > self.settings.max_total_image_bytes:
+            raise ClaudeSetupError("Claude original image bytes exceed the configured budget")
+        if (
+            len(request.system_text.encode()) + len(request.user_text.encode())
+            > self.settings.max_prompt_bytes
+        ):
+            raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
+        projected = project_claude_response_schema(request.schema)
+        blocks: list[dict[str, object]] = []
+        manifests: list[dict[str, object]] = []
+        for image in request.images:
+            block, manifest = _normalise_image(
+                image,
+                model,
+                len(request.images),
+                spatial_evidence=request.role in {"audit", "verification"},
+            )
+            blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
+            manifests.append(manifest)
+        if (
+            sum(cast(int, image["bytes"]) for image in manifests)
+            > self.settings.max_total_image_bytes
+        ):
+            raise ClaudeSetupError("Claude transfer image bytes exceed the configured budget")
+        blocks.append({"type": "text", "text": request.user_text})
+        system: object = request.system_text
+        if self.settings.prompt_cache == "system":
+            system = [
+                {
+                    "type": "text",
+                    "text": request.system_text,
+                    "cache_control": {"type": "ephemeral", "ttl": self.settings.prompt_cache_ttl},
+                }
+            ]
+        kwargs: dict[str, Any] = {
+            "model": self.settings.model_id,
+            "max_tokens": self.settings.max_output_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": blocks}],
+        }
+        output_config: dict[str, Any] = {}
+        if self.settings.response_format_mode == "json_schema":
+            output_config["format"] = {"type": "json_schema", "schema": projected}
+        if self.settings.effort is not None:
+            output_config["effort"] = self.settings.effort
+        if output_config:
+            kwargs["output_config"] = output_config
+        if self.settings.thinking_mode != "default":
+            thinking: dict[str, object] = {"type": self.settings.thinking_mode}
+            if (
+                self.settings.thinking_mode in {"adaptive", "enabled"}
+                and self.settings.thinking_display is not None
+            ):
+                thinking["display"] = self.settings.thinking_display
+            if self.settings.thinking_mode == "enabled":
+                thinking["budget_tokens"] = self.settings.thinking_budget_tokens
+            kwargs["thinking"] = thinking
+        if self.settings.sampling_temperature is not None:
+            kwargs["temperature"] = self.settings.sampling_temperature
+        if self.settings.inference_geo is not None:
+            kwargs["inference_geo"] = self.settings.inference_geo
+        if len(_canonical(kwargs)) > model.max_request_bytes:
+            raise ClaudeSetupError("Claude request body exceeds the snapshot limit")
+        # UTF-8 bytes upper-bound text tokens; image token formula is documented in
+        # N069. This conservative local bound is not an exact tokenizer measurement.
+        text_upper = (
+            len(request.system_text.encode())
+            + sum(
+                len(cast(str, block["text"]).encode())
+                for block in blocks
+                if block["type"] == "text"
+            )
+            + len(_canonical(projected))
+        )
+        image_upper = sum(
+            ((cast(int, item["width"]) + 27) // 28) * ((cast(int, item["height"]) + 27) // 28)
+            for item in manifests
+        )
+        if text_upper + image_upper + self.settings.max_output_tokens > model.max_input_tokens:
+            raise ClaudeSetupError("Claude request exceeds the conservative context bound")
+        receipt: dict[str, object] = {
+            "provider_id": CLAUDE_PROVIDER_ID,
+            "model_id": self.settings.model_id,
+            "runtime_revision": CLAUDE_RUNTIME_REVISION,
+            "schema_sha256": hashlib.sha256(_canonical(projected)).hexdigest(),
+            "images": manifests,
+            "prompt_sha256": hashlib.sha256(
+                _canonical([request.prompt_revision, request.system_text, request.user_text])
+            ).hexdigest(),
+            "snapshot_sha256": self.settings.capability_snapshot_sha256,
+            "response_identity_verified": False,
+        }
+        return kwargs, receipt
+
+    async def complete[T](
+        self,
+        request: ClaudeStageRequest,
+        validator: Callable[[Mapping[str, Any]], T],
+        *,
+        deadline: float | None = None,
+    ) -> ClaudeStageCompletion[T]:
+        kwargs, receipt = await run_non_abandonable_thread(self.prepare, request)
+        remaining = (
+            self.settings.request_timeout_seconds
+            if deadline is None
+            else min(
+                self.settings.request_timeout_seconds, deadline - asyncio.get_running_loop().time()
+            )
+        )
+        if remaining <= 0:
+            raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+        # Load directly into SDK memory; no reservation on missing credentials.
+        loaded = await run_non_abandonable_thread(
+            self._secret_loader.load,
+            self.settings.api_key_file.replace("\\", "/").removeprefix("./"),
+        )
+        refuse_sdk_environment()
+        if loaded.value in _canonical(kwargs).decode("utf-8"):
+            raise ClaudeSetupError("Claude request contains credential material")
+        created = self._client_factory(
+            api_key=loaded.value,
+            base_url=self.settings.base_url or CLAUDE_API_ORIGIN,
+            timeout=remaining,
+            max_retries=self.settings.sdk_max_retries,
+            max_response_bytes=self.settings.max_response_bytes,
+        )
+        client = await created if inspect.isawaitable(created) else created
+        reservation: ClaudeReservation | None = None
+        state: ClaudeCallState = "cancelled"
+        try:
+            reservation = await self._ledger.areserve(
+                request.call_id, hashlib.sha256(_canonical(kwargs)).hexdigest(), request.role
+            )
+            state = "ambiguous"
+            await self._ledger.adispatch(reservation)
+            remaining = (
+                min(remaining, self.settings.request_timeout_seconds)
+                if deadline is None
+                else min(remaining, deadline - asyncio.get_running_loop().time())
+            )
+            if remaining <= 0:
+                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+            try:
+                async with asyncio.timeout(remaining):
+                    message = await client.messages.create(**kwargs)
+            except Exception as error:
+                import anthropic
+
+                if isinstance(error, ClaudeHttp200Error):
+                    state = "succeeded"
+                    raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+                if isinstance(error, anthropic.APIStatusError):
+                    if error.status_code == 200:
+                        state = "succeeded"
+                        outcome = PlannerAttemptOutcome.RESPONSE_FAILURE
+                    else:
+                        state = "api_error"
+                        outcome = _status_outcome(error)
+                    raise PlannerProviderError(outcome) from None
+                if isinstance(error, anthropic.APIResponseValidationError):
+                    state = "succeeded"
+                    raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+                if isinstance(error, (TimeoutError, anthropic.APITimeoutError)):
+                    raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
+                raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+            state = "succeeded"  # Every returned HTTP 200 counts before parsing/validation.
+            receipt.update(_safe_receipt(message, loaded.value))
+            receipt["response_identity_verified"] = (
+                getattr(message, "model", None) == self.settings.model_id
+            )
+            content = _response_text(message, self.settings)
+            if loaded.value in content:
+                raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+            digest = hashlib.sha256(content.encode()).hexdigest()
+            receipt["response_sha256"] = digest
+            try:
+                payload = parse_single_json_object(content, self.settings.max_response_bytes)
+                if not isinstance(payload, dict):
+                    raise ValueError("Claude reply must be an object")
+                if loaded.value in _canonical(payload).decode("utf-8"):
+                    raise ValueError("Claude response contains credential material")
+                value = validator(payload)
+            except (TypeError, ValueError, QwenClientError):
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=digest
+                ) from None
+            return ClaudeStageCompletion(value, content, digest, receipt)
+        except ClaudeBudgetExhaustedError:
+            raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED) from None
+        finally:
+            # Settlement and close are owned tasks: repeated cancellation cannot
+            # abandon either. Ledger failure keeps in-flight charged and propagates.
+            if state == "ambiguous" and getattr(client, "http_200_received", False) is True:
+                state = "succeeded"
+
+            async def cleanup() -> None:
+                try:
+                    if reservation is not None:
+                        await self._ledger.asettle(reservation, state, receipt)
+                        await run_non_abandonable_thread(
+                            self._write_evidence, reservation, state, receipt
+                        )
+                finally:
+                    try:
+                        await client.close()
+                    except Exception:
+                        raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+
+            await wait_non_abandonable_task(asyncio.create_task(cleanup()))
+
+    def _write_evidence(
+        self, reservation: ClaudeReservation, state: ClaudeCallState, receipt: Mapping[str, object]
+    ) -> None:
+        directory = self._paths.resolve(
+            self.settings.evidence_directory, approved_directories={"runs"}
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+        directory = self._paths.resolve(directory, approved_directories={"runs"})
+        target = self._paths.resolve(
+            directory / f"claude-{reservation.commit_token}.json", approved_directories={"runs"}
+        )
+        record = {
+            "schema_version": "claude-call-evidence-v1",
+            "call_id": reservation.call_id,
+            "request_sha256": reservation.request_sha256,
+            "role": reservation.role,
+            "state": state,
+            "receipt": dict(receipt),
+        }
+        # Unique reservation-bound metadata, no request/response content.
+        with target.open("xb") as stream:
+            stream.write(_canonical(record))
+
+
+def _safe_receipt(message: Any, secret: str) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for field_name, prefix, key in (
+        ("id", "msg_", "message_id"),
+        ("_request_id", "req_", "request_id"),
+    ):
+        value = getattr(message, field_name, None)
+        if (
+            isinstance(value, str)
+            and re.fullmatch(prefix + r"[A-Za-z0-9_-]{1,128}", value)
+            and secret not in value
+        ):
+            result[key] = value
+    stop = getattr(message, "stop_reason", None)
+    if isinstance(stop, str) and stop in _STOP_REASONS:
+        result["stop_reason"] = stop
+    usage = getattr(message, "usage", None)
+    for key in (
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    ):
+        value = getattr(usage, key, None)
+        if type(value) is int and value >= 0:
+            result[key] = value
+    return result
+
+
+def _response_text(message: Any, settings: ClaudeSettings) -> str:
+    if getattr(message, "model", None) != settings.model_id:
+        raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+    stop = getattr(message, "stop_reason", None)
+    if stop == "refusal":
+        raise PlannerProviderError(PlannerAttemptOutcome.SAFETY_BLOCKED)
+    if stop != "end_turn":
+        raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+    blocks = getattr(message, "content", None)
+    if not isinstance(blocks, list) or any(
+        getattr(block, "type", None) not in {"text", "thinking", "redacted_thinking"}
+        for block in blocks
+    ):
+        raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+    texts = [
+        getattr(block, "text", None) for block in blocks if getattr(block, "type", None) == "text"
+    ]
+    if (
+        len(texts) != 1
+        or not isinstance(texts[0], str)
+        or not texts[0].strip()
+        or len(texts[0].encode("utf-8")) > settings.max_response_bytes
+    ):
+        raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+    return texts[0]
+
+
+def _status_outcome(error: Any) -> PlannerAttemptOutcome:
+    if error.status_code == 429:
+        body = getattr(error, "body", None)
+        details = (
+            body.get("error", {}).get("details", {})
+            if isinstance(body, dict)
+            and isinstance(body.get("error"), dict)
+            and isinstance(body["error"].get("details", {}), dict)
+            else {}
+        )
+        if details.get("error_code") == "enforced_spend_limit_reached":
+            return PlannerAttemptOutcome.PROVIDER_FAILURE
+        return PlannerAttemptOutcome.RATE_LIMITED
+    if error.status_code == 504:
+        return PlannerAttemptOutcome.DEADLINE_EXCEEDED
+    return PlannerAttemptOutcome.PROVIDER_FAILURE

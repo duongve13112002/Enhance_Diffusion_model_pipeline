@@ -82,15 +82,16 @@ class FinalResultDecision(VerificationModel):
     ]
     candidate_retained_sha256: Sha256Digest | None
     independent_visual_evidence: StrictBool
+    trusted_visual_evidence: StrictBool
 
     @model_validator(mode="after")
     def require_unique_reasons(self) -> Self:
         if len(self.reason_codes) != len(set(self.reason_codes)):
             raise ValueError("final result reason codes must be unique")
         if self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS and (
-            self.candidate_retained_sha256 is None or not self.independent_visual_evidence
+            self.candidate_retained_sha256 is None or not self.trusted_visual_evidence
         ):
-            raise ValueError("accepted automation requires a candidate and independent evidence")
+            raise ValueError("accepted automation requires a candidate and trusted evidence")
         return self
 
 
@@ -215,21 +216,23 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         review_reasons.append("verifier_uncertainty")
     if has_uncertain_issue:
         review_reasons.append("uncertain_new_issue")
-    if not is_independent:
-        review_reasons.append("visual_evidence_not_independent")
+    if not visual.provenance.is_trusted_verifier:
+        review_reasons.append("visual_evidence_not_trusted")
     if review_reasons:
         return _decision(
             FinalResultStatus.NEEDS_REVIEW,
             tuple(review_reasons),
             technical,
             independent=is_independent,
+            trusted=visual.provenance.is_trusted_verifier,
         )
 
     return _decision(
         FinalResultStatus.PASSED_AUTOMATED_CHECKS,
         ("all_automated_checks_passed",),
         technical,
-        independent=True,
+        independent=is_independent,
+        trusted=True,
     )
 
 
@@ -260,10 +263,12 @@ def _decision(
     technical: TechnicalVerificationReport | None = None,
     *,
     independent: bool = False,
+    trusted: bool = False,
 ) -> FinalResultDecision:
     return FinalResultDecision(
         status=status,
         reason_codes=reasons,
         candidate_retained_sha256=None if technical is None else technical.candidate_sha256,
         independent_visual_evidence=independent,
+        trusted_visual_evidence=trusted,
     )
