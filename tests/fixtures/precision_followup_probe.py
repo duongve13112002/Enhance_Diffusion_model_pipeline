@@ -53,7 +53,7 @@ if case == "sam3_parity":
         segmentation=segmentation,
     )
     resolved = resolve_runtime_settings(settings, ROOT)
-    output = Path(os.environ["TEMP"]) / ("parity-" + str(os.getpid()))
+    output = ROOT / ".tmp" / "precision-probe" / ("parity-" + str(os.getpid()))
     # The real startup precedes path access and every adapter construction.
     original = parity.resolve_project_path
     parity.resolve_project_path = lambda *args, **kwargs: check_startup()
@@ -85,7 +85,7 @@ elif case == "flux2_reference_smoke":
 
     # This tiny project and its fixtures are test-owned; no real artifacts are read.
     # Project-local scratch, removed after the probe (CLAUDE.md s6, decision 109).
-    scratch = Path.cwd() / ".tmp" / "precision-probe" / ("reference-" + str(os.getpid()))
+    scratch = ROOT / ".tmp" / "precision-probe" / ("reference-" + str(os.getpid()))
     try:
         config = replace(
             _backend(scratch),
