@@ -3,35 +3,15 @@
 Live status. Closed history is archived verbatim (documentation release 0.22, 2026-10-07):
 [archive/STATUS_THROUGH_R2.md](archive/STATUS_THROUGH_R2.md) (everything up to the R2 requalification close, including every numbered user decision 1-157 and the R2 task chronicle) and [archive/STATUS_R3_EARLY.md](archive/STATUS_R3_EARLY.md) (R2 close and R3 start, 2026-10-06 to 2026-10-07 midday). Decision provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md). Live snapshot: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Append new entries below the "Current state" block, newest last.
 
-## Current state (2026-10-08 00:40)
+## Current state (2026-10-08 21:00)
 
-- **Plan phase:** R2 code and CI are closed (Windows run 37551919831, Ubuntu run 37556172005). R2-P8FIX is accepted on its branch and merges with the R3 batch (entry "R2 close-out 2026-10-08" below); R2 closes when the final report and artifact are done. R3 work runs on worktree branches and merges as one R3 batch after every branch is reviewed (decisions 146, 161d). Code pushes are held to that batch; docs-only pushes are allowed. Main = docs condense (release 0.22, decision 165 token economy).
-- **Mode:** "With Codex" (decision 163). Claude-scarce (decision 135) until the 21:00 Claude reset. User away since about 19:50: conservative choices are logged as "PM decision pending user review". No Codex fast mode (user, 2026-10-07).
-- **Branches and state:**
-
-| Branch (worktree) | Task | State |
-|---|---|---|
-| `r2-p8fix-20261007` (r2-p8fix) | P8 audit F1/F2 fixes | accepted `4bc3f0e` (attempt 5 Gemini, Sol, Opus READY; PM F1 fix Gemini READY); merges in the R3 batch (stales 8 served routes) |
-| `r3-a3-20261007` (r3-a3) | A3 orchestration, high-risk | attempt 2 `7921bc6`: Gemini READY, Sol FAIL (P1 revoked prepared refs stay executable, P2 expiry cleanup off without references block); attempt 3 Astra running |
-| `r3-store-publish-race-20261007` | STORE-1 | accepted `0dea745` (residuals STORE-P3-1 staging leak, STORE-P3-2 stale handoff hashes, R1 marker lock) |
-| `r3-embedding-gemma2-20261007` | E2 | Gemini READY, Sol FAIL (P2 role-header capability not bound to probe evidence, P3 builder identity); attempt 2 Opus after 21:00 |
-| `r3-a2-digest-v2-20261007` | A2 digest v2 (A2+E2 merge `95d2961`, DV2 `597bec4`) | Sol review READY; Gemini review queued |
-| `r3-bounded-drift-20261006` | R3-P label page v3 | Accepted (Sol + Gemini); user labels returned 2026-10-07 (`.tmp/r3p-labels-v3/returned/labels-filled-preservation-v3-20261007.csv`, the 36 N4 rows) |
-| `r3-qwen-condition-size-20261007` | QCS (decision 164) | Sol phase 1 research/design running; then Gemini pre-mortem, Sol implementation, one-image A/B GPU run, user review |
-| `test-fixture-cleanup-20261007` | `project_tmp` fixture cleanup (root cause of the 5.5 GB `.tmp/tests`) | Gemini attempt 2 queued; then a Sol review |
-| `r3-retrieval-a2`, `r3-auto-retrieval`, `r3-weellm-bump-20261006` | A2, A1, WeeLLM bump | accepted with residuals / phase 1 done; merge in the R3 batch |
-
-- **User decisions 2026-10-07 (provenance in DECISIONS_INDEX):** 163 P8 by Astra, A3 to Astra, label CSV = overall-quality evidence only (sha256 a0a82fbb…, 18 good/9 bad/9 unsure), relabel after the page fix, `requirements.lock` unchanged, docs condense with a cross-family review, npm and gemma pip caches deleted, never delete Codex app data; 164 Qwen condition size configurable (default unchanged), one-image A/B; 165 token economy.
-- **P8 audit (Astra) triage:** F1 (3600 s envelope bound) and F2 (operator child not stopped) go to R2-P8FIX; F3 (report says 3 Gemini calls, records show 25 WP9 + 3 D2 = 28) is a PM wording fix in the R2 final report.
-- **Next:** after 21:00 Opus E2 attempt 2 and Opus final-candidate reviews; then E3 GPU comparison, A3 synthesis on/off measurement, R3 batch merge (expect STATUS/PROJECT_CONTEXT conflicts with `r3-a3`), GPU requalification, push and CI. Codex CLI 0.160.1 update when no Codex job runs; agy `C:\Tools` copy needs the user's admin rerun of setup.ps1.
-- **Residuals carried into R3:**
-  - A1: F1/F1b plan-text index guard is a denylist; F5 twelve ignored local Qwen profiles still use `edit_instruction_v06`; F2/F4/F3/F6 integration fixes pending.
-  - A2: T1-r, T1-b, metadata readable after revoke, stale record blocks the freeze, shared blobs judged by the first entry, orphan bundle file after crash, "5um" and Latin plus CJK refused; RR1-1 test and RR2-F1 Hangul fillers pending.
-  - STORE-1 overlaps `r3-a3`, `r3-depth`, `r3-semantic` (R4); CI-fix-4 P3 (`test_b3_cluster_smoke.py:1625-1630`).
-  - `configs/external-sglang-qwen-image-2-1.example.yaml` fails to load (explicit prompt contract required); owner: A1 profile follow-up.
-  - R2 residuals are in the archive.
-- **Operator actions at the R3 merge:** merge `r2-p8fix-20261007` and apply P8 F5 (`*.local.yaml` in `.gitignore`); add the 11 embedding keys to the 120 ignored `configs/evaluation/*.local.yaml`; never stage `.venv-embedding-gemma2/`; requalify Qwen evidence as v7 and FLUX reference evidence as v2; add `triton` and `triton-windows` to `SERVED_RUNTIME_DISTRIBUTIONS` and requalify SDXL concurrency and every served Images Edit route.
-- **Cleanup:** `.tmp/tests` purge done (about 5.5 GB); C: npm cache 3.34 GB and gemma pip cache 2.00 GB deleted. Deferred: about 23 merged R2 worktrees (about 6 GB with R2 worktrees) after R2 closes; Codex-sandbox-owned pytest dirs need the user's elevated takeown (decision 117).
+- **Plan phase:** R3 work merges into `r3-integration-20261008` (worktree `.tmp/worktrees/r3-integration`); code pushes are held for the R3 batch, docs-only pushes allowed. Main = release 0.23 docs (CLAUDE.md about 32K characters, over budget: condense at the next docs pass). Earlier block archived in [archive/STATUS_R3_EARLY.md](archive/STATUS_R3_EARLY.md).
+- **Mode:** Claude-minimal (decision 172); user present; rules self-checks (decision 183).
+- **Running (Codex Sol):** SQLite merge plus native crash diagnosis (`r3-sqlite-p2`); R3-PREC fix round 1 (`r3-prec`); A3 merge fix a1 with the parent-bound reference authority (decision 190c, `r3-integration`).
+- **Queued:** R3-DINO-SERVICE (190d), R3-SEMANTIC-DEFAULT (187, N068 blockers), R3-AUTO-MODE (190a, pre-mortem first), R3-VERIFIER-SELECT (190b), R3-VLM-SELECT plus prompt enhancement (185/186, pre-mortem ready), GEN-QI21 Generations endpoint (188a, pre-mortem ready), Haiku provider (189), R3-E2E collector, generator and label page (182, spec ready), preservation report mode and label round (184), Qwen/Gemini/Haiku comparison, research notes (stronger VLM, FLUX.2 H200 variant, Qwen-Image T2I serving), doc fixes (`configs/README.md:157` stale; U2 asset-region flags), SAM must-declare validator (N067 k).
+- **Then:** local full suite at code freeze, WeeLLM phase 2 and GPU requalification, push and CI.
+- **User actions open:** Claude key file name under `.secrets/`; confirm decision 190b reading; later label rounds (184b, E2E).
+- **Cleanup pending:** 7 sandbox-locked dirs in `r3-integration/.tmp/review-a3merge-sol/` need a future takeown.
 
 ## User decision 159 (2026-10-07)
 
@@ -302,3 +282,4 @@ The user returned briefly and answered:
 - **Decision 188 (2026-10-08):** one image service per model serves both Generations and Edit (GEN-QI21 becomes "add Images Generations to the Qwen-Image-2.1 service"); DINOv3 ViT-S/16, S+/16, B/16, L/16 (LVD-1689M, 1.76 GB) downloaded by `.tmp/pm-scripts/dinov3_download.py` into `models/n4/dinov3-*` with sha256-verified manifests; Claude API key: Haiku 5.5 only, purpose and budget pending. Pre-mortems saved in `.tmp/pm-state/`: GEN-QI21 (19 attacks), VLM-SELECT and prompt enhancement (24 attacks), R3-E2E collector (25 attacks). PM decisions pending user review: prompt enhancement default off until R3-E2E shows it helps; an enhancement failure falls back to the plain prompt with the fallback recorded in the job evidence; the enhancement call has its own budget, separate from `max_extra_vlm_calls`.
 - **Decision 189 (2026-10-08):** Claude Haiku 5.5 roles and 60-call budget (see [DECISIONS_INDEX](DECISIONS_INDEX.md)); PM bound pending review: stop and report after 20 accumulated API error responses. Key file name pending from the user. DINOv3 download done (4 variants, all sha256 verified against Hugging Face LFS metadata; log `.tmp/pm-state/dinov3-download.log`).
 - **N068 (2026-10-08, PM spot-checked):** blocking-gate inventory. Verified: `result_gate.py:206-219` returns NEEDS_REVIEW `visual_evidence_not_independent` whenever verifier and planner share provider and model (`verification_contracts.py:256-267`), so a Qwen-only deployment can never pass automated checks. Global edits need `allow_global_edit` (request and deployment) and reviewer-approved global regions besides decision 187. A3 fix a1 (Sol) stopped on a product question: may a synthesized ADD child reuse the parent's automatic references (new parent-bound reference authority) or run text-only? Asked the user.
+- **Decision 190 (2026-10-08):** automatic mode on or off by config (PM default off, pending); verifier = Qwen self-check, then Haiku if not good enough (PM reading measure-then-switch, cascade alternative; pending user); A3 ADD child uses parent references via a parent-bound authority (sent to Sol, A3 fix a1); DINO production service, config-selectable family and variant, concurrency, all 8 variants vs labels, v2 vs v3 (36 labels with 3 bad are too few to rank; needs the decision-184b label round). Queued: R3-AUTO-MODE (pre-mortem first), R3-VERIFIER-SELECT, R3-DINO-SERVICE.
