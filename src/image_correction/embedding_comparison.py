@@ -135,15 +135,15 @@ class ComparisonConfig(EvaluationModel):
 
     def resolve_paths(self, root: Path) -> dict[str, Path]:
         paths = {
-            name: resolve_project_path(root, getattr(self, name), require_exists=True)
+            name: resolve_project_path(
+                root, getattr(self, name), require_exists=name == "source_root"
+            )
             for name in ("source_root", "dataset", "dataset_manifest", "sanity_dataset")
         }
         if not (paths["source_root"] / "src/image_correction/__init__.py").is_file():
             raise ValueError("source_root must hold the selected implementation")
         for backend in self.backends:
-            paths[backend.family + "_profile"] = resolve_project_path(
-                root, backend.profile, require_exists=True
-            )
+            paths[backend.family + "_profile"] = resolve_project_path(root, backend.profile)
             profile = paths[backend.family + "_profile"]
             if not any(
                 profile.is_relative_to(directory)

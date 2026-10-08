@@ -51,6 +51,7 @@ from image_correction.embedding_comparison import (
 )
 from image_correction.embedding_families import EmbeddingRunIdentity
 from image_correction.paths import resolve_project_path
+from image_correction.tracked_inputs import TrackedInputBinding, TrackedInputError
 
 # Safety-bound: only project-owned, fixed diagnostic text may be echoed verbatim.
 SAFE_FAILURE_MESSAGES = frozenset(
@@ -123,7 +124,9 @@ def failure_reason(error: BaseException) -> dict[str, Any]:
             message = str(current)
         except Exception:
             message = ""
-        if message in SAFE_FAILURE_MESSAGES:
+        if isinstance(current, TrackedInputError):
+            reason = str(current)
+        elif message in SAFE_FAILURE_MESSAGES:
             reason = message
         elif isinstance(current, TypeError) and (
             "got multiple values for keyword argument 'proxy_headers'" in message
@@ -219,6 +222,104 @@ def source_hashes(source: Path) -> dict[str, str]:
         p.relative_to(source).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted((source / "src/image_correction").glob("*.py"))
     }
+
+
+def embedding_manifest_inputs() -> dict[str, str]:
+    """Closed family manifest inventory; snapshot content stays under models/."""
+    from image_correction.embedding_gemma2_artifacts import EMBEDDINGGEMMA2_MANIFEST_PATH
+    from image_correction.qwen_embedding_artifacts import QWEN3_EMBEDDING_MANIFEST_PATH
+
+    return {
+        "qwen3_embedding": QWEN3_EMBEDDING_MANIFEST_PATH,
+        "embeddinggemma2": EMBEDDINGGEMMA2_MANIFEST_PATH,
+    }
+
+
+@contextmanager
+def staged_input(root: Path, relative: str, data: bytes) -> Iterator[Path]:
+    """Own one exclusive non-linked file until all consumers have stopped."""
+    from image_correction.b3_cluster_smoke import directory_identity, no_links
+
+    no_links(root / relative, root)
+    path = resolve_project_path(root, relative, approved_directories={"configs"})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as stream:
+        identity = directory_identity(path)
+        try:
+            stream.write(data)
+        except BaseException:
+            stream.close()
+            if directory_identity(path) == identity:
+                path.unlink()
+            raise
+    try:
+        yield path
+    finally:
+        no_links(path, root)
+        if path.exists():
+            if directory_identity(path) != identity:
+                raise RuntimeError("owned evaluation profile identity changed; retained")
+            path.unlink()
+
+
+@contextmanager
+def tracked_inputs(
+    root: Path,
+    source: Path,
+    run: Path,
+    inputs: Sequence[Path],
+    seconds: float,
+    commit: str = "HEAD",
+) -> Iterator[dict[str, TrackedInputBinding]]:
+    """Freeze the complete branch closure before staging or launching a child."""
+    manifests = embedding_manifest_inputs()
+    required = sorted(set(inputs) | {source / p for p in manifests.values()})
+    frozen: dict[str, dict[str, Any]] = {}
+    data_by_path: dict[str, bytes] = {}
+    for path in required:
+        # No canonical-root fallback: callers must select branch inputs explicitly.
+        try:
+            relative = path.relative_to(source).as_posix()
+        except ValueError as error:
+            raise TrackedInputError(
+                path.relative_to(root).as_posix(), "outside_selected_branch"
+            ) from error
+        TrackedInputBinding.validate_path(relative)
+        result = subprocess.run(
+            ["git", "show", f"{commit}:{relative}"],
+            cwd=source,
+            check=False,
+            capture_output=True,
+            timeout=seconds,
+        )
+        if result.returncode:
+            raise TrackedInputError(relative, "not_tracked_at_HEAD")
+        digest = hashlib.sha256(result.stdout).hexdigest()
+        binding = TrackedInputBinding(path=relative, sha256=digest)
+        data_by_path[relative] = binding.read(source)
+        frozen[relative] = {"sha256": digest, "staged_path": None}
+    with ExitStack() as stack:
+        bindings: dict[str, TrackedInputBinding] = {}
+        for family, relative in manifests.items():
+            staged = f"configs/evaluation/r3-e3-{run.name}-{family}-manifest.local.json"
+            stack.enter_context(staged_input(root, staged, data_by_path[relative]))
+            frozen[relative]["staged_path"] = staged
+            bindings[family] = TrackedInputBinding(path=staged, sha256=frozen[relative]["sha256"])
+        write_json(run / "tracked-inputs.json", frozen)
+        verify_tracked_inputs(root, source, run)
+        yield bindings
+
+
+def verify_tracked_inputs(root: Path, source: Path, run: Path) -> None:
+    """Revalidate frozen branch bytes and staged copies before any model entry."""
+    frozen = json.loads((run / "tracked-inputs.json").read_bytes())
+    for relative in embedding_manifest_inputs().values():
+        if relative not in frozen or frozen[relative].get("staged_path") is None:
+            raise TrackedInputError(relative, "missing_run_binding")
+    for relative, entry in frozen.items():
+        TrackedInputBinding(path=relative, sha256=entry["sha256"]).read(source)
+        if entry["staged_path"] is not None:
+            TrackedInputBinding(path=entry["staged_path"], sha256=entry["sha256"]).read(root)
 
 
 def gpu_sample(seconds: float) -> dict[str, Any]:
@@ -641,6 +742,14 @@ async def _child(args: argparse.Namespace) -> None:
         raise RuntimeError("source changed after run freeze")
     resolved = load_runtime_settings(args.profile, args.root)
     _require_embedding_environment(resolved)
+    verify_tracked_inputs(args.root, source, args.run)
+    assert resolved.settings.knowledge is not None
+    binding = resolved.settings.knowledge.embedding.manifest_binding
+    relative = embedding_manifest_inputs()[resolved.settings.knowledge.embedding.family]
+    frozen_input = json.loads((args.run / "tracked-inputs.json").read_bytes())[relative]
+    expected = TrackedInputBinding(path=frozen_input["staged_path"], sha256=frozen_input["sha256"])
+    if binding != expected:
+        raise TrackedInputError(relative, "profile_binding_mismatch")
     if project_main(
         ["embedding-bootstrap", "--project-root", str(args.root), "--config", str(args.profile)]
     ):
@@ -867,6 +976,14 @@ def run_variant(
                     )
                 )
                 raw = overlay(base_profile, root, owned, cfg, backend, candidate, cpu)
+                verify_tracked_inputs(root, source, run)
+                frozen = json.loads((run / "tracked-inputs.json").read_bytes())[
+                    embedding_manifest_inputs()[backend.family]
+                ]
+                raw["knowledge"]["embedding"]["manifest_binding"] = {
+                    "path": frozen["staged_path"],
+                    "sha256": frozen["sha256"],
+                }
                 profile = profile_stack.enter_context(variant_profile(root, run, output, name, raw))
                 load_runtime_settings(profile, root)
                 # doctor is intentionally canonical-.venv-only; parent owns that preflight.
@@ -1093,21 +1210,27 @@ def run(args: argparse.Namespace) -> Path:
     root = args.root.resolve(strict=True)
     if root != Path.cwd().resolve():
         raise RuntimeError("run from the canonical project root")
-    cfg_path = resolve_project_path(root, args.config, require_exists=True)
-    cfg = ComparisonConfig.model_validate(yaml.safe_load(cfg_path.read_text(encoding="utf-8")))
+    cfg_path = resolve_project_path(root, args.config)
+    parts = cfg_path.relative_to(root).parts
+    config_relative = Path(*parts[parts.index("configs") :]).as_posix()
+    TrackedInputBinding.validate_path(config_relative)
+    try:
+        resolve_project_path(root, cfg_path, require_exists=True)
+        cfg = ComparisonConfig.model_validate(yaml.safe_load(cfg_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise TrackedInputError(config_relative, type(error).__name__) from error
     paths = cfg.resolve_paths(root)
     source = paths["source_root"]
     assert_origin(source / "src")
     if Path(sys.prefix).resolve() != root / ".venv":
         raise RuntimeError("comparison parent requires canonical .venv")
-    verify_dataset_manifest(paths["dataset_manifest"], paths["dataset"])
     identifier = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     run_dir = paths["output_parent"] / identifier
     # First write is canonical evidence. Never launch anything if this is denied.
     run_dir.mkdir(parents=True, exist_ok=False)
     args.failure_dir = run_dir
     try:
-        with failure_scope(run_dir, "parent_run"):
+        with failure_scope(run_dir, "parent_run"), ExitStack() as input_stack:
             write_json(run_dir / "configuration.json", cfg.model_dump())
             source_commit = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
@@ -1125,6 +1248,21 @@ def run(args: argparse.Namespace) -> Path:
                     "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 },
             )
+            input_stack.enter_context(
+                tracked_inputs(
+                    root,
+                    source,
+                    run_dir,
+                    [
+                        cfg_path,
+                        *[paths[n] for n in ("dataset", "dataset_manifest", "sanity_dataset")],
+                        *[paths[b.family + "_profile"] for b in cfg.backends],
+                    ],
+                    cfg.resource_probe_seconds,
+                    source_commit,
+                )
+            )
+            verify_dataset_manifest(paths["dataset_manifest"], paths["dataset"])
             for name in ("dataset", "dataset_manifest", "sanity_dataset"):
                 (run_dir / paths[name].name).write_bytes(paths[name].read_bytes())
             results: dict[str, Any] = {}

@@ -257,6 +257,20 @@ def embedding_probe(root: Path, scratch: Path, mode: str, family: str) -> None:
             run = scratch / "runs/r3-e3/probe"
             output = run / "variant"
             output.mkdir(parents=True)
+            frozen_inputs = {}
+            for selected_family, relative in runner.embedding_manifest_inputs().items():
+                data = (root / relative).read_bytes()
+                staged = f"configs/evaluation/{selected_family}-manifest.local.json"
+                (scratch / staged).write_bytes(data)
+                digest = hashlib.sha256(data).hexdigest()
+                frozen_inputs[relative] = {"sha256": digest, "staged_path": staged}
+                if selected_family == family:
+                    raw["knowledge"]["embedding"]["manifest_binding"] = {
+                        "path": staged,
+                        "sha256": digest,
+                    }
+            profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
+            runner.write_json(run / "tracked-inputs.json", frozen_inputs)
             runner.write_json(
                 run / "source.json",
                 {

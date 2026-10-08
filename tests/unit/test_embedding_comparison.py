@@ -605,7 +605,8 @@ def test_latency_consumes_config_with_labelled_request_double(
 
 
 @pytest.mark.parametrize(
-    "failure_mode", ["request", "child_exit", "doctor", "configuration", "success"]
+    "failure_mode",
+    ["request", "timeout", "interrupt", "child_exit", "doctor", "configuration", "success"],
 )
 def test_live_variant_request_failure_reaps_and_preserves_evidence(
     runner: Any,
@@ -692,6 +693,13 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         return PopenDouble()
 
     monkeypatch.setattr(runner.subprocess, "Popen", popen_double)
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 0, (ROOT / command[2].removeprefix("HEAD:")).read_bytes()
+        ),
+    )
 
     def reap(process: Any, seconds: float) -> dict[str, Any]:
         assert (owned.run / "stop").is_file()
@@ -729,6 +737,10 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
     def fail(*args: Any) -> Any:
         if failure_mode == "request":
             raise RuntimeError("labelled inference failure")
+        if failure_mode == "timeout":
+            raise TimeoutError("labelled timeout")
+        if failure_mode == "interrupt":
+            raise KeyboardInterrupt("labelled interrupt")
         return [[1.0, 0.0] for _ in args[3]], 0.1
 
     monkeypatch.setattr(runner, "request_embeddings", fail)
@@ -753,14 +765,19 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         "child_exit": "lifecycle gate failed",
         "doctor": "doctor failed",
         "configuration": "must declare service_profile",
+        "timeout": "labelled timeout",
+        "interrupt": "labelled interrupt",
     }
-    expected_error = (
-        runtime_config.ConfigurationError if failure_mode == "configuration" else RuntimeError
-    )
+    expected_error = {
+        "configuration": runtime_config.ConfigurationError,
+        "timeout": TimeoutError,
+        "interrupt": KeyboardInterrupt,
+    }.get(failure_mode, RuntimeError)
     with (
+        runner.tracked_inputs(tmp_path, ROOT, run_dir, [], config.resource_probe_seconds),
         nullcontext()
         if failure_mode == "success"
-        else pytest.raises(expected_error, match=reasons[failure_mode])
+        else pytest.raises(expected_error, match=reasons[failure_mode]),
     ):
         runner.run_variant(
             tmp_path, ROOT, run_dir, config, paths, config.backends[0], "baseline", False, False
@@ -773,6 +790,7 @@ def test_live_variant_request_failure_reaps_and_preserves_evidence(
         assert failure["cause_type"] is None
     assert json.loads((directory / "cleanup.json").read_text())["vram_returned"] is True
     assert not list((tmp_path / "configs/evaluation").glob("*.local.yaml"))
+    assert not list((tmp_path / "configs/evaluation").glob("*.local.json"))
     encoded = (directory / "profile.yaml").read_bytes()
     assert (directory / "base/profile.yaml").read_bytes() == base_profile.read_bytes()
     base_manifest = json.loads((directory / "base/profile-sha256.json").read_text())

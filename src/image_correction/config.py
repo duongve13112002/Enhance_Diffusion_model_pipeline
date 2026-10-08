@@ -53,6 +53,7 @@ from .paths import ProjectPathError, ProjectPaths
 from .qwen_prompt_contract import QwenPromptContract, require_supported_qwen_prompt_mapping
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
+from .tracked_inputs import TrackedInputBinding
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
     MAX_RETENTION_SECONDS,
@@ -3536,6 +3537,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     revision: str | None
     snapshot_path: str | None
+    # Artifact-bound compatibility default; E3 explicitly binds its staged branch bytes.
+    manifest_binding: TrackedInputBinding | None = None
     allow_download: StrictBool | None
     device_ids: tuple[str, ...] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
@@ -3576,7 +3579,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields) - set(value)
+        missing = set(cls.model_fields) - set(value) - {"manifest_binding"}
         if missing:
             raise ValueError("knowledge embedding profile must declare every setting explicitly")
         return value
@@ -3600,6 +3603,11 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_provider(self) -> KnowledgeEmbeddingSettings:
+        if self.manifest_binding is not None and (
+            self.provider != "managed_local"
+            or not self.manifest_binding.path.startswith("configs/")
+        ):
+            raise ValueError("manifest binding requires managed embedding and a configs path")
         managed = (
             self.revision,
             self.snapshot_path,

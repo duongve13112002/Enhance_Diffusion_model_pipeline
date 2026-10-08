@@ -169,6 +169,20 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         run = tmp_path / "runs/r3-e3/child-test"
         output = run / "variant"
         output.mkdir(parents=True)
+        frozen_inputs = {}
+        for selected_family, relative in runner.embedding_manifest_inputs().items():
+            data = (ROOT / relative).read_bytes()
+            staged = f"configs/evaluation/{selected_family}-manifest.local.json"
+            (tmp_path / staged).write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            frozen_inputs[relative] = {"sha256": digest, "staged_path": staged}
+            if selected_family == family:
+                raw["knowledge"]["embedding"]["manifest_binding"] = {
+                    "path": staged,
+                    "sha256": digest,
+                }
+        profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
+        runner.write_json(run / "tracked-inputs.json", frozen_inputs)
         runner.write_json(
             run / "source.json",
             {
@@ -203,6 +217,33 @@ def child_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 def test_source_origin() -> None:
     assert Path(image_correction.__file__).resolve().parent.parent == EXPECTED_SOURCE
     assert Path(comparison_module.__file__).resolve().parent.parent == EXPECTED_SOURCE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["missing", "changed", "profile_binding"])
+async def test_child_branch_binding_failure_precedes_bootstrap_and_model(
+    child_case: Any, failure: str
+) -> None:
+    from image_correction.tracked_inputs import TrackedInputError
+
+    args = child_case.arguments("embeddinggemma2", "baseline", False)
+    raw = yaml.safe_load(args.profile.read_bytes())
+    binding = raw["knowledge"]["embedding"]["manifest_binding"]
+    if failure == "missing":
+        (args.root / binding["path"]).unlink()
+    elif failure == "changed":
+        (args.root / binding["path"]).write_bytes(b"changed")
+    else:
+        raw["knowledge"]["embedding"]["manifest_binding"] = None
+        args.profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(TrackedInputError):
+        await child_case.runner.child(args)
+    assert "bootstrap-equivalent-artifact-double" not in child_case.events
+    assert "cuda-availability" not in child_case.events
+    assert "real-composition" not in child_case.events
+    assert not child_case.compositions
+    failure_record = json.loads((args.output / "child/failure.json").read_bytes())
+    assert failure_record["reason"].startswith("tracked input setup:")
 
 
 @pytest.mark.asyncio

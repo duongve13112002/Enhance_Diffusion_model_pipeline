@@ -56,6 +56,7 @@ knowledge:
     - image/jpeg
     - image/webp
   embedding:
+    manifest_binding: null  # Ordinary approved manifest; E3 supplies staged path and raw SHA-256.
     provider: managed_local
     family: qwen3_embedding
     model: Qwen/Qwen3-Embedding-0.6B

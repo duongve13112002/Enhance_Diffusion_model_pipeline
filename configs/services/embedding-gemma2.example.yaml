@@ -58,6 +58,7 @@ knowledge:
     - image/jpeg
     - image/webp
   embedding:
+    manifest_binding: null  # Ordinary approved manifest; E3 supplies staged path and raw SHA-256.
     provider: managed_local
     family: embeddinggemma2
     model: google/embeddinggemma-2

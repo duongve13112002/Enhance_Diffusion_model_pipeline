@@ -152,6 +152,7 @@ def assemble_knowledge_runtime_settings(
             revision=cast(ManagedEmbeddingRevision, embedding.revision),
             project_root=resolved.project_paths.root,
             snapshot_path=components["knowledge_embedding_snapshot"],
+            manifest_binding=embedding.manifest_binding,
             allow_download=False,
             dimensions=embedding.dimensions,
             instruction=embedding.instruction,

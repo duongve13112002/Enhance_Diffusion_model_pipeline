@@ -47,6 +47,7 @@ from .model_artifacts import (
 from .paths import ProjectPaths
 from .safe_artifact_io import read_bounded_project_file
 from .secrets import SecretLoader
+from .tracked_inputs import TrackedInputError, manifest_input_path
 
 EMBEDDINGGEMMA2_MANIFEST_PATH: Final = (
     "configs/artifacts/embeddinggemma-2-914f7f89142e33e77833254d9c9b90c3cef7303b.json"
@@ -300,8 +301,20 @@ def _require_identity(settings: ManagedEmbeddingSettings) -> None:
 
 
 def _approved_manifest(paths: ProjectPaths, settings: ManagedEmbeddingSettings) -> ArtifactManifest:
-    source_manifest = load_artifact_manifest(paths, EMBEDDINGGEMMA2_MANIFEST_PATH)
-    _validate_manifest(source_manifest)
+    selected = manifest_input_path(
+        paths.root, EMBEDDINGGEMMA2_MANIFEST_PATH, settings.manifest_binding
+    )
+    try:
+        source_manifest = (
+            load_artifact_manifest(paths, selected)
+            if settings.manifest_binding is None
+            else load_artifact_manifest(
+                paths, selected, expected_sha256=settings.manifest_binding.sha256
+            )
+        )
+        _validate_manifest(source_manifest)
+    except ArtifactManifestError as error:
+        raise TrackedInputError.manifest_error(selected, error) from error
     return relocate_artifact_manifest(paths, source_manifest, settings.snapshot_path)
 
 

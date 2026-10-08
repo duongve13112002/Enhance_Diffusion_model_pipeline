@@ -815,6 +815,7 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
         bootstrap_qwen3_embedding_snapshot,
     )
     from .secrets import SecretLoader, SecretLoadError
+    from .tracked_inputs import setup_detail
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -860,7 +861,8 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
         SecretLoadError,
         OSError,
         ValueError,
-    ):
+    ) as error:
+        print(json.dumps(setup_detail(error), sort_keys=True), file=sys.stderr)
         print(json.dumps({"status": "failed", "reason": "embedding_artifact_setup"}))
         return 2
 

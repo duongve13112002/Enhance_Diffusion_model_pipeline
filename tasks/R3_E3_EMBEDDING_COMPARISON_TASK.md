@@ -648,3 +648,201 @@ tests/unit/test_support_preview_operator.py
 Automatic approval review rejected removal of this fix's own .tmp/e3fix3/mypy and Ruff caches as **blocked by policy**. No deletion retry, alternate method or escalation was attempted. **0 bytes reclaimed; 185,675,760 visible bytes left in 873 files**, including 137,174 report bytes. The read-only size walker refused links/junctions and credential-tree traversal before inspecting entries; 260 test-owned credential directory entries were excluded (their byte size is not measured), 0 links excluded. The visible-byte total is therefore a lower bound, not an invented total for excluded trees. Previous e3/e3fix/e3fix2 scratch and all canonical runs/models/venvs were untouched. No owned server or pytest/check subprocess remains running. All labelled compositions closed.
 
 Final Git branch r3-a2-digest-v2-20261007, HEAD 10bdd98; intended 16-path delta unstaged, index unchanged. No commit/push. git diff --check and parser/argument AST equality were inspected at handoff. Static rerun remains not_run as documented above. **Current status:** REVIEWING; **What was already done:** scoped implementation, CPU/probe/mutant evidence and honest cleanup/static limits; **What the next agent must do:** final static verification, delta review and canonical run; **What must not be repeated:** cleanup bypass or eager cross-profile imports.
+
+## E3 fix 4
+
+### Task brief (AGENT_TASK_TEMPLATE.md)
+
+- **Task name / responsible role:** R3-E3 fix 4 / assigned implementer.
+- **Task difficulty and assigned model:** GPT-6.1 Sol, high effort, user assignment; evidence-binding and cleanup require careful source review.
+- **Preloaded skills:** None; project-owned Python and filesystem contracts only.
+- **Objective / acceptance:** Bind every tracked E3 input to the selected branch before compute; fail with a safe class and relative path; stage disposable manifests without touching main tracked inputs; preserve CLI stdout keys/status/exit; CPU regressions, three mutants, requested suites and static checks.
+- **Current status:** IMPLEMENTING.
+- **What was already done:** PM accepted fix 3 at 6a79df8; canonical run failed because main lacks the branch Gemma manifest. PM evidence is read-only.
+- **Scope and affected files:** harness, embedding manifest configuration/runtime assembly/verifiers, CLI diagnostics and CPU tests; exact final paths below.
+- **Expected output:** Reviewable local delta and this handoff. No commit/push.
+- **Constraints and security cautions:** No live/GPU/model/provider/network calls or installs; never inspect .secrets; owned scratch only under .tmp/e3fix4; canonical environment read-only.
+- **What must not be repeated:** Live failure retry, main tracked-file edits, permissive artifact verification, source-root fallback, old mutants.
+
+### Research required before code
+
+Trace all project-owned reads in the parent/child closure: which inputs belong to the branch, which belong to the verified snapshot, where hash verification occurs, and how failures/interrupts close profiles and children. No new external API, model convention or algorithm is introduced.
+
+### Research evidence
+
+| Question | Source and version | Raw/summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Missing manifest and sibling reads | cli.py, embedding_gemma2_artifacts.py, qwen_embedding_artifacts.py at 6a79df8 | raw | Both families load fixed configs/artifacts paths under canonical project_root; Gemma also reads prompts/pooling/modules from its verified snapshot. | source-verified |
+| Root and lifecycle | paths.py, model_artifacts.py, r3_e3_compare_embeddings.py at 6a79df8 | raw | Manifests admit configs only; artifact verification remains semantic and immutable. ExitStack keeps staged files alive until owned process teardown. | source-verified |
+| Tracked closure | embedding_server.py, knowledge_runtime.py, host_service_set.py, embedding backend modules at 6a79df8 | raw | Embedding service profile has no filesystem contracts/prompts; host_service_set is nulled by E3 overlay. Runtime protocol prompts are source-owned or snapshot-owned. | source-verified |
+
+### Configuration impact
+
+Add optional `knowledge.embedding.manifest_binding` (strict project-relative configs path plus raw SHA-256), passed through KnowledgeEmbeddingSettings and ManagedEmbeddingSettings; absent means the existing immutable family manifest path for ordinary profiles. This compatibility default is artifact-bound, not a deployment choice. E3 always supplies the binding from its frozen branch closure and stages manifests beside local evaluation profiles. No model/provider/device/resource/concurrency/inference/timeout/cache/output choice changes. External embedding configurations reject this managed-only binding.
+
+### Implementation plan
+
+1. Introduce reusable strict tracked-file binding and safe typed setup diagnostics; consume it in both family manifest readers while retaining approved semantic hashes and file coverage.
+2. Freeze branch config/profiles/datasets/manifests against Git HEAD, stage manifests into exclusively owned configs/evaluation paths, bind original/staged hashes in tracked-inputs.json, verify closure in parent and child before bootstrap, and clean on every exit.
+3. Add missing/mismatch/no-fallback and lifecycle leak regressions with model-entry sentinels; run requested CPU suites, historical 6a79df8 regression and three focused mutants.
+4. Run final Ruff/format/flake8/configured-src mypy once, self-review and append audit/sweep/results/live command/handoff. PM owns independent review and integration.
+
+### Completion report
+
+- **Work completed / result:** Branch-input class fixed in CPU/source scope. The parent freezes the selected comparison config, both service profiles, all three datasets/manifests and both approved artifact manifests against the single commit in source.json. Dirty, missing, untracked or canonical-root substitutes refuse before any variant/model entry. Each child rechecks the source closure and staged manifests, then requires its profile binding to equal the frozen family entry before bootstrap/CUDA/composition.
+- **Important changes and reasons:** Stage only the two small manifests into exclusively owned configs/evaluation/*.local.json paths. This keeps canonical models/, .cache/ and runs/ project-local without copying weights, modifying main tracked files or introducing a shared artifact root. Ordinary services retain their approved family manifest; E3 always overrides it explicitly. Both raw file hashes (including the exact bytes parsed) and the original approved canonical manifest identities/file coverage remain mandatory. Parent ExitStack owns staged manifests through child teardown; profiles keep their existing ownership guard. CLI stdout remains exactly {status: failed, reason: embedding_artifact_setup}, exit 2; stderr adds a typed, payload-free exception_class/path diagnostic for input failures. Arbitrary exception messages remain hidden.
+- **Problems / risks / remaining work:** Independent PM delta review and live verification are pending. New configuration serialization includes manifest_binding, so fresh E3 configuration/evidence is required; do not rebind historical qualifications. Live operators must commit the selected input bytes before execution. The existing configs admission and owned-file identity guards remain fail-closed if another actor replaces a staged file; unowned replacements are retained, never blindly deleted. Controlled success/failure/timeout/interrupt/cancellation cleanup is tested; no forced parent-kill guarantee is claimed.
+
+### Sibling sweep: every tracked hash-bound E3 input
+
+Inventory derived from parent run/run_variant, child _child, CLI bootstrap/doctor, runtime assembly, host-service validation, service composition and both real backend artifact readers. All rows are source-verified at base 6a79df8 plus this delta, not live qualification.
+
+| Input / reader | How provided and bound now |
+|---|---|
+| configs/evaluation/r3-e3.example.yaml / parent | Selected branch file; parsed setup errors name its safe relative path; raw bytes must match the frozen Git commit before any variant. configuration.json retains the validated settings. |
+| configs/services/embedding-b3-single-gpu.example.yaml / parent, doctor, Qwen child | Branch bytes checked against that commit; existing exclusive base/effective *.local.yaml staging, profile.yaml and profile-sha256.json retain exact bytes. Both Qwen arms share the same frozen base, with recorded intentional overlays. |
+| configs/services/embedding-gemma2.example.yaml / parent, doctor, Gemma child | Same branch/base/effective binding, including baseline, titled and CPU float32 arms; explicit manifest_binding reaches managed settings. |
+| configs/artifacts/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3.json / Qwen bootstrap and backend verifier | Branch bytes -> configs/evaluation/r3-e3-<run>-qwen3_embedding-manifest.local.json; original path/raw SHA/staged path in tracked-inputs.json, copied into the effective profile binding. Approved canonical SHA, identity, roles and snapshot size remain checked. |
+| configs/artifacts/embeddinggemma-2-914f7f89142e33e77833254d9c9b90c3cef7303b.json / Gemma bootstrap, prompts, pooling and backend verifier | Branch bytes -> configs/evaluation/r3-e3-<run>-embeddinggemma2-manifest.local.json; same raw/semantic binding, including exact approved file closure. No canonical-path fallback when a binding exists. |
+| evaluation-data/r3-e3-v1/synthetic-v1.jsonl / parent ranking/evaluation | Branch commit/raw hash in tracked-inputs.json; existing dataset manifest semantic/count verification retained; byte copy in the run evidence. Parent checks before variants; children recheck frozen closure. |
+| evaluation-data/r3-e3-v1/manifest.json / parent | Branch commit/raw hash plus existing synthetic dataset SHA/count contract; evidence copy retained. |
+| evaluation-data/r3-e3-v1/sanity-v1.jsonl / baseline pilot | Branch commit/raw hash plus evidence copy; no canonical-root substitute. |
+| src/image_correction/*.py and scripts/r3_e3_compare_embeddings.py / both processes | Existing source.json module/script raw hashes and import-origin checks retained; both children verify before bootstrap. source.json records the same immutable commit used for tracked inputs. No source staging or weight copy. |
+| contracts/**, prompts/** / sibling sweep | No tracked filesystem reads in the E3 embedding closure. Qwen instruction is profile-owned; Gemma role prompts/pooling/modules come from snapshot files. Generic tracked bindings also support contracts/prompts; changed-contract and synthetic prompt rows exercise closure checks/cleanup for future tracked readers. Any added reader must join the explicit closure. |
+| Other configs/artifacts manifests and service-set/member profiles | Not read: embedding-only profiles; other service sections absent; E3 host_service_set is explicitly null. No eager global manifest scan, other-service bootstrap, or inherited canonical input. |
+| models/embeddings/** including .artifact-manifest.json, tokenizer/processor/configs/weights | Untracked canonical runtime assets, not branch inputs. Existing approved manifest verification binds installed marker and every required file before model loading. Gemma prompt/pooling/module reads use the same staged approved manifest and snapshot hashes. Nothing copied or inspected by this task. |
+| Generated TLS/key material, caches/temp, lease/stop files and process logs | Run-owned protocol/lifecycle artifacts, not tracked inputs. Existing dummy-only ownership and cleanup remains; credentials are neither staged from Git nor exposed. |
+
+The frozen closure and both staged copies are checked before variants and again in children. A missing/changed contract fixture proves this is a closure mechanism rather than a Gemma filename workaround. Actual service manifests remain an explicit two-family inventory; no capability is inferred for an unimplemented service.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Branch model/provider/family/variant/artifact identity | existing knowledge.embedding family/model/revision/snapshot_path; manifest_binding adds no identity | original family contract and canonical approved manifest SHA/roles/size unchanged | both embedding service examples | bootstrap semantic-mismatch case for both families; existing embedding/Gemma/artifact suites | artifact-bound (unchanged identities) |
+| Staged manifest selection | knowledge.embedding.manifest_binding.path -> ManagedEmbeddingSettings -> every family reader | safe relative configs path; managed only; containment and no links; no fallback | examples explicitly null; generated E3 profiles have run-specific paths | test_profile_binding_schema_and_runtime_assembly; custom-manifest ok/missing; ordinary_missing; external/wrong_parent/outside cases | configurable |
+| Exact raw manifest bytes | knowledge.embedding.manifest_binding.sha256; loader expected_sha256 | lowercase 64-hex SHA; recheck selected bytes and exact parser bytes before semantic approval | generated profiles and tracked-inputs.json | mismatch and read_race cases for both families; M1 | artifact-bound; hash grammar protocol-bound |
+| Compatibility absence/null | manifest_binding default None for pre-existing profiles/injected settings | selects only existing approved family path; no hidden deployment choice; E3 child refuses absent binding | explicit null in both selected profiles | ordinary_missing; normal artifact suites; child profile_binding refusal | artifact-bound |
+| Tracked config/profile/dataset/manifest paths | existing ComparisonConfig config/source_root/dataset/dataset_manifest/sanity_dataset/backends[].profile | source-relative tracked bytes must match one recorded commit; canonical profile substitution refuses; config setup reports safe path | r3-e3.example.yaml comment documents precommit gate | parent_setup missing/changed/profile/dataset/canonical_profile; initial config missing/YAML/schema; changed-contract test; M2 | configurable paths; binding invariant safety-bound |
+| Branch revision and run provenance | source.json.commit; tracked-inputs.json original paths/SHA/staged paths | Git show uses that immutable commit in production; each source/staged read matches frozen SHA | generated run evidence | parent_setup asserts immutable commit argument; closure tests and child refusal | artifact-bound revision; JSON/HEAD/filename keys protocol-bound |
+| Staged input directory and file lifetime | existing canonical configs/evaluation admission; run identifier/family naming | exclusive creation; no links; owned file identity; partial-write close; ExitStack release after consumer teardown | r3-e3-<run>-<family>-manifest.local.json plus existing *.local.yaml | five exit-path leak checks; seven live_variant labelled-double outcomes verify profiles and manifest removal; M3 | protocol-bound names; ownership/cleanup safety-bound |
+| Diagnostic status/exit/stdout keys | existing embedding-bootstrap failed/embedding_artifact_setup/2 | unchanged stdout object; typed exception_class/path only on stderr; safe relative ASCII path grammar; class grammar bound 128 and chain bound 16 | existing CLI contract | both-family missing/changed/semantic/race cases, arbitrary-payload test, initial-config redaction, historical base failures | protocol-bound status/keys; safety-bound disclosure/parser limits |
+| Device topology, dtype, RAM/VRAM, workers, concurrency, batching | existing embedding schema and ComparisonConfig | unchanged validators/overlays | same Qwen/Gemma GPU and CPU arms | requested embedding/Gemma/harness suites | configurable (unchanged) |
+| Geometry, steps/guidance/strength, seeds, retries/deadlines | embedding token/image limits and existing comparison/calibration fields | unchanged; editing geometry/steps/guidance/strength not applicable to this embedding-input fix | same service/E3 examples | existing suites; no new inference knob | configurable (unchanged); non-applicable editor values |
+| Models/cache/temp/output directories and service lifecycle | existing snapshot_path/cache_path/temp_path, paths.*, E3 parents and drain/close settings | canonical project-root containment and existing owned-process teardown unchanged; no weights moved | same profiles and generated overlays | harness lifecycle/cleanup, embedding/Gemma suites; no model load in doubles | configurable (unchanged); containment safety-bound |
+
+Every retained changed-path literal belongs to these rows: safe directory/path/hash/class grammars, 128-class-name/16-chain diagnostic bounds, no links/no fallback/exclusive ownership are safety-bound or protocol-bound; approved family constants and frozen digests are artifact-bound; explicit input paths are configurable; all fixture bytes, synthetic branch commits/interpreters/CUDA/model-entry sentinels, Git/HTTP/artifact/server doubles and mutant selectors are test-only. No retained defect, ignored changed setting or hidden material resource default. Model verification is not relaxed.
+
+### Checks, exact commands and evidence
+
+Canonical read-only interpreter: D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe; pip 25.0.1 from that environment. Installed check versions: Pydantic 2.13.5, pytest 9.1.1, xdist 3.8.0, Ruff 0.16.7, Flake8 7.3.0, mypy 2.3.1; Git 2.55.0.windows.3. No install or dependency change.
+
+All pytest invocations set PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, forward-slash PYTHONPATH and -o pythonpath to the selected worktree/copied source. E3 test modules assert package origins during collection and run an origin case; fresh profile subprocesses assert their own origin. TEMP/TMP, basetemps, Hypothesis and tool caches are task-local; CUDA_VISIBLE_DEVICES=-1 and HF_HUB_OFFLINE/TRANSFORMERS_OFFLINE are set. The full requested selection also sets HF_DATASETS_OFFLINE. No model/GPU/provider/network call was made. Early pytest used the repository's default pytest metadata cache; final E3 calls explicitly set cache_dir under e3fix4; no shared pre-existing cache was deleted.
+
+```powershell
+# cwd: this worktree
+$python = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:MYPYPATH = $env:PYTHONPATH
+$env:TEMP = "$PWD/.tmp/e3fix4/temp"
+$env:TMP = $env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY = "$PWD/.tmp/e3fix4/hypothesis"
+$env:RUFF_CACHE_DIR = "$PWD/.tmp/e3fix4/ruff"
+$env:CUDA_VISIBLE_DEVICES = '-1'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+# Full requested bounded selection: exact paths retained in reports/test-scope.txt.
+$tests = @(rg --files tests/unit | Where-Object { $_ -match 'embedding|gemma|test_cli\.py|test_cli_dependency_profiles|test_model_artifacts' }) + @('tests/unit/test_e3_tracked_inputs.py')
+& $python -m pytest @tests -o pythonpath=$env:PYTHONPATH -n 2 --basetemp=.tmp/e3fix4/final -q
+# Only the failing/changed artifact, profile-entry and binding selection was rerun.
+& $python -m pytest tests/unit/test_e3_tracked_inputs.py tests/unit/test_cli_dependency_profiles.py tests/unit/test_embedding_gemma2_artifacts.py tests/unit/test_qwen_embedding_artifacts.py -o pythonpath=$env:PYTHONPATH -n 2 --basetemp=.tmp/e3fix4/delta -q
+# Final parent/child/config-preflight bytes:
+& $python -m pytest tests/unit/test_e3_tracked_inputs.py tests/unit/test_embedding_comparison.py tests/unit/test_embedding_comparison_child.py -o pythonpath=$env:PYTHONPATH -o cache_dir=.tmp/e3fix4/pytest-cache -n 2 --basetemp=.tmp/e3fix4/preflight-final -q
+# Initial static round: changed Python paths plus both new Python files.
+$files = @(git diff --name-only -- '*.py') + @('src/image_correction/tracked_inputs.py','tests/unit/test_e3_tracked_inputs.py')
+& $python -m ruff format @files
+& $python -m ruff check --fix @files
+& $python -m flake8 @files
+& $python -m mypy --cache-dir .tmp/e3fix4/mypy src/image_correction scripts/r3_e3_compare_embeddings.py tests/unit/test_embedding_comparison.py tests/unit/test_embedding_comparison_child.py tests/unit/test_e3_tracked_inputs.py
+```
+
+| Check | Actual result / report under .tmp/e3fix4/reports |
+|---|---|
+| First E3 integration | 168 passed, five old Popen fixtures intercepted Git; fixed with a labelled Git double. initial.txt. Subsequent second/third rounds passed 173/179 as tracked tests were added. |
+| Requested full embedding/Gemma/CLI/model-artifact/E3 selection | 814 passed, eight failures, three skips, two Starlette deprecation warnings; pytest-final.txt and test-scope.txt. Five failures were precheck interference with artifact-loader doubles; ordinary reads now remain at the actual loader boundary. Three child fixtures needed the new tracked-input manifest. |
+| Corrected artifact/profile-entry/binding selection | 86 passed, two Windows symlink-privilege skips; pytest-delta.txt. All eight earlier failures resolved. The separate Gemma runtime parity case remains skipped in canonical .venv because Transformers 5.19.0 is isolated in the Gemma environment. |
+| Final E3 parent/child/config preflight selection | 193 passed in 5.93 s; pytest-preflight-final.txt. Prior 190-pass report pytest-final-e3.txt precedes the last three safe initial-config diagnostic cases. |
+| Ruff/format/Flake8/mypy | One full changed-file round and only concrete changed-byte deltas; no unchanged full-scope repetition. Ruff initially fixed four import issues and reported one RUF005; corrected and the affected-file check passed. format.txt/ruff.txt/ruff-delta.txt/flake8.txt/mypy.txt: configured src + tests/script **185 source files, no mypy issues**. |
+| Final static deltas | Six files after ordinary-loader/fixture/immutable-commit changes: Ruff/format/Flake8 pass, mypy six source files clean (format-delta.txt, ruff-final-delta.txt, flake8-delta.txt, mypy-delta.txt). Two final preflight/sentinel-removal files: same checks pass, mypy two clean (format-preflight-delta.txt, ruff-preflight-delta.txt, flake8-preflight-delta.txt, mypy-preflight-delta.txt). MYPYPATH always selects this src. Each round checks new bytes due to a concrete fix, not a broad replay. |
+| Git/self-review | git diff --check passes; branch/HEAD unchanged; index empty. Reviewed runtime/callers, both families, all tracked input consumers, hash/identity binding, configuration/secret disclosure, lifecycle, tests and docs. No secrets/model files or prior run evidence in the delta. Independent acceptance review remains PM-owned. |
+
+### Historical regression and exactly three targeted mutants
+
+Each uses copied src, matching PYTHONPATH and -o pythonpath with forward slashes, the collection/origin test, -n 0 and owned basetemp. Commands, targets and outputs are in mutants-verified.json and <name>-verified.txt. Original runs failed at fixture setup because pytest requires the basetemp parent to exist; those outputs are retained as invalid setup evidence, never counted as kills. After creating that owned parent, all actual behavioural probes ran. Targets did not change during subsequent preflight/immutable-revision refinements; no old metric/import mutant replay.
+
+| Case | Change / focused selector | Behavioural result |
+|---|---|---|
+| Historical 6a79df8 (not a mutant) | All tracked base src bytes restored in a copied tree. New tracked_inputs module is test-only observation support, never imported by the base runtime. Current runner supplies only the closed family constant inventory. -k 'ordinary_missing or source_origin' | Both family missing-manifest cases reach the real base CLI/verifier, stop before artifact/model entry, then fail because stderr has no precise path diagnostic: **2 failed, 1 origin passed**. Profiles omit the new binding field to preserve the base schema. |
+| M1-parser-raw-hash | Disable the expected raw SHA comparison in model_artifacts.load_artifact_manifest. -k 'read_race or source_origin' | Same-semantic whitespace mutation after selection is admitted by the mutant; both regression assertions kill it: **2 failed, 1 origin passed**. |
+| M2-closure-revalidation | Skip the frozen-entry source/staged revalidation loop in the harness. -k 'closure_setup_failure and changed_contract or source_origin' | Changed contract reaches the forbidden consumer rather than raising: **1 failed, 1 origin passed**. |
+| M3-stage-cleanup | Remove only the owned staged-input unlink. -k 'tracked_closure_cleanup_on_every_exit or source_origin' | Leak checks kill all five supported exits: **5 failed, 1 origin passed**. |
+
+**not_run:** canonical live command, actual CPU/GPU model load/inference, Gemma interpreter probe (optional allowance unused), GPU/VRAM/port qualification, provider/network calls, downloads/installs, real credentials or service listeners, Linux live, CI/full-repository suite, quality/performance/default switch, independent review, old unrelated mutants, commit/push. No inference or live result is inferred from labelled doubles. Central acceptance docs/status/snapshot remain PM-owned under decision 113; the detailed plan and current continuation state are in this task.
+
+### Exact next live command for the PM (not executed)
+
+Before running: review this delta; commit the exact paths below on r3-a2-digest-v2-20261007; verify all selected tracked config/profile/data/manifest bytes are clean against that commit. Keep the same source_root/PYTHONPATH pairing. Do not copy any manifests into main configs/artifacts, modify main tracked files, relax hashes, or edit runs/r3-e3/20261007T232913.889558Z. Canonical write authority is needed for fresh run evidence and exclusive *.local.yaml/*.local.json files. No new environment install, snapshot copy, credential action or manual staging is required. Preserve the existing offline/loopback/dummy-credential/one-backend/cooldown/graceful-teardown protocol. On failure, stop and preserve new evidence; no retry here.
+
+```powershell
+Set-Location D:/Project_github/Enhance_Diffusion_model_pipeline
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/src'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$env:TEMP = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/e3-operator/temp'
+$env:TMP = $env:TEMP
+$env:PIP_CACHE_DIR = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.cache/pip'
+New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a2-digest-v2/scripts/r3_e3_compare_embeddings.py --root D:/Project_github/Enhance_Diffusion_model_pipeline --config .tmp/worktrees/r3-a2-digest-v2/configs/evaluation/r3-e3.example.yaml
+```
+
+The PM must verify child logs, tracked-inputs.json source/staged hashes, stdout/stderr failure detail, cleanup reports, profile/manifest removal, descendants/ports/VRAM and fresh measurements from that actual run. This task claims only CPU/source verification.
+
+### Exact paths for one PM commit
+
+18 intended paths, all relative to this worktree; no central acceptance-document or approved artifact-manifest content change:
+
+```text
+configs/evaluation/r3-e3.example.yaml
+configs/services/embedding-b3-single-gpu.example.yaml
+configs/services/embedding-gemma2.example.yaml
+scripts/r3_e3_compare_embeddings.py
+src/image_correction/cli.py
+src/image_correction/config.py
+src/image_correction/embedding_comparison.py
+src/image_correction/embedding_gemma2_artifacts.py
+src/image_correction/knowledge_runtime.py
+src/image_correction/managed_embeddings.py
+src/image_correction/model_artifacts.py
+src/image_correction/qwen_embedding_artifacts.py
+src/image_correction/tracked_inputs.py
+tasks/R3_E3_EMBEDDING_COMPARISON_TASK.md
+tests/helpers/cli_profile_probe.py
+tests/unit/test_e3_tracked_inputs.py
+tests/unit/test_embedding_comparison.py
+tests/unit/test_embedding_comparison_child.py
+```
+
+### Cleanup and handoff
+
+Automatic approval review rejected the single native PowerShell cleanup of this task's own .tmp/e3fix4 trees as **blocked by policy**. No deletion ran; no retry, alternate deletion method or escalation was used. **0 bytes reclaimed**; a read-only scan measured **216,177,698 visible bytes in 3,116 files**, excluding credentials/links before traversal (zero such entries found), before writing cleanup.json. Scratch remains at .tmp/e3fix4; small cited reports remain in .tmp/e3fix4/reports. Prior scratch, canonical models/venvs/runs, ledgers and .secrets were untouched. No owned server, worker or test subprocess remains running.
+
+- **Current status:** REVIEWING. CPU/source fix is ready for PM delta review; live/release acceptance remains pending. Branch r3-a2-digest-v2-20261007, HEAD 6a79df8bb3fe821440c2a303688d2504486926f8, 18 unstaged paths including two new Python files, index unchanged; no commit/push.
+- **What was already done:** Single-commit branch closure, exclusive manifest staging, both-family raw and semantic verification, precise payload-free diagnostics with unchanged CLI stdout/exit, sibling sweep/configuration audit, final 193 E3 passes, requested broader suites with all observed failures resolved, passing static/delta checks and exactly three killed mutants. Protected PM evidence and canonical tracked files were not modified.
+- **What the next agent must do:** Review these 18 paths and cited reports; integrate/commit the selected inputs; update central accepted docs/snapshot once; run the exact canonical command with existing authorization and write authority; inspect staged-input leaks and actual model/lifecycle/quality/performance results. PM may remove the retained owned scratch only through an allowed cleanup path.
+- **What must not be repeated:** No live/GPU/provider/network/credential work in this sandbox, main tracked-file patching, root fallback, relaxed manifest verification, historical evidence rebinding, unsupported fixture-setup failures counted as mutant kills, unchanged broad static/mutant replay, cleanup-policy bypass, or implementer commit/push.

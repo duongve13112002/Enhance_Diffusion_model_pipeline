@@ -366,6 +366,8 @@ class ArtifactManifest:
 def load_artifact_manifest(
     paths: ProjectPaths,
     configured_path: str | Path,
+    *,
+    expected_sha256: str | None = None,
 ) -> ArtifactManifest:
     """Load one bounded trusted manifest below the project configuration root."""
 
@@ -376,6 +378,8 @@ def load_artifact_manifest(
             require_exists=True,
         )
         raw_bytes = path.read_bytes()
+        if expected_sha256 is not None and hashlib.sha256(raw_bytes).hexdigest() != expected_sha256:
+            raise ArtifactManifestError("artifact manifest raw hash does not match its binding")
         if len(raw_bytes) > MAX_ARTIFACT_MANIFEST_BYTES:
             raise ArtifactManifestError("artifact manifest exceeds its size limit")
         raw = json.loads(raw_bytes)

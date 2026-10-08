@@ -27,6 +27,7 @@ from .model_artifacts import (
 )
 from .paths import ProjectPaths
 from .secrets import SecretLoader
+from .tracked_inputs import TrackedInputError, manifest_input_path
 
 QWEN3_EMBEDDING_MANIFEST_PATH = (
     "configs/artifacts/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3.json"
@@ -78,8 +79,7 @@ def verify_qwen3_embedding_snapshot(
         ):
             raise ValueError("managed embedding identity is not immutable and offline")
         paths = ProjectPaths(settings.project_root)
-        source_manifest = load_artifact_manifest(paths, QWEN3_EMBEDDING_MANIFEST_PATH)
-        _validate_manifest(source_manifest)
+        source_manifest = _approved_manifest(paths, settings)
         manifest = relocate_artifact_manifest(paths, source_manifest, settings.snapshot_path)
         verifier = bootstrapper or ArtifactBootstrapper(
             paths,
@@ -127,8 +127,7 @@ def bootstrap_qwen3_embedding_snapshot(
         ):
             raise ValueError("managed embedding identity is not immutable and offline")
         paths = ProjectPaths(settings.project_root)
-        manifest = load_artifact_manifest(paths, QWEN3_EMBEDDING_MANIFEST_PATH)
-        _validate_manifest(manifest)
+        manifest = _approved_manifest(paths, settings)
         relocated = relocate_artifact_manifest(paths, manifest, settings.snapshot_path)
         verified = ArtifactBootstrapper(
             paths,
@@ -149,6 +148,24 @@ def bootstrap_qwen3_embedding_snapshot(
         ValueError,
     ):
         raise QwenEmbeddingArtifactError() from None
+
+
+def _approved_manifest(paths: ProjectPaths, settings: ManagedEmbeddingSettings) -> ArtifactManifest:
+    selected = manifest_input_path(
+        paths.root, QWEN3_EMBEDDING_MANIFEST_PATH, settings.manifest_binding
+    )
+    try:
+        manifest = (
+            load_artifact_manifest(paths, selected)
+            if settings.manifest_binding is None
+            else load_artifact_manifest(
+                paths, selected, expected_sha256=settings.manifest_binding.sha256
+            )
+        )
+        _validate_manifest(manifest)
+        return manifest
+    except ArtifactManifestError as error:
+        raise TrackedInputError.manifest_error(selected, error) from error
 
 
 def _validate_manifest(manifest: ArtifactManifest) -> None:

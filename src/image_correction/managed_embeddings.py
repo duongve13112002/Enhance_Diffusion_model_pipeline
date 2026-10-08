@@ -27,6 +27,7 @@ from image_correction.gpu_lease import (
     LeasedBackendFactory,
 )
 from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
+from image_correction.tracked_inputs import TrackedInputBinding
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = (
@@ -69,6 +70,7 @@ class ManagedEmbeddingSettings(BaseModel):
     revision: ManagedEmbeddingRevision
     project_root: Path
     snapshot_path: Path
+    manifest_binding: TrackedInputBinding | None = None
     allow_download: Literal[False]
     dimensions: StrictInt = Field(ge=1, le=MAX_EMBEDDING_DIMENSIONS)
     instruction: str | None = Field(min_length=1, max_length=4_096)

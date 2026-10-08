@@ -1,6 +1,7 @@
 # Execute from the canonical root. Explicit worktree source and frozen data, no installs.
 # Linux operators override the interpreter paths with .venv*/bin/python.
-# Base profiles are staged into canonical configs/evaluation before any runtime load.
+# Branch profiles and approved manifests are hash-bound and staged into canonical
+# configs/evaluation before any runtime load. Commit all selected inputs before running.
 schema_version: r3-e3-v1
 source_root: .tmp/worktrees/r3-a2-digest-v2
 dataset: .tmp/worktrees/r3-a2-digest-v2/evaluation-data/r3-e3-v1/synthetic-v1.jsonl
