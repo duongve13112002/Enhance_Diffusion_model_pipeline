@@ -29,7 +29,7 @@ Paths under `.venv/Lib/site-packages` mean the canonical read-only environment. 
 | OpenAI request/response | OpenAI 3.13.0 `resources/images.py:983-1045`, `types/image_generate_params.py`, `types/images_response.py:51-64`, `types/image.py:13-23` | raw | JSON `/images/generations`, standard fields plus `extra_body`; created/data/b64 response. SDK compatibility is not runtime qualification. | source-verified |
 | Async bounded HTTP interface | installed OpenAI `_base_client.py` imports `httpx2`; `httpx2/_transports/base.py:64-82`, `_content.py:27-35`, `_client.py:1904-1919` | raw | Async request/close contract; ByteStream supports both stream interfaces. Real SDK + mocked transport tests exercise this boundary. | source-verified / CPU contract |
 | Credential/error boundary | `images_edit_qualification.py:1342-1609` | raw | Reuse credential spellings, header allowlist, strict UTF-8/JSON checks and read-only tracing refusal in an async boundary; bound all statuses before SDK logging/parsing. | source-verified / CPU contract |
-| RGB / encoding | Diffusers `image_processor.py:128-148,778-786`; installed Pillow `PngImagePlugin.py:1328-1393`, `JpegImagePlugin.py:663-710`, `WebPImagePlugin.py:283-318` | raw | Explicit PNG compression, JPEG quality/subsampling and WebP quality/lossless/method; refuse non-RGB instead of adding a background. Real Pillow synthetic-image tests. | source-verified / CPU experiment |
+| RGB / encoding | Diffusers `image_processor.py:128-148,778-786`; installed Pillow `PngImagePlugin.py:1328-1393`, `JpegImagePlugin.py:663-710`, `WebPImagePlugin.py:283-318` | raw | Explicit PNG compression, JPEG quality/subsampling and WebP quality/lossless/method; Initial RGB-only refusal was incorrect for pinned RGBA; fix round uses the existing explicit white alpha composite. Real Pillow synthetic-image tests. | source-verified / CPU experiment |
 | Edit identity/evidence | N016/N033/N052; `editor_package_identity.py:57-138`, `openai_images_editor.py:1687-1750`, `images_edit_endpoint.py:132-155`, service/process/worker and qualification scopes | raw + notes | Exact provider/model/revision/runtime and artifact closure; qualified Edit reports never grant generation. Shared imported code changes stale the affected Edit scopes. | source-verified / project documentation |
 | Current served runtime / provenance | `images_edit_served_evidence.py:640-702,901-929`; `flux2_editor.py:986-1021` | raw | Current distribution versions and pinned Git installs are rechecked and included in qualified server deployment; no model/device loading. CPU metadata doubles prove drift refusal. | source-verified / CPU contract |
 | External field matrix | supplied N071, accessed 2026-10-08 | supplied note | Its unverified SGLang and cross-runtime claims remain unverified. No external pin/source/server was acquired here. External precision mapping is unverified and refused unless explicitly mapped and separately qualified. | documented; unverified items retained |
@@ -100,7 +100,7 @@ Every G field omission is tested by `test_every_setting_is_required`; every clie
 
 Unchanged/shared inventory: local artifact repository/revision/manifests/package format/quantization, CUDA IDs/count/worker strategy, RAM/VRAM/reserve/offload/KV cache/VAE tiling, queue/admission/batch/window, lease directory/deadlines, startup/request/shutdown/kill budgets and project-root cache/temp/offline/unload policy retain their existing validators and importer tests. Generations consumes the same registries/leases/process ownership. New cross-envelope refusals are active-mode checks, so disabled generation does not constrain qualified Edit overrides.
 
-Retained literals: **configurable** = every field/profile value above and existing shared settings; **protocol-bound** = OpenAI JSON route/field/error/schema names, b64-only response, versioned internal generation envelope, required response fields, no retries/redirects, fixed refusal text, identifier/hash grammars and signed64 nonnegative seed envelope; **artifact-bound** = registered Qwen bundle/pins/classes, raw T2I/system template, geometry multiple32, RoPE8192, selected pipeline argument names, RGB PIL output; **safety-bound** = parser/depth/body ceilings, strict unique-key/type checks, no NUL/reserved tokens/truncation, one native invocation per transient core, bounded admission/deadlines, late-work retention, authenticated remote HTTPS and read-only credential tracing refusal, PNG optimize=False preserving declared compression; **test-only** = doubles, synthetic images, temporary report GPU-live tags, dummy keys and golden pins; **defect** = no retained known defect in the changed production path. Float32 memory/quality/resource effects remain unqualified, not an implicit fallback.
+Retained literals: **configurable** = every field/profile value above and existing shared settings; **protocol-bound** = OpenAI JSON route/field/error/schema names, b64-only response, versioned internal generation envelope, required response fields, no retries/redirects, fixed refusal text, identifier/hash grammars and signed64 nonnegative seed envelope; **artifact-bound** = registered Qwen bundle/pins/classes, raw T2I/system template, geometry multiple32, RoPE8192, selected pipeline argument names, RGB/RGBA PIL output and explicit white alpha composite; **safety-bound** = parser/depth/body ceilings, strict unique-key/type checks, no NUL/reserved tokens/truncation, one native invocation per transient core, bounded admission/deadlines, late-work retention, authenticated remote HTTPS and read-only credential tracing refusal, PNG optimize=False preserving declared compression; **test-only** = doubles, synthetic images, temporary report GPU-live tags, dummy keys and golden pins; **defect** = no retained known defect in the changed production path. Float32 memory/quality/resource effects remain unqualified, not an implicit fallback.
 
 ## Pre-mortem: 18 tracked attack rows
 
@@ -113,17 +113,17 @@ The supplied count was corrected by PM from 19 to 18. Proposed catalogue test na
 | ATK-MOD-03 | Registered quantization/key mapping only; `test_qwen21_component_mapping.py::test_unimplemented_quant_markers_fail`, package identity rejection tests. |
 | ATK-PRO-01 | JSON only/no image or mask; `test_endpoint_contract_and_shared_generation_edit_admission`, `test_request_refusals`. |
 | ATK-PRO-02 | Canonical/multiple32/bounded geometry; `test_request_refusals`, `test_size_grammar_property`. |
-| ATK-PRO-03 | No common runtime mapping assumption; `test_external_unverified_field_mapping_refused`, `test_evidence_identity_policy_source_deployment_and_class`, managed identity/endpoint refusal. |
+| ATK-PRO-03 | No common runtime mapping assumption; `test_external_unverified_field_mapping_refused`, `test_evidence_identity_policy_source_deployment_and_class`, `test_qualified_server_refuses_each_unqualified_requested_field`, `test_external_supported_request_fields_and_fixed_precision`; R1 killed in fix round. |
 | ATK-PRO-04 | Explicit configured seed, bounded n and seed+n-1; `test_seed_property`, `test_request_refusals`, real-adapter text-only n/seed call test. |
 | ATK-CFG-01 | Every field required/overridden/refused; required-field, configuration override/bounds, encoder tests and real-adapter arguments. Shared pinned scheduler remains inherited. |
 | ATK-CFG-02 | Explicit bfloat16/float32 with selected-device support/no fallback; `test_precision_guard_uses_configured_device`, configuration/request refusal tests, active safetensors refusal and unchanged disabled Edit blocks. |
-| ATK-RES-01 | Profile geometry/resource envelope before compute; request oversized refusal, active listener envelope, explicit disabled dev profile. No new 8GB-fit claim. |
+| ATK-RES-01 | Profile geometry/resource envelope before compute; `test_8gb_admission_rejects_2048_resolution`, configured geometry envelope refusal before compute. No new 8GB-fit claim. |
 | ATK-RES-02 | Shared GPU lease; `test_generation_gpu_lease_conflict_releases_slot`. |
 | ATK-RES-03 | Timeout/cancel retain ownership; `test_generation_timeout_keeps_admission_until_cleanup`, `test_generation_http_cancellation_drains_owned_runtime`, worker success/failure/unload and client cancel/close, including cancellation while close waits/drains. Real child lifecycle scenarios blocked by the worktree interpreter path are not claimed passed. |
-| ATK-EVI-01 | Request/identity/format/geometry/output byte SHA receipt; `test_worker_envelope_binding_and_output_geometry`, client enhanced round-trip. Policy/qualification binds shared settings rather than a fictitious signature. |
+| ATK-EVI-01 | Request/identity/format/geometry/output byte SHA receipt; `test_worker_envelope_binding_and_output_geometry`, `test_managed_client_rejects_each_mismatched_receipt` (qualified and qualification); R2 killed in fix round. Policy/qualification binds shared settings rather than a fictitious signature. |
 | ATK-EVI-02 | Exact source/policy/deployment/identity, duplicate-key/type refusal; evidence loader tests, current-runtime-before-advertisement/compute and independent AST closure equality; existing Edit scope tests. |
 | ATK-SEC-01 | Inherited listener key/TLS gate and validated remote client; endpoint authentication, client security refusals, managed inbound-key regressions in importer follow-up. |
-| ATK-SEC-02 | No reflected body/header/exception above boundary; SDK response-boundary, fixed-error and pool DEBUG refusal tests. |
+| ATK-SEC-02 | No reflected body/header/exception above boundary; `test_logger_redacts_auth_header` (real SDK logger, mocked HTTP transport; trace refusal and reflected credentials), `test_worker_generation_failure_redacts_positive_and_negative_prompts`. |
 | ATK-QLT-01 | Delivery != quality; `test_client_enhanced_round_trip_and_quality_separation`, operator smoke double checks; always `not_evaluated`. No VLM audit here. |
 | ATK-QLT-02 | Guard actual raw T2I positive/negative template/reserved/token count; `test_backend_reserved_tokens_before_load`, `test_backend_token_overflow_before_load`. |
 
@@ -219,3 +219,148 @@ Dev/Linux runtime configuration pins deliberately changed to `0a74267589691bb19e
 ## Cleanup
 
 Owned scratch cleanup removed 601,162,799 bytes in 33,091 files (0 links removed without traversal). Baseline/mutant/copied trees, basetemps, caches and helper scripts are gone. Only 138,579 bytes of compact reports/selections/manifests remain, plus `cleanup.json`; process scan found no owned runner/test processes. See `.tmp/genqi21-a1/cleanup.json`. No Git staging/commit/push, PM-owned task file edit, credential inspection, install or provider call.
+
+
+## Attempt 1 ? fix round 1
+
+**Current status at fix-round start:** IMPLEMENTING; both committed first reviews read fully.
+**What was already done:** PM merged C-F1-F6, G-1-G-4 and P3 notes; original CPU evidence remains historical.
+**What the next agent must do:** review the complete fix delta and qualify GPU/external runtimes later.
+**What must not be repeated:** importer-wide/full suite, known 15 worktree launcher failures, GPU/network/install or Git writes.
+
+### Configuration impact (before runtime edits)
+
+Generation policy is excluded from the Edit base digest; generation listener binding excludes Edit evidence references. No inference default changes. Qualified source/runtime/deployment snapshots are constructed once; only evidence bytes are checked per request off the loop. Disabled policy no longer relaxes Edit precision. The client gains explicit `generation.server_fixed_fields` (canonical extension names, expected values bound by request policy and qualification); all four generation profiles show it. Managed requires all implemented request fields and no fixed fields; external mappings and fixed fields are disjoint, with unmapped requested values refused. Existing client concurrency/candidate limits gain effect tests. Smoke seeds advance by configured n, package metadata includes httpx2, all execution exceptions mark failure without prompt diagnostics. Schema ceilings remain bounded parser safety limits; no deployment choices are introduced.
+
+### Fix research evidence
+
+| Question | Primary source | Finding / class |
+|---|---|---|
+| Actual decoded channels/mode | Installed Diffusers e0118ade, `models/autoencoders/autoencoder_kl_qwenimage21.py:1137,1173`; `pipelines/qwenimage21/pipeline_qwenimage21.py:842`; `image_processor.py:128-149`; existing `qwen21_editor.py:1018-1033` | VAE default out_channels=4, unchanged PIL conversion preserves RGBA; use existing explicit white alpha composite. Source-verified, no live inference. |
+| SDK exception envelope | Installed OpenAI 3.13.0 `_client.py:1617`, `_exceptions.py:69-76` | SDK unwraps `error` before populating body/code; support both documented nested envelope and SDK-unwrapped dict. Review's claim that actual SDK always keeps nested body is not true for installed source. Source-verified. |
+| External field support | Supplied N071 endpoint matrix | vLLM documents steps/true CFG/negative/seed; precision request support unverified; SGLang exact schema unverified. Fixed fields are explicit qualification-bound declarations, never evidence of live support. Documented/unverified. |
+
+
+### Fix design and bug-class sibling sweep
+
+| Triage | Result and tracked regression | Sibling sweep |
+|---|---|---|
+| C-F1 | `_base_config_sha256` excludes the complete generation-only field; no envelope/API rewrite was needed. `generation_listener_digest` uses an explicit shared loader/resource/listener inventory and excludes Edit policy/evidence. `test_edit_base_digest_independent_of_all_generation_states`; `test_generation_listener_digest_and_consistent_evidence_pair` accepts a synthetic generation report through the real loader and proves both digests remain consistent. | Absent, disabled, qualification, qualified two SHA/path pairs; both Edit evidence path/hash pairs; Edit inference/reference/endpoint fields; a changed shared endpoint still invalidates generation. CPU binding proof, never GPU qualification. |
+| G-1 | Nested OpenAI and SDK-unwrapped errors preserve only allowlisted code/param/status. Edit mapper swept and hardened too. `test_error_envelope_shapes_preserve_precise_refusal`; `test_edit_error_mapper_sweeps_openai_error_shapes`. | 400/429/503; nested/unwrapped/attribute/invalid code. Installed SDK already unwraps actual HTTP errors; nested doubles demonstrate the added envelope compatibility. |
+| G-2 | Explicit existing RGBA-over-white rule before managed encoding; unexpected modes use `output_mode_unsupported` in worker/server/client finite vocabulary. `test_pinned_vae_rgb_and_rgba_have_explicit_white_flatten`; `test_unsupported_vae_modes_have_precise_refusal`. | RGB/RGBA across PNG/JPEG/WebP; alpha zero yields white; L/CMYK refuse. No live VAE decoding. |
+| C-F2 | Source digest, served runtime and deployment validated once at app/client construction. Per-handoff/capability evidence reads are bounded to 1 MiB + 1 and re-resolve containment/hash off loop, retaining the cached validated report. `test_qualified_requests_keep_heartbeat_and_cache_loaded_source_identity`. | Server and client: two concurrent requests, 120 ms labelled source/runtime/file-read delays, 5 ms heartbeat with <80 ms maximum gap, zero repeated source/runtime calls; changed file bytes still refuse. Cached runtime represents loaded instance; a newly constructed app still refuses pin drift. |
+| C-F3 | New killing coverage: `test_qualified_server_refuses_each_unqualified_requested_field`; `test_managed_client_rejects_each_mismatched_receipt`. ATK-PRO-03 and ATK-EVI-01 rows corrected above. | Four omitted requested fields; receipt request SHA, identity, size and image SHA in qualified/qualification modes. R1/R2 are now killed. Parent frame guard R3 remains redundant with service validation, not claimed as a new killing test. |
+| G-3 | Explicit per-profile mapped versus server-fixed fields. Fixed values are exact configured policy values bound by qualification; changed/active unmapped values refuse before HTTP. `test_external_supported_request_fields_and_fixed_precision`; fixed-value and configuration refusal tests. | Both external runtime labels, qualification/qualified, partial maps and absent precision control; steps/CFG/seed/negative overrides; null negative omitted only when not explicitly requested. No automatic cross-runtime aliases, inferred server defaults or support advertisement. SGLang mappings and external precision remain unverified until operator qualification. |
+| G-4 | Named ATK-RES-01 `test_8gb_admission_rejects_2048_resolution`; ATK-SEC-02 `test_logger_redacts_auth_header`. | Oversize configured dev envelope refuses before backend admission; real SDK debug logger on mocked HTTP and trace-preflight refusal expose no dummy credential. No claim of physical 8 GB fit or a logger-rewriting filter. |
+| C-F4 / C-F6 | Disabled generation cannot relax either profile or backend Edit precision; concurrency/candidate overrides have observed effects. | `test_disabled_generation_cannot_relax_edit_precision`; `test_client_concurrency_override_changes_admission` (limits 1/3, 429); `test_client_candidate_limit_override_changes_decoding` (byte boundary, zero refusal). |
+| C-F5 / Gemini P3 | Smoke steps seeds by n, records httpx2 safely and writes fixed failure markers for execution exceptions. Incompatible local managed client/listener refuses. | `test_smoke_distinct_seed_groups_httpx2_and_arbitrary_failure_marker`, count ceiling/package-absence tests; `test_managed_client_refuses_incompatible_local_listener`. Pre-output path/origin failures cannot create a marker at an invalid destination and still raise visibly. |
+| Opus notes | Prompt/negative text redacted by existing bounded diagnostic formatter; Edit diagnostic launch flag on generation refuses. Double cancellation counter leak reproduced and fixed by await-free release plus idle Event for close. | `test_worker_generation_failure_redacts_positive_and_negative_prompts` (normal/diagnostic); `test_double_cancel_cannot_leak_active_count_while_condition_is_held`. No child/model started. |
+
+### Fix-round Configuration audit
+
+All retained rows in the original audit still apply; the following rows amend/add the affected behavior. No inference default was changed.
+
+| Value/behavior | Validated path | Validation/effect | Profile/example | Override/refusal test | Literal class |
+|---|---|---|---|---|---|
+| Server-fixed extension names and exact values | `generation.server_fixed_fields`, `generation.request.{precision,seed,num_inference_steps,true_cfg_scale,negative_prompt}` | Required unique canonical tuple; disjoint map; managed tuple empty; changed fixed values refuse; policy + deployment evidence bind exact expected values | dev/Qwen `[]`; Linux/SGLang `[precision]` pending qualification | external supported/fixed tests, all fixed-value overrides, `test_fixed_field_configuration_refusals`, `test_client_requires_every_field` | configurable values; protocol-bound field names |
+| Actual runtime request mapping | `generation.extension_map` | Only actively carried fields require map and qualified support; explicit null requested field still requires support; no dropped non-null setting | all four profiles | external supported request/fixed precision and unmapped-negative tests | configurable |
+| Edit precision when generation disabled | `editor.*.dtype`, `images_generations.mode` | Disabled equals absent for Edit precision validation; active float32 remains separately evidence bound | dev/Qwen | disabled precision + existing configured-device test | configurable |
+| Client simultaneous admission | `generation.max_concurrent_requests` | Observed active limit; synchronous counter cleanup cannot be interrupted; close waits idle | all profiles | limit 1/3 effect; zero refusal; double-cancel regression | configurable; safety-bound cancellation invariant |
+| Client candidate bound | `generation.max_candidate_bytes` | Decoded-byte boundary changes acceptance | all profiles | exact size / one byte below / zero refusal | configurable |
+| Independent evidence scopes | generation evidence path/SHA, existing Edit evidence path/SHA | Generation policy excluded from Edit config; shared listener inventory excludes all Edit references/policy; source/runtime checked at construction, evidence bytes per handoff off loop | all profiles retain disabled mode | digest five-state/pair, heartbeat/file replacement, stale-source tests; M1-M6 | configurable references; protocol-bound digest inventories; safety-bound byte ceiling |
+| Smoke count and seed groups | CLI `--count`, configured request seed/n/max_seed | Required count 1..8; sample starts seed + sample*n; ordinary seed bounds still apply; failed execution marks report | operator CLI examples in N072 | count 3/n2 observes seeds 5,7,9; count 0/9 refuses; arbitrary exception marker | configurable count; safety-bound probe ceiling; test-only fixture seeds |
+| Decoded alpha rule | pinned Qwen VAE output / existing `flatten_rgba_over_white` | RGB unchanged; RGBA explicit white composite; other modes precise refusal | encoding block unchanged | RGB/RGBA each format + L/CMYK refusals | artifact-bound pinned decoder/convention; protocol-bound refusal code |
+
+Additional retained-literal classification (C-F6): `loopback-generation-placeholder` is protocol-bound anonymous-loopback SDK header material, never a remote credential; SDK `3.13.0` is artifact-bound to the inspected SDK/fork; absolute schema ceilings (steps 100, CFG 30, n 8, side 8192, pixels 2^26, timeout 3600, concurrency 1024) are safety-bound project parser/resource ceilings above configurable per-deployment bounds, not GPU fit or quality evidence. Smoke count ceiling 8 is safety-bound bounded operator-probe cost. Fixed names, schema/error strings and shared digest inventory names are protocol-bound; 1 MiB report/read ceiling and cancellation-free release are safety-bound. All fixture times, colors, hashes, dummy keys, report tags and heartbeat 80 ms are test-only. No new hidden deployment default.
+
+### Fix-round checks
+
+Environment/import origins were asserted in the worktree, baseline copy and each mutant copy. Canonical project venv only; user site/bytecode disabled; faulthandler enabled; TEMP/TMP/basetemps in `.tmp/genqi21-f1`; ANTHROPIC_BASE_URL removed by name. Test commands ran directly, one at a time, -n 2, under PM's Codex exception. No installs/model loads/GPU/network/provider calls. Exact argv ledger: [commands.json](../.tmp/genqi21-f1/commands.json); mutant argv: [mutants.json](../.tmp/genqi21-f1/mutants.json).
+
+| Check | Result |
+|---|---|
+| New regressions on pre-fix code | 10 failed / 6 passed (expected reproductions) |
+| Additional regressions on copied HEAD 6729dc1 | 7 failed / 2 passed (expected reproductions) |
+| Focused eleven modules including every touched test | **522 passed, 4 skipped**, 121.87 s |
+| Hypothesis `explore` request-validation properties | 2 passed |
+| Final report-pair/source guard delta | 2 passed |
+| Final smoke count/package delta | 3 passed |
+| Targeted copied-source mutants | **10/10 killed**, no crashes/hangs; original R1 and R2 killed |
+| Ruff / format on changed 13 Python files | `All checks passed!`; exact format output: **`13 files already formatted`** |
+| Mypy changed production 10 files; final evidence-helper delta | `Success: no issues found in 10 source files`; `Success: no issues found in 1 source file` |
+| Read-only Git diff whitespace check | passed |
+
+Initial focused follow-up had 219 passes and one obsolete disabled-float32 expectation; updated to require refusal and covered by the final 522-pass run. No failure was retried away. Four skips are the existing Qwen tokenizer tests at lines 973/1009/1062/1080: pinned local processor files absent. Detailed small reports: [checks.json](../.tmp/genqi21-f1/checks.json).
+
+| Mutant | Guard removed/reverted | Result / focused selector |
+|---|---|---|
+| M1 | Edit generation-policy exclusion | killed / five-state digest |
+| M2 | Listener independence from Edit evidence | killed / consistent pair and listener sweep |
+| M3 | Startup implementation SHA binding | killed / evidence identity-policy-source-deployment |
+| M4 | Per-request evidence file SHA | killed / server and client heartbeat/file replacement |
+| M5-R1 | Qualified server requested-field allowlist | killed / four omitted fields |
+| M6-R2 | Managed client receipt binding | killed / eight mismatched receipts |
+| M7 | Nested OpenAI error unwrapping | killed / three nested error statuses |
+| M8 | Explicit RGBA flatten | killed / three RGBA output formats |
+| M9 | Changed server-fixed value refusal | killed / seed/steps/CFG overrides |
+| M10 | Cancellation-free admission release | killed / double cancel under held condition |
+
+### Fix-round not_run / residuals / stale scopes
+
+- **not_run:** 15 known `test_editor_process.py` child-process failures (explicit PM exclusion; worktree has no venv launcher); real generation child reap/GPU/model load; external runtimes, provider/network; full suite and importer-wide rerun (explicit scope); original author/reviewer mutant replays including equivalent R3 (superseded by this delta's 10 targeted mutants); Linux/Windows CI and live performance/quality; mypy tests (project production-source scope; test correctness covered by Ruff/pytest). Original 24 importer residuals and installed WeeLLM de0fa799 versus target f9330d1 remain as recorded above, not erased by this round.
+- **C-F7:** PM owns integration wording/comment cleanup; not repeated here. N072/index/config docs changed only for actual RGBA, fixed fields and cached evidence behavior.
+- Existing 8-key operator qualification attestation binds policy/source/identity/deployment; it still is not independently linked to smoke artifacts. Operator must retain/inspect sent-versus-effective, server environment and GPU evidence before marking qualified. No claim that CPU doubles qualify runtime support, quality, VRAM release, reproducibility or performance.
+- Changed source stales generation's transitive implementation scope and the existing Qwen BASE/SERVICE/HTTP, editor concurrency SERVICE, FLUX service SERVICE/private HTTP IMPLEMENTATION, served MICRO_BATCH/CAPACITY_ONE and Gemini reference IMPLEMENTATION scopes. Shared Edit config proof no longer depends on generation mode/hash, but source changes still require the existing qualification process once. No stored evidence report/hash was rewritten.
+- Profile hash comparison against copied HEAD 6729dc1 reproduces old dev/Linux pins `0a742675...` / `178bdb28...`; explicit fixed-field declarations produce new pins `f1639a94f62a65b00efd22e7c72b59b06af0f4dd691037d469cded87fb2eee8e` / `57f410a4cce9afea987e346db70ea063376d40d9ddb4c3122db1e1190d576627`. Other golden/gate pins unchanged. Full values: [baseline-profile-hashes.json](../.tmp/genqi21-f1/baseline-profile-hashes.json), [profile-hashes.json](../.tmp/genqi21-f1/profile-hashes.json).
+
+### Exact fix-round file list (for PM)
+
+- `configs/README.md`
+- `configs/dev.yaml`
+- `configs/external-sglang-qwen-image-2-1.example.yaml`
+- `configs/linux-h200.yaml`
+- `configs/qwen-image-2-1.example.yaml`
+- `docs/note/N072-qwen21-images-generations.md`
+- `docs/note/README.md`
+- `scripts/qwen21_generation_smoke.py`
+- `src/image_correction/config.py`
+- `src/image_correction/editor_service.py`
+- `src/image_correction/editor_worker.py`
+- `src/image_correction/image_generation.py`
+- `src/image_correction/image_generation_client.py`
+- `src/image_correction/managed_service_server.py`
+- `src/image_correction/openai_images_editor.py`
+- `src/image_correction/qwen21_editor.py`
+- `src/image_correction/qwen21_qualification.py`
+- `tasks/LESSONS_LEARNED.md`
+- `tasks/R3_GEN_QI21_TASK.md`
+- `tests/unit/test_auto_reference_off_golden.py`
+- `tests/unit/test_image_generation.py`
+- `tests/unit/test_image_generation_fix_round.py`
+
+### Fix-round handoff
+
+- **Current status:** READY for fresh review of the CPU/source fix delta; live qualification remains not_run.
+- **What was already done:** every merged class addressed, sibling regressions, configuration audit, focused checks, 10 killed mutants, source/runtime provenance residual retained; no commit or Git writes.
+- **What the next agent must do:** fresh delta review; PM integration wording and source-scope requalification; approved phase-2 f9330d1 install and real GPU/external smoke with effective fields/environment/artifacts.
+- **What must not be repeated:** full/importer-wide suite, excluded child-process failures, equivalent R3, original mutant replay, installs/GPU/network in CPU review, PM-owned-file edits or Git writes.
+
+Final worker-origin assertion delta: 2 passed; both xdist workers collect the two generation modules and assert source origin. Ruff rechecked those changed test bytes; final exact format output remains `13 files already formatted`. Report cleanup first stopped on UTF-16 decode before deleting anything; corrected by BOM inspection, recorded in LESSONS_LEARNED. Removed 214,558,174 bytes / 1,539 files (copied source trees, basetemps, owned caches and harnesses), retained only small reports and verified frozen source hashes. [cleanup.json](../.tmp/genqi21-f1/cleanup.json). The pre-existing reviewer Hypothesis cache was not deleted because ownership cannot be separated. All owned command handles completed; no server/model process was started. Full-machine CIM census was `not_run` (sandbox access denied), recorded in [process-check.json](../.tmp/genqi21-f1/process-check.json); no permission workaround.
+
+
+### C-F2 final self-review: deadline and cached configuration ownership
+
+Two further siblings were reproduced before fixing: slow evidence I/O happened outside the client timeout (1 failed, 9.95 s); bounded synchronous decoding could return success after expiry (1 failed, 4.00 s). One absolute deadline now covers evidence read, transport, validation and metadata hashing; expiry produces `deadline_exceeded` / 504. A configuration/returned-metadata mutation also bypassed the cached binding (1 failed, 9.59 s). The client now owns a deep private construction snapshot, keeps its report private, exposes detached settings, and copies returned identity metadata. New configuration requires a new client/qualification, preserving configured transport authority.
+
+Primary source: installed Pydantic **2.13.5**, `main.py:393-425,990-1009` (`model_copy(deep=True)` calls `__deepcopy__`, deep-copies model dictionaries/extra/private state); `version.py:11` pins the inspected version. Copies do not revalidate data; construction uses the already validated model with no update. CPU mutation regression confirms ownership, not live qualification.
+
+| Configuration audit amendment | Validation / profile | Override/refusal test | Literal class |
+|---|---|---|---|
+| `generation.request_timeout_seconds` | Existing positive bounded timeout in all four profiles; same absolute deadline through evidence/response processing | `test_qualified_evidence_read_uses_client_total_deadline`; `test_client_deadline_checked_after_bounded_output_validation`; prior transport timeout/concurrency/cancel tests | configurable timeout; protocol-bound 504; test-only 20/80/120 ms delays |
+| Cached identity/extension/deployment settings | Validated construction model deep-copied; detached public settings and result identity; report remains private | `test_cached_client_binding_owns_configuration_and_metadata_copies` mutates input, public view and result, then observes original model/seed mapping on the next request | configurable values; safety-bound snapshot ownership |
+
+Checks after these source changes: deadline/cancel/heartbeat/admission subset **7 passed**; generation modules **230 passed**, then final owned-snapshot delta **231 passed**. Final Ruff on all changed Python files: `All checks passed!`; exact format output `13 files already formatted`. Mypy final client delta: `Success: no issues found in 1 source file`. Only M6-R2 and M9 are replayed because their `_settings` binding lines changed; the other eight target lines are unchanged, so replay is not_run (no new information). Their final results are in [mutants-final.json](../.tmp/genqi21-f1/mutants-final.json). Total remains 10 unique targeted mutants; two justified replays.
+
+Final seal: after moving the expiry check after metadata hashing, the three deadline/configuration ownership regressions passed (15.72 s); Ruff on the two changed files passed (`2 files already formatted`), and final client mypy passed. The prior complete changed-file format check output is exactly `13 files already formatted`; the other eleven files did not change. M6-R2 and M9 final replays killed (8 and 3 failed respectively); no other unchanged mutant replayed. All source/cache snapshot changes are covered by the final 231-pass generation run plus this three-test seal.
+
+Final cleanup total: 412,118,086 bytes / 2,357 files, including final mutant copy and deadline test/cache trees. Only small report files remain under `.tmp/genqi21-f1`; all owned command handles completed and the final source manifest matches. Git HEAD remains 6729dc1 on r3-gen-qi21-20261008; 22 fix-round files listed above, no commit.

@@ -1728,6 +1728,7 @@ generation:
     provider_id: weellm_diffusers
     model_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
     runtime_revision: weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60
+  server_fixed_fields: []  # Explicit daemon values, pending runtime qualification.
   extension_map:
     negative_prompt: negative_prompt
     num_inference_steps: num_inference_steps

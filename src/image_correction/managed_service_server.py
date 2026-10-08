@@ -290,9 +290,7 @@ def serve_editor_service(
                         "base_url": local.base_url,
                         "gpu_ids": list(local.gpu_ids or ()),
                         "dtype": local.dtype,
-                        "listener_sha256": json_digest(
-                            local.model_dump(mode="json", exclude={"images_generations"})
-                        ),
+                        "listener_sha256": generation_listener_digest(local),
                     },
                 }
             composition = ManagedServiceComposition(
@@ -510,3 +508,91 @@ def _required_attr(value: object, name: str) -> Any:
     if result is None:
         raise ManagedServiceServerError("managed service configuration is incomplete")
     return result
+
+
+def generation_listener_digest(local: Any) -> str:
+    """Bind shared listener, model and residency fields; never Edit policy or evidence."""
+    # Protocol-bound field inventory, not a deployment default. Generation inference
+    # choices are bound by its own policy; the shared hardware/loader remains bound here.
+    fields = {
+        "backend",
+        "model_package_id",
+        "model_family",
+        "model_variant",
+        "model_task",
+        "model_package_layout",
+        "model_primary_format",
+        "model_quantization_profile",
+        "model_source_key_convention",
+        "model_package_support_status",
+        "deployment_mode",
+        "base_url",
+        "allow_remote_endpoint",
+        "service_api_key_file",
+        "tls_ca_bundle_file",
+        "artifact_repository",
+        "artifact_revision",
+        "artifact_manifest_path",
+        "model_snapshot_path",
+        "transformer_artifact_repository",
+        "transformer_artifact_revision",
+        "transformer_artifact_manifest_path",
+        "transformer_gguf_path",
+        "weellm_revision",
+        "local_files_only",
+        "offline_only_startup",
+        "device",
+        "dtype",
+        "source_min_side",
+        "source_max_side",
+        "source_max_pixels",
+        "source_size_multiple",
+        "enable_vae_tiling",
+        "enable_vae_slicing",
+        "weellm_prefetch",
+        "weellm_cache_to_ram",
+        "weellm_vram_budget_gb",
+        "weellm_vram_reserve_gb",
+        "weellm_ram_budget_gb",
+        "minimum_host_ram_gb",
+        "minimum_device_vram_gb",
+        "maximum_ram_fraction",
+        "maximum_vram_fraction",
+        "resource_probe_timeout_seconds",
+        "max_request_body_bytes",
+        "max_output_bytes",
+        "max_queue_depth",
+        "max_batch_size",
+        "max_concurrent_requests",
+        "batch_window_milliseconds",
+        "request_deadline_seconds",
+        "worker_startup_timeout_seconds",
+        "gpu_ids",
+        "gpu_count",
+        "max_gpu_workers",
+        "max_cpu_workers",
+        "worker_shutdown_seconds",
+        "worker_kill_seconds",
+        "worker_max_frame_bytes",
+        "worker_cpu_threads",
+        "resource_residency",
+        "idle_grace_seconds",
+        "allow_warm_pool",
+        "gpu_sharing",
+        "concurrency_mode",
+    }
+    values = local.model_dump(mode="json")
+    material = {name: values[name] for name in fields}
+    material["qwen_image"] = local.qwen_image.model_dump(
+        mode="json", exclude={"condition_resolution", "condition_size_policy"}
+    )
+    material["service"] = local.service.model_dump(
+        mode="json",
+        exclude={
+            "capability_evidence_path",
+            "capability_evidence_sha256",
+            "concurrency_evidence_path",
+            "concurrency_evidence_sha256",
+        },
+    )
+    return json_digest(material)

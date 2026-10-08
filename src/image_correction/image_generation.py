@@ -531,7 +531,8 @@ def require_generation_evidence(
         path = resolve_project_path(
             root, settings.evidence_path, approved_directories={"runs"}, require_exists=True
         )
-        data = path.read_bytes()
+        with path.open("rb") as handle:
+            data = handle.read((1 << 20) + 1)
         if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != settings.evidence_sha256:
             raise ValueError
         report = strict_generation_json(data)
@@ -592,3 +593,27 @@ def parse_generation_requests(
     if len({r.request_id for r in requests}) != len(requests):
         raise GenerationError("invalid_generation_batch")
     return requests
+
+
+def recheck_generation_evidence(
+    root: Path, settings: GenerationSettings, report: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Recheck pinned evidence bytes; source/runtime/deployment describe the loaded instance.
+
+    Call off the event loop. Resolve containment again so path replacement cannot widen authority.
+    """
+    if settings.mode != "qualified":
+        return None
+    try:
+        if report is None or settings.evidence_path is None:
+            raise ValueError
+        path = resolve_project_path(
+            root, settings.evidence_path, approved_directories={"runs"}, require_exists=True
+        )
+        with path.open("rb") as handle:
+            data = handle.read((1 << 20) + 1)
+        if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != settings.evidence_sha256:
+            raise ValueError
+    except (OSError, ValueError, TypeError):
+        raise GenerationError("generation_evidence_invalid", 503) from None
+    return report

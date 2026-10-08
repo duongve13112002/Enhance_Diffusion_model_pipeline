@@ -2458,7 +2458,11 @@ class LocalEditorSettings(FrozenConfigModel):
                 self.device != "cuda"
                 or (
                     self.dtype != "bfloat16"
-                    and not (self.images_generations is not None and self.dtype == "float32")
+                    and not (
+                        self.images_generations is not None
+                        and self.images_generations.mode != "disabled"
+                        and self.dtype == "float32"
+                    )
                 )
                 or self.gpu_count == 0
                 or self.source_size_multiple != 32
@@ -5436,6 +5440,8 @@ class RuntimeSettings(FrozenConfigModel):
             and local.deployment_mode == "managed_local"
             and local.images_generations is not None
         ]
+        if self.editor.local is not None and not listeners:
+            raise ValueError("managed generation requires a managed Qwen editor listener")
         if listeners:
             matches = [local for local in listeners if local.base_url == client.base_url]
             if not matches:

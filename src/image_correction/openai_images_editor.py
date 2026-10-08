@@ -1916,7 +1916,9 @@ def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:
 
 
 def _server_error_code(error: Exception) -> str | None:
-    code = getattr(error, "code", None)
+    body = getattr(error, "body", None)
+    payload = body.get("error", body) if isinstance(body, dict) else None
+    code = payload.get("code") if isinstance(payload, dict) else getattr(error, "code", None)
     if type(code) is not str or _SERVER_ERROR_CODE.fullmatch(code) is None:
         return None
     return code

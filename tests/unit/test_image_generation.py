@@ -53,6 +53,12 @@ from image_correction.image_generation_client import (
 )
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 
+assert (
+    Path(__import__("image_correction").__file__)
+    .resolve()
+    .is_relative_to(Path(__file__).resolve().parents[2] / "src")
+)
+
 
 def settings(**updates: Any) -> GenerationSettings:
     values: dict[str, Any] = {
@@ -505,6 +511,7 @@ def client_settings(**updates: Any) -> GenerationClientSettings:
             "model_revision": "test",
             "runtime_revision": "test",
         },
+        "server_fixed_fields": (),
         "extension_map": {
             k: k
             for k in (
@@ -1094,12 +1101,23 @@ def test_precision_guard_uses_configured_device(
         with _generation_precision_scope(cfg, torch):
             assert events == [("enter", 1)]
     assert events == [("enter", 1), ("exit", 1)]
-    disabled = replace(
-        cfg,
-        generation_settings_json=settings(mode="disabled", precision=precision).model_dump_json(),
-    )
-    with _generation_precision_scope(disabled, SimpleNamespace()):
-        pass
+    if precision == "float32":
+        with pytest.raises(ValueError, match="dtype"):
+            replace(
+                cfg,
+                generation_settings_json=settings(
+                    mode="disabled", precision=precision
+                ).model_dump_json(),
+            )
+    else:
+        disabled = replace(
+            cfg,
+            generation_settings_json=settings(
+                mode="disabled", precision=precision
+            ).model_dump_json(),
+        )
+        with _generation_precision_scope(disabled, SimpleNamespace()):
+            pass
 
 
 @pytest.mark.asyncio
@@ -1522,7 +1540,9 @@ async def test_qualified_generation_binds_current_runtime_before_advertisement_a
                 "qualified"
             ] is True
             runtime["test_runtime"] = "changed metadata double"
-            assert (await client.get("/v1/images/generations/capabilities")).status_code == 503
+            assert (await client.get("/v1/images/generations/capabilities")).status_code == 200
+            # Metadata on disk no longer substitutes for the loaded runtime snapshot.
+            (tmp_path / "runs/evidence.json").write_bytes(data + b" ")
             assert (
                 await client.post(
                     "/v1/images/generations",
@@ -1536,7 +1556,16 @@ async def test_qualified_generation_binds_current_runtime_before_advertisement_a
             monkeypatch.setattr(served, "served_runtime_identity", unavailable)
             assert (await client.get("/v1/images/generations/capabilities")).json()["error"][
                 "code"
-            ] == "unsupported_runtime"
+            ] == "generation_evidence_invalid"
+            (tmp_path / "runs/evidence.json").write_bytes(data)
+            with pytest.raises(GenerationError, match="unsupported_runtime"):
+                create_editor_app(
+                    service,
+                    images_edit=EditSettings("none", ("seed",)),
+                    images_generations=config,
+                    generation_root=tmp_path,
+                    generation_deployment={"test": "double"},
+                )
             assert (await client.get("/v1/service-info")).status_code == 200
         assert not double.started.is_set() and record.get("gen_batches", []) == []
     finally:

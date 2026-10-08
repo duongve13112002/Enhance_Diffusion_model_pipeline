@@ -233,6 +233,22 @@ def _run_generation(
         payload = read_frame(source, frame_limit)
         generation_request = payload.get("kind") == "run_generation"
         if generation_request:
+            # Redact selected and negative prompts in all outer failure diagnostics.
+            request_text = tuple(
+                sorted(
+                    {
+                        text
+                        for row in payload.get("requests", [])
+                        if isinstance(row, dict)
+                        for text in (row.get("prompt"), row.get("negative_prompt"))
+                        if isinstance(text, str) and text
+                    },
+                    key=len,
+                    reverse=True,
+                )
+            )
+            if diagnostic:
+                raise ValueError("Edit diagnostics cannot launch text generation")
             return _run_text_generation(config, payload, generation, wire, frame_limit)
         requests = parse_requests(
             payload,
@@ -318,6 +334,7 @@ def _run_generation(
                 "setup_required",
                 "unsupported_runtime",
                 "out_of_memory",
+                "output_mode_unsupported",
                 "deadline_exceeded",
                 QWEN21_PROMPT_TOO_LONG,
                 QWEN21_PROMPT_RESERVED_TOKEN,

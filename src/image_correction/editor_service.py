@@ -87,6 +87,7 @@ from .image_generation import (
     GenerationWorkItem,
     normalize_generation,
     read_generation_json,
+    recheck_generation_evidence,
     require_generation_evidence,
     validate_normalized,
 )
@@ -1355,6 +1356,7 @@ def create_editor_app(
             raise GenerationError("unsupported_runtime", 503) from None
         return {**generation_deployment, "runtime": runtime}
 
+    generation_evidence: dict[str, Any] | None = None
     if images_generations is not None:
         if service.capabilities.backend_id != "qwen_image_2_1" or endpoint_config is None:
             raise ValueError("generation requires the same Qwen Images Edit listener")
@@ -1370,7 +1372,7 @@ def create_editor_app(
             raise ValueError("generation package identity is unsupported")
         if generation_root is None or generation_deployment is None:
             raise ValueError("generation needs a root and deployment binding")
-        require_generation_evidence(
+        generation_evidence = require_generation_evidence(
             generation_root,
             images_generations,
             service.generation_identity(),
@@ -1568,11 +1570,11 @@ def create_editor_app(
             try:
                 authorize(request, bearer=True)
                 assert generation_root is not None and generation_deployment is not None
-                evidence = require_generation_evidence(
+                evidence = await run_in_threadpool(
+                    recheck_generation_evidence,
                     generation_root,
                     images_generations,
-                    service.generation_identity(),
-                    deployment=bound_generation_deployment(),
+                    generation_evidence,
                 )
                 return {
                     "path": GENERATIONS_PATH,
@@ -1610,11 +1612,11 @@ def create_editor_app(
                     if images_generations.mode == "disabled":
                         raise GenerationError("generation_disabled", 503)
                     assert generation_root is not None and generation_deployment is not None
-                    evidence = require_generation_evidence(
+                    evidence = await run_in_threadpool(
+                        recheck_generation_evidence,
                         generation_root,
                         images_generations,
-                        service.generation_identity(),
-                        deployment=bound_generation_deployment(),
+                        generation_evidence,
                     )
                     raw = await read_generation_json(
                         request, max_bytes=service.config.max_request_body_bytes

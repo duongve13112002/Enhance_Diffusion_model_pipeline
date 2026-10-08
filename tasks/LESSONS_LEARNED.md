@@ -1092,3 +1092,5 @@ Add new full entries here (newest first).
 - **Prevention:** state the invariant over observed facts (operation and SOURCE visibility of every target and region entity), implement it once as a shared predicate and call it at every gate, and generate operation x visibility x region-family cases with Hypothesis against an independent oracle. A review finding about one label is fixed for all labels.
 
 - GEN-QI21: two baseline commands selected a test from the wrong module and collected nothing. Build node selections from the recorded failure inventory, verify their source definitions, and preserve collection errors separately from test results.
+
+- GEN-QI21 fix round: report cleanup stopped on UnicodeDecodeError before deletion because Windows PowerShell redirected stdout as UTF-16. Inspect the BOM before reading and normalize owned reports to UTF-8 while preserving their exact text; archived evidence bytes stay unchanged.

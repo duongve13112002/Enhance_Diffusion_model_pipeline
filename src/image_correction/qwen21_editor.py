@@ -226,7 +226,13 @@ class Qwen21BackendConfig:
         if (
             self.device != "cuda"
             or self.dtype not in {"bfloat16", "float32"}
-            or (self.dtype == "float32" and self.generation_settings_json is None)
+            or (
+                self.dtype == "float32"
+                and (
+                    self.generation_settings_json is None
+                    or json.loads(self.generation_settings_json)["mode"] == "disabled"
+                )
+            )
         ):
             raise ValueError("Qwen device or dtype is invalid")
         if type(self.gpu_id) is not int or self.gpu_id < 0:
@@ -558,12 +564,12 @@ class Qwen21ReferenceEditBackend:
         for request in requests:
             encoded = []
             for image in images[offset : offset + request.n]:
-                if (
-                    not isinstance(image, Image.Image)
-                    or image.size != request.dimensions
-                    or image.mode != "RGB"
-                ):
+                if not isinstance(image, Image.Image) or image.size != request.dimensions:
                     raise GenerationError("invalid_output", 500)
+                if image.mode not in {"RGB", "RGBA"}:
+                    raise GenerationError("output_mode_unsupported", 502)
+                # The pinned four-channel VAE uses the existing explicit white composite.
+                image = flatten_rgba_over_white(image)
                 buffer = io.BytesIO()
                 image.save(
                     buffer,

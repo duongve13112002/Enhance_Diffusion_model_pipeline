@@ -21,6 +21,13 @@ from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.paths import resolve_project_path
 
 
+def _package_version(name: str) -> str:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "unrecorded"
+
+
 async def run(args: argparse.Namespace) -> int:
     import image_correction
 
@@ -38,8 +45,8 @@ async def run(args: argparse.Namespace) -> int:
         "platform": platform.platform(),
         "python": sys.version,
         "client_versions": {
-            name: importlib.metadata.version(name)
-            for name in ("openai", "pydantic", "httpx", "Pillow")
+            name: _package_version(name)
+            for name in ("openai", "pydantic", "httpx", "httpx2", "Pillow")
         },
         "server_environment": (
             "not observed; supply server hardware/runtime records during qualification"
@@ -65,7 +72,7 @@ async def run(args: argparse.Namespace) -> int:
                     result = await client.generate(
                         args.prompt,
                         enhanced_prompt=args.enhanced_prompt,
-                        seed=config.request.seed + sample,
+                        seed=config.request.seed + sample * config.request.n,
                     )
                     for image_index, data in enumerate(result.pop("images")):
                         name = f"runtime-{index}-sample-{sample}-image-{image_index}"
@@ -73,9 +80,13 @@ async def run(args: argparse.Namespace) -> int:
                         with path.open("xb") as handle:
                             handle.write(data)
                     entry["results"].append(result)
-    except GenerationError as error:
-        metadata["failure_code"] = error.code
+    except BaseException as error:
+        metadata["failure_code"] = (
+            error.code if isinstance(error, GenerationError) else "smoke_failed"
+        )
         status = 1
+        if not isinstance(error, Exception):
+            raise
     finally:
         with (output / "environment-and-results.json").open("x", encoding="utf-8") as handle:
             json.dump(metadata, handle, indent=2)

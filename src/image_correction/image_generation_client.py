@@ -20,6 +20,7 @@ from .image_generation import (
     decode_image,
     json_digest,
     normalize_generation,
+    recheck_generation_evidence,
     require_generation_evidence,
     strict_generation_json,
 )
@@ -38,6 +39,10 @@ class GenerationClientSettings(GenerationModel):
     tls_ca_bundle_file: StrictStr | None
     identity: dict[StrictStr, StrictStr]
     extension_map: dict[StrictStr, StrictStr]
+    server_fixed_fields: tuple[
+        Literal["num_inference_steps", "true_cfg_scale", "negative_prompt", "seed", "precision"],
+        ...,
+    ]
     request: GenerationSettings
     request_timeout_seconds: StrictFloat = Field(gt=0, le=3600)
     max_concurrent_requests: StrictInt = Field(ge=1, le=1024)
@@ -81,6 +86,11 @@ class GenerationClientSettings(GenerationModel):
             raise ValueError("generation identity incomplete")
         for value in self.identity.values():
             validate_openai_model_identifier(value, max_length=256)
+        fixed = set(self.server_fixed_fields)
+        if len(fixed) != len(self.server_fixed_fields) or fixed & set(self.extension_map):
+            raise ValueError("generation fixed fields overlap mappings or repeat")
+        if self.runtime == "managed_weellm" and fixed:
+            raise ValueError("managed generation fields are request controlled")
         if not set(self.extension_map).issubset(EXTENSION_FIELDS) or len(
             set(self.extension_map.values())
         ) != len(self.extension_map):
@@ -129,8 +139,9 @@ class AsyncImageGenerationClient:
         transport: Any = None,
         ca_bundle: Path | None = None,
     ) -> None:
-        self.settings, self.root = settings, root
-        self.evidence = require_generation_evidence(
+        self._settings, self.root = settings.model_copy(deep=True), root
+        settings = self._settings
+        self._evidence = require_generation_evidence(
             root, settings.request, settings.identity, deployment=settings.deployment()
         )
         self._transport = transport
@@ -141,6 +152,8 @@ class AsyncImageGenerationClient:
         self._close_task: asyncio.Task[None] | None = None
         self._closed = False
         self._active = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
         if transport is None:
             import openai
 
@@ -173,6 +186,11 @@ class AsyncImageGenerationClient:
                     follow_redirects=False, trust_env=False, transport=boundary
                 ),
             )
+
+    @property
+    def settings(self) -> GenerationClientSettings:
+        """Expose a detached view; qualification binds the owned construction snapshot."""
+        return self._settings.model_copy(deep=True)
 
     @classmethod
     def from_resolved(cls, resolved: Any) -> AsyncImageGenerationClient:
@@ -207,34 +225,51 @@ class AsyncImageGenerationClient:
     async def generate(
         self, prompt: str, *, enhanced_prompt: str | None = None, **fields: Any
     ) -> dict[str, Any]:
+        deadline = asyncio.get_running_loop().time() + self._settings.request_timeout_seconds
         raw = {"prompt": prompt, **fields}
         if enhanced_prompt is not None:
             raw["enhanced_prompt"] = enhanced_prompt
-        request = normalize_generation(raw, self.settings.request, request_id=uuid4().hex)
-        if "model" in fields and fields["model"] != self.settings.identity["model"]:
+        request = normalize_generation(raw, self._settings.request, request_id=uuid4().hex)
+        if "model" in fields and fields["model"] != self._settings.identity["model"]:
             raise GenerationError("model_mismatch")
-        if self.settings.request.mode == "disabled":
+        if self._settings.request.mode == "disabled":
             raise GenerationError("generation_disabled", 503)
         # Re-read immutable qualification before each transport handoff.
-        evidence = require_generation_evidence(
-            self.root,
-            self.settings.request,
-            self.settings.identity,
-            deployment=self.settings.deployment(),
-        )
+        evidence = None
+        evidence_timed_out = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                evidence = await asyncio.to_thread(
+                    recheck_generation_evidence, self.root, self._settings.request, self._evidence
+                )
+        except TimeoutError:
+            evidence_timed_out = True
+        if evidence_timed_out:
+            raise GenerationError("deadline_exceeded", 504)
         supported = (
             set(evidence["supported_fields"])
             if evidence
             else set(EXTENSION_FIELDS)
             | {"model", "prompt", "size", "n", "output_format", "response_format"}
         )
-        missing = (set(EXTENSION_FIELDS) - set(self.settings.extension_map)) | (
-            set(EXTENSION_FIELDS) - supported
+        fixed = set(self._settings.server_fixed_fields)
+        # A fixed field's exact effective value is in the qualification-bound policy.
+        changed_fixed = {
+            key for key in fixed if getattr(request, key) != getattr(self._settings.request, key)
+        }
+        active = {
+            key for key in EXTENSION_FIELDS if key in fields or getattr(request, key) is not None
+        }
+        request_fields = active - fixed
+        missing = (
+            changed_fixed
+            | (request_fields - set(self._settings.extension_map))
+            | (request_fields - supported)
         )
         missing |= {"model", "prompt", "size", "n", "output_format", "response_format"} - supported
         if (
             enhanced_prompt is not None
-            and self.settings.runtime == "managed_weellm"
+            and self._settings.runtime == "managed_weellm"
             and evidence is not None
             and "enhanced_prompt" not in supported
         ):
@@ -243,31 +278,32 @@ class AsyncImageGenerationClient:
             raise GenerationError("runtime_field_unsupported", param=sorted(missing)[0])
         body = {
             "prompt": request.prompt,
-            "model": self.settings.identity["model"],
+            "model": self._settings.identity["model"],
             "size": request.size,
             "n": request.n,
             "output_format": request.output_format,
             "response_format": "b64_json",
         }
         extension = {
-            self.settings.extension_map[key]: getattr(request, key) for key in EXTENSION_FIELDS
+            self._settings.extension_map[key]: getattr(request, key) for key in request_fields
         }
-        if self.settings.runtime == "managed_weellm":
+        if self._settings.runtime == "managed_weellm":
             body["prompt"] = prompt
             if enhanced_prompt is not None:
                 extension["enhanced_prompt"] = enhanced_prompt
         async with self._condition:
             if self._closed:
                 raise GenerationError("client_closed", 503)
-            if self._active >= self.settings.max_concurrent_requests:
+            if self._active >= self._settings.max_concurrent_requests:
                 raise GenerationError("overloaded", 429)
             self._active += 1
+            self._idle.clear()
         try:
             failure: str | None = None
             failure_status = 502
             failure_param: str | None = None
             try:
-                async with asyncio.timeout(self.settings.request_timeout_seconds):
+                async with asyncio.timeout_at(deadline):
                     if self._transport is not None:
                         response = await self._transport.generate(**body, extra_body=extension)
                         data = (
@@ -281,11 +317,11 @@ class AsyncImageGenerationClient:
                             **body, extra_body=extension
                         ) as exchange:
                             async for chunk in exchange.iter_bytes():
-                                if len(chunks) + len(chunk) > self.settings.max_response_bytes:
+                                if len(chunks) + len(chunk) > self._settings.max_response_bytes:
                                     raise GenerationError("response_too_large", 502)
                                 chunks.extend(chunk)
                         data = bytes(chunks)
-                    if len(data) > self.settings.max_response_bytes:
+                    if len(data) > self._settings.max_response_bytes:
                         raise GenerationError("response_too_large", 502)
                     decoded = strict_generation_json(data)
                     if (
@@ -300,14 +336,14 @@ class AsyncImageGenerationClient:
                         decode_image(
                             row.get("b64_json"),
                             request,
-                            max_bytes=self.settings.max_candidate_bytes,
+                            max_bytes=self._settings.max_candidate_bytes,
                         )
                         for row in decoded["data"]
                         if isinstance(row, dict) and row.get("url") is None
                     )
                     if len(images) != request.n:
                         raise GenerationError("invalid_output", 502)
-                    if self.settings.runtime == "managed_weellm":
+                    if self._settings.runtime == "managed_weellm":
                         receipt = decoded.get("generation")
                         if not isinstance(receipt, dict):
                             raise GenerationError("generation_binding_mismatch", 502)
@@ -322,12 +358,12 @@ class AsyncImageGenerationClient:
                         )
                         result.validate_for(
                             server_request,
-                            identity=self.settings.identity,
-                            max_bytes=self.settings.max_candidate_bytes,
+                            identity=self._settings.identity,
+                            max_bytes=self._settings.max_candidate_bytes,
                         )
-                    return {
+                    delivery: dict[str, Any] = {
                         "request": request.model_dump(mode="json"),
-                        "identity": self.settings.identity,
+                        "identity": dict(self._settings.identity),
                         "images": images,
                         "image_sha256s": tuple(
                             hashlib.sha256(image).hexdigest() for image in images
@@ -335,16 +371,24 @@ class AsyncImageGenerationClient:
                         "qualified": evidence is not None,
                         "quality_acceptance": "not_evaluated",
                     }
+                    # Include bounded validation and metadata hashing in the same deadline.
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise GenerationError("deadline_exceeded", 504)
+                    return delivery
             except GenerationError:
                 raise
             except TimeoutError:
                 failure = "deadline_exceeded"
+                failure_status = 504
             except Exception as error:
                 # Only fixed, known API codes/field names survive an SDK status error.
                 error_body = getattr(error, "body", None)
                 status = getattr(error, "status_code", None)
-                code = error_body.get("code") if isinstance(error_body, dict) else None
-                param = error_body.get("param") if isinstance(error_body, dict) else None
+                payload = (
+                    error_body.get("error", error_body) if isinstance(error_body, dict) else None
+                )
+                code = payload.get("code") if isinstance(payload, dict) else None
+                param = payload.get("param") if isinstance(payload, dict) else None
                 if (
                     isinstance(code, str)
                     and code in SERVER_ERROR_CODES
@@ -361,9 +405,10 @@ class AsyncImageGenerationClient:
                 failure or "generation_transport_failed", failure_status, param=failure_param
             )
         finally:
-            async with self._condition:
-                self._active -= 1
-                self._condition.notify_all()
+            # This event-loop-owned counter release has no cancellation point.
+            self._active -= 1
+            if self._active == 0:
+                self._idle.set()
 
     async def close(self) -> None:
         async with self._close_lock:
@@ -377,8 +422,7 @@ class AsyncImageGenerationClient:
         await asyncio.shield(close_task)
 
     async def _close_when_idle(self) -> None:
-        async with self._condition:
-            await self._condition.wait_for(lambda: self._active == 0)
+        await self._idle.wait()
         failure = False
         try:
             if self._client is not None:
@@ -420,6 +464,7 @@ SERVER_ERROR_CODES = frozenset(
         "gpu_lease_conflict",
         "runtime_failed",
         "out_of_memory",
+        "output_mode_unsupported",
         "generation_evidence_invalid",
         "unsupported_runtime",
         "invalid_output",

@@ -2525,6 +2525,8 @@ def _recompute_envelope(
 
 def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConfig) -> str:
     payload = asdict(backend)
+    # Text generation policy is independently qualified; Edit binds only Edit settings.
+    payload.pop("generation_settings_json")
     payload["project_root"] = "."
     for name in (
         "official_snapshot_path",
