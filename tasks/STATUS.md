@@ -262,7 +262,7 @@ The user returned briefly and answered:
   - (d) WeeLLM install and GPU requalification run after A3 is settled.
 - **Decision 171 (2026-10-08):** Haiku 5.5 joins tier 1, for implementation only. After the restart the PM verifies the exact model ID, then adds a `.claude/agents/` definition for it. Rules: [PM_POLICY](PM_POLICY.md).
 - **Resume point (PM restart requested 2026-10-08):** the user asked for no new agent launches until the restart. Still running at the request:
-  - Fable attempt 7 fix in `r3-a3`, uncommitted. Next: PM commits by path, then a fresh Sol round 2 (final) plus a Gemini delta.
+  - Fable attempt 7 fix in `r3-a3` **done, committed `71feac4`** (F1-F3 and N1 fixed as classes; 32 new linearization tests; 9/9 mutants killed; base controls fail on `f053381`; static checks clean; scratch removed). Next: a fresh Sol round 2 (final round of the chain) plus a Gemini delta; on failure, the decision-170c joint research round.
   - E3 live run 4 (`runs/r3-e3/20261007T232913.889558Z`) **failed**: both Qwen variants finished; the Gemma child stopped at `embedding_artifact_setup`. Cleanup, port and VRAM were correct. PM CPU diagnosis: the tracked manifest `configs/artifacts/embeddinggemma-2-914f7f8….json` exists only on the R3 branches (R3-E2, 339e4a7). The run uses the main checkout as the project root, so the manifest load fails (`ProjectPathError`); the model snapshot is intact. Next: E3 fix 4 makes the harness stage the branch's tracked manifests into the run root and report the precise setup cause; `_embedding_bootstrap` hiding the cause is a P3. Then a rerun, a review, and the merge into `r3-integration`.
 
   Then, in order:
