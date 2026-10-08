@@ -108,8 +108,10 @@ def test_owned_loader_refuses_semantics_before_service_admission(
     path = write_profile(tmp_path, **{field: value})
     shared = load_runtime_settings(path, tmp_path)
     assert isinstance(shared.settings.dino, DinoProfileShape)
-    with pytest.raises(ConfigurationError, match="DINO service configuration"):
+    with pytest.raises(ConfigurationError, match="DINO service configuration") as refused:
         load_dino_service_settings(path, tmp_path)
+    # The operator must see which DINO rule rejected the profile.
+    assert isinstance(refused.value.__cause__, ValueError)
     with pytest.raises(ConfigurationError, match="validated service settings loader"):
         require_dino_service_settings(shared)
     assert shared.settings.dino is not None

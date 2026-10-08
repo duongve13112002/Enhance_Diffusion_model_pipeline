@@ -172,8 +172,9 @@ def load_dino_service_settings(
         raise ConfigurationError("DINO service profile requires a dino block")
     try:
         validated = DinoSettings.model_validate(raw.model_dump(mode="python"))
-    except ValueError:
-        raise ConfigurationError("DINO service configuration did not pass validation") from None
+    except ValueError as error:
+        # Keep the rejecting rule in the chain, as the shared loader does.
+        raise ConfigurationError("DINO service configuration did not pass validation") from error
     # model_copy performs no validation: only install the freshly validated subtype.
     settings = resolved.settings.model_copy(update={"dino": validated})
     return replace(resolved, settings=settings)
