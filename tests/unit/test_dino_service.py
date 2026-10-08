@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import numpy as np
@@ -76,7 +77,7 @@ class LabelledBackend:
             self.settings, self.settings.device_ids, evidence_class="CPU contract double"
         )
 
-    async def encode(self, images: tuple[EmbeddingImage, ...]) -> tuple[DinoFeatures, ...]:
+    async def encode(self, images: Sequence[EmbeddingImage]) -> tuple[DinoFeatures, ...]:
         self.calls.append(tuple((im.height, im.width) for im in images))
         self.started.set()
         if self.gate is not None:
@@ -128,7 +129,12 @@ def test_source_origin() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["configs/dev.yaml", "configs/linux-h200.yaml", "configs/services/dino.example.yaml"]
+    "name",
+    [
+        "configs/services/dino-dev-8gb.example.yaml",
+        "configs/services/dino-h200.example.yaml",
+        "configs/services/dino.example.yaml",
+    ],
 )
 def test_profiles_load(name: str) -> None:
     settings = load_runtime_settings(name, ROOT).settings
@@ -291,7 +297,7 @@ async def test_batch_one_requires_peer_load_before_inference(tmp_path: Path) -> 
         device_ids=["cuda:0", "cuda:1"],
         worker_count=2,
         max_batch_size=1,
-        max_vram_bytes_per_worker=1_000_000,
+        max_vram_bytes_per_worker=8 << 30,
         gpu_sharing={
             "mode": "host_lease",
             "lease_directory": ".tmp/leases",
@@ -332,7 +338,7 @@ async def test_batch_one_peer_refusal_never_runs_single_worker(tmp_path: Path) -
         device_ids=["cuda:0", "cuda:1"],
         worker_count=2,
         max_batch_size=1,
-        max_vram_bytes_per_worker=1_000_000,
+        max_vram_bytes_per_worker=8 << 30,
         gpu_sharing={
             "mode": "host_lease",
             "lease_directory": ".tmp/leases",
@@ -407,10 +413,10 @@ def test_processor_intermediate_geometry_property(height: int, width: int) -> No
     short, long = sorted((height, width))
     permitted = 256 * (256 * long // short) <= settings.max_image_pixels
     if permitted:
-        assert effective_geometry(item, settings) == (224, 224)
+        assert effective_geometry(cast(Any, item), settings) == (224, 224)
     else:
         with pytest.raises(DinoError, match="image_too_large"):
-            effective_geometry(item, settings)
+            effective_geometry(cast(Any, item), settings)
 
 
 @pytest.mark.parametrize("field", list(DinoApiSettings.model_fields))
@@ -482,7 +488,7 @@ async def test_multiworker_overlap_and_global_drain(
         worker_count=2,
         dtype="bfloat16",
         max_batch_size=batch_size,
-        max_vram_bytes_per_worker=1000000,
+        max_vram_bytes_per_worker=8 << 30,
         gpu_sharing={
             "mode": "host_lease",
             "lease_directory": ".tmp/leases",
@@ -749,6 +755,7 @@ async def test_inbound_key_and_response_size_refusals(tmp_path: Path) -> None:
     raw["api"]["max_response_bytes"] = 10
     service, backends = service_with(DinoSettings.model_validate(raw), tmp_path)
     security = InboundSecurity(tls_mode="none", api_key=LoadedSecret("TEST_ONLY_" * 8))
+    assert security.api_key is not None
     app = wrap_inbound_app(create_dino_app(service), security, bearer=True)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -833,7 +840,7 @@ def test_composition_preserves_credential_context(
         return InboundSecurity(tls_mode="none")
 
     monkeypatch.setattr(dino_server, "load_inbound_security", loader)
-    dino_server.compose_dino(profile(), tmp_path, credential_context=context)
+    dino_server.compose_dino(profile(), tmp_path, credential_context=cast(Any, context))
     assert seen == [context]
 
 

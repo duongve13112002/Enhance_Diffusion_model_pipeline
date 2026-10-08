@@ -16,7 +16,13 @@ import numpy as np
 
 from .config import DinoSettings
 from .dino_artifacts import DinoError, dino_paths
-from .dino_backend import DinoFeatures, await_owned, effective_geometry, load_dino_backend
+from .dino_backend import (
+    DinoBatchRefusalError,
+    DinoFeatures,
+    await_owned,
+    effective_geometry,
+    load_dino_backend,
+)
 from .dino_capacity import DinoCapacityError
 from .dino_identity import approved_dino_identity
 from .gpu_lease import GpuLeaseConflictError, GpuLeaseTimeoutError
@@ -277,7 +283,10 @@ class DinoService:
                 code = "gpu_lease_conflict"
             elif isinstance(error, GpuLeaseTimeoutError):
                 code = "service_busy"
-            if code not in {"gpu_lease_conflict", "service_busy"}:
+            if not isinstance(error, DinoBatchRefusalError) and code not in {
+                "gpu_lease_conflict",
+                "service_busy",
+            }:
                 self._fault = code
             for job in batch:
                 if not job.future.done():

@@ -262,10 +262,12 @@ def stage_dino_snapshot(settings: DinoSettings, root: Path) -> StagedDino:
         validate_closure(config, processor, settings)
         staged.config, staged.processor = config, processor
         return staged
-    except Exception:
+    except Exception as error:
         if staged is not None:
             try:
                 staged.close()
             except OSError:
                 raise DinoStagingCleanupError(staged) from None
+        if isinstance(error, DinoError):
+            raise DinoError(error.code) from None
         raise DinoError("setup_refused") from None

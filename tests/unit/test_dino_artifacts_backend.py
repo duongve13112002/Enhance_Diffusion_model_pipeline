@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import tempfile
@@ -11,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -301,7 +302,7 @@ def test_fp16_requires_recorded_variant_drift(tmp_path: Path, change: str | None
         fp16_proven_safe=True,
         fp16_evidence_path="runs/drift.json",
         fp16_evidence_sha256="0" * 64,
-        max_vram_bytes_per_worker=1000000,
+        max_vram_bytes_per_worker=8 << 30,
         gpu_sharing={
             "mode": "host_lease",
             "lease_directory": ".tmp/leases",
@@ -348,9 +349,9 @@ def test_tiny_random_real_models_registers_cls_and_mean(family: str, attention: 
     torch.set_num_threads(1)
     v3 = family == "dinov3"
     patch = 16 if v3 else 14
-    config_cls = DINOv3ViTConfig if v3 else Dinov2Config
-    model_cls = DINOv3ViTModel if v3 else Dinov2Model
-    kw = {
+    config_cls: Any = DINOv3ViTConfig if v3 else Dinov2Config
+    model_cls: Any = DINOv3ViTModel if v3 else Dinov2Model
+    kw: dict[str, Any] = {
         "hidden_size": 24,
         "num_hidden_layers": 1,
         "num_attention_heads": 3,
@@ -421,14 +422,17 @@ async def test_real_backend_with_tiny_random_loader_and_real_processor(
     (folder / "model.safetensors").write_bytes(b"test-only not a weight file")
     (folder / "config.json").write_text(json.dumps(config))
     (folder / "preprocessor_config.json").write_text(json.dumps(processor))
-    model = Dinov2Model(
-        Dinov2Config(
-            hidden_size=384,
-            num_hidden_layers=1,
-            num_attention_heads=6,
-            image_size=28,
-            patch_size=14,
-        )
+    model = cast(
+        Any,
+        Dinov2Model(
+            Dinov2Config(
+                hidden_size=384,
+                num_hidden_layers=1,
+                num_attention_heads=6,
+                image_size=28,
+                patch_size=14,
+            )
+        ),
     ).eval()
     calls = []
 
@@ -448,9 +452,9 @@ async def test_real_backend_with_tiny_random_loader_and_real_processor(
     )
     import image_correction.dino_backend as module
 
-    real_import = module.importlib.import_module
+    real_import = importlib.import_module
     monkeypatch.setattr(
-        module.importlib,
+        importlib,
         "import_module",
         lambda name: libraries if name == "transformers" else real_import(name),
     )
@@ -532,7 +536,7 @@ async def test_discovery_reduces_two_workers_to_one_refuses_batch_one(
         worker_count=2,
         max_batch_size=1,
         dtype="bfloat16",
-        max_vram_bytes_per_worker=1000000,
+        max_vram_bytes_per_worker=8 << 30,
         gpu_sharing={
             "mode": "host_lease",
             "lease_directory": ".tmp/leases",
@@ -547,7 +551,7 @@ async def test_discovery_reduces_two_workers_to_one_refuses_batch_one(
     )
     libraries = SimpleNamespace(__version__="5.17.0")
     monkeypatch.setattr(
-        module.importlib, "import_module", lambda name: torch if name == "torch" else libraries
+        importlib, "import_module", lambda name: torch if name == "torch" else libraries
     )
     monkeypatch.setattr(
         module,
@@ -600,7 +604,7 @@ def test_cuda_release_sequence_with_labelled_double(
     backend._torch = torch
     backend._baseline = (0, 0)
     backend._memory_fraction = 1.0
-    backend._lease = SimpleNamespace(release=lambda: events.append("release_lease"))
+    backend._lease = cast(Any, SimpleNamespace(release=lambda: events.append("release_lease")))
     try:
         if retained:
             with pytest.raises(DinoError, match="cleanup_failed"):
@@ -632,7 +636,7 @@ async def test_missing_cleanup_symbol_refused_before_artifacts(
         device_ids=["cuda:0", "cuda:1"],
         worker_count=2,
         max_ram_bytes=8_589_934_592,
-        max_vram_bytes_per_worker=1_000_000,
+        max_vram_bytes_per_worker=8 << 30,
         gpu_sharing={
             "mode": "host_lease",
             "lease_directory": ".tmp/leases",
@@ -646,7 +650,7 @@ async def test_missing_cleanup_symbol_refused_before_artifacts(
         _C=SimpleNamespace(),
     )
     monkeypatch.setattr(
-        module.importlib,
+        importlib,
         "import_module",
         lambda name: torch if name == "torch" else SimpleNamespace(__version__="5.17.0"),
     )

@@ -3,8 +3,8 @@
 The profile digests were computed from integration parent ``4d3bee1`` by exporting
 ``src`` and ``configs`` with ``git archive`` and asserting the isolated import origin.
 Field attribution and commands are in tasks/R3_INTEGRATION_TASK.md, A3 reconciliation.
-DINO attempt 1 adds only the dino block in dev/H200. Removing it reproduces the
-prior pins; evidence: tasks/R3_DINO_SERVICE_TASK.md, profile digest delta.
+DINO fix round 1 restores these pre-DINO pins by using independent service
+profiles; evidence: tasks/R3_DINO_SERVICE_TASK.md, fix-round N1.
 The gate-fixture digests retain their original ``6eb159b`` baseline. These tests pin:
 
 * ``runtime_config_sha256`` of every tracked profile that declares a ``references``
@@ -32,8 +32,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 BASE_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "8ebbbd86513ed3e263a94261fa695eb46601d3c7c80948bd34c32ac6c9c441f3",
-    "configs/linux-h200.yaml": "c2bd64e2ac708acb584001444c10fcb0b18d4dcf4b36edca04d3fbbf01c488f9",
+    "configs/dev.yaml": "a44f05c43be4a8f88a56ae891abdfd2f7c4c197d68c714a1f9b6047bc1fe9053",
+    "configs/linux-h200.yaml": "c3ef2ea215d8f15a636ecbef4b40b727b588245e7291df5b3b709292effccf88",
     "configs/services/correction.example.yaml": (
         "6baf684fa3954685f9b312aea8849ebd934f7a1fefeca4ec987181bf90d8f631"
     ),

@@ -6,7 +6,7 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
-N065: [DINO service](N065-dino-service.md) — standalone API, pinned artifacts, configurable precision, exclusive cold construction, bounded decoder/processor admission and drain lifecycle. Usage: R3 DINO service. Verification: attempt 1 CPU/source evidence; independent review pending; GPU/evaluation not_run.
+N065: [DINO service](N065-dino-service.md) — standalone API, pinned artifacts, configurable precision, exclusive cold construction, bounded decoder/processor admission and drain lifecycle. Usage: R3 DINO service. Verification: attempt 1 fix round 1 CPU/source evidence; independent review pending; GPU/evaluation not_run.
 
 - [R2 plural support preview](R2-plural-support-preview.md): pre-debit SAM evidence, v3 exact approvals, envelope geometry, configuration and operator usage. Used by decision 142, correction registry/support and WP8. Accepted and merged 2026-10-05 (`70fee65`) after attempt-2 delta re-reviews (Opus 5.5 PASS, Sol 6.1 READY); live support preview ran on 26 rows in `wp8-final-d` and `wp8-final-e`. Quality and performance gates not established.
 

@@ -12,7 +12,11 @@
 
 Recorded before runtime edits using the task template. Additive `RuntimeSettings.dino`, strict `DinoSettings`/`DinoApiSettings` in `config.py`, standalone `service_profile: dino`; dev/H200/example profiles. Model/artifact identity, precision/evidence, TF32, attention/pooling/output, preprocessing, devices/workers, admission/batching/deadlines, RAM/VRAM/staging/CPU, image bounds, paths and drain lifecycle are required fields. Shared GPU-lease and TLS/key types apply. No generation geometry/steps/guidance/strength/seed or remote provider: deterministic image embeddings from offline local artifacts. No acquisition/retries or warm pool. Initial dev DINOv2-small is PM-pending quality selection; configured bf16 fails if unsupported. All profiles retain batch >=2.
 
-## Completion report
+## Fix round 1 — Configuration impact (before runtime edits)
+
+PM triage C-F1..4/G-F4/N1: retain the 43 DINO and 16 listener settings and all values, move dev/H200 blocks to standalone `configs/services/dino-dev-8gb.example.yaml` and `dino-h200.example.yaml`; keep the general example. Correction profiles regain their pre-DINO identity. Validate `max_batch_size` against the worst-case activation estimate using configured preprocessing/patch tokens/family and RAM or per-worker VRAM. Construct only in fp32, then cast to configured dtype; precision, threads and GPU discovery get consumption tests. DINO listener joins owned diagnostics and loopback test-security validation. Immediate drain remains mandatory; N4 migration and evaluation harness remain separate scope. No new deployment setting or external API; research reuses the initial table and rechecks installed Transformers initialization contexts and Torch Module.to before changes. No PM-owned files or rejected APIs change.
+
+## Initial completion report (historical; fix round below is authoritative)
 
 Implementation complete and ready for CPU/source independent review; five profile/inventory regressions fixed. Nine inherited failure/teardown cases reproduced on the base and remain PM residuals. No live GPU or quality acceptance.
 
@@ -29,7 +33,7 @@ Installed paths are relative to canonical `.venv/Lib/site-packages`; project pat
 | Precision/CUDA release | torch 2.14.0+cu130 `cuda/__init__.py:231-267,1271`; `cuda/memory.py:174-234,381,525-590,847`; `backends/cuda/__init__.py:159-213`; `backends/cudnn/__init__.py:159-206,236-242` | raw | native bf16 including_emulation=False; device sync, allocator fraction/metrics/peak, free memory query, explicit TF32 readback; cuBLAS cleanup symbol prerequisite | source-verified |
 | State/device/inference | torch 2.14.0 `nn/modules/module.py:1259-1294,2535-2558,2916`; `autograd/grad_mode.py:213-237` | raw | Module.to mutates parameters; eval disables training; strict/assign state clone detaches mmap; inference_mode is thread-local | source-verified |
 | Float32 pooled normalization | NumPy 2.5.3 `linalg/_linalg.py:2599-2616`; tiny-model tests | raw plus CPU experiment | vector norm with axis/keepdims and float32 arrays; finite/epsilon/shape guard; outputs compared with actual tiny random model states | source-verified / experiment |
-| Concurrent construction | transformers 5.17.0 `modeling_utils.py:222-242,3733` | raw plus CPU context test | local_torch_dtype changes process-wide default and restores it; construction lock is required; inference remains parallel | source-verified / experiment |
+| Concurrent construction | transformers 5.17.0 `modeling_utils.py:222-242,3733` | raw plus CPU context test | local_torch_dtype changes process-wide default; initial construction-only lock does not protect peer preprocessing; fix round uses fp32 construction plus explicit cast | source-verified / experiment |
 | Existing batching/lifecycle | `managed_embeddings.py:287-361,466-591`; `embedding_gemma2_backend.py:321-324,663-681` | raw | lazy admission, windows, detached futures, owned drain and executor/device; DINO adds resolution keys | source-verified |
 | HTTP/security/leases | `embedding_server.py:173-237,525-637`; `service_boundary.py:74-170`; `gpu_lease.py:243-283`; `owned_service_events.py` | raw | shared bounded request/response/listener ownership, receiver key/TLS and cancellation-safe OS lease | source-verified |
 | Discovery/smoke | `resource_envelope.py:172-180,379-395`; existing bounded nvidia-smi adapter; DINO smoke | raw | host/device inventory uses integer IDs; visibility remapping refuses. Future driver query and live smoke are not_run | source-verified / not_run |
@@ -43,7 +47,7 @@ Fail-closed invariant: only the exact approved family/variant/local closure/sele
 
 Mirrored files: `managed_embeddings.py` (lazy dynamic batching and detached futures), `embedding_server.py` (HTTP byte/admission boundary), `embedding_gemma2_backend.py` (single executor per device), `gpu_lease.py` (host-local OS lease), `service_boundary.py` (receiver key/TLS), `owned_service_events.py` (listener ownership). `b3_cluster_smoke.py` narrows its existing six-service kind to preserve that protocol when the global profile type gains DINO.
 
-One or many explicit devices dynamically take same-resolution batches. A process-local lock protects Transformers construction from its global default-dtype race; `test_constructor_excludes_overlapping_global_dtype_contexts` uses the real dtype context with a labelled loader double. Gate-based double tests show simultaneous workers, including batch1. Batch1 additionally preloads every selected worker through an owned barrier before any inference; a delayed/busy peer cannot cause silent single-worker execution. Snapshot includes current ready_worker_count separately from discovered topology. Configured 1+1 and discovered 2->1+batch1 refuse with both field names. Capacity reports configured/effective devices/counts, maximum parallel images and evidence class under lifecycle/service-info or structured refusal. CPU is one fp32 worker with batch>=2. BF16 requires native support on every selected device. FP16 requires hash-bound per-variant drift evidence<=1e-3 against fp32 TF32-off. Eager/sdpa only; other kernels and dedicated host-set mode refuse.
+One or many explicit devices dynamically take same-resolution batches. Fix round 1 constructs in fp32, guards the default dtype and then casts selected precision while retaining fp32 DINOv3 RoPE. The lock serializes other temporary construction hooks. `test_peer_build_never_changes_preprocessing_dtype` proves exact processor equality during/after a real dtype context with a labelled loader and both reduced precisions; the initial constructor-only test proves exclusion between constructors, not inference safety. Gate-based double tests show simultaneous workers, including batch1. Batch1 additionally preloads every selected worker through an owned barrier before any inference; a delayed/busy peer cannot cause silent single-worker execution. Snapshot includes current ready_worker_count separately from discovered topology. Configured 1+1 and discovered 2->1+batch1 refuse with both field names. Capacity reports configured/effective devices/counts, maximum parallel images and evidence class under lifecycle/service-info or structured refusal. CPU is one fp32 worker with batch>=2. BF16 requires native support on every selected device. FP16 requires hash-bound per-variant drift evidence<=1e-3 against fp32 TF32-off. Eager/sdpa only; other kernels and dedicated host-set mode refuse.
 
 Models load on demand; request cancellation/deadline detaches the future while retaining physical compute and admission. Recheck eligibility after loading. At global queue/compute drain, drop model/processor/storage references, synchronize, clear cuBLAS/cache, verify allocator baseline, trim host pages, then release leases. No cleanup overlaps another worker's inference. Cleanup failures retain ownership and latch refusal; unsafe load/compute failures drain and latch unavailable until restart. Lease contention preserves gpu_lease_conflict/service_busy, unloads, and allows a later request to retry after drain. Close retains native work even beyond deadline/cancellation. Caches/temp/compiler paths and offline flags are scoped by `dino_environment`; CPU state cloning detaches safetensors mmap handles before staging deletion.
 
@@ -79,7 +83,7 @@ All 19 supplied attacks are tracked. Evaluation rows explicitly separate service
 
 ### Configuration audit
 
-D/E/H = `configs/dev.yaml`, `configs/services/dino.example.yaml`, `configs/linux-h200.yaml`; every row appears in all three. Required-field deletion is a refusal test per row; approved immutable/single-valued choices have refusal rather than arbitrary override. Combined operational override covers both families. Actual schema below is literal, not a paraphrased invented default.
+D/E/H (after N1 migration) = `configs/services/dino-dev-8gb.example.yaml`, `configs/services/dino.example.yaml`, `configs/services/dino-h200.example.yaml`; every row appears in all three. Required-field deletion is a refusal test per row; approved immutable/single-valued choices have refusal rather than arbitrary override. Combined operational override covers both families. Actual schema below is literal, not a paraphrased invented default.
 
 | Configuration path | Validation | Profiles | Override/refusal test | Literal class |
 |---|---|---|---|---|
@@ -95,7 +99,7 @@ D/E/H = `configs/dev.yaml`, `configs/services/dino.example.yaml`, `configs/linux
 | `dino.fp16_proven_safe` | `StrictBool; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_fp16_requires_recorded_variant_drift; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.fp16_evidence_path` | `str \| None; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_fp16_requires_recorded_variant_drift; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.fp16_evidence_sha256` | `str \| None; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_fp16_requires_recorded_variant_drift; test_config_refusals / test_every_setting_required` | configurable |
-| `dino.allow_tf32` | `StrictBool; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
+| `dino.allow_tf32` | `StrictBool; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_load_consumes_precision_and_thread_configuration; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.attention_implementation` | `Literal['eager', 'sdpa', 'flash_attention_2', 'flex_attention']; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.pooling_mode` | `Literal['cls', 'mean']; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.norm_epsilon` | `StrictFloat; Field(gt=0.0, le=0.01)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
@@ -103,9 +107,9 @@ D/E/H = `configs/dev.yaml`, `configs/services/dino.example.yaml`, `configs/linux
 | `dino.preprocessing_mode` | `Literal['processor', 'native']; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.rgb_mean` | `tuple[StrictFloat, StrictFloat, StrictFloat]; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_processor_drift_refused; test_config_refusals / test_every_setting_required` | artifact-bound |
 | `dino.rgb_std` | `tuple[StrictFloat, StrictFloat, StrictFloat]; required` plus `validate_contract` / `validate_boundary` | D/E/H | `test_processor_drift_refused; test_config_refusals / test_every_setting_required` | artifact-bound |
-| `dino.device_ids` | `tuple[str, ...]; Field(min_length=1, max_length=64)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
-| `dino.worker_count` | `StrictInt; Field(ge=1, le=64)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
-| `dino.cpu_threads` | `StrictInt; Field(ge=1, le=128)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
+| `dino.device_ids` | `tuple[str, ...]; Field(min_length=1, max_length=64)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_missing_discovered_gpu_refused_with_microbatching; test_discovery_reduces_two_workers_to_one_refuses_batch_one; test_multiworker_overlap_and_global_drain; test_config_refusals / test_every_setting_required` | configurable |
+| `dino.worker_count` | `StrictInt; Field(ge=1, le=64)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_missing_discovered_gpu_refused_with_microbatching; test_discovery_reduces_two_workers_to_one_refuses_batch_one; test_multiworker_overlap_and_global_drain; test_config_refusals / test_every_setting_required` | configurable |
+| `dino.cpu_threads` | `StrictInt; Field(ge=1, le=128)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_load_consumes_precision_and_thread_configuration; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.max_batch_size` | `StrictInt; Field(ge=1, le=64)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required; test_one_worker_batch_one_names_both_fields; test_multiworker_overlap_and_global_drain; test_discovery_reduces_two_workers_to_one_refuses_batch_one` | configurable |
 | `dino.batch_window_seconds` | `StrictFloat; Field(ge=0.0, le=1.0)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
 | `dino.max_queue_depth` | `StrictInt; Field(ge=2, le=4096)` plus `validate_contract` / `validate_boundary` | D/E/H | `test_override_all_operational_settings; test_config_refusals / test_every_setting_required` | configurable |
@@ -159,7 +163,7 @@ Retained literal inventory (exhaustive categories by role):
 - **configurable:** required schema values/defaults declared in the three profiles; explicit smoke CLI selections/paths. All operational consumers reference settings. No source deployment defaults.
 - **artifact-bound:** eight immutable repository/revision/hash/dimension/layer/head/patch/gated/licence identities, ImageNet mean/std, RGB channel3, v2/v3 model/processor class names, CLS/register prefix1/5, processor geometry/resample/rescale, closure filenames and keys, supported Torch/Transformers source versions.
 - **protocol-bound:** dino-v1/fp16-record/smoke schema tags, endpoints/JSON fields/error HTTP codes, float32/LE/base64 representation, enum grammar/strict parser ranges, depth16, digest lengths, base64 arithmetic, fixed wire dimensional cap1536, bounded metadata reads.
-- **safety-bound:** offline/local-only/safetensors/strict loading, no substitution/padding/acquisition, one listener process, one executor/device and a construction lock protecting global Torch dtype, no warm residency, no dedicated unqualified role, queue/accounting math, native bf16, fp16 drift1e-3, zero allocated/baseline reserved cleanup, processor scratch factor10 (two uint8 and two float32 buffers), resource headroom, create-exclusive output, ownership before cancellation/cleanup, subprocess output cap.
+- **safety-bound:** offline/local-only/safetensors/strict loading, no substitution/padding/acquisition, one listener process, one executor/device, fp32 default preprocessing, exclusive construction hooks and fp32 DINOv3 RoPE, no warm residency, no dedicated unqualified role, queue/accounting math, native bf16, fp16 drift1e-3, zero allocated/baseline reserved cleanup, processor scratch factor10 (two uint8 and two float32 buffers), resource headroom, create-exclusive output, ownership before cancellation/cleanup, subprocess output cap.
 - **test-only:** labelled dummy images/bytes/manifests/config injection/API doubles/tiny random seeds/shapes/gates/short timeouts. **defect:** no intentionally retained defect literal.
 
 ### Checks and mutants
@@ -290,12 +294,127 @@ Cleanup: removed all owned test/copy/cache directories and the exact SAM fixture
 
 VERDICT: READY for CPU/source independent review. Selected regressions retain nine base-reproduced failure/teardown cases; production GPU/quality acceptance remains not_run.
 
-## Handoff
+## Original handoff (superseded by fix round 1)
 
 - **Current status:** ready for CPU/source independent review; local implementation complete, independent and GPU acceptance pending.
 - **What was already done:** RAM pre-admission/scratch gap and constructor dtype race fixed; primary-source research, strict configuration/artifact/API implementation, CPU contracts/random-model/failure/concurrency/property tests, targeted copied-tree mutants, static checks and audit.
 - **What the next agent must do:** PM scope/config evidence audit; two fresh high-risk reviews; integration-owned checks; later authorized eight-variant GPU/evaluator qualification and default-family decision.
 - **What must not be repeated:** downloads/installs/real weight/GPU/provider work, historic pilot qualification, full suite in this worktree, PM-owned Git operations, completed same-byte author checks without a concrete new concern.
+
+## Fix round 1 completion (2026-10-09)
+
+**Result:** accepted PM findings fixed; CPU/source delta ready for PM re-review. Rejected G-F1..3 APIs remain unchanged. Current branch `r3-dino-service-20261008`, review base HEAD `f0cad67331a77df0a2a3d52af2f9f3fb43971940`; no Git writes, commit or push. Initial receipts and the original handoff above describe earlier bytes; this section supersedes their race, profile and verdict claims.
+
+### Research evidence and own sibling sweep
+
+Installed source paths below are relative to canonical `.venv/Lib/site-packages`; read raw. Initial research table remains applicable.
+
+| Class / source | Finding and invariant | Regression / sweep |
+|---|---|---|
+| C-F1: transformers5.17 `modeling_utils.py:222-242,3733-3756,4263-4284`; `image_processing_backends.py:279-341`; `models/dinov3_vit/image_processing_dinov3_vit.py:54-84` | Owned construction only requests fp32; preprocessing never sees a non-fp32 process default. Nondefault external state refuses. Build lock alone was insufficient. Explicit model precision is applied afterward. | `test_peer_build_never_changes_preprocessing_dtype`: v2/v3 x bf16/fp16, real processors, actual load path, gated labelled loader holding real `local_torch_dtype`; exact equality during/after plus selected parameter dtype. No production weights/GPU. |
+| C-F1 siblings: transformers `initialization.py:226-345`; `monkey_patching.py:234-299`; torch2.14 `utils/_device.py:68-126`, `__init__.py:1572-1606`, `overrides.py:2090-2124`, `include/ATen/PythonTorchFunctionTLS.h:11-35`; DINOv2/v3 model sources from initial table | Initialization/tie hooks, registered class patches and linspace wrapper remain construction-exclusive; deployed service registers no patches, kernels, distributed/quantized or remote-code path. Peers use neither initialization/tie hooks nor linspace. Meta factory dispatch uses the calling thread's TorchFunctionMode TLS stack; global CURRENT_DEVICE bookkeeping is not read by these processors/forwards. Model attention/config/output recorders are instance state. No seed reset occurs in production loading. | Source sweep: v3 arange/RoPE explicitly fp32; v2 interpolation explicitly fp32 then parameter dtype. Threads/TF32 reapply one process configuration; CUDA fraction/peaks are per device. Environment/temp roots set only at startup. Cleanup at global drain. Existing overlap/drain tests retained. |
+| Cast sibling: torch `nn/modules/module.py:966,1036,1259-1294`; transformers `models/dinov3_vit/modeling_dinov3_vit.py:153-197,512,538` | Module.to casts buffers too. Keep the original fp32 non-persistent `rope_embeddings.inv_freq` across parameter cast and device move; restoring from an already rounded buffer is insufficient. | Extended same regression fails before sibling fix (`rope-before.txt`: 1 failed/1 passed), checks fp32 and exact original frequency values for both reduced precisions. |
+| C-F2: `config.py` activation helper; `dino_backend.py` pre-allocation guard; `dino_service.py` fault latch | Shared estimate B*(T*T*heads*4+T*dimensions*16), T=patches+CLS+registers; processor patches=(224/P)^2, native configured token cap. Config refuses worst-case B above RAM/worker VRAM. Only typed pre-allocation refusals recover per batch; compute/peak/OOM/cleanup errors still latch. Estimate is not measured RSS or a driver-memory guarantee. | `test_activation_budget_rejects_worst_case_batch`: CPU/CUDA-budget doubles x both families, refusal and batch override. `test_precompute_refusal_does_not_fault_service`: actual guard/processor/tiny random forward, deliberately reduced backend budget, then healthy HTTP and small request and clean close. `test_compute_resource_failure_still_latches`. |
+| C-F3: load consumer, effective capacity | Never ignore a selected GPU for batch>=2; consume allow_tf32 and cpu_threads exactly. | Missing discovered GPU with torch reporting both IDs refuses before artifacts/lease; retained batch1 discovery refusal and worker overlap tests. Both TF32 values and 3/7 CPU threads asserted at the staging boundary with labelled API doubles. Three former surviving mutants killed. |
+| C-F4: owned diagnostics and loopback validator | Select dino.api and dispatch the existing DINO module main, not nonexistent CLI command. Include DINO in strict test listener inventory. | Own listener + launcher regressions; loopback siblings plaintext, remote, trusted proxy and missing key all refused. No listener was started. |
+| G-F4: staging exception boundary | Cleanup first; preserve fixed DinoError code in a fresh redacted error, unexpected exceptions remain setup_refused; cleanup failure retains ownership. | fp16_unqualified/resource_unavailable/unexpected before staging and after copy (6 rows); existing corrupt/staging/cleanup tests retained. |
+| N1: standalone profile migration | All 43 service + 16 listener values unchanged; correction profiles omit DINO and regain their original canonical hashes. No correction client was introduced. | `test_profiles_load`; `test_correction_profiles_have_no_dino_binding`; existing off-mode golden pins restored and pass; `profile-move-evidence.json` verifies both dictionaries against saved pre-edit values. |
+
+### Configuration audit delta
+
+The **59 top-level and nine nested audit rows above now refer to D/E/H standalone profiles**, one row per moved value. Validation, literals and non-default/refusal tests are retained; no deployment values changed. Corrections to consumption test names are applied in those rows. These additional rows cover changed behavior:
+
+| Path / behavior | Validation and consumer | Profile | Override / refusal evidence | Literal class |
+|---|---|---|---|---|
+| dino.dtype | fp32 build; selected parameter cast; native bf16/recorded fp16 rules retained; default-dtype guard | D/E/H | peer-build regression bf16/fp16; existing fp32 and drift record tests | configurable; fp32 preprocessing guard safety-bound |
+| DINOv3 RoPE dtype | installed architecture explicitly fp32; original buffer preserved | D/E/H via family | same peer-build regression, both reduced precisions | artifact-bound |
+| max_batch_size | shared worst-case activation estimate within configured budget | D/E/H | activation budget refusal; explicit smaller-batch acceptance; processor profiles load | configurable |
+| max_patch_tokens / preprocessing_mode | native cap or approved 224 processor geometry used in estimate | D/E/H | both-family native budget rows; existing native/processor override and geometry tests | configurable;224 artifact-bound |
+| max_ram_bytes / max_vram_bytes_per_worker | CPU vs GPU budget selected; pre-allocation typed per-batch refusal | D/E/H | CPU/CUDA budget refusal; later small request/health/close; post-compute fault remains latched | configurable; estimate4/16 safety-bound |
+| device_ids / worker_count | exact effective topology after discovery | D/E/H | missing inventory GPU with batch2; discovery2->1+batch1; parallel double overlap | configurable |
+| allow_tf32 / cpu_threads | read back precision flags and thread argument at load consumer | D/E/H | both TF32 values and 3/7 threads; invalid-field tests retained | configurable |
+| dino.api listener / loopback_test_security | correct listener; loopback IP/service TLS/key/no proxy required in test mode | D/E/H | own listener and four refused listener siblings; valid TLS test shape accepted | configurable; test security closure safety-bound |
+| service_profile / RuntimeSettings.dino | standalone dino role and required block; absent correction block excluded | D/E/H | all three profiles load; missing block refused; no-DINO correction test and original hashes | configurable |
+| staging refusal reason | known DinoError fixed code retained, unknown ->setup_refused | D/E/H | six pre/post-copy error rows and cleanup regressions | protocol-bound |
+
+Root common schema/profile labels follow existing standalone examples; no acquisition or diagnostic behavior added. Named fixed wire codes/CLS offsets retain existing classes. New gate timeout/seed/API-double budgets/type casts are test-only. No intentionally retained defect literal.
+
+### Checks (one pytest command at a time, direct Codex exception)
+
+Receipts/scripts below are under `.tmp/dino-f1/`. `run_check.py` binds canonical interpreter, forward-slash source PYTHONPATH and pytest override, local TEMP/TMP/basetemp/Hypothesis/cache, disabled user site/bytecode, faulthandler; it removes ANTHROPIC_BASE_URL by name and asserts import origin. Copied runner does the same. Exact selectors and commands are in these small scripts; `-n 2` focused, `-n 0` mutants.
+
+| Check | Exact result / scope | Receipt |
+|---|---|---|
+| Before runtime fixes, tracked regressions | 17 failed,4 passed; failures match dtype, activation config/latch, staging codes and DINO diagnostic/security defects | before.txt |
+| First focused run | 289 passed,1 failed: test-only Windows path normalization expectation corrected | after.txt |
+| RoPE tracked regression before sibling fix | 1 failed,1 passed, observed bf16 frequency buffer | rope-before.txt |
+| Final focused five files | **292 passed in 16.77s**, includes all three DINO test files; contracts, failure, overlap/lifecycle, properties, all profiles and correction golden hashes | final-typed.txt |
+| Related diagnostic + loopback validation selection | **73 passed,1 skipped in 23.39s**; three live socket tests deselected; symlink skip WinError1314 privilege | boundary.txt |
+| Final copied baseline | **26 passed in 14.88s** with copied import origin | copy-baseline.txt / copied-manifest.json |
+| Final targeted mutants | **10/10 killed**, normal pytest assertion failures; no crash/hang | mutation-results.json, M1..M10.txt |
+| Ruff changed Python files | All checks passed! | ruff-final-typed.txt |
+| ruff format --check changed Python files | **Exact stdout: `9 files already formatted`** | format-final-typed.txt |
+| Mypy changed nine Python files, win32/linux | `Success: no issues found in 9 source files`; strict selected files with `--follow-imports=silent`, test helper MYPYPATH supplied | mypy-selected-win.txt / mypy-selected-linux.txt |
+| Regular-follow source-only mypy (earlier source snapshot) | `Success: no issues found in 5 source files`, both platforms | mypy-win.txt / mypy-linux.txt |
+| Expanded mypy test-import diagnostic | Initial60 test annotation errors fixed; final regular-follow run leaves3 diagnostics in unchanged imported test_correction_gate/prompt_token_fakes, outside delta | mypy-tests.txt / mypy-all-final.txt / imported-type-debt.json |
+| Git/config/source audit | diff check; two moved dictionaries exact; original correction hashes; 17 intended files; no PM-owned edits or commit | profile-move-evidence.json / final-source-manifest.json / git-final.txt |
+
+Changed tests now type the backend Sequence contract, narrow optional key access, explicitly label dynamic library/API doubles and preserve actual runtime assertions. Required selected-file mypy checks no imported fixture bodies; expanded-import debt is disclosed, not presented as green. Imported test files and the affected runtime contracts are byte-identical to review HEAD (receipt above).
+
+| Mutant | Target and observed wrong result | Focused regression |
+|---|---|---|
+| M1 | reduced build dtype: process default non-fp32;4 failed | peer-build |
+| M2 | lose original fp32 RoPE buffer:2 failed,2 passed | peer-build |
+| M3 | omit activation config guard:4 failed (DID NOT RAISE) | activation-budget |
+| M4 | latch pre-allocation refusal:1 failed | precompute-recovery |
+| M5 | ignore missing discovered GPU:1 failed (wrong setup_refused rather than capacity_unsupported) | missing-discovered-GPU |
+| M6 | force TF32 false:1 failed,1 passed at consumer | precision/thread-consumption |
+| M7 | force CPU threads1:2 failed at consumer | precision/thread-consumption |
+| M8 | omit DINO test listener:4 failed (DID NOT RAISE) | loopback-listener |
+| M9 | mask known staging codes:4 failed,2 passed | staging-code/cleanup |
+| M10 | restore service block in correction profile:1 failed | no-DINO-correction-binding |
+
+All mutations affected only copies. Development M1/M2 receipts on earlier cast bytes are superseded by final matrix; replays were justified by changed cast/test code. Remaining final anchors and source/test files bind `copied-manifest.json`; no redundant historic pilot mutant replay.
+
+### not_run, residuals and stale scopes
+
+- G-F5: SPEC idle timeout range0..600 conflicts with section8 immediate drain and no approved warm-pool budget. Retain zero-only refusal; PM question: should SPEC narrow to0, or should a separately approved warm-residency profile/task be designed? Changing it here would add unapproved lifecycle semantics. Existing nonzero refusal is tested.
+- G-F6: N4 migration/HTTP client is a separate task. It changes frozen float64 token/evidence contracts and needs an explicit compatibility/evidence-continuity gate; no migration or preservation claim in this service fix. N1 explicitly leaves correction client binding separate.
+- G-F7: EV-01 imbalance/degenerate evaluator, EV-02 split dedup and EV-03 family threshold harness tests are not_run; no evaluator was implemented in this service scope. Boundary refusal tests are not harness evidence. User-owned label expansion and later eight-variant evaluator/GPU batch remain required; no invented ranking or threshold.
+- Eight-variant GPU smoke/evaluation, real artifact loads, native GPU bf16/fp16 numerical checks, CUDA memory release/throughput, live listeners/HTTPS/socket tests and Linux runtime: prohibited/unavailable. CPU random models and API doubles are labelled; Linux mypy is static only. No network/download/install/provider call.
+- Three deselected live socket tests in test_loopback_test_security: `test_two_loopback_listeners_keep_dummy_keys_isolated_during_overlap`, `test_loopback_tls_verifies_ca_hostname_and_key_without_plaintext`, `test_loopback_tls_rejects_expired_leaf`. One symlink row skipped for Windows privilege. Other test modules/full suite and the nine already base-triaged regressions not rerun: delta scope/no redundant verification.
+- Three imported test typing diagnostics retained outside the17-file delta: FluxPromptContract literal in prompt_token_fakes:35; correction test compose override:269 and missing annotation:395. Selected-file checks pass. No runtime type error retained.
+- Initial correction config hashes8ebbb.../c2bd... and additions-era authorizations are stale; restored a44f.../c3ef... match pre-DINO canonical pins. DINO block values/identity choices remain unchanged. Source-bound service/GPU/HTTP qualification reports must be audited by PM for config/backend/diagnostic changes; restoring config hashes does not requalify source, GPU or N4 evidence. No reports rebound.
+- Initial task/source manifests/checks, original review verdicts and earlier mutant cast snapshots are historical. Final fix manifest and receipts own current CPU/source claims. Independent delta re-review remains pending.
+
+Cleanup: removed 28 owned test/copy/cache/temp directories; reclaimed at least 765113590 bytes. Only small cited reports/reproduction scripts remain in `.tmp/dino-f1/`; no links/junctions traversed. All started command sessions and owned executor/subprocess work finished; no server/worker/test runner left running. Receipt: `cleanup-report.json`. Final `git diff --check` exit0/no output; protected PM files unchanged, AGENTS/CLAUDE byte-identical. Correction profile files themselves now match eee5738 byte-for-byte after removing an EOF-only blank line (parsed values unchanged, no test rerun needed).
+
+### Exact fix-round file list for one PM-owned commit (17)
+
+- `configs/dev.yaml`
+- `configs/linux-h200.yaml`
+- `configs/services/dino-dev-8gb.example.yaml`
+- `configs/services/dino-h200.example.yaml`
+- `docs/note/N065-dino-service.md`
+- `docs/note/README.md`
+- `implementation-notes.md`
+- `src/image_correction/config.py`
+- `src/image_correction/dino_artifacts.py`
+- `src/image_correction/dino_backend.py`
+- `src/image_correction/dino_service.py`
+- `src/image_correction/owned_service_diagnostics.py`
+- `tasks/R3_DINO_SERVICE_TASK.md`
+- `tests/unit/test_auto_reference_off_golden.py`
+- `tests/unit/test_dino_artifacts_backend.py`
+- `tests/unit/test_dino_service.py`
+- `tests/unit/test_dino_fix_round.py`
+
+### Fix-round handoff
+
+- **Current status:** READY for PM CPU/source delta re-review; no GPU/quality acceptance, commit or push.
+- **What was already done:** C-F1..4/G-F4/N1 fixed as classes with failing-before regressions, own sibling sweeps, unchanged standalone values, restored correction hashes, final292 tests,73 related passes,10 killed mutants, lint/format/selected typing and audit.
+- **What the next agent must do:** review this final17-file delta and three scope residuals; PM handles staging/commit, source qualification scopes and later authorized GPU/evaluator/client work.
+- **What must not be repeated:** rejected G-F1..3 API changes; artifact header/closure qualification or nine baseline triages; historic/no-change mutants or full suite; GPU/real weights/network without authorization; PM-owned file/Git edits.
 
 # Agent brief footer (append verbatim to every brief; decision 183)
 
@@ -310,6 +429,6 @@ Rules that agents most often break. Breaking one fails the handoff.
 7. **Leave nothing running:** stop every server, worker, test runner and background command you started; no detached processes after your reply.
 8. **Clean up** your own scratch before the handoff, keeping only small reports the handoff cites; never recurse through links or junctions.
 9. **Configuration:** no hardcoded deployment or user choice; every new or changed setting is validated, in the relevant example or profile, and has an override and a refusal test; classify every retained literal.
-10. **Test concurrency (decision 197):** run every pytest, mutant or probe test command through the machine-wide slot limiter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-scripts/test_slot.py -- <absolute interpreter path> -m pytest ...` (absolute paths only). It allows at most 4 test commands at once (2 while a GPU job runs); never bypass it or run test commands in parallel outside it.
+10. **Test concurrency (decision 197):** run every pytest, mutant or probe test command through the machine-wide slot limiter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-scripts/test_slot.py -- <absolute interpreter path> -m pytest ...` (absolute paths only). It allows at most 4 test commands at once (2 while a GPU job runs); never bypass it or run test commands in parallel outside it. Exception: a Codex sandbox cannot write the shared lock directory, so Codex agents run tests directly (one test command at a time, -n at most 2) and the PM enforces the limit by scheduling at most 4 test-running agents (2 during GPU jobs).
 
 Latest explicit PM answer supersedes rule 10 for Codex here: direct tests, one command at a time, `-n` at most 2. The initial lock refusal remains recorded, not hidden.

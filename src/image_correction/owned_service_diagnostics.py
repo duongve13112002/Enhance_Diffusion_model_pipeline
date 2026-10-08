@@ -170,6 +170,8 @@ def select_listener(
             if knowledge is None
             else (knowledge.embedding_service if kind == "embedding" else knowledge.api)
         )
+    elif kind == "dino":
+        api = settings.dino.api if settings.dino is not None else None
     else:
         api = settings.correction.service if settings.correction is not None else None
     if api is None:
@@ -279,6 +281,10 @@ def main() -> int:
         argv += ["--service-id", args.service_id]
 
     def invoke() -> int:
+        if kind == "dino":
+            from .dino_server import main as dino_main
+
+            return dino_main(argv[1:])
         from .cli import main as serve_main
 
         return serve_main(argv)

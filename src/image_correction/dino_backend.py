@@ -40,9 +40,13 @@ Float32Array = NDArray[np.float32]
 _MODEL_CONSTRUCTION_LOCK = threading.Lock()
 
 
+class DinoBatchRefusalError(DinoError):
+    """Request-derived refusal before preprocessing, tensor allocation or compute."""
+
+
 def construct_dino_model(model_class: Any, directory: str, **kwargs: Any) -> Any:
-    # Transformers 5.17.0 local_torch_dtype mutates the process-wide default.
-    # Only construction is exclusive; per-device inference remains concurrent.
+    # Serialize temporary Transformers initialization hooks. The load caller
+    # always constructs in fp32 so peer preprocessing keeps its default dtype.
     with _MODEL_CONSTRUCTION_LOCK:
         return model_class.from_pretrained(directory, **kwargs)
 
@@ -270,6 +274,8 @@ class TransformersDinoBackend:
                 raise DinoError("resource_unavailable")
             torch.set_num_threads(self.settings.cpu_threads)
             apply_precision(torch, self.settings.allow_tf32)
+            if torch.get_default_dtype() != torch.float32:
+                raise DinoError("precision_unsupported")
             _, cache, _ = dino_paths(self.settings, self.root)
             cache.mkdir(parents=True, exist_ok=True)
             staged = self._stage(self.settings, self.root)
@@ -292,7 +298,7 @@ class TransformersDinoBackend:
                 str(staged.directory),
                 local_files_only=True,
                 cache_dir=str(cache),
-                dtype=getattr(torch, self.settings.dtype),
+                dtype=torch.float32,
                 attn_implementation=self.settings.attention_implementation,
                 use_safetensors=True,
                 weights_only=True,
@@ -317,7 +323,16 @@ class TransformersDinoBackend:
                     strict=True,
                     assign=True,
                 )
-            self._model.to(self.device).eval()
+            # DINOv3 initializes its non-persistent RoPE frequencies explicitly
+            # in fp32. Module.to also casts buffers; retain the unrounded tensor.
+            rope_inv_freq = (
+                self._model.rope_embeddings.inv_freq if self.settings.family == "dinov3" else None
+            )
+            self._model.to(device=self.device, dtype=getattr(torch, self.settings.dtype)).eval()
+            if rope_inv_freq is not None:
+                self._model.rope_embeddings.inv_freq = rope_inv_freq.to(
+                    device=self.device, dtype=torch.float32
+                )
             self._loaded = True
         except Exception as error:
             if isinstance(error, GpuLeaseConflictError):
@@ -362,17 +377,16 @@ class TransformersDinoBackend:
         identity = approved_dino_identity(self.settings.family, self.settings.model_variant)
         grid = validate_geometry(*geometry, identity.patch_size, self.settings.max_patch_tokens)
         # Conservative eager attention + activation envelope, before tensor allocation.
-        tokens = grid[0] * grid[1] + 1 + identity.registers
-        envelope = len(images) * (
-            tokens * tokens * identity.heads * 4 + tokens * identity.dimensions * 16
-        )
+        envelope = self.settings.activation_bytes(len(images), grid[0] * grid[1])
         budget = (
             self.settings.max_vram_bytes_per_worker
             if self.device.startswith("cuda:")
             else self.settings.max_ram_bytes
         )
         if envelope > budget:
-            raise DinoError("resource_unavailable")
+            raise DinoBatchRefusalError("resource_unavailable")
+        if torch.get_default_dtype() != torch.float32:
+            raise DinoError("precision_unsupported")
         pixel_values = output = None
         try:
             native = self.settings.preprocessing_mode == "native"

@@ -4118,6 +4118,17 @@ class DinoSettings(FrozenConfigModel):
         # Decoded queue + simultaneous HTTP buffers must fit the explicit host budget.
         if self.admission_ram_bytes() > self.max_ram_bytes:
             raise ValueError("DINO RAM budget cannot cover configured admission bounds")
+        patch_tokens = (
+            (224 // identity.patch_size) ** 2
+            if self.preprocessing_mode == "processor"
+            else self.max_patch_tokens
+        )
+        activation_budget = self.max_ram_bytes if cpu else self.max_vram_bytes_per_worker
+        if self.activation_bytes(self.max_batch_size, patch_tokens) > activation_budget:
+            raise ValueError(
+                "DINO max_batch_size x worst-case activation estimate exceeds "
+                "max_ram_bytes/max_vram_bytes_per_worker budget"
+            )
         for name, directory in (
             ("snapshot_path", "models/n4"),
             ("cache_path", ".cache"),
@@ -4137,6 +4148,16 @@ class DinoSettings(FrozenConfigModel):
             ):
                 raise ValueError(f"DINO {name} requires a project-local {directory} child")
         return self
+
+    def activation_bytes(self, batch_size: int, patch_tokens: int) -> int:
+        # Safety-bound estimate: fp32 eager attention matrix plus activation
+        # scratch. Shared by validation and the pre-allocation batch guard;
+        # framework/model residency and measured peak remain separate checks.
+        identity = approved_dino_identity(self.family, self.model_variant)
+        tokens = patch_tokens + 1 + identity.registers
+        return batch_size * (
+            tokens * tokens * identity.heads * 4 + tokens * identity.dimensions * 16
+        )
 
     def admission_ram_bytes(self) -> int:
         # Decoders can hold another request before admission. Processor scratch
@@ -5623,6 +5644,8 @@ class RuntimeSettings(FrozenConfigModel):
                 listeners.append(self.knowledge.embedding_service)
         if self.correction is not None:
             listeners.append(self.correction.service)
+        if self.dino is not None:
+            listeners.append(self.dino.api)
         for listener in listeners:
             if not getattr(listener, "enabled", True):
                 continue
