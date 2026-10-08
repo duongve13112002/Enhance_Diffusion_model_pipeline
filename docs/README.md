@@ -1,5 +1,7 @@
 # System Design Index
 
+[DINO service](note/N065-dino-service.md): standalone image embeddings, deployment/API, local artifact trust and queue-drain lifecycle. Attempt 1 CPU/source scope; independent review and GPU/evaluation pending.
+
 Planner decision 106.3 adds the [payload v3 / wire v4 binding contract](../contracts/REQUIREMENT_PLANNER.md) and [prompt V11 guidance](../prompts/vlm/requirement-planner.md). [N044](note/N044-wp13-phase-c-atomic-decomposition.md) distinguishes this CPU/source extension from historical live prompt evaluations. See the [task report](../tasks/R2_PLANNER_BINDING_TASK.md) for validation and affected stale hash scopes.
 
 Release 0.14 specifies the image-correction system and includes the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM segmentation service, Sprint 4 editor/verification/correction slice and current Sprint 5 planner/editor recovery work. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) and [project context](../tasks/PROJECT_CONTEXT.md) before further implementation. Contracts remain at wire schema 0.5; runtime templates are V06.

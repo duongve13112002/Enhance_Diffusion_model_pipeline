@@ -4,6 +4,8 @@ Decision 194a deliberately changes profile identity by requiring verifier trust.
 R3-CLAUDE-PROVIDER records old/new profile digests in its evidence inventory; no
 recorded runs are rewritten. The three gate-fixture digests retain their original
 6eb159b baseline, independently of configuration additions.
+DINO uses independent service profiles and leaves these profile pins unchanged
+(tasks/R3_DINO_SERVICE_TASK.md, fix-round N1).
 
 GEN-QI21 explicitly adds disabled generation client/listener policies.
 Parent exports, frozen candidate identity and field attribution are recorded
