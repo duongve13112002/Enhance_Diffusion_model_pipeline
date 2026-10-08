@@ -26,7 +26,7 @@ Authoritative compact snapshot, rewritten 2026-10-08 (documentation release 0.23
 | R3-VERIFIER-SELECT | 190b, 191a | verifier selectable by config; measure Qwen self-verification vs labels, switch to Haiku 5.5 if short |
 | R3-VLM-SELECT + prompt enhancement | 185, 186 | pre-mortem `.tmp/pm-state/vlm-select-enhance-premortem-gemini-20261008.md` |
 | GEN-QI21 | 185, 188a | add Images Generations to the Qwen-Image service; pre-mortem `gen-qi21-premortem-gemini-20261008.md` |
-| Haiku provider | 189 | research gate; key file name from the user; at most 60 successful calls |
+| R3-CLAUDE-PROVIDER | 189, 193 | like Gemini; model id by config; key `.secrets/claude.api-key`; N069 research first; at most 60 successful PM calls |
 | R3-E2E | 182, 185 | 50 prompts in `.tmp/pm-input/r3-e2e/`; collector pre-mortem, label page spec `e2e-label-page-spec-gemini-20261008.md` |
 | R3-PRES-REPORT + label round | 184 | per-route off/report/gate; about 30 bad labels per route |
 | VLM comparison | 184c, 189 | Qwen vs Gemini (at most 40 successful calls) vs Haiku on R3-E2E |
