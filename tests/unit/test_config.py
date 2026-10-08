@@ -23,6 +23,7 @@ from image_correction.config import (
     ExecutionSettings,
     ModelSetupSettings,
     PathSettings,
+    RetrievalSettings,
     RuntimeSettings,
     VisionSettings,
     load_runtime_settings,
@@ -916,6 +917,119 @@ def test_managed_sam3_profiles_fit_one_maximum_micro_batch_in_worker_frame(
     assert segmentation.max_batch_size == 2
 
 
+def test_sam_admission_batching_keys_are_required_and_overridable(
+    project_root: Path, project_tmp: Path
+) -> None:
+    required = {
+        "max_image_bytes": 16_777_216,
+        "max_image_pixels": 16_777_216,
+        "max_request_body_bytes": 33_554_432,
+        "max_queue_depth": 32,
+        "max_batch_size": 2,
+        "max_concurrent_requests": 2,
+        "batch_window_milliseconds": 10,
+        "request_deadline_seconds": 120.0,
+    }
+    config_dir = project_tmp / "configs"
+    config_dir.mkdir()
+    path = config_dir / "candidate.yaml"
+    base_segmentation = managed_segmentation_settings().model_dump(mode="python")
+    baseline = managed_segmentation_settings()
+    assert {key: getattr(baseline, key) for key in required} == required
+    for key, original in required.items():
+        omitted = copy.deepcopy(base_segmentation)
+        del omitted[key]
+        path.write_text(
+            yaml.safe_dump({"service_profile": "sam3", "segmentation": omitted}),
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigurationError, match=rf"declare {key} explicitly"):
+            load_runtime_settings("configs/candidate.yaml", project_tmp)
+        changed = copy.deepcopy(base_segmentation)
+        replacement = original + 1 if isinstance(original, int) else original + 1.0
+        changed[key] = replacement
+        if key == "max_batch_size":
+            changed["worker_max_frame_bytes"] = 200_000_000
+            changed["max_concurrent_requests"] = 3
+        loaded = RuntimeSettings.model_validate(
+            {"profile": "sam3-admission-override", "segmentation": changed}
+        )
+        assert getattr(loaded.segmentation, key) == replacement
+
+
+def test_full_profile_must_declare_active_retrieval_section(
+    project_root: Path, project_tmp: Path
+) -> None:
+    payload = yaml.safe_load((project_root / "configs/dev.yaml").read_text(encoding="utf-8"))
+    del payload["retrieval"]
+    config_dir = project_tmp / "configs"
+    config_dir.mkdir()
+    (config_dir / "candidate.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="must declare retrieval explicitly"):
+        load_runtime_settings("configs/candidate.yaml", project_tmp)
+
+
+def test_profiles_added_with_source_defaults_keep_their_former_effective_values(
+    project_root: Path,
+) -> None:
+    sam_profiles = (
+        "configs/external-editor.example.yaml",
+        "configs/external-embeddings.example.yaml",
+        "configs/external-knowledge.example.yaml",
+        "configs/external-openai-images.example.yaml",
+        "configs/external-qwen.example.yaml",
+        "configs/flux2-klein-native-mask.example.yaml",
+        "configs/qwen-image-2-1.example.yaml",
+        "configs/vlm-llamacpp.example.yaml",
+        "configs/vlm-sglang.example.yaml",
+        "configs/vlm-vllm.example.yaml",
+    )
+    former_sam_defaults = {
+        "max_image_bytes": 16_777_216,
+        "max_image_pixels": 16_777_216,
+        "max_request_body_bytes": 33_554_432,
+        "max_queue_depth": 32,
+        "max_batch_size": 2,
+        "max_concurrent_requests": 2,
+        "batch_window_milliseconds": 10,
+        "request_deadline_seconds": 120.0,
+    }
+    retrieval_profiles = (
+        "configs/dev.yaml",
+        "configs/external-editor.example.yaml",
+        "configs/external-knowledge.example.yaml",
+        "configs/external-openai-images.example.yaml",
+        "configs/external-qwen.example.yaml",
+        "configs/external-sam3.example.yaml",
+        "configs/external-sglang-qwen-image-2-1.example.yaml",
+        "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
+        "configs/external-vllm-omni-flux2-klein.example.yaml",
+        "configs/flux2-klein-native-mask.example.yaml",
+        "configs/linux-h200.yaml",
+        "configs/qwen-image-2-1.example.yaml",
+        "configs/r1-c06-three-route-evaluation.example.yaml",
+        "configs/r1-gemini-planner-e2e.example.yaml",
+        "configs/r1-private-flux-evaluation.example.yaml",
+        "configs/r1-white-mug-e2e.example.yaml",
+        "configs/vlm-llamacpp.example.yaml",
+        "configs/vlm-sglang.example.yaml",
+        "configs/vlm-vllm.example.yaml",
+    )
+    former_retrieval_defaults = RetrievalSettings().model_dump(mode="python")
+    for config_name in sam_profiles:
+        settings = load_runtime_settings(config_name, project_root).settings
+        assert {key: getattr(settings.segmentation, key) for key in former_sam_defaults} == (
+            former_sam_defaults
+        )
+    for config_name in retrieval_profiles:
+        if config_name in NONCOMPOSABLE_TRACKED_PROFILES:
+            raw = yaml.safe_load((project_root / config_name).read_text(encoding="utf-8"))
+            assert raw["retrieval"] == former_retrieval_defaults
+            continue
+        settings = load_runtime_settings(config_name, project_root).settings
+        assert settings.retrieval.model_dump(mode="python") == former_retrieval_defaults
+
+
 def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> None:
     required = minimum_worker_frame_bytes(
         max_image_bytes=16_777_216,
@@ -1710,8 +1824,9 @@ def test_correction_job_timeout_ceiling_property(seconds: float) -> None:
 
 def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> None:
     profiles = subprocess.check_output(
-        ["git", "ls-files", "--", "configs/*.yaml"], cwd=project_root, text=True
+        ["git", "ls-files", "--", "configs"], cwd=project_root, text=True
     ).splitlines()
+    profiles = [name for name in profiles if name.startswith("configs/") and name.endswith(".yaml")]
     checked = []
     for name in profiles:
         raw = yaml.safe_load((project_root / name).read_text(encoding="utf-8"))

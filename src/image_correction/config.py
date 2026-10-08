@@ -1531,6 +1531,22 @@ GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
 GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
 
 
+# These budgets control request admission and micro-batching. A YAML profile must
+# state them explicitly so a source default cannot change deployment cost or capacity.
+SAM3_ADMISSION_BATCHING_FIELDS = frozenset(
+    {
+        "max_image_bytes",
+        "max_image_pixels",
+        "max_request_body_bytes",
+        "max_queue_depth",
+        "max_batch_size",
+        "max_concurrent_requests",
+        "batch_window_milliseconds",
+        "request_deadline_seconds",
+    }
+)
+
+
 class GeminiEditorSettings(FrozenConfigModel):
     enabled: StrictBool = True
     model: Literal["gemini-3.1-flash-lite-image"] = "gemini-3.1-flash-lite-image"
@@ -6639,6 +6655,14 @@ def load_runtime_settings(
         raise ConfigurationError("configuration must declare service_profile explicitly")
     if raw.get("service_profile") is None and "segmentation" not in raw:
         raise ConfigurationError("a full single-host profile must declare segmentation")
+    segmentation_profile = raw.get("segmentation")
+    if isinstance(segmentation_profile, dict):
+        missing_sam_admission = SAM3_ADMISSION_BATCHING_FIELDS.difference(segmentation_profile)
+        if missing_sam_admission:
+            missing_key = sorted(missing_sam_admission)[0]
+            raise ConfigurationError(f"segmentation must declare {missing_key} explicitly")
+    if raw.get("service_profile") is None and "retrieval" not in raw:
+        raise ConfigurationError("configuration must declare retrieval explicitly")
     # R2 WP9: the paid diagnostic arm is declared in every profile, and an enabled
     # block is accepted only from an ignored evaluation profile file, so no tracked
     # development or production profile can switch it on.

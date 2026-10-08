@@ -3215,6 +3215,15 @@ def test_b3_omitted_optional_correction_sam_budget_uses_schema_default(
     raw = yaml.safe_load(path.read_text())
     del raw["segmentation"][field]
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    if field == "request_deadline_seconds":
+        from image_correction.config import ConfigurationError
+
+        with pytest.raises(
+            ConfigurationError,
+            match="declare request_deadline_seconds explicitly",
+        ):
+            driver.load_launcher_profiles(settings, root)
+        return
     profiles = driver.load_launcher_profiles(settings, root)
     sam = profiles["correction"].settings.require_segmentation()
     assert getattr(sam, field) == (120.0 if field == "request_deadline_seconds" else None)
