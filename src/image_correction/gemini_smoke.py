@@ -834,6 +834,8 @@ def _config_sha256(resolved: object) -> str:
 
 
 def _implementation_sha256() -> str:
+    # Every project module imported directly by the editor or this harness; a test
+    # derives that set from the sources and fails if one is missing here.
     names = (
         "admitted_threads.py",
         "auto_reference_access.py",
@@ -846,6 +848,11 @@ def _implementation_sha256() -> str:
         "gemini_call_ledger.py",
         "json_depth.py",
         "reference_prompt_compiler.py",
+        "contracts.py",
+        "image_headers.py",
+        "paths.py",
+        "resources.py",
+        "secrets.py",
     )
     material = bytearray()
     for name in names:

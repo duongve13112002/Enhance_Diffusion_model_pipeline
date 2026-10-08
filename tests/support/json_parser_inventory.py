@@ -529,11 +529,50 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
             and not origins <= {"getattr", "builtins.getattr", "functools.partial"}
         )
 
-    def safe_module_name(argument: ast.expr) -> bool:
-        if not (isinstance(argument, ast.Constant) and isinstance(argument.value, str)):
+    def safe_constant(value: ast.expr) -> bool:
+        # A string constant, or a conditional whose every branch is one.
+        if isinstance(value, ast.IfExp):
+            return safe_constant(value.body) and safe_constant(value.orelse)
+        if not (isinstance(value, ast.Constant) and isinstance(value.value, str)):
             return False
-        parts = argument.value.split(".")
+        parts = value.value.split(".")
         return not any(part in PARSER_ROOTS or part.startswith("json") for part in parts)
+
+    def safe_module_name(argument: ast.expr) -> bool:
+        if not isinstance(argument, ast.Name):
+            return safe_constant(argument)
+        # A local name is proven only when its enclosing function binds it solely by plain
+        # assignments of safe constants; any other binding form (parameter, loop, with,
+        # walrus, augmented, global or nonlocal) leaves the module unproven.
+        scope: ast.AST | None = None
+        current: ast.AST = argument
+        while current in parents:
+            current = parents[current]
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                scope = current
+                break
+        if scope is None:
+            return False
+        name = argument.id
+        values: list[ast.expr] = []
+        for child in ast.walk(scope):
+            if isinstance(child, ast.arg) and child.arg == name:
+                return False
+            if isinstance(child, (ast.Global, ast.Nonlocal)) and name in child.names:
+                return False
+            if isinstance(child, ast.Name) and child.id == name and child is not argument:
+                parent = parents.get(child)
+                if isinstance(child.ctx, ast.Load):
+                    continue
+                value: ast.expr | None = None
+                if (isinstance(parent, ast.Assign) and child in parent.targets) or (
+                    isinstance(parent, ast.AnnAssign) and parent.target is child
+                ):
+                    value = parent.value
+                if value is None:
+                    return False
+                values.append(value)
+        return bool(values) and all(safe_constant(value) for value in values)
 
     def dynamic_escape(node: ast.Call) -> bool:
         """Dynamic imports, evaluated code and namespace dictionaries reach any parser."""

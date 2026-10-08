@@ -36,7 +36,37 @@ SOURCE = Path(image_correction.__file__).parent
 MODULES = frozenset(path.stem for path in SOURCE.glob("*.py"))
 
 
-@pytest.mark.parametrize("filename", ["auto_reference_access.py", "admitted_threads.py"])
+def _gemini_module_imports(filename: str, *, module_level: bool) -> set[str]:
+    tree = ast.parse((SOURCE / filename).read_text(encoding="utf-8"))
+    nodes = tree.body if module_level else list(ast.walk(tree))
+    return {
+        node.module.removeprefix("image_correction.") + ".py"
+        for node in nodes
+        if isinstance(node, ast.ImportFrom)
+        and node.module is not None
+        and node.module.startswith("image_correction.")
+    }
+
+
+GEMINI_SCOPE_FILES = ("gemini_editor.py", "gemini_smoke.py")
+GEMINI_DIRECT_SCOPE = sorted(
+    set().union(*(_gemini_module_imports(name, module_level=True) for name in GEMINI_SCOPE_FILES))
+    | set(GEMINI_SCOPE_FILES)
+)
+# Reviewed function-level imports outside the base inventory: cli supplies only the smoke
+# result type; gemini_reference_smoke runs only on reference routes, whose report hash is
+# bound separately into the capability evidence suffix.
+GEMINI_REVIEWED_LAZY_IMPORTS = {"cli.py", "gemini_reference_smoke.py"}
+
+
+def test_gemini_lazy_imports_are_reviewed() -> None:
+    lazy = set().union(
+        *(_gemini_module_imports(name, module_level=False) for name in GEMINI_SCOPE_FILES)
+    ) - set(GEMINI_DIRECT_SCOPE)
+    assert lazy == GEMINI_REVIEWED_LAZY_IMPORTS
+
+
+@pytest.mark.parametrize("filename", GEMINI_DIRECT_SCOPE)
 def test_gemini_smoke_hash_binds_every_call_admission(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, filename: str
 ) -> None:
