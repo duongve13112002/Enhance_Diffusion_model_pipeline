@@ -45,7 +45,11 @@ from image_correction.auto_reference_access import (
     AutoReferenceBlob,
     dispatch_scope,
 )
-from image_correction.config import CorrectionReferenceSettings, ResolvedRuntimeSettings
+from image_correction.config import (
+    CorrectionReferenceSettings,
+    ResolvedRuntimeSettings,
+    runtime_settings_identity_payload,
+)
 from image_correction.contracts import (
     CorrectionRequest,
     CorrectionRequestV06,
@@ -1796,7 +1800,7 @@ def runtime_config_sha256(resolved: object) -> str:
     settings = getattr(resolved, "settings", None)
     if settings is None or not hasattr(settings, "model_dump"):
         raise TypeError("resolved runtime settings are invalid")
-    return hashlib.sha256(_canonical_json(settings.model_dump(mode="json"))).hexdigest()
+    return hashlib.sha256(_canonical_json(runtime_settings_identity_payload(settings))).hexdigest()
 
 
 def _encode_authorization(

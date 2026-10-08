@@ -1731,6 +1731,15 @@ class CorrectionJobStore:
             return "started"
         return "completed" if completed else "none"
 
+    def pending_auto_reference_purge_reason(self, job_id: str) -> str | None:
+        """Resume only committed work, preferring the wider pending rights drain."""
+        started, completed = self._auto_reference_purge_reasons(job_id)
+        if completed - {"job_ended"}:
+            return None
+        pending = started - completed
+        rights = pending - {"job_ended"}
+        return min(rights or pending) if pending else None
+
     def _auto_reference_purge_reasons(self, job_id: str) -> tuple[set[str], set[str]]:
         """A later rights revocation must drain outputs kept by normal job cleanup."""
         started: set[str] = set()

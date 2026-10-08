@@ -263,11 +263,16 @@ def sweep_auto_reference_retention(
         job = store.get_job(job_id)
         if job is None:
             continue
-        reason: str | None
-        if store.auto_reference_purge_state(job_id) == "started":
-            # A failed revocation purge must be retried even before expiry.
-            reason = "rights_unverifiable"
-        elif job.state.is_terminal:
+        reason = store.pending_auto_reference_purge_reason(job_id)
+        if reason is not None:
+            # D is already known: even a later inspection failure cannot undo it.
+            try:
+                with store._revoked_auto_reference_drain():
+                    results.append(purge_and_report(store, job_id, reason=reason))
+            except CorrectionJobStoreError as error:
+                failure = failure or error
+            continue
+        if job.state.is_terminal:
             reason = "job_ended"
         else:
             try:

@@ -1590,7 +1590,7 @@ def _planning_request(
 def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSettings:
     """Map runtime-owned limits without silently introducing another default."""
 
-    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.config import ResolvedRuntimeSettings, runtime_settings_identity_payload
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise TypeError("resolved settings are invalid")
@@ -1623,7 +1623,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         require_same_size=resolved.settings.policy.require_same_size,
         config_sha256=hashlib.sha256(
             json.dumps(
-                resolved.settings.model_dump(mode="json"),
+                runtime_settings_identity_payload(resolved.settings),
                 ensure_ascii=False,
                 sort_keys=True,
                 separators=(",", ":"),

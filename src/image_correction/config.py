@@ -4806,18 +4806,6 @@ class CorrectionSettings(FrozenConfigModel):
         default=None, exclude_if=_omit_off_references
     )
 
-    @model_serializer(mode="wrap", when_used="json")
-    def omit_off_handoff_policy(self, handler: SerializerFunctionWrapHandler) -> Any:
-        # Runtime evidence uses JSON. Inert retry settings must preserve off-mode
-        # identity; Python dumps retain required fields for config reconstruction.
-        data = handler(self)
-        if _omit_off_references(self.references) and isinstance(data, dict):
-            store = data.get("store")
-            if isinstance(store, dict):
-                store.pop("handoff_max_attempts", None)
-                store.pop("handoff_retry_backoff_seconds", None)
-        return data
-
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
@@ -5854,20 +5842,38 @@ def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:
     return placement.min_host_contact_fraction
 
 
+def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str, Any]:
+    """Project inert retry policy out of identity only; profile dumps stay complete."""
+    payload = settings.store.model_dump(mode="json")
+    if _omit_off_references(settings.references):
+        payload.pop("handoff_max_attempts")
+        payload.pop("handoff_retry_backoff_seconds")
+    return payload
+
+
+def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
+    """Runtime evidence projection, distinct from reconstructable profile data."""
+    payload = settings.model_dump(mode="json")
+    if settings.correction is not None:
+        payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
+    return payload
+
+
 def runtime_settings_profile_payload(
     settings: RuntimeSettings, *, mode: Literal["json", "python"] = "json"
 ) -> dict[str, object]:
     """Serialize settings as a profile mapping that ``load_runtime_settings`` accepts.
 
-    ``model_dump`` is the settings-hash serialization and omits a null placement block
-    so that older profiles keep their hash. A profile file must still declare that key,
-    so this serializer restores the explicit null. It also keeps omitted stage-override
-    fields omitted, as their validators require.
+    General dumps omit inert reference and null placement blocks for compatibility.
+    Restore those declarations for a lossless profile round trip; identity projections
+    are separate. Keep omitted stage-override fields omitted, as their validators require.
     """
 
     if not isinstance(settings, RuntimeSettings):
         raise ConfigurationError("runtime settings are invalid")
     raw = settings.model_dump(mode=mode)
+    if settings.correction is not None and settings.correction.references is not None:
+        raw["correction"]["references"] = settings.correction.references.model_dump(mode=mode)
     if settings.vision is not None:
         raw["vision"]["stage_overrides"] = settings.vision.stage_overrides.model_dump(
             mode=mode, exclude_unset=True

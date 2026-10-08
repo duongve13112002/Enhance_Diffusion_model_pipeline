@@ -284,6 +284,8 @@ def managed_sprint4_evaluation_runner(
 ) -> Sprint4EvaluationRunner:
     """Assemble the runner around one actual managed pool lease and its selected endpoint."""
 
+    from image_correction.config import runtime_settings_identity_payload
+
     vision = resolved.settings.require_vision()  # type: ignore[attr-defined]
     if vision.deployment_mode != "managed_local":
         raise ValueError("Sprint 4 managed evaluation requires managed-local Qwen")
@@ -294,7 +296,7 @@ def managed_sprint4_evaluation_runner(
         {
             "runner_version": EVALUATION_RUNNER_VERSION,
             "runtime_settings": (
-                resolved.settings.model_dump(mode="json")  # type: ignore[attr-defined]
+                runtime_settings_identity_payload(resolved.settings)  # type: ignore[attr-defined]
             ),
             "prompt_templates": _prompt_template_hashes(paths.root),
         }

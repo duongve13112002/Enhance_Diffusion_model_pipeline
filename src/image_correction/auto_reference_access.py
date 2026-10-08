@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex
 from weakref import WeakSet
 
@@ -186,7 +187,11 @@ def _admitted(scope: _Scope) -> bool:
     )
 
 
-def _check_release(scope: _Scope, retry_deadline: float | None = None) -> None:
+def _check_release(
+    scope: _Scope,
+    retry_deadline: float | None = None,
+    request_deadline: datetime | None = None,
+) -> None:
     """Local leaf checks under L after durable validation under B.
 
     The lease deadline already carries the configured safety margin
@@ -220,13 +225,14 @@ def _check_release(scope: _Scope, retry_deadline: float | None = None) -> None:
     # Normalize comparison before the last local check: an aware datetime subclass
     # or tzinfo can execute Python during comparison, just like the injected clock.
     expired = bool(now >= scope.lease.deadline)
+    request_expired = bool(request_deadline is not None and now >= request_deadline)
     # Sample the monotonic cap after durable validation too. Both clocks and their
     # comparisons precede the last local check, since either can reenter L.
     retry_expired = bool(retry_deadline is not None and time.monotonic() >= retry_deadline)
     # The injected clock can reenter L. Nothing callback-bearing follows this check.
     if not local() or expired:
         raise AutoReferenceRevokedError("automatic reference release refused")
-    if retry_expired:
+    if retry_expired or request_expired:
         raise AutoReferenceRevokedError("automatic reference retry deadline expired")
 
 
@@ -335,6 +341,7 @@ class _Release:
         "__weakref__",
         "_owned",
         "_plan",
+        "_request_deadline",
         "_resolved",
         "_retry_deadline",
         "_scope",
@@ -346,6 +353,7 @@ class _Release:
         self._owned: list[Any] = []
         self._scope: _Scope | None = None
         self._retry_deadline: float | None = None
+        self._request_deadline: datetime | None = None
         self._resolved: Any = None
         self.handed = False
         if not _contains_wire_values(plan):
@@ -397,7 +405,7 @@ class _Release:
         with scope.registry.store._handoff_reservation():
             scope.use.require_current()
             with AUTHORITY_LOCK:
-                _check_release(scope, self._retry_deadline)
+                _check_release(scope, self._retry_deadline, self._request_deadline)
                 if self.handed:
                     raise AutoReferenceRevokedError(
                         "automatic reference release was already handed"
@@ -428,7 +436,8 @@ class _Release:
             raise AutoReferenceRevokedError("automatic reference job is unreadable") from error
         if job is None:
             raise AutoReferenceRevokedError("automatic reference job is unavailable")
-        request_deadline = min(scope.lease.deadline, job.deadline_at)
+        self._request_deadline = job.deadline_at
+        request_deadline = min(scope.lease.deadline, self._request_deadline)
         remaining = (request_deadline - scope.registry.auto_reference_now()).total_seconds()
         deadline = time.monotonic() + max(0.0, remaining)
         self._retry_deadline = deadline

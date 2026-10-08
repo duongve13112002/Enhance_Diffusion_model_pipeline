@@ -334,12 +334,12 @@ def test_retry_digest_changes_only_in_auto_mode(profile):
         h2 = runtime_config_sha256(replace(resolved, settings=other))
         if mode == "auto":
             assert h1 != h2
-            assert first["correction"]["store"].pop("handoff_max_attempts") == 3
-            assert second["correction"]["store"].pop("handoff_max_attempts") == 7
-            assert first["correction"]["store"].pop("handoff_retry_backoff_seconds") == 0.05
-            assert second["correction"]["store"].pop("handoff_retry_backoff_seconds") == 0.123
         else:
             assert h1 == h2 == BASE_PROFILE_DIGESTS[profile]
+        assert first["correction"]["store"].pop("handoff_max_attempts") == 3
+        assert second["correction"]["store"].pop("handoff_max_attempts") == 7
+        assert first["correction"]["store"].pop("handoff_retry_backoff_seconds") == 0.05
+        assert second["correction"]["store"].pop("handoff_retry_backoff_seconds") == 0.123
         assert first == second
         rebuilt = RuntimeSettings.model_validate(other.model_dump(mode="python"))
         assert rebuilt.correction.store.handoff_max_attempts == 7

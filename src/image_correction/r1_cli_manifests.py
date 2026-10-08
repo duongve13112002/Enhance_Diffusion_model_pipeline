@@ -186,13 +186,14 @@ class VerifiedReplayResult:
 
 def runtime_settings_sha256(resolved: object) -> str:
     """Hash the full validated runtime settings without reading any secret value."""
+    from image_correction.config import runtime_settings_identity_payload
 
     settings = getattr(resolved, "settings", None)
     dump = getattr(settings, "model_dump", None)
-    if not callable(dump):
+    if settings is None or not callable(dump):
         raise R1ManifestError("resolved runtime settings are invalid")
     try:
-        payload = dump(mode="json")
+        payload = runtime_settings_identity_payload(settings)
         encoded = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
