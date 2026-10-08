@@ -274,3 +274,36 @@
 - Next, as slots free up: Sol implements A2 digest v2 from the pre-mortem; Sol implements the R3-P N3 ingestion checks (needed before scoring, independent of the labels); Gemini reviews the non-high-risk deltas.
 - Waiting for the user: P8 auditor (Fable after 21:00 per decision 152, or Astra now); R3-P labels; the three earlier R3-P questions.
 - After 21:00: Opus final-candidate reviews only, and P8 if the user keeps Fable.
+
+## Archived 2026-10-08 21:00: superseded "Current state" block (verbatim)
+
+## Current state (2026-10-08 00:40)
+
+- **Plan phase:** R2 code and CI are closed (Windows run 37551919831, Ubuntu run 37556172005). R2-P8FIX is accepted on its branch and merges with the R3 batch (entry "R2 close-out 2026-10-08" below); R2 closes when the final report and artifact are done. R3 work runs on worktree branches and merges as one R3 batch after every branch is reviewed (decisions 146, 161d). Code pushes are held to that batch; docs-only pushes are allowed. Main = docs condense (release 0.22, decision 165 token economy).
+- **Mode:** "With Codex" (decision 163). Claude-scarce (decision 135) until the 21:00 Claude reset. User away since about 19:50: conservative choices are logged as "PM decision pending user review". No Codex fast mode (user, 2026-10-07).
+- **Branches and state:**
+
+| Branch (worktree) | Task | State |
+|---|---|---|
+| `r2-p8fix-20261007` (r2-p8fix) | P8 audit F1/F2 fixes | accepted `4bc3f0e` (attempt 5 Gemini, Sol, Opus READY; PM F1 fix Gemini READY); merges in the R3 batch (stales 8 served routes) |
+| `r3-a3-20261007` (r3-a3) | A3 orchestration, high-risk | attempt 2 `7921bc6`: Gemini READY, Sol FAIL (P1 revoked prepared refs stay executable, P2 expiry cleanup off without references block); attempt 3 Astra running |
+| `r3-store-publish-race-20261007` | STORE-1 | accepted `0dea745` (residuals STORE-P3-1 staging leak, STORE-P3-2 stale handoff hashes, R1 marker lock) |
+| `r3-embedding-gemma2-20261007` | E2 | Gemini READY, Sol FAIL (P2 role-header capability not bound to probe evidence, P3 builder identity); attempt 2 Opus after 21:00 |
+| `r3-a2-digest-v2-20261007` | A2 digest v2 (A2+E2 merge `95d2961`, DV2 `597bec4`) | Sol review READY; Gemini review queued |
+| `r3-bounded-drift-20261006` | R3-P label page v3 | Accepted (Sol + Gemini); user labels returned 2026-10-07 (`.tmp/r3p-labels-v3/returned/labels-filled-preservation-v3-20261007.csv`, the 36 N4 rows) |
+| `r3-qwen-condition-size-20261007` | QCS (decision 164) | Sol phase 1 research/design running; then Gemini pre-mortem, Sol implementation, one-image A/B GPU run, user review |
+| `test-fixture-cleanup-20261007` | `project_tmp` fixture cleanup (root cause of the 5.5 GB `.tmp/tests`) | Gemini attempt 2 queued; then a Sol review |
+| `r3-retrieval-a2`, `r3-auto-retrieval`, `r3-weellm-bump-20261006` | A2, A1, WeeLLM bump | accepted with residuals / phase 1 done; merge in the R3 batch |
+
+- **User decisions 2026-10-07 (provenance in DECISIONS_INDEX):** 163 P8 by Astra, A3 to Astra, label CSV = overall-quality evidence only (sha256 a0a82fbb…, 18 good/9 bad/9 unsure), relabel after the page fix, `requirements.lock` unchanged, docs condense with a cross-family review, npm and gemma pip caches deleted, never delete Codex app data; 164 Qwen condition size configurable (default unchanged), one-image A/B; 165 token economy.
+- **P8 audit (Astra) triage:** F1 (3600 s envelope bound) and F2 (operator child not stopped) go to R2-P8FIX; F3 (report says 3 Gemini calls, records show 25 WP9 + 3 D2 = 28) is a PM wording fix in the R2 final report.
+- **Next:** after 21:00 Opus E2 attempt 2 and Opus final-candidate reviews; then E3 GPU comparison, A3 synthesis on/off measurement, R3 batch merge (expect STATUS/PROJECT_CONTEXT conflicts with `r3-a3`), GPU requalification, push and CI. Codex CLI 0.160.1 update when no Codex job runs; agy `C:\Tools` copy needs the user's admin rerun of setup.ps1.
+- **Residuals carried into R3:**
+  - A1: F1/F1b plan-text index guard is a denylist; F5 twelve ignored local Qwen profiles still use `edit_instruction_v06`; F2/F4/F3/F6 integration fixes pending.
+  - A2: T1-r, T1-b, metadata readable after revoke, stale record blocks the freeze, shared blobs judged by the first entry, orphan bundle file after crash, "5um" and Latin plus CJK refused; RR1-1 test and RR2-F1 Hangul fillers pending.
+  - STORE-1 overlaps `r3-a3`, `r3-depth`, `r3-semantic` (R4); CI-fix-4 P3 (`test_b3_cluster_smoke.py:1625-1630`).
+  - `configs/external-sglang-qwen-image-2-1.example.yaml` fails to load (explicit prompt contract required); owner: A1 profile follow-up.
+  - R2 residuals are in the archive.
+- **Operator actions at the R3 merge:** merge `r2-p8fix-20261007` and apply P8 F5 (`*.local.yaml` in `.gitignore`); add the 11 embedding keys to the 120 ignored `configs/evaluation/*.local.yaml`; never stage `.venv-embedding-gemma2/`; requalify Qwen evidence as v7 and FLUX reference evidence as v2; add `triton` and `triton-windows` to `SERVED_RUNTIME_DISTRIBUTIONS` and requalify SDXL concurrency and every served Images Edit route.
+- **Cleanup:** `.tmp/tests` purge done (about 5.5 GB); C: npm cache 3.34 GB and gemma pip cache 2.00 GB deleted. Deferred: about 23 merged R2 worktrees (about 6 GB with R2 worktrees) after R2 closes; Codex-sandbox-owned pytest dirs need the user's elevated takeown (decision 117).
+

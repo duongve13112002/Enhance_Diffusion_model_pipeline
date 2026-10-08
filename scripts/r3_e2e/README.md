@@ -1,0 +1,116 @@
+# R3-E2E offline label tooling
+
+Generate a blind A/B page, then join its JSON or CSV rating export with the private
+key and the registered prompts. This tooling supplies offline evaluation metrics;
+synthetic tests do not qualify image quality or model inference.
+
+The PM-supplied sources for this task are `.tmp/pm-input/E2E_LABEL_PAGE_SPEC.md`,
+`.tmp/pm-input/QUALITY_ACCEPTANCE_PROTOCOL.md` (including its final CP correction)
+and `.tmp/pm-input/E2E_PROMPTS.json`. They are supplied inputs, not tracked files.
+
+## Commands
+
+Run from the worktree using the canonical project environment read-only. On Windows:
+
+```powershell
+$project = (Resolve-Path ../../..).Path
+$python = Join-Path $project '.venv/Scripts/python.exe'
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = (Join-Path (Get-Location) 'src').Replace('\', '/')
+& $python scripts/r3_e2e/generate_label_page.py --manifest .tmp/e2e/manifest.json --seed 20261008 --output-dir .tmp/e2e/public --key-dir .tmp/e2e/private --page-version 1.0.0 --root-dir .
+& $python scripts/r3_e2e/unblind_e2e_results.py --ratings .tmp/e2e/ratings.json --blinding-key .tmp/e2e/private/blinding_key.json --prompts .tmp/pm-input/E2E_PROMPTS.json --output-json .tmp/e2e/unblinded.json --output-report .tmp/e2e/report.md --root-dir .
+```
+
+On Linux use the canonical project's `.venv/bin/python` with the same script paths
+and arguments. Prepare the manifest and images before generating the page. Keep
+all inputs, outputs and temporary files under the configured root. Distribute only
+`public/index.html` and `public/assets/`; keep `private/blinding_key.json` from raters.
+
+Generator arguments: required `--manifest`, integer `--seed` (absolute value at most `2**53-1` for exact browser JSON identity), `--output-dir`,
+`--key-dir`; `--page-version` defaults to `1.0.0` and accepts any nonblank string;
+`--root-dir` defaults to `.` and must exist. Public/key directories must be disjoint
+(neither contains the other). All output files are create-only; choose fresh paths
+for another run. Every path component is checked for symlinks and Windows reparse
+points, including existing assets directories and output files.
+
+Unblinder arguments: required `--ratings`, `--blinding-key`, `--prompts`; optional
+`--output-json`, `--output-report`; `--root-dir` defaults to `.`. Output paths must
+be distinct and absent. Blank paths, links and paths outside the root are refused.
+Without output arguments the command prints its report.
+
+## Manifest and key
+
+The manifest is a nonempty array with unique `case_id` values. Each row requires
+`original_prompt`, a nonempty string list `checkable_requirements`, explicit
+`edit_scope` (`local` or `global`), `generation_image_path` and `corrected_image_path`.
+Relative image paths resolve against the manifest's directory, without fallback.
+For the registered evaluation include every prompt and use its registered scope.
+
+Example row (repeat for all registered prompts):
+
+```json
+{
+  "case_id": "e2e-001",
+  "original_prompt": "Copy the registered original prompt verbatim.",
+  "checkable_requirements": ["Copy each registered atomic requirement verbatim."],
+  "edit_scope": "local",
+  "generation_image_path": "images/001-generation.png",
+  "corrected_image_path": "images/001-final.png",
+  "needs_reference": false,
+  "reference_images": [],
+  "hidden_arm_identity": {}
+}
+```
+
+Reference cases require nonempty `reference_images`: objects with `path`, `license`
+(`CC0 1.0` or `CC-BY-4.0`) and nonblank `attribution`. Both `needs_reference: true`
+and the registered reference-concept IDs `e2e-041` through `e2e-050` enforce this.
+Hidden identity is optional metadata and never decides no-op status or enters HTML.
+
+The private key records seed, page version, case order, blind IDs, exact A/B roles,
+hidden identity and `no_op[case_id]`. Each no-op entry records `is_noop`,
+`generation_pixel_sha256` and `correction_pixel_sha256`. Comparison uses decoded,
+EXIF-oriented RGBA8 pixels and dimensions of the actual sanitized candidate assets;
+hashes bind `RGBA8:<width>:<height>:` plus those bytes. Identical labels, route names,
+file encodings and manifest hash spellings cannot establish no-op status.
+
+## Rating page and exports
+
+Open `index.html` offline. Both candidates have requirement, artefact and usability
+ratings. References show their license/attribution. Global preservation is locked to
+`not_applicable`; local scope disallows that option. Text is rendered literally.
+Selections persist in localStorage when available, with an in-memory fallback.
+
+- Space/T: toggle candidate. V: toggle/side-by-side view. J/K or [/]: previous/next case.
+- 1/2/3: satisfied/partly/violated on the focused requirement row and candidate.
+- A/S/D: none/minor/severe artefacts; Y/N: usable/unusable on the selected candidate pane.
+- P/M/C: preserved/mild drift/corrupted for local scope. Global scope is automatic.
+
+Clicking or focusing a requirement/pane sets shortcut context; radio clicks retain
+shortcuts. Ctrl/Alt/Meta combinations and typing controls do not change ratings.
+Use the Export JSON/CSV buttons. JSON preserves rater identity; the protocol CSV
+has no rater-ID column, so unblinding records that identity as null.
+
+## Metrics and refusals
+
+The join validates every row, case-set equality, requirement counts, all enums,
+registry scope, key roles/pixel evidence, seed and export/key page-version equality.
+Duplicate JSON cases or CSV case/requirement pairs, unknown cases, inconsistent CSV
+metadata/ratings and missing or malformed evidence are refused before aggregation.
+Old keys without decoded-pixel evidence must be regenerated.
+
+Generation satisfaction gives `partly` 0.5 credit; repair counts originally defective
+requirements repaired to `satisfied`. `N_edited` excludes pixel-identical no-ops:
+correction usability counts all edited outputs; preservation counts edited local
+outputs, excluding registered global scope. End-to-end usability counts all finals.
+No-op accuracy is the fraction of clean generations (all requirements satisfied,
+artefact `none`) whose decoded pixels were unchanged. Delta Y is informational.
+
+Observed targets: requirement satisfaction/preservation 85%, generation
+usability/repair 70%, end-to-end usability 80%, no-op accuracy 90%. Reports calculate
+one-sided 95% Clopper-Pearson lower bounds from each actual k/n; there are no fixed
+`target_cp` values. Fractional k uses the protocol's continuous beta extension,
+not an exact binomial confidence statement. Zero denominators yield null rates,
+bounds and pass flags, displayed as `n/a (n=0)` / `not_evaluable`. Every targeted
+metric must be evaluable and meet its observed target for acceptance.

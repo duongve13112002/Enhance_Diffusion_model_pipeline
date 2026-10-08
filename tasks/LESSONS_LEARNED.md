@@ -93,6 +93,25 @@ Add new full entries here (newest first).
 - **Prevention:** inspect the concrete model and fixture import before reuse; insert module imports at a module-level anchor; assert match counts, compile before each write and preserve partial progress explicitly.
 - **Evidence:** [R3-INT completion](R3_INTEGRATION_TASK.md); development failures were corrected before frozen acceptance.
 
+### 2026-10-08 PM assumed instead of verifying; native crash surfaced as a dialog
+
+- **Symptom:**
+  - A Windows "python.exe - Application Error" dialog (read of address 0x50) appeared on the user's screen. Its source was a native access violation in pytest xdist workers inside `sqlite3` execution, during a merge test run that included the A3 two-process peer-purge tests. Later diagnosis (R3-SQLITE-P2 reviews): the access violations correlated with a temporary repeating `faulthandler.dump_traceback_later(repeat=True)` watchdog; the Claude reviewer crashed CPython 3.12.10 with 0xC0000005 using that watchdog alone (no project code, no SQLite), and the complete run without it had zero crashes. Rule: never run a repeating faulthandler timer during suites; use `faulthandler.enable()` and pytest timeouts.
+  - The PM asked the user to fill N4 preservation labels they had already returned two days earlier.
+  - Several replies ended without telling the user what they had to do.
+  - A `codex-companion cancel` plus `status` background shell hung for 4 hours unnoticed.
+  - A second reviewer's in-place mutants paused a parallel reviewer ("another writer").
+- **Root cause:**
+  - The PM answered from memory and conversation summaries instead of reading `tasks/STATUS.md`, the returned-file path and job results.
+  - There was no end-of-turn checklist.
+  - Background commands had no bound, and orphan shells were not listed on wake.
+  - Agent briefs restated rules inconsistently, so an agent missed one (copied-tree mutants, crash handling).
+  - Native crashes were not treated as findings, and subprocess tests had no `faulthandler`, so the cause was visible only as a dialog.
+- **Prevention:** decision 183.
+  - PM self-checks in [PM_POLICY.md](PM_POLICY.md) "Self-checks against recurring violations": verify before stating; end every reply with the user action list; bound every background command and list orphan shells on every wake; a crash, dialog or hang is a finding; read results, not summaries.
+  - Every brief ends with the verbatim [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md).
+- **Evidence:** `.tmp/worktrees/r3-sqlite-p2/.tmp/sqlmerge/reports/instrumented-interrupted.txt`; STATUS line 19 correction (commit a1f8bd4); hung shell `byk5586l7` stopped 2026-10-08.
+
 ### 2026-10-08 PM repeated two recorded tooling mistakes
 
 - **Symptom:** a Gemini review (`review-qcs-a3-g`) exited at once with `agy.exe: unexpected argument "triage"` because its prompt quoted section names in double quotes. In the same session the PM appended sections to tracked task files with `[IO.File]::WriteAllText`, which the digest forbids. Earlier the PM ran `codex-companion.mjs task --help`, which started a real Codex turn with `--help` as the prompt.
@@ -102,6 +121,7 @@ Add new full entries here (newest first).
   - Patch tracked files only with the Edit tool (read the tail, then anchor on the last line); never `WriteAllText` for tracked files.
   - Never probe a wrapper CLI with `--help` unless its help path is documented; read its source instead.
 - **Evidence:** `.tmp/agy-work/_results/review-qcs-a3-g.stderr.txt` (removed after the rerun); session log 2026-10-08 01:00-02:10.
+- **Recurrence (2026-10-08, 04:00):** the PM ran worktree pytest with `-o pythonpath=<backslash path>/src` and no `PYTHONPATH`; tests imported the canonical `src` and 59 failures were fake. The PM's own origin check used `sys.path.insert`, not pytest's import path, so it passed. Prevention: set `PYTHONPATH` and `-o pythonpath` (forward slashes) together and assert the origin inside pytest (the copied-tree rule in the digest).
 
 ### 2026-10-07 PM left agents idle and missed a dead Codex job
 
@@ -1116,3 +1136,33 @@ Add new full entries here (newest first).
 - GEN-QI21: two baseline commands selected a test from the wrong module and collected nothing. Build node selections from the recorded failure inventory, verify their source definitions, and preserve collection errors separately from test results.
 
 - GEN-QI21 fix round: report cleanup stopped on UnicodeDecodeError before deletion because Windows PowerShell redirected stdout as UTF-16. Inspect the BOM before reading and normalize owned reports to UTF-8 while preserving their exact text; archived evidence bytes stay unchanged.
+
+### 2026-10-08 Tooling limits found during R3 batch work
+
+- **Symptom:**
+  - A Codex merge job failed at once (`ORIG_HEAD.lock: Permission denied`).
+  - An implementer reported `ruff format --check` clean, but the PM check found one file to reformat.
+  - A PM cancel of a running Codex job left it in `finalizing` for 30 minutes (recurrence of the 2026-10-07 cancel entry).
+  - A PM mypy run that passed `tests/` reported 1,315 errors.
+  - A Gemini inventory claimed N4 loads no DINOv2 model and misstated PyTorch TF32 defaults.
+- **Root cause:**
+  - A worktree's Git metadata lives under the canonical `.git/worktrees/`, outside the Codex sandbox.
+  - Self-reported checks were not quoted verbatim.
+  - The cancel interrupt is not terminal.
+  - The project mypy config checks `src` only.
+  - Gemini read a partial snapshot and stated library defaults without a source.
+- **Prevention:**
+  - For a merge, the PM runs `git merge --no-commit` and stages; the agent only edits conflict markers and never runs Git write commands.
+  - Briefs ask for the exact `ruff format --check` output, and the PM reruns it before every commit.
+  - Cancel only a job whose output is no longer wanted; otherwise wait. Run `cancel` and `status` in the foreground with a short timeout, never as an unbounded background shell: the `task-muz6sold-afu4r0` cancel shell blocked for 4 hours until the user noticed. Check for leftover background shells on every wake.
+  - Parallel reviewers of one worktree run mutants on a copied source tree, never in place (the A3 merge Sol review stopped on the Claude reviewer's in-place mutant).
+  - Subprocess-heavy tests run with `faulthandler` so a native crash leaves a traceback, not only a Windows error dialog.
+  - Run `python -m mypy` with no file arguments.
+  - Verify every factual claim in a Gemini report against code or a pinned source before it reaches a brief, and list the corrections in the brief.
+- **Evidence:** jobs `task-muzahde9-yl6t72` (merge blocker), `task-muz87ai2-j8gofq` (format), `task-muz6sold-afu4r0` (cancel); `.tmp/pm-state/dtype-inventory-gemini-20261008.md`.
+
+## 2026-10-08 Gemini job ended empty: read_file auto-denied (recurring)
+
+- **Symptom:** `e2e-label-impl-g` returned status SUCCESS with an empty response and `denied_actions: read_file`; nothing was written. The same failure mode (subagent or explorer read auto-denied in headless mode) was already in PM memory, and a pre-mortem reported readable workspace notes as absent.
+- **Root cause:** the brief did not forbid subagents and file explorers or list the exact files; the Gemini footer form lacked those clauses, so the PM depended on remembering them.
+- **Prevention rule:** the Gemini one-line footer in [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md) now forbids subagents, explorers and web tools and requires the exact named files in one session; Gemini reports start with the files they opened; on any Gemini result check `response` length and `denied_actions` before trusting it.

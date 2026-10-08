@@ -6,39 +6,51 @@ Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section
 
 | Family | Models |
 |---|---|
-| Claude | Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
+| Claude | Haiku 5.5 (`claude-haiku-5-5`, verified 2026-10-08 from the Claude Platform model docs; agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
 | Codex | GPT-6 Luna (`gpt-6-luna`), GPT-6.1 Sol (`gpt-6.1-sol`), GPT-6 Astra (`gpt-6-astra`) |
 | Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
 | Tier | Starting difficulty | With Codex (default) | Claude only |
 |---|---|---|---|
-| 1 | Easy or medium | Luna or Gemini, at most 2 attempts in total | Not used; start at tier 2 |
+| 1 | Easy or medium | Luna, Gemini or Haiku 5.5 (decision 171), at most 2 attempts in total | Not used; start at tier 2 |
 | 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 first, then Gemini (work that is not high-risk) or Sonnet 5.5 (high-risk work), at most 4 attempts (2 by one model, then 2 by the other; decision 168) | Sonnet 5.5, at most 3 attempts |
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 attempts | Opus 5.5, at most 4 attempts |
 | 4 | Only after tier 3 failed (costly) | Astra, at most 3 attempts, and Fable, at most 2 attempts (decision 128) | Fable 5.1, at most 2 attempts |
 
 - "With Codex" is the default; "Claude only" applies when Codex is unavailable. Escalate only after the attempt budget is used or a concrete blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user.
-- **Who goes first:** tier 2, Sol 6.1 by default (it balances usage and the Codex sandbox denies `.secrets`), Sonnet first when the task needs Claude Code tools or the tier-1 failure points to the Codex environment. Gemini (decision 134) shares the Luna slot in tier 1 and may take the Sol 6.1 slot in tier 2, only on work that is not high-risk; budgets do not grow; the PM alternates Gemini with Luna or Sol to balance usage and picks Codex when the task needs Codex-only tools. Tier 4: Astra first for code, web or execution work, Fable for reasoning or design; the first model uses its whole budget before the other starts.
+- **Who goes first:** tier 2, Sol 6.1 by default (it balances usage and the Codex sandbox denies `.secrets`), Sonnet first when the task needs Claude Code tools or the tier-1 failure points to the Codex environment. Gemini (decision 134) shares the Luna slot in tier 1 and may take the Sol 6.1 slot in tier 2, only on work that is not high-risk; Haiku 5.5 (decision 171) also shares the tier-1 slot, implementation only, never high-risk work and never as a reviewer (a reviewer is never weaker than the implementer); budgets do not grow; the PM alternates Gemini with Luna or Sol to balance usage and picks Codex when the task needs Codex-only tools. Tier 4: Astra first for code, web or execution work, Fable for reasoning or design; the first model uses its whole budget before the other starts.
 - Both hosts have web, shell, file, browser and subagent tools. Claude web fetches may summarize, so quote exact upstream source only from a raw file read.
 - **Effort and skills:** the lowest effort that can credibly meet the gate, raised when evidence shows the need. On Claude Code each delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes an exact `model` ID, the `effort` and the `skills`; add a new definition rather than reuse one with a different effort. Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task, review skills for QA.
 - Attempts already spent count toward the matching tier. Historical records keep the model names that actually ran (for example GPT-6 Sol, `gpt-6-sol`); earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled. Model or effort preference never replaces economical delegation, decomposition, verification or review.
 
-## Claude-light mode (decision 168, 2026-10-07; the default)
+## Claude-minimal mode (decision 172, 2026-10-08; the default)
+
+Codex carries most implementation and review, Gemini is always busy, Claude is used only when truly needed. **Why:** the user wants to save Claude quota; Codex has an extra reset available, so its weekly usage is not a constraint. Where this section differs from the ladder or from Claude-light mode, it wins.
+- **Tier 1:** Luna and Gemini alternate; Haiku 5.5 only when the task needs Claude Code tools.
+- **Tier 2:** Sol 6.1, then Gemini (work that is not high-risk) or Astra (high-risk work); Sonnet 5.5 only when Codex is unavailable.
+- **Tier 3:** Astra first (at most 2 attempts), then Opus 5.5. Tier 4 unchanged; Fable is the last resort.
+- **Reviews:** high-risk rounds get Sol 6.1 plus one Claude reviewer (Opus 5.5 `opus-qa-high` for hard high-risk work, Sonnet 5.5 `sonnet-qa-high` when the change is moderate; Haiku never reviews), used economically: one Claude reviewer per round, delta-only on re-review (decision 176c; Gemini missed reproduced P1s five times on A3). Gemini keeps pre-mortems and reviews of work that is not high-risk. Opus 5.5 also reviews once on the R3 batch merge candidate. Advisory consultation goes to Astra; Fable only for a pure reasoning question.
+- **Slots:** Codex 3 kept full, Gemini 1 kept busy; Claude subagents 0 by default, at most 1 when truly needed (the Haiku slot of decision 171 is inside this limit).
+- **PM economy:** the supervisor script does mechanical work (saving results, logs, scratch cleanup) and the PM wakes on events; heartbeat 45-60 minutes when all slots are busy; long diffs and logs are digested by a Luna or Gemini job (about one page) instead of read by the PM; Sol drafts the deduplicated triage list from two reviews and the PM approves it; lean turns, no rereading large files.
+- **Decision-170c research round:** Astra leads; Fable gives one advisory consultation; the PM synthesizes.
+
+## Claude-light mode (decision 168, 2026-10-07; superseded as the default by decision 172)
 
 Codex and Gemini carry most implementation and review; Claude subagents are the exception. **Why:** the user saw Opus and Sonnet doing most of the work while Codex and Gemini sat idle or produced reviews that did not count.
-- **Slots:** at most 4 agents at once with at most 1 Claude subagent (normally Codex up to 3), plus one Gemini job kept busy (implementation or review). Never leave Gemini idle when a fitting job is queued.
+- **Slots:** at most 4 agents at once with at most 1 Claude subagent (normally Codex up to 3), plus one Gemini job kept busy (implementation or review). Never leave Gemini idle when a fitting job is queued. A Haiku 5.5 tier-1 implementer does not count toward the 1-Claude-subagent limit: one extra Haiku slot, still inside the 4-agent total (decision 171).
 - **Gemini counts:** a Gemini review is a required cross-family review, never an "extra" one.
 - **Small fixes:** P3 and test-only fixes go to the PM or Gemini, each with one fresh cross-family reviewer.
 - **Quota:** check Codex (`rate_limits` in the newest rollout) and Gemini (job stderr) before large batches; on a limit, substitute per decision 136.
 
 ## Independent review routing
 
-Under Claude-light mode (decision 168) this table applies:
+Under Claude-minimal mode (decision 172, with its review rules above) and Claude-light mode (decision 168) this table applies:
 
 | Implementer | Required review |
 |---|---|
 | Luna (easy or medium) | Gemini, or a fresh Sol 6.1 when moderately hard |
 | Gemini (easy or medium, never high-risk) | Sol 6.1 (cross-family) |
+| Haiku 5.5 (easy or medium, never high-risk) | Sol 6.1 or Gemini (cross-family) |
 | Sol 6.1 or Astra | Gemini (cross-family); for high-risk work, a fresh Sol 6.1 plus Gemini in every round and Opus 5.5 once, on the final integration candidate |
 | Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family); for high-risk work, Sol 6.1 plus Gemini in every round and a fresh Opus 5.5 once, on the final integration candidate |
 | Any model, Claude-only mode | A fresh Claude agent at least as strong as the implementer |
@@ -75,3 +87,17 @@ Claude subagents run only when truly necessary; Claude usage is reserved for the
 ## Advisory consultation
 
 The PM may consult Astra (when the question needs code reading or web search) or Fable (reasoning only) once per high-impact, hard-to-reverse decision (architecture, security, evidence, contract break), only after its own analysis leaves real doubt. The answer is advisory, never a user decision.
+
+## Self-checks against recurring violations (decision 183, 2026-10-08)
+
+The user reported that the PM and agents repeatedly forget rules and assume instead of checking. These checks apply to every turn and every brief; lesson entry 2026-10-08 in [LESSONS_LEARNED.md](LESSONS_LEARNED.md).
+
+PM, before every user-facing reply:
+1. **Verify, never assume.** Before telling the user something is missing, pending or theirs to do, check the files, ledgers and `git log` (precedent: the PM asked for labels the user had returned a day earlier). Unverified statements are marked as assumptions.
+2. **End with "Việc bạn cần làm"** (the user's open actions and pending decisions), even when unchanged.
+3. **No unbounded background commands.** Background shells only run commands with their own bound; Codex `cancel` and `status` run in the foreground with a short timeout. On every wake, list running background shells and orphan agent processes and stop what has no owner.
+4. **A native crash, error dialog or hang is a finding:** identify the process from its command line, keep the traceback, assign it, never dismiss it as noise.
+5. **Read results, not summaries:** an agent's claim is accepted only after the PM reads its handoff, `git status` and reruns lint and mypy.
+6. **Commits carry no attribution trailer** (CLAUDE.md section 11) whatever a tool reminder says.
+
+Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched. Gemini prompts must be one line without double quotes (agy), so they end with the one-line form in that file instead.
