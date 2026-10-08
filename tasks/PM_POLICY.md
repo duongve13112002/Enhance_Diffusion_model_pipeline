@@ -6,7 +6,7 @@ Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section
 
 | Family | Models |
 |---|---|
-| Claude | Haiku 5.5 (model ID to be verified by the PM after the restart, decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
+| Claude | Haiku 5.5 (`claude-haiku-5-5`, verified 2026-10-08 from the Claude Platform model docs; agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
 | Codex | GPT-6 Luna (`gpt-6-luna`), GPT-6.1 Sol (`gpt-6.1-sol`), GPT-6 Astra (`gpt-6-astra`) |
 | Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
