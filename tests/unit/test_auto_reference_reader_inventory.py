@@ -154,7 +154,7 @@ def _owner_walk(trees):
 
 
 def call_sites(trees):
-    found = Counter()
+    found: Counter[tuple[str, ...]] = Counter()
     for node, filename, owner in _owner_walk(trees):
         if isinstance(node, ast.Attribute) and node.attr in DOORS:
             found[(filename, owner, node.attr)] += 1
@@ -169,7 +169,7 @@ def _called_name(node):
 
 
 def gate_sites(trees):
-    found = Counter()
+    found: Counter[tuple[str, ...]] = Counter()
     for node, filename, owner in _owner_walk(trees):
         name = _called_name(node)
         if name in GATE_NAMES:
@@ -178,7 +178,7 @@ def gate_sites(trees):
 
 
 def thread_seams(trees):
-    found = Counter()
+    found: Counter[tuple[str, ...]] = Counter()
     for node, filename, owner in _owner_walk(trees):
         if filename not in GATE_CONSUMER_MODULES:
             continue
@@ -196,7 +196,7 @@ def producer_references(trees):
     without resolving the alias chain.
     """
 
-    found = Counter()
+    found: Counter[tuple[str, ...]] = Counter()
     for node, filename, owner in _owner_walk(trees):
         if isinstance(node, ast.Name):
             names = [node.id]
@@ -228,8 +228,8 @@ def release_buffer_access(trees):
     is private-state forgery, outside the declared boundary.
     """
 
-    found = Counter()
-    inside = set()
+    found: Counter[tuple[str, ...]] = Counter()
+    inside: set[int] = set()
     for method in _release_class(trees).body:
         if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
             inside.update(id(node) for node in ast.walk(method))
@@ -345,9 +345,21 @@ def test_hand_off_computes_no_encoding_under_the_lock():
         if isinstance(node, ast.FunctionDef) and node.name == "hand_off"
     )
     called = {_called_name(node) for node in ast.walk(section)} - {None}
-    assert called == {"_check_release"}
+    assert called == {
+        "_check_release",
+        "_handoff_reservation",
+        "require_current",
+        "AutoReferenceRevokedError",
+    }
     locked = [node for node in ast.walk(section) if isinstance(node, ast.With)]
-    assert [item.context_expr.id for node in locked for item in node.items] == ["AUTHORITY_LOCK"]
+    assert len(locked) == 2
+    leaf = next(node for node in locked if isinstance(node.items[0].context_expr, ast.Name))
+    assert isinstance(leaf.items[0].context_expr, ast.Name)
+    assert leaf.items[0].context_expr.id == "AUTHORITY_LOCK"
+    assert {_called_name(node) for node in ast.walk(leaf)} - {None} == {
+        "_check_release",
+        "AutoReferenceRevokedError",
+    }
     constructor = next(
         node
         for node in release.body

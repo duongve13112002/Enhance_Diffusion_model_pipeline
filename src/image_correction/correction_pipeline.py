@@ -31,6 +31,7 @@ from image_correction.auto_reference_evidence import (
 from image_correction.composite_transport import SentEdit, plan_sent_edit
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.correction_jobs import (
+    AutoReferenceHandoffBusyError,
     AutoReferenceRevokedError,
     AutoReferenceUse,
     CorrectionJobStore,
@@ -832,8 +833,8 @@ class CorrectionPipeline:
             return request, ()
         try:
             return self._use(work, cap_request_references, request, self._reference_cap)
-        except AutoReferenceRevokedError:
-            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition)
+        except AutoReferenceRevokedError as error:
+            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition, error=error)
         except ReferenceDownscaleError as error:
             return _result(
                 work,
@@ -877,8 +878,8 @@ class CorrectionPipeline:
 
         try:
             compiled = self._use(work, self._compiler, edit_request)
-        except AutoReferenceRevokedError:
-            return _revoked(work, PipelineStage.COMPILE, base_key, disposition)
+        except AutoReferenceRevokedError as error:
+            return _revoked(work, PipelineStage.COMPILE, base_key, disposition, error=error)
         except Exception as error:
             # R3-A1: a prompt the compiler refuses (for example a reference without a
             # truthful subject noun) keeps its fixed reason code beside the stage code.
@@ -912,8 +913,10 @@ class CorrectionPipeline:
 
         try:
             editor_result = self._use(work, self._editor, edit_request, compiled)
-        except AutoReferenceRevokedError:
-            return _revoked(work, PipelineStage.EDIT, key, disposition, compiled=compiled)
+        except AutoReferenceRevokedError as error:
+            return _revoked(
+                work, PipelineStage.EDIT, key, disposition, compiled=compiled, error=error
+            )
         except TimeoutError:
             return _result(
                 work,
@@ -990,9 +993,14 @@ class CorrectionPipeline:
                 )
             else:
                 technical = self._use(work, self._technical_verifier, request, editor_result)
-        except AutoReferenceRevokedError:
+        except AutoReferenceRevokedError as error:
             return _revoked(
-                work, PipelineStage.TECHNICAL_VERIFY, key, disposition, compiled=compiled
+                work,
+                PipelineStage.TECHNICAL_VERIFY,
+                key,
+                disposition,
+                compiled=compiled,
+                error=error,
             )
         except Exception:
             return _result(
@@ -1059,9 +1067,14 @@ class CorrectionPipeline:
                     verified = self._verify_composite_final(
                         work, request, editor_result, composed, composite_mask
                     )
-                except AutoReferenceRevokedError:
+                except AutoReferenceRevokedError as error:
                     return _revoked(
-                        work, PipelineStage.TECHNICAL_VERIFY, key, disposition, compiled=compiled
+                        work,
+                        PipelineStage.TECHNICAL_VERIFY,
+                        key,
+                        disposition,
+                        compiled=compiled,
+                        error=error,
                     )
                 if isinstance(verified, TechnicalVerificationReport):
                     technical, composite = verified, composed
@@ -1109,9 +1122,14 @@ class CorrectionPipeline:
                         technical,
                         final_candidate=composite.final,
                     )
-            except AutoReferenceRevokedError:
+            except AutoReferenceRevokedError as error:
                 return _revoked(
-                    work, PipelineStage.VISUAL_VERIFY, key, disposition, compiled=compiled
+                    work,
+                    PipelineStage.VISUAL_VERIFY,
+                    key,
+                    disposition,
+                    compiled=compiled,
+                    error=error,
                 )
             except Exception as error:
                 return _result(
@@ -1349,8 +1367,8 @@ class CorrectionPipeline:
 
         try:
             issues = _validate_reason_codes(self._use(work, self._preflight, request))
-        except AutoReferenceRevokedError:
-            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition)
+        except AutoReferenceRevokedError as error:
+            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition, error=error)
         except Exception:
             return _result(
                 work,
@@ -1386,8 +1404,8 @@ class CorrectionPipeline:
                 size_multiple=self._size_multiple,
                 should_stop=lambda: self._composite_should_stop(work.deadline_monotonic),
             )
-        except AutoReferenceRevokedError:
-            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition)
+        except AutoReferenceRevokedError as error:
+            return _revoked(work, PipelineStage.PREFLIGHT, key, disposition, error=error)
         except CompositeInterruptedError:
             stop = self._stop_result(work, key, PipelineStage.PREFLIGHT, disposition)
             reasons: tuple[RegistryId, ...] = (_COMPOSITE_INTERRUPTED,)
@@ -1782,6 +1800,7 @@ def _revoked(
     disposition: ReplayDisposition,
     *,
     compiled: CompiledEditorInstruction | None = None,
+    error: AutoReferenceRevokedError | None = None,
 ) -> CorrectionPipelineResult:
     """FAILED after a revocation: no candidate, report or composite made with the bytes.
 
@@ -1792,7 +1811,11 @@ def _revoked(
         work,
         PipelineStatus.FAILED,
         stage,
-        (AUTO_REFERENCE_AUTHORITY_REVOKED,),
+        (
+            error.reason_code
+            if isinstance(error, AutoReferenceHandoffBusyError)
+            else AUTO_REFERENCE_AUTHORITY_REVOKED,
+        ),
         key,
         disposition,
         compiled=compiled,

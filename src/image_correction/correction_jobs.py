@@ -15,10 +15,11 @@ import os
 import re
 import sqlite3
 import stat
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -64,6 +65,7 @@ class AutoReferenceLease:
     now: Callable[[], datetime]
     recheck: Callable[[], object]
     use: AutoReferenceUse
+    origin_pid: int = field(default_factory=os.getpid)
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -91,9 +93,23 @@ class AutoReferencePurgeError(CorrectionJobStoreError):
     purge completes; the material reload already fails closed.
     """
 
+    reason_code = "revoked_drain_incomplete"
+
+
+class AutoReferencePurgeNotCommittedError(CorrectionJobStoreError):
+    """SQLite refused the started marker; this call did not commit revocation."""
+
+    reason_code = "not_committed"
+
 
 class AutoReferenceRevokedError(CorrectionJobStoreError):
     """An attempt lost its automatic-reference authority and cannot be accepted."""
+
+
+class AutoReferenceHandoffBusyError(AutoReferenceRevokedError):
+    """The single nonblocking reservation attempt found an active writer."""
+
+    reason_code = "handoff_busy"
 
 
 class AutoReferenceUseNestedError(CorrectionJobStoreError):
@@ -439,8 +455,9 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
 class CorrectionJobStore:
     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
 
-    # Version 7 prevents older workers from recovering placement children unguarded.
-    _SCHEMA_VERSION = 7
+    # Protocol-bound: quiescent migration fences binaries without B-bracket handoff.
+    _SCHEMA_VERSION = 8
+    _PRE_HANDOFF_SCHEMA_VERSION = 7
     _PRE_PLACEMENT_SCHEMA_VERSION = 6
     _PRE_TOKEN_SCHEMA_VERSION = 5
     # Schema 4 predates the persistent identity columns.
@@ -459,6 +476,8 @@ class CorrectionJobStore:
         self._project_root = resolve_project_root(project_root)
         self._limits = limits
         self._auto_reference_leases: set[AutoReferenceLease] = set()
+        self._origin_pid = os.getpid()
+        self._handoff_busy_count = 0
         try:
             self._database_path = resolve_project_path(
                 self._project_root,
@@ -1538,6 +1557,7 @@ class CorrectionJobStore:
         """One door for automatic bytes: exact capability, subject and fresh authority."""
         if (
             type(lease) is not AutoReferenceLease
+            or lease.origin_pid != os.getpid()
             or lease not in self._auto_reference_leases
             or lease.job_id != job_id
             or lease.bundle_id != bundle_id
@@ -1756,6 +1776,7 @@ class CorrectionJobStore:
         the same object. No model call holds a database transaction or another job's
         lease. Reuse the existing Windows/Linux descriptor-lock adapter.
         """
+        origin_pid = os.getpid()
         _validate_identifier(job_id, "job_id")
         directory = self._validated_artifact_directory(job_id, create=False)
         path = directory / "auto-reference-use.lock"  # Protocol-bound storage name.
@@ -1786,7 +1807,8 @@ class CorrectionJobStore:
         finally:
             try:
                 try:
-                    _unlock_file(descriptor)
+                    if os.getpid() == origin_pid:
+                        _unlock_file(descriptor)
                 finally:
                     os.close(descriptor)
             except OSError as error:
@@ -1915,15 +1937,8 @@ class CorrectionJobStore:
             raise ValueError("automatic reference purge reason is invalid")
         _, completed = self._auto_reference_purge_reasons(job_id)
         if reason not in completed and not completed - {"job_ended"}:
-            # The started marker is the durable revocation: it commits under the
-            # release linearization lock, before or after a handoff, never between.
-            with AUTHORITY_LOCK:
-                self.add_artifact(
-                    job_id,
-                    CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
-                    AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
-                    _purge_marker(job_id, reason, "started", ()),
-                )
+            # SQLite writer exclusion orders the durable marker with every handoff.
+            self._mark_auto_reference_purge(job_id, reason)
         with self._auto_reference_lease(job_id):
             return self._purge_auto_reference_images_locked(job_id, reason=reason)
 
@@ -1957,13 +1972,7 @@ class CorrectionJobStore:
             return AutoReferencePurgeResult(
                 job_id=job_id, reason=reason, removed=0, already_absent=0, already_complete=True
             )
-        with AUTHORITY_LOCK:
-            self.add_artifact(
-                job_id,
-                CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
-                AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
-                _purge_marker(job_id, reason, "started", ()),
-            )
+        self._mark_auto_reference_purge(job_id, reason)
         images = tuple(
             item
             for item in self.artifacts_for_job(job_id)
@@ -2032,6 +2041,20 @@ class CorrectionJobStore:
             already_absent=absent,
             already_complete=False,
         )
+
+    def _mark_auto_reference_purge(self, job_id: str, reason: str) -> None:
+        """Idempotent D: immutable marker identity, ordinary store timeout, no L."""
+        try:
+            self.add_artifact(
+                job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
+                AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
+                _purge_marker(job_id, reason, "started", ()),
+            )
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                raise
+            raise AutoReferencePurgeNotCommittedError("not_committed") from None
 
     @staticmethod
     def _auto_reference_purge_marked(connection: sqlite3.Connection, job_id: str) -> bool:
@@ -2576,7 +2599,8 @@ class CorrectionJobStore:
         return tuple(str(row[0]) for row in rows)
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self, *, nonblocking: bool = False) -> Iterator[sqlite3.Connection]:
+        timeout_ms = 0 if nonblocking else self._limits.busy_timeout_ms
         database_path = self._validated_database_path()
         try:
             pre_connect = database_path.lstat()
@@ -2591,7 +2615,7 @@ class CorrectionJobStore:
         try:
             connection = sqlite3.connect(
                 database_path,
-                timeout=self._limits.busy_timeout_ms / 1000.0,
+                timeout=timeout_ms / 1000.0,
                 isolation_level=None,
             )
         except (OSError, sqlite3.Error) as error:
@@ -2600,12 +2624,86 @@ class CorrectionJobStore:
             ) from error
         try:
             self._validate_open_database(connection, pre_connect=pre_connect)
-            connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
+            connection.execute(f"PRAGMA busy_timeout = {timeout_ms}")
             connection.execute("PRAGMA foreign_keys = ON")
             yield connection
             self._validate_open_database(connection, pre_connect=None)
         finally:
             connection.close()
+
+    @contextmanager
+    def _handoff_reservation(self) -> Iterator[None]:
+        """Private B; one nonblocking try, fresh WAL readers, rollback before invoke.
+
+        The connection never escapes. No generation or token is committed. The zero
+        wait is safety-bound, independent of the ordinary configured write budget.
+        """
+        if self._origin_pid != os.getpid():
+            raise AutoReferenceRevokedError("automatic reference store belongs to another process")
+        self._validate_handoff_files()
+        owner = (os.getpid(), threading.get_ident())
+        failure: BaseException | None = None
+        cleanup_failed = False
+        try:
+            with self._connection(nonblocking=True) as connection:
+                mode = connection.execute("PRAGMA journal_mode").fetchone()
+                if mode != ("wal",):
+                    raise AutoReferenceRevokedError("automatic reference store requires WAL")
+                try:
+                    connection.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as error:
+                    if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                        raise
+                    with AUTHORITY_LOCK:
+                        self._handoff_busy_count += 1
+                    raise AutoReferenceHandoffBusyError("handoff_busy") from None
+                try:
+                    yield
+                except BaseException as error:
+                    failure = error
+                finally:
+                    # Never operate on inherited SQLite handles after fork.
+                    if owner != (os.getpid(), threading.get_ident()):
+                        raise AutoReferenceRevokedError(
+                            "automatic reference reservation owner changed"
+                        )
+                    self._validate_handoff_files()
+                    connection.execute("ROLLBACK")
+        except BaseException as error:
+            if failure is None:
+                failure = error
+            else:
+                cleanup_failed = True
+        if failure is not None:
+            if isinstance(failure, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                raise failure from None
+            if cleanup_failed or isinstance(failure, sqlite3.Error):
+                raise AutoReferenceRevokedError("automatic reference reservation failed") from None
+            raise failure from None
+
+    def _validate_handoff_files(self) -> None:
+        """Refuse aliases that could split SQLite's pathname-derived WAL authority."""
+        database = self._validated_database_path()
+        # Protocol-bound SQLite sidecar names; one link is a safety invariant.
+        for suffix in ("", "-wal", "-shm"):
+            path = database.with_name(database.name + suffix)
+            try:
+                identity = path.lstat()
+            except FileNotFoundError:
+                if suffix:
+                    continue
+                raise AutoReferenceRevokedError(
+                    "automatic reference database is unavailable"
+                ) from None
+            if (
+                path.is_symlink()
+                or path.is_junction()
+                or not stat.S_ISREG(identity.st_mode)
+                or identity.st_nlink != 1
+            ):
+                raise AutoReferenceRevokedError(
+                    "automatic reference database aliases are unsupported"
+                )
 
     def _validate_open_database(
         self,
@@ -2944,11 +3042,16 @@ class CorrectionJobStore:
             self._LEGACY_SCHEMA_VERSION,
             self._PRE_TOKEN_SCHEMA_VERSION,
             self._PRE_PLACEMENT_SCHEMA_VERSION,
+            self._PRE_HANDOFF_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         )
         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
             raise CorrectionJobStoreError("correction database schema is incompatible")
-        if versions[0] in (self._PRE_PLACEMENT_SCHEMA_VERSION, self._SCHEMA_VERSION):
+        if versions[0] in (
+            self._PRE_PLACEMENT_SCHEMA_VERSION,
+            self._PRE_HANDOFF_SCHEMA_VERSION,
+            self._SCHEMA_VERSION,
+        ):
             token_table = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                 (self._COMMIT_TOKEN_TABLE,),
@@ -3229,6 +3332,7 @@ class CorrectionJobStore:
                     and rows[0][0]
                     in (
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
+                        self._PRE_HANDOFF_SCHEMA_VERSION,
                         self._SCHEMA_VERSION,
                     )
                     and isinstance(rows[0][1], str)
@@ -3243,7 +3347,10 @@ class CorrectionJobStore:
                     ).fetchone()
                     if current_token is None or not is_commit_token(current_token[0]):
                         raise _missing_commit_token(rows[0][2])
-                    if rows[0][0] == self._PRE_PLACEMENT_SCHEMA_VERSION:
+                    if rows[0][0] in (
+                        self._PRE_PLACEMENT_SCHEMA_VERSION,
+                        self._PRE_HANDOFF_SCHEMA_VERSION,
+                    ):
                         connection.execute(
                             "UPDATE correction_store_meta SET schema_version = ?",
                             (self._SCHEMA_VERSION,),
@@ -3363,12 +3470,14 @@ class AutoReferenceUse:
             raise AutoReferenceUseNestedError("automatic reference use cannot nest")
         owner = object()
         context_token = _AUTO_REFERENCE_DISPATCH.set(owner)
-        grant.dispatch_owner.append(owner)
+        with AUTHORITY_LOCK:
+            grant.dispatch_owner.append(owner)
         try:
             with issuer._dispatch_auto_reference_grant(self, consumer):
                 return consumer(*args, **kwargs)
         finally:
-            grant.dispatch_owner.clear()
+            with AUTHORITY_LOCK:
+                grant.dispatch_owner.clear()
             _AUTO_REFERENCE_DISPATCH.reset(context_token)
             grant.active.release()
 

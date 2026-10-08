@@ -375,7 +375,7 @@ class QwenVisualVerifierTransport:
 
     def close(self) -> None:
         # Revoke release admission for every in-flight call before any drain or stop.
-        self._operations.revoke_all()
+        self._operations.begin_close()
         with self._lock:
             if self._closed:
                 return

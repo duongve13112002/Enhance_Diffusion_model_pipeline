@@ -1781,3 +1781,202 @@ Sources: Astra research (C5 recommended), Fable advisory ([R3_A3_A8_ADVISORY_FAB
 2. Pre-mortem: done, Part 2 of the Gemini review; the implementer turns it plus A8-01..A8-21 and R8-SOL-F1/F2 into the tracked test table.
 3. Implementation: Astra (high), one attempt chain, from `71feac4`; about 100-180 runtime LOC for the B-bracket plus group closing and FIX-F3, and tests.
 4. Review: fresh Sol plus Gemini (high-risk: two reviewers); Opus once on the R3 batch candidate.
+
+## Attempt 8 (2026-10-08, GPT-6 Astra)
+
+### Task brief
+
+- **Task name:** R3-A3 attempt 8, decisions 170c and 175d.
+- **Responsible role:** implementer.
+- **Task difficulty and assigned model:** hard/high-risk; GPT-6 Astra, high effort, as assigned.
+- **Reasoning effort and reason:** high; repeated authorization and lifecycle failures.
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md`, `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** implement the revised Attempt 8 design brief, D1-D8 and invariants 1-10.
+- **Current status:** DISCOVERY; no runtime edit yet.
+- **What was already done:** clean branch `r3-a3-20261007`, HEAD `76a7a2c`, runtime base `71feac4` verified; task template, lessons, design/advisory/review sources consulted.
+- **Scope and affected files:** authority/store/admitted-operation modules, consumer close paths, focused tests, three profile comments, this handoff. Frozen provider interfaces and off settings remain unchanged.
+- **Expected output:** reviewed local candidate, tracked acceptance evidence, configuration audit and cleanup receipt; no commit/push.
+- **Acceptance criteria:** the revised brief's acceptance list, A8-01..21, Gemini catalogue and R8-SOL-F1/F2; bounded CPU evidence only.
+- **Constraints and security cautions:** canonical environment read-only; no secrets/network/provider/GPU; all scratch under `.tmp/a8`; at most two pytest workers, no full suite. Stop on a D2 violation; no workaround.
+- **What must not be repeated:** snapshot-only close, process-local-only durable arbitration, SQL under L, proxy-only completion, inherited process authority, unchanged-mutant replay.
+
+### Research required before code
+
+Reuse Astra research E1-E21, Fable B-bracket advisory and Sol acceptance additions. Trace every reachable store read including placement, preview and lineage; verify canonical Python/SQLite versions without installation. N061 records no qualified fixed runtime; D5 remains a release gate.
+
+### Research evidence
+
+| Question | Source and version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| Reservation semantics / Python SQLite | `R3_A3_A8_DESIGN_RESEARCH_ASTRA.md`, E11/E20, Python 3.12.10 / SQLite 3.49.1 probe | recorded primary-source research and probe | Private timeout-zero BEGIN IMMEDIATE excludes other committers; rollback writes no rows | documented / prior experiment |
+| Validator freshness | `correction_jobs.py`, `reviewed_authorizations.py`, `reviewed_placement.py`, `support_preview.py`, runtime base `71feac4` | raw | Per-call connections close; claims and commit floor are compared with fresh durable values, not used as cached current authority. Conditional helper tracing remains under examination before edits. | source-verified |
+| Local ordering and result observer | Astra research E1-E6; Fable advisory; Sol FIX-F1/F2/F3 and R8-SOL-F1/F2 | raw project reports | Recheck after clock, bind process origin, monotone group close; backing terminal wins at owner resumption without reviving admission | source-verified / prior experiments |
+| Fixed SQLite runtime qualification | `docs/note/N061-sqlite-wal-reset-runtime.md`, runtime verification 2026-10-08 | raw | Artifact fetch was blocked; no fixed Windows/Linux runtime qualified. No dependency change authorized here | documented / prior blocked experiment |
+
+### Configuration impact
+
+No new user setting. Existing `CorrectionStoreLimits` / `CorrectionStoreSettings` (`correction.store.busy_timeout_ms`), automatic-reference settings (`use_lease_ttl_seconds`, `expiry_safety_margin_seconds`) and all provider retry/deadline/concurrency settings stay intact. Three profile comments explain the safety-bound zero-wait handoff separately from ordinary store waits. Schema 8, migration from 7 and fixed refusal identities are protocol-bound; process binding, post-clock recheck, monotone close and backing-terminal reconciliation are safety-bound. Model family/variant/task/format, provider/endpoints, devices/dtype/RAM/VRAM, worker/batch budgets, geometry/inference/seed and cache/temp/output deployment paths are not changed because this task repairs internal authority and ownership only. Complete audit and test rows follow at handoff.
+
+### Implementation plan
+
+1. Finish D2 source closure, record any stop condition before runtime changes.
+2. Add private B reservation and explicit schema migration; centralize idempotent marker publication without L; distinguish contention outcomes.
+3. Split durable validation from the final local allowlist; bind origin and recheck after clock; make groups irreversibly close; reconcile backing results on the owner loop.
+4. Add causal two-process and local scheduling regressions, connection instrumentation, state model/driver, compatibility controls and D8 measurement. Prove reproduced defects against `71feac4`.
+5. Run focused tests, targeted mutants, static checks once, self-review, finish audit and remove owned scratch. Independent review belongs to the PM's next assignment.
+
+### Completion report
+
+Implementation is local and uncommitted. The private reservation uses `timeout=0`, validates WAL/store identity, executes `BEGIN IMMEDIATE`, and rolls back and closes before invocation. Validators run outside L, inside B. Final local checks bind process, exact grant/dispatch owner, active grant lock, lease membership, scope, thread identity and all admission ancestors/groups; every local conjunct is re-evaluated after the clock callback and datetime comparison. Comparison is normalized first because a datetime subclass or timezone can execute Python there too. No read-view plumbing, cached authorization result, validator write, retry loop or new user setting was introduced.
+
+Consumer close now irreversibly closes its group before draining. Task/future completion is reconciled on the owner loop. Explicit cancellation still yields the caller's cancellation outcome, while `done()` and ownership callbacks observe actual backing termination; callbacks retain their registration context. Both marker paths call one idempotent marker method without L. `handoff_busy` is counted at the store and preserved by pipeline results; pre-marker BUSY is `not_committed` (and a distinct correction API error), whereas active-use conflict after D remains `revoked_drain_incomplete`. Schema 7 explicitly migrates to 8 in both version gates, retaining instance and token history. Hardlinked database/sidecar aliases are refused for automatic handoff.
+
+**Files changed:** `src/image_correction/{admitted_threads,auto_reference_access,correction_jobs,correction_jobs_api,correction_pipeline,openai_images_editor,qwen_client,reviewed_authorizations,visual_composition}.py`; `configs/{dev,linux-h200}.yaml`, `configs/services/correction.example.yaml` (comments only); `docs/dependencies-and-environments.md`; `tests/unit/{auto_reference_a8_peer,test_auto_reference_a8,test_auto_reference_a8_regressions,test_auto_reference_a8_storage,test_auto_reference_reader_inventory,test_correction_jobs}.py`; this task file. Store-test fixture annotations support checking the changed migration tests; their runtime behavior is unchanged. No provider wire format, model identity, retry or inference budget changed.
+
+### Research evidence, completed
+
+| Question | Source/version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|---|
+| D2 reader closure, including conditional branches | Runtime `71feac4`; registry `_load`, `_stored_review_binding`, `_verify_stored_ledger_lineage`, `resolve_placement`, `_validate_support_evidence`; store `_connection`; placement/preview helpers | raw code plus native instrumented tests | No production D2 stop condition found. Reads open/close per call. Cached claims/high-water marks are compared with fresh durable evidence, never accepted as cached current authority. Placement, lineage and preview validators also executed inside B with connection/SQL instrumentation. | source-verified / experiment |
+| Real SQL purity and connection lifetime | `test_auto_reference_a8_storage.py::Connections`; Python 3.12.10, sqlite3 3.49.1 | raw tracked test | Connection subclass tracks creation/thread, SQL and actual close from preparation onward. Authorizer rejects DML even without `_write_transaction`; deliberately stale/cached readers are detected. These injected negative controls are not production D2 findings. | experiment |
+| SQLite reservation, identity and rollback | Astra E11/E20, Fable B-bracket; tracked two-process tests | reused primary research plus native experiment | Initialized peer is ready before B. Peer write/purge/cancel cannot commit inside B; rollback adds no generation/token; crash releases B. | documented / experiment |
+| Process identity and fork | Astra E7-E10, Sol R8-SOL-F2; frozen grant/lease identity and scope/admission/group checks | reused primary research, raw code | Inherited authority is rejected before read/H. Lease cleanup does not explicitly unlock a parent's inherited descriptor. Windows spawned peers executed; real fork test is Linux-only and explicitly skipped here. | source-verified; Linux experiment not_run |
+| Cancellation and terminal observation | Python 3.12.10 asyncio and concurrent-futures behavior from A7-fix/Astra research; new tracked timer/owner/callback regressions | reused raw-source research plus native tests | Caller cancellation and actual backing termination are separate. Owner-loop reconciliation handles queued copies and terminal results at owner resumption; ownership callbacks wait for the backing object and preserve registration context. | documented / experiment |
+| Environment and qualification | Canonical interpreter/pip probe; N061 | native probe and recorded research | Python 3.12.10, SQLite 3.49.1, pip 25.0.1, canonical `.venv`, worktree import origin, user-site/bytecode disabled. Fixed SQLite runtime remains unqualified; no installation performed. | experiment / documented |
+
+### Tracked acceptance and attack table
+
+Abbreviations below are tracked modules under `tests/unit/`: `A8` = `test_auto_reference_a8.py`, `REG` = `test_auto_reference_a8_regressions.py`, `DB` = `test_auto_reference_a8_storage.py`. Existing module names omit `test_auto_reference_`. Table existence is not behavioral evidence; results are reported separately.
+
+| ID / acceptance | Tracked behavioral evidence | Scope / limit |
+|---|---|---|
+| A8-01 / Gemini 01 / FIX-F1 | REG visual-call/visual-inline, sync Images registration boundary, sync/async Qwen registration; A8 `test_group_close_is_irreversible_and_explicit_plan_remains_usable`; existing `linearization::test_every_consumer_close_revokes_its_live_operation` | Five original registration schedules; async Images close/drain and Gemini cancellation/ownership variants also covered by existing consumer suites. Gemini has no adapter close API. |
+| A8-02 / Gemini 02 / R8-SOL-F2 | A8 reentrant ancestor/group pins, real state driver, `test_linux_fork_cannot_use_inherited_authority_or_unlock_parent`; existing `one_door`/`authority`/`consumer_lifetime` | Windows spawned controls run; Linux fork is not applicable on this host and remains CI acceptance. |
+| A8-03 / Gemini 03 / FIX-F2 | A8 `test_real_peer_cannot_commit_between_validation_and_handoff[purge]`, `test_d_before_h_and_h_before_d_have_distinct_outcomes` | Real stores initialized before B; pipe acknowledgements, never timestamp ordering. |
+| A8-04 / Gemini 04 | A8 peer matrix `purge`, `locked-purge`, generic `write`; existing `revocation` and `use_guard` selector/retention tests | All actual SQL writers use SQLite exclusion. Future 6b notice implementation remains frozen/out of scope. |
+| A8-05 / Gemini 05,26 | A8 peer generic write/cancel matrix; DB lineage test and real peer parent-row cancellation mutation; existing `authority` artifact ambiguity checks | Full lineage validator runs under B; parent writer gets BUSY under B, commits after release, then child validation refuses. Parent mutation is test-only because ordinary cancellation of terminal NEEDS_REVIEW is intentionally a no-op. |
+| A8-06 / Gemini 06 | DB fresh/closed reader oracle, five ordinary cached-reader controls, fourteen conditional cached-reader controls, stale transaction negative control, migration/restart tests | No cache introduced. Conditional lineage (4 readers), preview (4) and placement (6) each populate a deliberately cached result before B and prove the SQL oracle detects it. |
+| A8-07 / Gemini 07 | DB `test_hardlinked_database_cannot_split_handoff_authority`; existing `test_correction_jobs` replacement/path/integrity tests | Cooperating local-filesystem scope. Privileged replacement/raw disk rollback and unsupported filesystems are not qualified. Directory-link host limitation is an explicit skip. |
+| A8-08 / Gemini 08 | DB connection owner/lifetime oracle; A8 `test_reservation_rolls_back_without_generation_and_counts_busy`, Linux fork | Private connection never yielded; nested reservation refuses. No borrowed-view API exists. |
+| A8-09 / Gemini 09,29,30 | DB `test_local_revocation_can_run_while_b_is_paused_in_store_io`, `test_sql_authorizer_detects_validator_dml_even_without_write_helper`, fresh/closed oracle; reader inventory leaf-lock assertion | SQL/filesystem work outside L; actual `close()`, not connection context exit, observed. |
+| A8-10 / Gemini 10 / R8-SOL-F1 | A8 `test_reentrant_clock_rechecks_every_local_conjunct` (admission, ancestor, group, scope, lease, grant, owner, datetime comparison); existing `release_gate::test_release_boundary_is_exactly_the_lease_deadline` | All eight callback schedules fail on `71feac4`. D6 retains aware wall-clock semantics and rollback/scheduling residual; no monotonic policy added. |
+| A8-11 / Gemini 11 | A8 `test_d_before_h_and_h_before_d_have_distinct_outcomes`; existing handed-buffer lifetime tests | H before D permits one invocation; dispatch rejects the result afterward. No socket/receipt-time or recall claim. |
+| A8-12 / Gemini 12 | DB `test_one_handoff_owner_cannot_reuse_the_release`; existing release/producer inventory and retry tests | One internal owner, one H; each retry uses a fresh release. |
+| A8-13 / Gemini 13 | Existing `consumer_lifetime` real-adapter encoding/retention tests and linearization scope-exit test | Eager byte leaves retained until invocation returns. Detached provider-owned remote copies cannot be recalled. |
+| A8-14 / Gemini 14 / FIX-F3 | REG two immediate task timers and two explicit Images deadline comparisons; A8 task/thread value/error/cancel copy-lag matrix and `test_pending_at_expiry_but_terminal_at_owner_resumption` | Backing result consumable immediately; timer revocation never resurrected. |
+| A8-15 / Gemini 15 | A8 `test_cancelled_running_thread_retains_ownership_until_backing_done`, registration-context test; existing Images cancellation-suppressing task/slot tests | Caller outcome can be cancelled while backing ownership remains live; callback cannot release capacity from proxy state. |
+| A8-16 / Gemini 16 | A8 `test_crash_releases_reservation_and_committed_d_survives_restart`; DB cleanup-failure tests; existing purge retry/recovery tests | Process crash and disk drain only. Power-loss durability and automatic resend after ambiguous provider work are not claimed. |
+| A8-17 / Gemini 17 | A8 busy counter/no-generation test and peer outcomes; DB D8 benchmark, `test_pipeline_preserves_busy_without_claiming_durable_revocation`, `test_api_distinguishes_precommit_busy_from_incomplete_drain` | Distinct busy/not-committed/revoked-drain outcomes; zero gate retry. Ordinary configured timeout retained. API uses in-memory ASGI transport, no socket. |
+| A8-18 / Gemini 18 | Off golden/config suites; REG explicit deadline comparison; A8 explicit-after-group-close control; existing T3/T5/use-guard tests | Base `aeadc07` comparison: 13 selected controls passed; 12 byte pins and ten off profiles unchanged. |
+| A8-19 / Gemini 19 | `reader_inventory` entire module including added-helper, alias, task seam and redirected transport negative controls | Structural inventory supplements live authority tests. |
+| A8-20 / Gemini 20 | DB rollback/close failure with first KeyboardInterrupt; existing release-gate and use-guard BaseException/cancellation precedence tests | No invocation after failed reservation cleanup; buffers cleared; uncertainty is not reported as success. |
+| A8-21 / Gemini 21 | Recorded environment probe; N061 and dependency qualification paragraph | SQLite 3.49.1 is not release-qualified. No runtime refusal or dependency substitution added (D5). |
+| Gemini 22,23,24 | `keywords::test_a_negated_entity_never_yields_a_keyword_neg_01`, `test_a_removed_entity_never_yields_a_keyword_neg_02`, `test_a_zero_count_yields_no_keyword`, `test_unsupported_denial_refuses_every_keyword_neg_06`; negation properties | Existing semantics retained, including unsupported-language/denial refusal. |
+| Gemini 25 | Existing `authority`, `one_door`, `consumer_lifetime` binding/forgery tests | Exact allocation/store/job/material binding retained. |
+| Gemini 27,28 | Real spawned store peers and crash control (`close_fds=True`); Linux inherited-authority test | Windows native execution only; fork/active-fork SQLite qualification remains Linux CI, not inferred from Windows. |
+| Generated schedules | A8 `TestAuthorityModel` (30 examples, 20 steps), bounded real two-process state driver (4 examples, 6 steps) | B, H, D, close, parent cancellation and expiry; default `ci` profile derandomized. Explicit pins remain primary regressions. |
+
+### Commands and results
+
+All commands used `W` = this worktree, `S=W/.tmp/a8`, `P=D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`. Launcher `S/run.ps1` set `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=W/src`, `TEMP=TMP=S/env`, `HYPOTHESIS_STORAGE_DIRECTORY=S/hypothesis`, `RUFF_CACHE_DIR=S/ruff`, `MYPY_CACHE_DIR=S/mypy`, `CUDA_VISIBLE_DEVICES=-1`. `S/check.py` asserted the exact `image_correction/__init__.py` origin and flags before `runpy`; pytest used `-o pythonpath=src`, a unique S basetemp, and a fixture plugin relocating `project_tmp` into S. Later runs explicitly set `cache_dir=S/pytest-cache`; the initially default `.pytest_cache` was identified as created by this attempt and included in cleanup.
+
+| Actual selection / command after launcher | Result / evidence class |
+|---|---|
+| `pytest -q -n 0 --basetemp=S/pytest-initial tests/unit/test_auto_reference_one_door.py tests/unit/test_auto_reference_linearization.py` | 70 passed, 214.56 s; CPU unit/contract. |
+| `pytest -q -n 0 --basetemp=S/pytest-a8 tests/unit/test_auto_reference_a8.py tests/unit/test_auto_reference_a8_regressions.py` | 32 passed, 1 Linux skip, 42.41 s (initial A8 selection). |
+| Instrumented storage iterations (`pytest-storage`, `pytest-storage2`, `pytest-conditional`) | Harness corrections: stale-oracle cleanup, integer-PK corruption fixture, owned fixture root, and terminal-parent cancellation no-op. Final conditional selection: 2 passed, 8.76 s. No production D2 finding. |
+| `S/controls.py bases`: archive `71feac4/src`, assert copied origin, run REG plus seven reentrant pins plus two-process purge pin | **17 behavioral failures on base**, 33.38 s. Earlier missing basetemp-parent setup errors were corrected and are not counted as regression evidence. |
+| Same driver, archive `aeadc07/src`: REG ordinary-deadline explicit control, off golden module and ten-profile config control | **13 passed**, 9.64 s. |
+| `pytest -q -n 2 --basetemp=S/pytest-candidate` on A8, REG, DB, reader inventory, off golden, config, release gate, consumer lifetime, authority, execution, revocation, use guard, keywords, negation, OpenAI Images, Qwen, Gemini, correction jobs and evidence-hash scopes | **781 passed, 5 failed, 2 skipped**, 689.44 s. Three failures caught the implementer's initial loss of explicit thread-cancel outcome; two required schema-8 migration assertions. All five repaired; no failure dismissed as flakiness. |
+| `pytest -q -s -n 0 --basetemp=S/pytest-fixes`: five failed cases (worker-context parameter family included), A8, REG, DB | **65 passed, 1 Linux skip**, 93.32 s; includes D8, pipeline busy result, migration, ownership and original reproductions. |
+| `pytest -q -n 0 --basetemp=S/pytest-terminal`: pending-at-expiry task/thread cases, cancelled-running-thread ownership, pipeline busy | **4 passed**, 6.26 s. |
+| `pytest -q -n 0 --basetemp=S/pytest-final-lifecycle` on A8, reader inventory, OpenAI Images, `-k 'a8 or inventory or cancel or close or deadline or timeout or owned or overload'` | **80 passed, 1 Linux skip, 32 deselected**, 150.74 s; final callback/context and expanded state-driver delta. |
+| `pytest -q -n 0 --basetemp=S/pytest-api-store` on DB `test_api_distinguishes_precommit_busy_from_incomplete_drain` and `tests/unit/test_correction_jobs.py` | **39 passed, 1 directory-link skip**, 7.80 s. |
+| `pytest -q -n 0 --basetemp=S/pytest-comparison tests/unit/test_auto_reference_a8.py::test_reentrant_clock_rechecks_every_local_conjunct` | **8 passed**, 16.58 s. Extra copied-base `S/controls.py base-comparison` run: **1 behavioral failure**, 5.68 s on `71feac4`; total reproduced base failures now 18 distinct cases. |
+| `pytest -q -n 0 --basetemp=S/pytest-conditional-caches tests/unit/test_auto_reference_a8_storage.py -k 'lineage_validation or frozen_preview or placement_validator'` | **3 passed, 21 deselected**, 13.52 s; fourteen conditional cached-reader negative controls. |
+| `pytest -q -n 0 --basetemp=S/pytest-parent-peer tests/unit/test_auto_reference_a8_storage.py::test_lineage_validation_under_b_and_unrelated_write_impact` | **1 passed**, 6.62 s; final real parent writer delta. |
+| `S/old_binary.py`: real `71feac4` child initialized at schema 7, new binary migrates, old child attempts next store write | PASS: actual old process refused at next open; instance and pre-existing token history preserved. Disposable import-path setup corrected before the successful run. |
+| Ruff / format / flake8 / mypy | Initial lint/format/flake8 over 13 Python files; strict mypy passed 8 runtime files. Final runtime delta mypy passed `admitted_threads.py` and `correction_pipeline.py`. Ruff authoring fixes and later checks were repeated only for repaired/newly changed paths; this exceeds the requested single static-check pass and is recorded as a process deviation. Supplemental test typing initially used incorrect source/import scope and exposed untyped legacy fixtures; source resolution and fixture annotations were corrected. Final static receipts follow below. |
+
+Counts overlap; they must not be added as unique test coverage. No full suite, heavy inference, provider/network or GPU test was run.
+
+### Targeted mutants
+
+`S/controls.py mutants`, `mutant8`, `mutant9` and `mutant4-final` copied only `src`, asserted origin in parent/children, used `pytest -q -n 0 -o pythonpath=<copy>/src --basetemp=S/<mutant>/pytest`, one focused selector per mutant. **9/9 distinct mutants killed**; no collection/setup error counted as a kill. M4 alone was rerun (killed, 9.42 s) after its target changed during comparison normalization. M9 was killed in 8.14 s. No prior-attempt mutants replayed.
+
+| ID | Mutation | Killing tracked selector |
+|---|---|---|
+| M1 | `begin_close` leaves group open | A8 explicit-after-close/group monotonicity |
+| M2 | `BEGIN` instead of `BEGIN IMMEDIATE` | A8 real peer purge during handoff |
+| M3 | End B before final local commit | A8 real peer purge during handoff |
+| M4 | Omit post-clock local recheck | A8 reentrant admission revoke |
+| M5 | `done()` observes proxy instead of backing | A8 cancelled-running-thread ownership |
+| M6 | Omit lineage-parent cancellation conjunct | DB lineage validation / isolated parent mutation; this is the brief's explicitly requested parent-validator control at the changed B boundary |
+| M7 | Proxy-only timer plus latched false result at resumption | REG immediate task timer cases (both fail) |
+| M8 | Ownership callback attached to proxy instead of backing | A8 cancelled-running-thread callback drain |
+| M9 | Compare datetime only after the final local check | A8 reentrant datetime comparison; comparison revokes then returns a valid time relation |
+
+### D8 measured occupancy and unrelated writes
+
+Native Windows, real SQLite 3.49.1 stores/processes, tiny synthetic lineage fixture, connection instrumentation enabled. B holds: **78.80, 78.43, 105.21 ms**. Ordinary configured busy budget: **500 ms**. Three unrelated-job baseline writes: **14.67, 13.79, 14.29 ms**; three writes requested/acknowledged during B: **83.12, 144.60, 157.25 ms**, all committed. Frozen-preview B: **61.66 ms** (500 ms budget); placement B: **107.47 ms** (1000 ms budget). These include instrumentation overhead and concurrent test activity. No unrelated write exceeded its configured SQLite busy budget, so D8's conditional digest hoist was not triggered. This is a bounded interference measurement, not a throughput/fairness guarantee or production benchmark.
+
+### Configuration audit
+
+| Operational value or behavior | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Ordinary SQL wait | `correction.store.busy_timeout_ms`; `CorrectionStoreLimits` | Existing strict positive bounded integer; unchanged conversion to seconds | Three correction profiles, comments distinguish B | DB `test_lineage_validation_under_b_and_unrelated_write_impact` at 500 ms; `test_correction_jobs::test_wal_idempotency_etag_and_append_only_artifacts` at 321 ms | configurable |
+| B zero wait / one attempt | No user setting | `timeout=0`, actual PRAGMA=0, single BEGIN; no retry | Three profile comments | Connection oracle; nested BUSY counter; peer matrix | safety-bound |
+| SQL statements, WAL and sidecar suffixes | SQLite protocol | WAL check; private connection; rollback/close; `-wal`/`-shm` | Same store paths | Oracle, crash, alias and cleanup tests | protocol-bound |
+| Schema 8 and previous 7 identity | Internal store protocol | Explicit migration in both gates, token/instance validation | Quiescent upgrade documented | Schema migration, future/corrupt refusal, real old binary | protocol-bound |
+| Refusal names and BUSY low-byte mask `0xFF` | Fixed error/pipeline/correction-API protocol | Distinct exception/code and counted refusal; no success-shaped pre-D outcome | All automatic consumers | Peer outcomes; pipeline busy test; DB `test_api_distinguishes_precommit_busy_from_incomplete_drain` | protocol-bound |
+| Origin PID, exact thread identity, grant/lease membership and dispatch owner | No user override | Source-bound identity and final local allowlist | All automatic paths | Reentrant matrix; spawned peers; fork test (Linux pending) | safety-bound |
+| Group OPEN -> CLOSING; admission live/revoked/closed; initial state values | No user override | Monotone, under L; all closes before drain | Images sync/async, Qwen sync/async, visual; Gemini per-call group | REG and close/lifetime suites; state drivers; M1 | safety-bound |
+| Single-link storage (`st_nlink == 1`) | No user override | Unsupported automatic DB/sidecar aliases refuse | Existing contained store | Hardlink control; replacement tests | safety-bound |
+| Lease TTL / expiry margin | `correction.references.use_lease_ttl_seconds`, `expiry_safety_margin_seconds` | Existing finite/cross-field validation; exact `now < deadline`; margin not reapplied | Ten off profiles unchanged | `config::test_auto_mode_is_dumped_and_keeps_every_non_default_value`, `test_reference_block_validation`; `release_gate::test_release_boundary_is_exactly_the_lease_deadline`; post-clock controls | configurable |
+| Post-clock recheck / B and L ordering / one-shot handoff | No user override | Fixed checks only after clock and comparison callbacks; no I/O or nested other lock under L | All gate consumers | Reentrant pins, leaf-lock probe, one-shot test, M2-M4/M9 | safety-bound |
+| Backing terminal observer / explicit cancel / ownership callbacks | Existing request deadlines unchanged | Owner-loop proxy writes, backing callback, registration context retained; no token revival | Existing consumer profiles | Task/future matrix, pending->terminal tests, cancellation/slot tests, M5/M7/M8 | safety-bound |
+| Purge-complete meaning | No user override | D precedes U/drain; U nonblocking; completion covers durable disk/artifact drain only | Existing profiles unchanged | Peer D/H matrix, restart/crash, existing selector/retention tests | safety-bound |
+| Retention cadence | Existing retention/sweep settings | Unchanged validated cadence | Existing profiles unchanged | `config::test_retention_interval_non_default_override`, `test_independent_retention_interval_overrides_retrieval_cadence` | configurable |
+| Model family/variant/task/format; provider/path/endpoint/identity | Existing validated configuration | Unchanged | Existing profiles | Off pins, adapter suites, evidence scopes | configurable (unchanged) |
+| Device/dtype/RAM/VRAM; workers/concurrency/batch | Existing resource settings | Unchanged; capacity semaphore allowed across H | Existing profiles | Consumer overlap/ownership tests; no GPU claim | configurable (unchanged) |
+| Geometry/steps/guidance/strength/seed; retry/deadline | Existing editor settings | Unchanged; each existing retry needs fresh H | Existing profiles | Adapter/config suites, explicit baseline controls | configurable (unchanged) |
+| Cache/temp/output deployment directories | Existing contained path settings | Unchanged; all attempt scratch redirected locally | Existing profiles | Store identity/path controls; environment assertion | configurable (unchanged) |
+| Fixture bytes, synthetic subjects, WAIT=30, example/step counts, dummy timings and schema fault injections | Tests only | Bounded synthetic tests and watchdogs; no product timing claim | None | Tracked test modules | test-only |
+
+No new deployment/material default or unclassified runtime literal is retained. Existing artifact hashes/identity constants were not changed. Fixed SQLite qualification and clock/power-loss residuals remain explicit, rather than being disguised as tested configuration.
+
+### Self-review, not_run and handoff
+
+Self-review covered D1-D8/invariants 1-10, source/read/write closure, marker lock order, post-clock callbacks, process origin, group-close siblings, task/thread cancellation and ownership, the two version gates, typed refusals through the pipeline/API, explicit/off behavior, changed literals and error/cleanup paths. The first implementation's thread-cancel regression was found by existing tracked tests and repaired as a class; the extra ownership-callback mutant guards against fixing it by freeing a running worker. This is implementer self-review, not independent acceptance.
+
+**not_run:** Linux execution/Ubuntu CI (fork test is tracked and will run there); fixed-SQLite release qualification on both platforms; GPU/model/provider/network/quality tests; production performance/fairness; power-loss durability; privileged disk replacement or arbitrary private-memory forgery; 6b implementation; full suite; independent Sol/Gemini review; commit/push. No secrets were inspected and no dependency was installed or modified. A process census via CIM was unavailable (`Access denied`); owned tool sessions and child joins, not a global census, establish task lifecycle receipts.
+
+- **Current status:** REVIEWING; local implementation is ready for independent review. Release qualification remains pending D5/Linux evidence.
+- **What was already done:** B-bracket, final local/process allowlist, monotone group close, backing-result/ownership repair, idempotent marker path, distinct contention outcomes, schema migration, tracked regressions/model/real-process tests and nine killed mutants; no commit or push.
+- **What the next agent must do:** independent review against the revised brief and this table; execute native Linux fork/SQLite schedules in Ubuntu CI; qualify an approved fixed SQLite build before release; retain the D1 handoff and D4 disk-drain meanings.
+- **What must not be repeated:** another process-local-only durable ordering fix; snapshot-only close; proxy completion as backing termination; dropping explicit cancellation to repair ownership; SQL/SDK work under L; reclaiming handed buffers early; unsupported claims of remote recall, power-loss safety or GPU quality; full-suite/unchanged-mutant replay; touching secrets or publishing this worktree.
+
+### Final static and process receipts
+
+Final `ruff check <15 changed Python files>` passed; `ruff format --check --quiet <same files>` passed; `flake8 --max-line-length=100 '--extend-ignore=E203,W503' <same files>` passed. The 15 files are the nine runtime and six test files listed above. After conditional-cache/parent-peer additions, the same three tools passed on the two modified test files. An unquoted PowerShell comma initially made flake8 treat `W503` as a filename; only the quoted, successful invocation is acceptance evidence. Formatting corrected newly annotated long fixture signatures and line endings.
+
+Strict repository-configured `mypy` passed the initial eight runtime files, then `admitted_threads.py correction_pipeline.py`, then the final `auto_reference_access.py` comparison change. Test checks used `MYPYPATH=W/src` and `mypy --follow-imports=silent --implicit-reexport --allow-untyped-defs --allow-untyped-calls <six changed test files>`: passed. The final two-test-file delta passed with the same options after adding a cache annotation. These test allowances match existing untyped fixtures; they are not a claim of strict typing for all test bodies. Repeated static authoring checks are a deviation from the requested once-only process, recorded above; no broad tests or unchanged mutants were repeated to compensate.
+
+**Lessons for the PM to retain:** (1) separating terminal ownership from caller cancellation must preserve both contracts; removing proxy cancellation fixed one observer while breaking existing explicit callers. Keep tracked cancellation, actual backing termination and delayed ownership callbacks as independent assertions. (2) A final callback-free suffix includes datetime comparison, not just the injected clock call. Normalize callback-bearing values before the last local recheck. (3) Conditional fresh-read evidence needs cached-reader controls in those conditional fixtures, not only the ordinary authorization fixture. (4) Set source resolution and shell quoting before the single static pass; rushed supplemental typing caused avoidable reruns. These task-local lessons are for PM consolidation with the next status/snapshot update.
+
+The implementation exceeds the brief's approximate runtime-LOC estimate because process/alias checks, reservation cleanup, owner-loop result reconciliation and propagation of the distinct busy outcome require explicit sibling handling. No new deployment setting or provider behavior was added to meet that estimate.
+
+**Git receipt:** branch `r3-a3-20261007`, HEAD `76a7a2c`; no commit or push. Final diff inspection contains only the intended source, tests, three profile comments, dependency qualification documentation and this handoff. No model or credential files are included. `git diff --check` passes.
+
+### Cleanup receipt
+
+Automatic approval review rejected the native PowerShell cleanup command **before execution**, with `blocked by policy`. No alternative deletion was attempted, as the assignment permits listing paths when cleanup policy blocks removal. **Space reclaimed: 0 bytes.** Read-only, non-following inventory confirmed these attempt-owned paths remain:
+
+| Path relative to this worktree | Files | Directories | Logical bytes retained |
+|---|---:|---:|---:|
+| `.tmp/a8/` | 10,286 | 3,736 | 402,715,449 |
+| `.pytest_cache/` (created by the initial attempt probe) | 5 | 3 | 18,205 |
+
+Total retained: **402,733,654 logical bytes**. The inventory rejected reparse points before descent; none were encountered. The retained tree includes synthetic stores/fixtures, copied-source bases and mutants, local tool caches and redirected temporary files. It does not authorize touching the canonical environment, models, real secrets, other task scratch or durable user evidence. All started peer processes were joined by their test owners; tool sessions completed. No service was started. Global process enumeration was unavailable as noted above.
+
+Small retained evidence includes `.tmp/a8/{bases-results,base-comparison-results,mutants-results,mutant4-final-results,mutant8-results,mutant9-results}.json`, pytest result logs named in the command table, final static logs, and the disposable drivers. The PM may remove the two listed paths when deletion policy permits; the essential results and commands are already recorded here.

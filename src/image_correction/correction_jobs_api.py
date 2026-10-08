@@ -27,6 +27,7 @@ from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, 
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
 from image_correction.correction_gate import CorrectionGateInvocation
 from image_correction.correction_jobs import (
+    AutoReferencePurgeNotCommittedError,
     CorrectionArtifactKind,
     CorrectionJobConflictError,
     CorrectionJobState,
@@ -1010,6 +1011,8 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
             return _error(429, "correction_admission_full", limits)
+        except AutoReferencePurgeNotCommittedError:
+            return _error(409, "auto_reference_revocation_not_committed", limits)
         except CorrectionJobStoreError:
             return _error(409, "auto_reference_revocation_incomplete", limits)
         except Exception:

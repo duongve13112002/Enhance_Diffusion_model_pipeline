@@ -601,7 +601,7 @@ class QwenClient:
 
     def close(self) -> None:
         # Revoke release admission for every in-flight completion before closing.
-        self._operations.revoke_all()
+        self._operations.begin_close()
         self._transport.close()
 
     def __enter__(self) -> QwenClient:
@@ -938,7 +938,7 @@ class AsyncQwenClient:
 
     async def close(self) -> None:
         # Revoke release admission for every in-flight completion before closing.
-        self._operations.revoke_all()
+        self._operations.begin_close()
         await self._async_transport.close()
 
     async def __aenter__(self) -> AsyncQwenClient:

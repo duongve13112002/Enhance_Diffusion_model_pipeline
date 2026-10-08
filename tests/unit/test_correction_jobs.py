@@ -10,6 +10,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,17 +26,18 @@ from image_correction.correction_jobs import (
     CorrectionJobStore,
     CorrectionJobStoreError,
     CorrectionStoreLimits,
+    DurableCorrectionJob,
 )
 
 
 def store(
-    project_tmp,
+    project_tmp: Path,
     *,
     transaction_records: int = 2,
     retention_seconds: int = 60,
     database_name: str = "jobs.sqlite3",
     max_recovery_jobs: int = 5,
-):
+) -> CorrectionJobStore:
     return CorrectionJobStore(
         project_tmp.parents[2],
         project_tmp / database_name,
@@ -48,7 +51,7 @@ def store(
     )
 
 
-def create_job(job_store: CorrectionJobStore, job_id: str = "job-1"):
+def create_job(job_store: CorrectionJobStore, job_id: str = "job-1") -> DurableCorrectionJob:
     return job_store.create_job(
         job_id,
         actor_id="actor-1",
@@ -58,7 +61,7 @@ def create_job(job_store: CorrectionJobStore, job_id: str = "job-1"):
     )[0]
 
 
-def test_wal_idempotency_etag_and_append_only_artifacts(project_tmp) -> None:
+def test_wal_idempotency_etag_and_append_only_artifacts(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     job, created = job_store.create_job(
         "job-1",
@@ -125,7 +128,7 @@ def test_wal_idempotency_etag_and_append_only_artifacts(project_tmp) -> None:
         )
 
 
-def test_artifact_write_rejects_replaced_job_directory_link(project_tmp) -> None:
+def test_artifact_write_rejects_replaced_job_directory_link(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     job = create_job(job_store)
     job_directory = job_store.artifact_root / job.job_id
@@ -147,8 +150,8 @@ def test_artifact_write_rejects_replaced_job_directory_link(project_tmp) -> None
 
 
 def test_artifact_write_rejects_same_size_staging_replacement_after_close(
-    project_tmp,
-    monkeypatch,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_store = store(project_tmp, database_name="artifact-staging-swap.sqlite3")
     job = create_job(job_store, "artifact-staging-swap")
@@ -184,7 +187,7 @@ def test_artifact_write_rejects_same_size_staging_replacement_after_close(
     assert job_store.artifacts_for_job(job.job_id) == ()
 
 
-def test_database_parent_replacement_is_rejected_before_reopen(project_tmp) -> None:
+def test_database_parent_replacement_is_rejected_before_reopen(project_tmp: Path) -> None:
     database_parent = project_tmp / "database-live"
     database_parent.mkdir()
     job_store = CorrectionJobStore(
@@ -207,7 +210,7 @@ def test_database_parent_replacement_is_rejected_before_reopen(project_tmp) -> N
     assert not (database_parent / "jobs.sqlite3").exists()
 
 
-def test_database_atomic_replacement_cannot_reset_job_state(project_tmp) -> None:
+def test_database_atomic_replacement_cannot_reset_job_state(project_tmp: Path) -> None:
     job_store = store(project_tmp, database_name="identity-live.sqlite3")
     job = create_job(job_store, "identity-job")
     replacement = store(project_tmp, database_name="identity-empty.sqlite3")
@@ -224,7 +227,7 @@ def test_database_atomic_replacement_cannot_reset_job_state(project_tmp) -> None
 
 
 def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
-    project_tmp,
+    project_tmp: Path,
 ) -> None:
     original = store(project_tmp, database_name="schema-migration.sqlite3")
     job = create_job(original, "migration-job")
@@ -244,9 +247,9 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation FROM correction_store_meta"
         ).fetchone()
-        connection.execute("UPDATE correction_store_meta SET schema_version = 8")
+        connection.execute("UPDATE correction_store_meta SET schema_version = 9")
     assert meta is not None
-    assert meta[0] == 7
+    assert meta[0] == 8
     assert isinstance(meta[1], str) and len(meta[1]) == 32
     assert type(meta[2]) is int and meta[2] >= 1
 
@@ -254,7 +257,7 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
         store(project_tmp, database_name="schema-migration.sqlite3")
 
 
-def _downgrade_to_schema_five(database_path) -> tuple[int, int]:
+def _downgrade_to_schema_five(database_path: Path) -> tuple[int, int]:
     """Rebuild a pre-token (schema 5) database the way the previous release left it."""
 
     with sqlite3.connect(database_path) as connection:
@@ -269,7 +272,7 @@ def _downgrade_to_schema_five(database_path) -> tuple[int, int]:
     return int(generation), int(jobs)
 
 
-def test_schema_five_store_migrates_additively_and_keeps_its_records(project_tmp) -> None:
+def test_schema_five_store_migrates_additively_and_keeps_its_records(project_tmp: Path) -> None:
     original = store(project_tmp, database_name="schema-five.sqlite3")
     job = create_job(original, "schema-five-job")
     artifact, _ = original.add_artifact(
@@ -293,14 +296,14 @@ def test_schema_five_store_migrates_additively_and_keeps_its_records(project_tmp
             "SELECT generation, token FROM correction_commit_tokens ORDER BY generation"
         ).fetchall()
         assert connection.execute("SELECT COUNT(*) FROM correction_jobs").fetchone()[0] == jobs
-    assert meta[0] == 7
+    assert meta[0] == 8
     assert meta[1] == generation + 1
     # Only the migration commit has a token; earlier generations stay unverifiable.
     assert [row[0] for row in tokens] == [generation + 1]
     assert len(tokens[0][1]) == 32
 
 
-def test_schema_six_store_without_its_current_token_fails_closed(project_tmp) -> None:
+def test_schema_six_store_without_its_current_token_fails_closed(project_tmp: Path) -> None:
     original = store(project_tmp, database_name="token-missing.sqlite3")
     create_job(original, "token-missing-job")
     with sqlite3.connect(original.database_path) as connection:
@@ -319,7 +322,7 @@ def test_schema_six_store_without_its_current_token_fails_closed(project_tmp) ->
     ids=["newer_schema", "schema_six_without_token_table"],
 )
 def test_unknown_schema_is_refused_before_any_ddl(
-    project_tmp,
+    project_tmp: Path,
     schema_version: int,
     message: str,
 ) -> None:
@@ -346,7 +349,7 @@ def test_unknown_schema_is_refused_before_any_ddl(
     assert names == [("correction_store_meta",)]
 
 
-def test_older_build_write_without_a_token_is_named_by_generation(project_tmp) -> None:
+def test_older_build_write_without_a_token_is_named_by_generation(project_tmp: Path) -> None:
     """QA P3-2: a build without tokens writing after the upgrade is reported precisely."""
 
     job_store = store(project_tmp, database_name="older-writer.sqlite3")
@@ -366,7 +369,7 @@ def test_older_build_write_without_a_token_is_named_by_generation(project_tmp) -
         store(project_tmp, database_name="older-writer.sqlite3")
 
 
-def test_commit_tokens_are_immutable(project_tmp) -> None:
+def test_commit_tokens_are_immutable(project_tmp: Path) -> None:
     job_store = store(project_tmp, database_name="token-immutable.sqlite3")
     create_job(job_store, "token-immutable-job")
     with sqlite3.connect(job_store.database_path) as connection:
@@ -376,7 +379,7 @@ def test_commit_tokens_are_immutable(project_tmp) -> None:
             connection.execute("DELETE FROM correction_commit_tokens")
 
 
-def _backup(source_path, destination_path) -> None:
+def _backup(source_path: Path, destination_path: Path) -> None:
     with (
         sqlite3.connect(source_path) as source,
         sqlite3.connect(destination_path) as destination,
@@ -386,7 +389,7 @@ def _backup(source_path, destination_path) -> None:
 
 @pytest.mark.parametrize("later_writes", [1, 2])
 def test_restored_generation_reached_again_by_another_instance_is_detected(
-    project_tmp,
+    project_tmp: Path,
     later_writes: int,
 ) -> None:
     # P3-1 regression (generation reuse, ABA): the live instance saw generation N.
@@ -409,13 +412,14 @@ def test_restored_generation_reached_again_by_another_instance_is_detected(
     for index in range(later_writes - 1):
         create_job(other, f"aba-other-{later_writes}-{index}")
     assert other._max_seen_generation == seen_generation + later_writes - 1
-    assert other.get_job(job.job_id).state is not lost.state
+    restored = other.get_job(job.job_id)
+    assert restored is not None and restored.state is not lost.state
 
     with pytest.raises(CorrectionJobStoreError, match=r"generation was reused \(generation \d+\)"):
         job_store.get_job(job.job_id)
 
 
-def test_database_disappearance_fails_without_recreating_state(project_tmp) -> None:
+def test_database_disappearance_fails_without_recreating_state(project_tmp: Path) -> None:
     job_store = store(project_tmp, database_name="missing-live.sqlite3")
     create_job(job_store, "missing-job")
     job_store.database_path.unlink()
@@ -425,7 +429,7 @@ def test_database_disappearance_fails_without_recreating_state(project_tmp) -> N
     assert not job_store.database_path.exists()
 
 
-def test_database_path_must_be_a_regular_file(project_tmp) -> None:
+def test_database_path_must_be_a_regular_file(project_tmp: Path) -> None:
     database_directory = project_tmp / "not-a-database.sqlite3"
     database_directory.mkdir()
 
@@ -433,10 +437,12 @@ def test_database_path_must_be_a_regular_file(project_tmp) -> None:
         store(project_tmp, database_name=database_directory.name)
 
 
-def test_database_open_race_is_mapped_to_store_error(project_tmp, monkeypatch) -> None:
+def test_database_open_race_is_mapped_to_store_error(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     job_store = store(project_tmp, database_name="open-race.sqlite3")
 
-    def fail_connect(*args, **kwargs):  # type: ignore[no-untyped-def]
+    def fail_connect(*args: object, **kwargs: object) -> None:
         raise FileNotFoundError("simulated replacement race")
 
     monkeypatch.setattr(sqlite3, "connect", fail_connect)
@@ -444,7 +450,7 @@ def test_database_open_race_is_mapped_to_store_error(project_tmp, monkeypatch) -
         job_store.get_job("missing-job")
 
 
-def test_database_instance_is_revalidated_after_each_use(project_tmp) -> None:
+def test_database_instance_is_revalidated_after_each_use(project_tmp: Path) -> None:
     job_store = store(project_tmp, database_name="at-use-identity.sqlite3")
 
     with (
@@ -458,7 +464,7 @@ def test_database_instance_is_revalidated_after_each_use(project_tmp) -> None:
         )
 
 
-def test_same_inode_same_instance_snapshot_rollback_is_rejected(project_tmp) -> None:
+def test_same_inode_same_instance_snapshot_rollback_is_rejected(project_tmp: Path) -> None:
     job_store = store(project_tmp, database_name="generation-live.sqlite3")
     job = create_job(job_store, "generation-job")
     snapshot = project_tmp / "generation-snapshot.sqlite3"
@@ -490,8 +496,8 @@ def test_same_inode_same_instance_snapshot_rollback_is_rejected(project_tmp) -> 
 
 
 def test_concurrent_commits_may_observe_own_generations_out_of_order(
-    project_tmp,
-    monkeypatch,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_store = store(project_tmp, database_name="generation-concurrent.sqlite3")
     baseline = job_store._max_seen_generation
@@ -522,8 +528,8 @@ def test_concurrent_commits_may_observe_own_generations_out_of_order(
 
 
 def test_read_snapshot_older_than_a_concurrent_commit_is_not_a_rollback(
-    project_tmp,
-    monkeypatch,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Regression for the R2 flaky sibling-cancel test: a reader read the generation,
     # another thread committed and recorded a newer one, and the reader's check then
@@ -535,7 +541,7 @@ def test_read_snapshot_older_than_a_concurrent_commit_is_not_a_rollback(
     paused: list[int] = []
     original_observe = job_store._observe_generation
 
-    def observe_after_concurrent_commit(generation: int, **kwargs: int) -> None:
+    def observe_after_concurrent_commit(generation: int, **kwargs: Any) -> None:
         if threading.current_thread().name == "generation-reader" and not paused:
             paused.append(generation)
             reader_fetched.set()
@@ -569,7 +575,7 @@ def test_read_snapshot_older_than_a_concurrent_commit_is_not_a_rollback(
     assert job_store.get_job(job.job_id) == queued
 
 
-def test_artifact_root_replacement_blocks_reads_and_writes(project_tmp) -> None:
+def test_artifact_root_replacement_blocks_reads_and_writes(project_tmp: Path) -> None:
     job_store = store(project_tmp, database_name="artifact-root-swap.sqlite3")
     job = create_job(job_store, "artifact-root-swap")
     artifact, _ = job_store.add_artifact(
@@ -594,7 +600,7 @@ def test_artifact_root_replacement_blocks_reads_and_writes(project_tmp) -> None:
     assert tuple(job_store.artifact_root.iterdir()) == ()
 
 
-def test_idempotency_conflict_and_transaction_bound_fail_closed(project_tmp) -> None:
+def test_idempotency_conflict_and_transaction_bound_fail_closed(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     create_job(job_store)
     with pytest.raises(CorrectionJobConflictError, match="another correction request"):
@@ -611,7 +617,7 @@ def test_idempotency_conflict_and_transaction_bound_fail_closed(project_tmp) -> 
         create_job(undersized, "bounded-job")
 
 
-def test_restart_recovery_pauses_ambiguous_work_and_keeps_safe_queue(project_tmp) -> None:
+def test_restart_recovery_pauses_ambiguous_work_and_keeps_safe_queue(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     planning = create_job(job_store, "planning-job")
     planning = job_store.transition(
@@ -651,7 +657,7 @@ def test_restart_recovery_pauses_ambiguous_work_and_keeps_safe_queue(project_tmp
     assert [item.job_id for item in reopened.runnable_jobs()] == [queued.job_id]
 
 
-def test_restart_recovers_complete_submission_and_fails_incomplete_one(project_tmp) -> None:
+def test_restart_recovers_complete_submission_and_fails_incomplete_one(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     complete = create_job(job_store, "complete-submission")
     job_store.add_artifact(
@@ -702,7 +708,7 @@ def test_restart_recovers_complete_submission_and_fails_incomplete_one(project_t
     ),
 )
 def test_restart_fails_submitted_job_with_invalid_immutable_request(
-    project_tmp, request_bytes: bytes
+    project_tmp: Path, request_bytes: bytes
 ) -> None:
     job_store = store(project_tmp)
     job = create_job(job_store, "invalid-restart-request")
@@ -730,7 +736,7 @@ def test_restart_fails_submitted_job_with_invalid_immutable_request(
 
 
 def test_restart_pauses_running_candidate_and_does_not_resume_cancel_requested_queue(
-    project_tmp,
+    project_tmp: Path,
 ) -> None:
     job_store = store(project_tmp)
     running = create_job(job_store, "candidate-running-restart")
@@ -763,7 +769,9 @@ def test_restart_pauses_running_candidate_and_does_not_resume_cancel_requested_q
     assert reopened.get_job(cancelled_queue.job_id) == cancelled_queue
 
 
-def test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged(project_tmp) -> None:
+def test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged(
+    project_tmp: Path,
+) -> None:
     job_store = store(project_tmp)
     submitted = create_job(job_store, "terminal-transition")
     with pytest.raises(CorrectionJobConflictError, match="cannot transition"):
@@ -798,7 +806,7 @@ def test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged(proje
     assert events == [("submitted", 1), ("cancelled", 2)]
 
 
-def test_candidate_evidence_cannot_reference_another_jobs_artifacts(project_tmp) -> None:
+def test_candidate_evidence_cannot_reference_another_jobs_artifacts(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     owner = create_job(job_store, "candidate-owner")
     other = create_job(job_store, "candidate-other")
@@ -851,7 +859,7 @@ def test_candidate_evidence_cannot_reference_another_jobs_artifacts(project_tmp)
     assert job_store.candidates_for_job(other.job_id) == ()
 
 
-def test_composite_candidate_binding_is_checked_like_the_raw_artifact(project_tmp) -> None:
+def test_composite_candidate_binding_is_checked_like_the_raw_artifact(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     owner = create_job(job_store, "composite-owner")
     other = create_job(job_store, "composite-other")
@@ -919,7 +927,7 @@ def test_composite_candidate_binding_is_checked_like_the_raw_artifact(project_tm
     assert created and job_store.candidates_for_job(owner.job_id) == (stored,)
 
 
-def test_authorization_binding_and_idempotency_cannot_cross_job_evidence(project_tmp) -> None:
+def test_authorization_binding_and_idempotency_cannot_cross_job_evidence(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     owner = create_job(job_store, "authorization-owner")
     other = create_job(job_store, "authorization-other")
@@ -989,7 +997,7 @@ def test_authorization_binding_and_idempotency_cannot_cross_job_evidence(project
     assert job_store.authorization_for_job_route(owner.job_id, "sdxl") == record
 
 
-def test_same_size_artifact_tamper_fails_read_and_path_resolution(project_tmp) -> None:
+def test_same_size_artifact_tamper_fails_read_and_path_resolution(project_tmp: Path) -> None:
     job_store = store(project_tmp)
     job = create_job(job_store, "same-size-artifact")
     artifact, _ = job_store.add_artifact(
@@ -1007,7 +1015,7 @@ def test_same_size_artifact_tamper_fails_read_and_path_resolution(project_tmp) -
         job_store.artifact_path(artifact.artifact_id)
 
 
-def test_runnable_recovery_fails_instead_of_silently_truncating(project_tmp) -> None:
+def test_runnable_recovery_fails_instead_of_silently_truncating(project_tmp: Path) -> None:
     job_store = store(project_tmp, max_recovery_jobs=1)
     for job_id in ("queued-1", "queued-2"):
         job = create_job(job_store, job_id)
@@ -1021,7 +1029,7 @@ def test_runnable_recovery_fails_instead_of_silently_truncating(project_tmp) -> 
         job_store.runnable_jobs()
 
 
-def test_cancel_candidate_evidence_and_retention_zero(project_tmp) -> None:
+def test_cancel_candidate_evidence_and_retention_zero(project_tmp: Path) -> None:
     job_store = store(project_tmp, retention_seconds=0)
     job = create_job(job_store)
     job = job_store.transition(
@@ -1062,7 +1070,7 @@ def test_cancel_candidate_evidence_and_retention_zero(project_tmp) -> None:
     assert job_store.retention_candidates(now=datetime.now(UTC) + timedelta(days=365)) == ()
 
 
-def test_nonzero_retention_lists_only_expired_terminal_jobs(project_tmp) -> None:
+def test_nonzero_retention_lists_only_expired_terminal_jobs(project_tmp: Path) -> None:
     job_store = store(project_tmp, retention_seconds=37)
     job = create_job(job_store, "retention-job")
     job = job_store.transition(

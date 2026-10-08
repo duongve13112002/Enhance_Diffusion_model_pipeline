@@ -1469,6 +1469,7 @@ correction:
   store:
     database_path: ./data/correction/jobs.sqlite3
     artifact_root: ./runs/corrections
+    # Automatic handoff uses one zero-wait reservation; this budget is for ordinary writes.
     busy_timeout_ms: 5000
     max_transaction_records: 100
     max_recovery_jobs: 1000

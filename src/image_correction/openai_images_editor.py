@@ -923,7 +923,7 @@ class AsyncOpenAIImagesEditorAdapter:
     async def close(self) -> None:
         # Revoke release admission for every in-flight operation before any drain;
         # explicit-input work completes as before (A7 fix, Sol F1).
-        self._operations.revoke_all()
+        self._operations.begin_close()
         self._closed = True
         async with self._close_lock:
             if self._transport_closed:
@@ -1464,7 +1464,7 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
 
     def close(self) -> None:
         # Revoke release admission for every in-flight operation before any drain.
-        self._sync_operations.revoke_all()
+        self._sync_operations.begin_close()
         with self._sync_close_lock:
             if self._sync_transport_closed:
                 return

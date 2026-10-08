@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -306,6 +307,7 @@ class _AutoReferenceGrant:
     allocation: list[PreparedAutoReferences] = dataclass_field(default_factory=list)
     active: threading.Lock = dataclass_field(default_factory=threading.Lock)
     dispatch_owner: list[object] = dataclass_field(default_factory=list)
+    origin_pid: int = dataclass_field(default_factory=os.getpid)
 
 
 class ReviewedExecutionRegistry:
@@ -716,7 +718,12 @@ class ReviewedExecutionRegistry:
     def _auto_reference_grant(self, use: AutoReferenceUse) -> _AutoReferenceGrant:
         if type(use) is not AutoReferenceUse or use not in self._auto_reference_uses:
             raise AutoReferenceRevokedError("automatic reference use is not registered")
-        return self._auto_reference_uses[use]
+        grant = self._auto_reference_uses[use]
+        if grant.origin_pid != os.getpid():
+            raise AutoReferenceRevokedError(
+                "automatic reference authority belongs to another process"
+            )
+        return grant
 
     def _check_auto_reference_grant(self, use: AutoReferenceUse) -> datetime:
         """Read lifetime and digest from verified registry evidence on every check."""

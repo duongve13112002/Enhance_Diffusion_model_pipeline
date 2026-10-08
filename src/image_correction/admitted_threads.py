@@ -3,8 +3,9 @@
 The release gate in ``auto_reference_access`` admits exactly two execution contexts: the
 dispatch thread itself, and an operation admitted through this module whose token is
 still live. Every change of release authority is linearized by ``AUTHORITY_LOCK``: the
-gate's checks and handoff, token revocation and close, scope exit, lease registration and
-the durable purge marker. A revocation that took the lock before the handoff refuses the
+gate's local checks and handoff, token revocation and close, scope exit and lease
+registration. SQLite writer exclusion separately orders durable revocation. A local
+revocation that took the lock before the handoff refuses the
 release; one that took it afterwards addresses a copy already handed to the transport,
 which is the declared boundary. Nothing blocks on network I/O under the lock.
 
@@ -17,6 +18,7 @@ Cancelling the owner task that awaits an admitted operation revokes the token in
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from collections.abc import Callable, Coroutine, Generator, Iterator
 from concurrent.futures import Future as ConcurrentFuture
@@ -44,17 +46,35 @@ class OwnedOperation(Protocol):
 class OperationAdmission:
     """One operation's admission; revocation is irreversible and chains to parents."""
 
-    __slots__ = ("_parent", "_state")
+    __slots__ = ("_group", "_origin_pid", "_parent", "_state")
 
-    def __init__(self, parent: OperationAdmission | None = None) -> None:
+    def __init__(
+        self, parent: OperationAdmission | None = None, *, group: OperationGroup | None = None
+    ) -> None:
+        self._origin_pid = os.getpid()
+        self._group = group
         self._parent = parent
         self._state: Literal["live", "revoked", "closed"] = "live"
 
     def live(self) -> bool:
+        if self._origin_pid != os.getpid():
+            return False
         with AUTHORITY_LOCK:
-            if self._state != "live":
+            return self._live_locked(os.getpid())
+
+    def _live_locked(self, process: int) -> bool:
+        """Leaf check: caller holds L; no callbacks or nested lock acquisition."""
+        admission: OperationAdmission | None = self
+        while admission is not None:
+            group = admission._group
+            if (
+                admission._origin_pid != process
+                or admission._state != "live"
+                or (group is not None and (group._origin_pid != process or group._closing))
+            ):
                 return False
-            return self._parent is None or self._parent.live()
+            admission = admission._parent
+        return True
 
     def revoke(self) -> None:
         with AUTHORITY_LOCK:
@@ -84,15 +104,19 @@ class OperationGroup:
     every worker or task the operation starts, so revoking it refuses them all.
     """
 
-    __slots__ = ("_live",)
+    __slots__ = ("_closing", "_live", "_origin_pid")
 
     def __init__(self) -> None:
+        self._origin_pid = os.getpid()
+        self._closing = False
         self._live: set[OperationAdmission] = set()
 
     @contextmanager
     def operation(self) -> Iterator[OperationAdmission]:
-        admission = OperationAdmission(parent=_ADMISSION.get())
+        admission = OperationAdmission(parent=_ADMISSION.get(), group=self)
         with AUTHORITY_LOCK:
+            if self._closing or self._origin_pid != os.getpid():
+                admission._state = "revoked"
             self._live.add(admission)
         token = _ADMISSION.set(admission)
         try:
@@ -111,6 +135,13 @@ class OperationGroup:
         with AUTHORITY_LOCK:
             for admission in list(self._live):
                 admission.revoke()
+
+    def begin_close(self) -> None:
+        """Irreversibly close automatic admission before consumer draining starts."""
+        with AUTHORITY_LOCK:
+            self._closing = True
+            for admission in self._live:
+                admission._state = "revoked"
 
 
 class _OperationWaiter(asyncio.Future[Any]):
@@ -145,27 +176,45 @@ class _AdmittedOperation[ResultT]:
     def cancel(self, msg: str | None = None) -> bool:
         """Revoke first, then cancel the backing work; the result settles per backing kind.
 
-        Thread-backed work settles at once (the thread runs to its end and is refused at
-        the gate); task-backed work settles only when the task exits, so an owner that
-        detached it releases its slot no earlier than the task does.
+        Ownership settles only when backing work actually terminates. A cancelled
+        thread proxy can report cancellation while ownership remains live.
         """
         self._admission.revoke()
         return self._cancel_inner(msg)
 
     def done(self) -> bool:
-        return self._result.done()
+        return self._backing().done()
 
     def cancelled(self) -> bool:
+        # Cancellation is the caller's outcome; done() separately tracks ownership.
         return self._result.cancelled()
 
     def result(self) -> ResultT:
+        self._reconcile()
         return self._result.result()
 
     def exception(self) -> BaseException | None:
+        self._reconcile()
         return self._result.exception()
 
+    def _backing(self) -> asyncio.Future[ResultT] | ConcurrentFuture[ResultT]:
+        raise NotImplementedError
+
+    def _reconcile(self) -> None:
+        raise NotImplementedError
+
     def add_done_callback(self, callback: Callable[[Any], object], /) -> None:
-        self._result.add_done_callback(lambda _: callback(self))
+        context = copy_context()
+
+        def terminal(_: object) -> None:
+            try:
+                self._loop.call_soon_threadsafe(callback, self, context=context)
+            except RuntimeError:
+                # A closed owner loop cannot consume a notification. Backing cleanup
+                # (including executor shutdown) remains owned by the backing callback.
+                return
+
+        self._backing().add_done_callback(terminal)
 
     async def wait(self, timeout: float | None) -> bool:
         """Block the owner on an admission-bound waiter; ``False`` once ``timeout`` lapses.
@@ -173,7 +222,8 @@ class _AdmittedOperation[ResultT]:
         A lapsed timeout revokes the admission before the owner resumes, so an operation
         the owner stopped waiting for cannot release afterwards.
         """
-        if self._result.done():
+        self._reconcile()
+        if self.done():
             return True
         waiter = _OperationWaiter(self._admission, loop=self._loop)
 
@@ -186,15 +236,19 @@ class _AdmittedOperation[ResultT]:
                 return
             # A result settled in this same loop iteration is done, not lapsed: its
             # ``settle`` callback is merely queued behind this due timer.
-            if not self._result.done():
+            self._reconcile()
+            if not self.done():
                 self._admission.revoke()
-            waiter.set_result(self._result.done())
+            waiter.set_result(self.done())
 
         self._result.add_done_callback(settle)
         handle = None if timeout is None else self._loop.call_later(timeout, expire)
         try:
-            settled: bool = await waiter
-            return settled
+            await waiter
+            # Match asyncio.wait's observer semantics at owner resumption. A timer
+            # may already have revoked admission; terminal reconciliation never revives it.
+            self._reconcile()
+            return self.done()
         finally:
             if handle is not None:
                 handle.cancel()
@@ -244,9 +298,31 @@ class AdmittedWork[ResultT](_AdmittedOperation[ResultT]):
         else:
             self._result.set_result(self._inner.result())
 
+    def _backing(self) -> ConcurrentFuture[ResultT]:
+        return self._inner
+
+    def _reconcile(self) -> None:
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("admitted result requires its owner loop")
+        if self._inner.done():
+            self._copy_result()
+
     def _cancel_inner(self, msg: str | None) -> bool:
         self._inner.cancel()
-        return self._result.cancel(msg)
+        try:
+            owner_loop = asyncio.get_running_loop() is self._loop
+        except RuntimeError:
+            owner_loop = False
+        if owner_loop:
+            self._reconcile()
+            return self._result.cancel(msg)
+        # Only the owner loop mutates asyncio proxies, including explicit cancel.
+        self._loop.call_soon_threadsafe(self._cancel_proxy, msg)
+        return not self._result.done()
+
+    def _cancel_proxy(self, msg: str | None) -> None:
+        self._reconcile()
+        self._result.cancel(msg)
 
 
 class AdmittedTask[ResultT](_AdmittedOperation[ResultT]):
@@ -279,6 +355,15 @@ class AdmittedTask[ResultT](_AdmittedOperation[ResultT]):
 
     def _cancel_inner(self, msg: str | None) -> bool:
         return self._task.cancel(msg)
+
+    def _backing(self) -> asyncio.Task[ResultT]:
+        return self._task
+
+    def _reconcile(self) -> None:
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("admitted result requires its owner loop")
+        if self._task.done():
+            self._copy_result(self._task)
 
 
 def submit_ephemeral_cpu_work[ResultT](

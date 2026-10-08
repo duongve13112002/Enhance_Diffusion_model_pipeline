@@ -3,9 +3,9 @@
 Carriers are claims, not capabilities: no accessor on a carrier, attachment or plan
 returns automatic bytes, and copying or serializing one reads nothing. Automatic bytes
 exist only inside ``release_to_transport`` or ``release_to_transport_async``. Each reads
-and encodes every automatic field of the complete transport plan first, then under
-``AUTHORITY_LOCK`` checks admission, dispatch scope, lease, purge token and clock and
-commits the handoff; the transport is invoked right after the lock is released and owns
+and encodes every automatic field of the complete transport plan first. A private
+SQLite writer reservation covers fresh durable validation and the local recheck under
+``AUTHORITY_LOCK``. Both end before invocation; the transport owns
 the resolved buffers until it returns. Admission is an allowlist: the dispatch thread
 itself, or an operation admitted through ``admitted_threads`` whose token is still live.
 ``verify_material`` and ``transformed_reference`` read through the same private reader
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import threading
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn, SupportsIndex
 from weakref import WeakSet
 
 from image_correction.admitted_threads import AUTHORITY_LOCK, current_admission
+from image_correction.correction_jobs import _AUTO_REFERENCE_DISPATCH, AutoReferenceRevokedError
 
 if TYPE_CHECKING:
     from image_correction.correction_jobs import AutoReferenceLease, AutoReferenceUse
@@ -148,6 +150,8 @@ class _Scope:
     lease: AutoReferenceLease
     consumer: Callable[..., object]
     thread_ident: int
+    origin_pid: int = field(default_factory=os.getpid)
+    thread: threading.Thread = field(default_factory=threading.current_thread)
     active: bool = True
     releases: WeakSet[_Release] = field(default_factory=WeakSet)
 
@@ -159,7 +163,7 @@ def _scope() -> _Scope:
     from image_correction.correction_jobs import AutoReferenceRevokedError
 
     scope = _SCOPE.get()
-    if scope is None or not scope.active:
+    if scope is None or scope.origin_pid != os.getpid() or not scope.active:
         raise AutoReferenceRevokedError("automatic reference read requires a live dispatch")
     return scope
 
@@ -167,27 +171,51 @@ def _scope() -> _Scope:
 def _admitted(scope: _Scope) -> bool:
     """The allowlist: the dispatch thread, or an owned worker whose token is live."""
     admission = current_admission()
+    if scope.origin_pid != os.getpid():
+        return False
     if admission is not None:
         return admission.live()
-    return threading.get_ident() == scope.thread_ident
+    return (
+        threading.current_thread() is scope.thread and threading.get_ident() == scope.thread_ident
+    )
 
 
 def _check_release(scope: _Scope) -> None:
-    """The gate's checks, evaluated under ``AUTHORITY_LOCK`` right before the handoff.
+    """Local leaf checks under L after durable validation under B.
 
     The lease deadline already carries the configured safety margin
     (``expiry_safety_margin_seconds``); the clock test is ``now < deadline``.
     """
-    from image_correction.correction_jobs import AutoReferenceRevokedError
 
-    if (
-        not _admitted(scope)
-        or not scope.active
-        or scope.lease not in scope.registry.store._auto_reference_leases
-    ):
+    def local() -> bool:
+        process = os.getpid()
+        admission = current_admission()
+        grant = scope.registry._auto_reference_uses.get(scope.use)
+        return (
+            scope.origin_pid == process
+            and scope.lease.origin_pid == process
+            and scope.active
+            and scope.lease in scope.registry.store._auto_reference_leases
+            and grant is not None
+            and grant.origin_pid == process
+            and grant.active.locked()
+            and grant.dispatch_owner == [_AUTO_REFERENCE_DISPATCH.get()]
+            and (
+                admission._live_locked(process)
+                if admission is not None
+                else threading.current_thread() is scope.thread
+                and threading.get_ident() == scope.thread_ident
+            )
+        )
+
+    if not local():
         raise AutoReferenceRevokedError("automatic reference release refused")
-    scope.use.require_current()
-    if scope.registry.auto_reference_now() >= scope.lease.deadline:
+    now = scope.registry.auto_reference_now()
+    # Normalize comparison before the last local check: an aware datetime subclass
+    # or tzinfo can execute Python during comparison, just like the injected clock.
+    expired = bool(now >= scope.lease.deadline)
+    # The injected clock can reenter L. Nothing callback-bearing follows this check.
+    if not local() or expired:
         raise AutoReferenceRevokedError("automatic reference release refused")
 
 
@@ -340,10 +368,20 @@ class _Release:
         scope = self._scope
         if scope is None:
             return self._plan
-        with AUTHORITY_LOCK:
-            _check_release(scope)
-            self.handed = True
-            return self._resolved
+        from image_correction.correction_jobs import AutoReferenceRevokedError
+
+        if self.handed:
+            raise AutoReferenceRevokedError("automatic reference release was already handed")
+        with scope.registry.store._handoff_reservation():
+            scope.use.require_current()
+            with AUTHORITY_LOCK:
+                _check_release(scope)
+                if self.handed:
+                    raise AutoReferenceRevokedError(
+                        "automatic reference release was already handed"
+                    )
+                self.handed = True
+        return self._resolved
 
     def clear(self) -> None:
         self._resolved = None
