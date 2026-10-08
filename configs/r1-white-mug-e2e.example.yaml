@@ -1,5 +1,7 @@
 schema_version: "0.5"
 profile: r1_white_mug_e2e
+verification:
+  independence_scope: trust_all
 service_profile: null
 paths:
   project_root: .

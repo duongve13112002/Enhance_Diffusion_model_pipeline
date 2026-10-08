@@ -91,3 +91,5 @@ Record the environment path, interpreter identity, dependency command, effective
 - **Parallelism:** the suite runs on two `pytest-xdist` workers (`pytest-xdist==3.8.0` in `requirements-dev.txt`) and prints the 30 slowest tests.
 - **Coverage:** the 85% gate is measured on Ubuntu only. The Windows leg runs the same tests without coverage tracing.
 - **Local runs:** local full suites on the development laptop stay serial unless the PM chooses at most two workers, to limit heat.
+
+Claude VLM roles use `anthropic==1.12.1`, pinned beside google-genai in `requirements-editor.txt` (the existing cloud/editor dependency profile). Attempt 1 used the PM-installed canonical environment read-only; no installation or compatibility lock was produced. SDK behavior was checked against installed source, and CPU doubles remain distinct from live provider acceptance. See [N070](note/N070-claude-provider-implementation.md).

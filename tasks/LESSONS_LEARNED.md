@@ -62,6 +62,20 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
+### 2026-10-09: classify pytest assertion output before counting mutants
+
+- **Symptom:** the mutation harness marked a killed reservation mutant as unclassified.
+- **Root cause:** its predicate matched AssertionError but missed pytest's plain E assert output; the same mistake occurred in attempt 1.
+- **Prevention:** accept both assertion spellings, inspect every failure trace, and correct saved classifications without replaying unchanged mutants.
+- **Evidence:** [fix-round mutant table](../.tmp/claude-f1/reports/mutants.json), M6 held budget 1 versus expected 0.
+
+### 2026-10-09: partial edit scripts must be idempotent
+
+- **Symptom:** a helper rerun after a later failure duplicated imports and profile entries.
+- **Root cause:** the helper had already applied its early replacements before failing.
+- **Prevention:** assert source match counts, make every step independently restartable, and inspect the resulting diff before rerunning.
+- **Evidence:** [Claude attempt 1](R3_CLAUDE_PROVIDER_TASK.md), corrected static checks and fixtures.
+
 Add new full entries here (newest first).
 
 ### 2026-10-08 R3 integration fixture and tooling assumptions

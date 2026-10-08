@@ -148,7 +148,9 @@ def verifier(
     return VisualVerifier(
         ".",
         settings
-        or VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
+        or VisualVerifierSettings(
+            independence_scope="model", protocol="full_payload_v06", verifier_model_id="qwen-model"
+        ),
         transport,
     )
 
@@ -198,13 +200,12 @@ async def test_live_qwen_builds_exact_ordered_v06_call_without_mutating_images()
 
 
 @pytest.mark.asyncio
-async def test_different_live_model_is_independent_but_recommendation_remains_payload_only() -> (
-    None
-):
+async def test_different_same_provider_model_is_independent() -> None:
     request = verification_request(planner_model="planner-model")
     transport = RecordingTransport(valid_output())
     report = await verifier(transport).verify_live(request)
     assert report.provenance.is_independent_from_planner
+    assert report.provenance.relation == "same_provider_different_model"
     assert report.payload.recommendation == "accept"
 
 
@@ -244,7 +245,10 @@ async def test_string_json_is_bounded_and_validated() -> None:
     assert report.payload.stage == "verify"
 
     small = VisualVerifierSettings(
-        protocol="full_payload_v06", verifier_model_id="qwen-model", max_response_bytes=8
+        independence_scope="model",
+        protocol="full_payload_v06",
+        verifier_model_id="qwen-model",
+        max_response_bytes=8,
     )
     with pytest.raises(VisualVerifierError) as error:
         await verifier(RecordingTransport(raw), settings=small).verify_live(request)
@@ -255,6 +259,7 @@ async def test_string_json_is_bounded_and_validated() -> None:
 async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
     request = verification_request()
     timeout_settings = VisualVerifierSettings(
+        independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
         timeout_seconds=0.01,
@@ -276,7 +281,11 @@ async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
     task = asyncio.create_task(
         VisualVerifier(
             ".",
-            VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
+            VisualVerifierSettings(
+                independence_scope="model",
+                protocol="full_payload_v06",
+                verifier_model_id="qwen-model",
+            ),
             waiting,
         ).verify_live(request)
     )
@@ -291,6 +300,7 @@ async def test_image_hash_header_and_byte_budgets_fail_before_transport() -> Non
     request = verification_request()
     transport = RecordingTransport(valid_output())
     settings = VisualVerifierSettings(
+        independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
         max_image_bytes=len(request.source.data) - 1,

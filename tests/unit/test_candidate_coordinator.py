@@ -1761,7 +1761,6 @@ async def test_automatic_composite_completes_with_bound_stored_evidence(
         "persisted_record_not_reviewable",
         "technical_checks_missing",
         "technical_check_failed",
-        "visual_not_independent",
         "native_labels_with_composite",
     ],
 )
@@ -1902,17 +1901,6 @@ async def test_automatic_composite_missing_or_mismatched_evidence_pauses(
     elif defect.startswith("visual_"):
         if defect == "visual_missing":
             visual = None
-        elif defect == "visual_not_independent":
-            visual = visual.model_copy(
-                update={
-                    "provenance": visual.provenance.model_copy(
-                        update={
-                            "verifier_provider_id": visual.provenance.planner_provider_id,
-                            "verifier_model_id": visual.provenance.planner_model_id,
-                        }
-                    )
-                }
-            )
         else:
             field, value = (
                 ("candidate_sha256", raw.descriptor.sha256)
@@ -2611,3 +2599,65 @@ async def test_review_accept_requires_bound_persisted_report(
         job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
     )
     assert rejected.state is CorrectionJobState.CANDIDATE_QUEUED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["trust_all", "model", "provider"])
+async def test_automatic_composite_self_verification_obeys_scope(project_tmp, scope: str) -> None:
+    from test_composite_pipeline import _compose, _strategy
+    from test_support_assembly import SOURCE
+
+    from image_correction.result_gate import (
+        CandidateExecutionStatus,
+        ResultGateInput,
+        apply_result_gate,
+    )
+
+    binding, _, _ = _compose(_strategy())
+    result = _with_job(binding.runner(binding.work), "self-verification")
+    assert result.visual_report is not None
+    values = result.visual_report.provenance.model_dump()
+    values.pop("relation")
+    values.update(
+        independence_scope=scope,
+        verifier_provider_id=values["planner_provider_id"],
+        verifier_model_id=values["planner_model_id"],
+    )
+    provenance = type(result.visual_report.provenance).model_validate(values)
+    visual = result.visual_report.model_copy(update={"provenance": provenance})
+    decision = apply_result_gate(
+        ResultGateInput(
+            execution_status=CandidateExecutionStatus.READY,
+            requirements=binding.work.requirements,
+            preservation_goals=binding.work.preservation_goals,
+            preservation_mode=binding.work.requested_preservation_mode,
+            exact_pixel_evidence=False,
+            technical_report=result.technical_report,
+            visual_report=visual,
+        )
+    )
+    result = result.model_copy(update={"visual_report": visual, "final_decision": decision})
+    assert not decision.independent_visual_evidence
+    assert provenance.relation == "same_model"
+    store = job_store(project_tmp)
+    selected = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    if scope == "trust_all":
+        assert outcome.state is CorrectionJobState.COMPLETED
+        assert outcome.reason_code == "candidate_accepted_automatically"
+    else:
+        assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    record = store.candidates_for_job(job.job_id)[0]
+    summary = json.loads(store.read_artifact(record.result_artifact_id))
+    assert summary["visual_report"]["provenance"]["relation"] == "same_model"
+    assert summary["visual_report"]["provenance"]["independence_scope"] == scope
+    assert summary["final_decision"]["independent_visual_evidence"] is False

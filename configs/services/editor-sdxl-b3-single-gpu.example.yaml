@@ -10,6 +10,8 @@
 # profiles").
 schema_version: '0.5'
 profile: sdxl_editor_service_example
+verification:
+  independence_scope: trust_all
 service_profile: editor
 loopback_test_security: null
 # B3 qualifier override (docs/deployment.md section 10): set an explicit owned .tmp run,

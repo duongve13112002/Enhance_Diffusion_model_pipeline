@@ -73,7 +73,7 @@ def invocation(
 def descriptor(kind: PlannerProviderKind) -> PlannerProviderDescriptor:
     if kind is PlannerProviderKind.QWEN:
         return PlannerProviderDescriptor(
-            provider_id="qwen-primary",
+            provider_id="qwen-requirement-planner",
             provider_kind=kind,
             model_id="qwen35-2b",
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
@@ -215,7 +215,7 @@ def test_review_rebuild_preserves_legacy_upgrade_provenance() -> None:
         enhanced=work.enhanced_prompt,
         payload=RequirementPlannerPayload.model_validate_json(valid_payload()),
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
@@ -475,8 +475,8 @@ async def test_unbound_replies_repair_once_then_use_one_enabled_fallback() -> No
     assert fallback.calls == [PlannerAttemptKind.FALLBACK]
     assert result.fallback_used
     assert [item.provider_id for item in result.ledger.planner_attempts] == [
-        "qwen-primary",
-        "qwen-primary",
+        "qwen-requirement-planner",
+        "qwen-requirement-planner",
         "gemini-fallback",
     ]
 
@@ -545,8 +545,8 @@ async def test_request_without_cloud_consent_never_dispatches_enabled_fallback()
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     assert fallback.calls == []
     assert [item.provider_id for item in result.ledger.planner_attempts] == [
-        "qwen-primary",
-        "qwen-primary",
+        "qwen-requirement-planner",
+        "qwen-requirement-planner",
     ]
 
 
@@ -609,7 +609,9 @@ async def test_concurrent_requests_keep_cloud_consent_isolated() -> None:
     assert qwen.calls.count(PlannerAttemptKind.NORMAL) == 2
     assert qwen.calls.count(PlannerAttemptKind.REPAIR) == 2
     assert fallback.calls == [PlannerAttemptKind.FALLBACK]
-    assert all(item.provider_id == "qwen-primary" for item in denied.ledger.planner_attempts)
+    assert all(
+        item.provider_id == "qwen-requirement-planner" for item in denied.ledger.planner_attempts
+    )
 
 
 def test_planning_invocation_requires_explicit_strict_cloud_consent() -> None:

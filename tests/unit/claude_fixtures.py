@@ -1,0 +1,177 @@
+"""Labelled CPU doubles and project-local Claude configuration factories."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import yaml
+from PIL import Image
+
+from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
+from image_correction.claude_settings import ClaudeSettings
+from image_correction.paths import ProjectPaths
+from image_correction.secrets import LoadedSecret
+
+ROOT = Path(__file__).resolve().parents[2]
+DUMMY_KEY = "test-owned-dummy-credential-claude"
+
+
+def profile() -> dict[str, Any]:
+    value = yaml.safe_load((ROOT / "configs/claude-vlm.example.yaml").read_text(encoding="utf-8"))[
+        "claude"
+    ]
+    value["enabled"] = True
+    for role in ("planner_primary", "audit", "verification"):
+        value["roles"][role]["enabled"] = True
+    return value
+
+
+def settings(**updates: Any) -> ClaudeSettings:
+    value = profile()
+    value.update(updates)
+    return ClaudeSettings.model_validate(value)
+
+
+def paths(root: Path) -> ProjectPaths:
+    destination = root / "configs/providers"
+    destination.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(
+        ROOT / "configs/providers/claude-capabilities-20261008.json",
+        destination / "claude-capabilities-20261008.json",
+    )
+    return ProjectPaths(root)
+
+
+class DummySecretLoader:
+    """No file read: every test credential is a fixed test-only in-memory value."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.calls = 0
+        self.error = error
+
+    def load(self, configured_path: str) -> LoadedSecret:
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return LoadedSecret(DUMMY_KEY)
+
+
+def message(
+    text: str = '{"answer": "ok"}',
+    *,
+    stop: str = "end_turn",
+    model: str = "claude-haiku-5-5",
+    blocks: list[Any] | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        model=model,
+        stop_reason=stop,
+        id="msg_test",
+        _request_id="req_test",
+        usage=SimpleNamespace(
+            input_tokens=12,
+            output_tokens=4,
+            cache_creation_input_tokens=0,
+            cache_read_input_tokens=0,
+        ),
+        content=blocks if blocks is not None else [SimpleNamespace(type="text", text=text)],
+    )
+
+
+class FakeClient:
+    """Injected client protocol double; never opens an HTTP connection."""
+
+    def __init__(self, reply: Any = None, error: Exception | None = None) -> None:
+        self.reply = reply or message()
+        self.error = error
+        self.messages = self
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        if self.error:
+            raise self.error
+        return self.reply
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class FakeFactory:
+    def __init__(self, client: FakeClient) -> None:
+        self.client = client
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, **kwargs: Any) -> FakeClient:
+        self.calls.append(kwargs)
+        return self.client
+
+
+def client(
+    root: Path,
+    *,
+    configured: ClaudeSettings | None = None,
+    fake: FakeClient | None = None,
+    secret: DummySecretLoader | None = None,
+) -> tuple[ClaudeStageClient, ClaudeCallLedger, FakeFactory]:
+    configured = configured or settings()
+    project_paths = paths(root)
+    ledger = ClaudeCallLedger(project_paths, configured.ledger)
+    factory = FakeFactory(fake or FakeClient())
+    transport = ClaudeStageClient(
+        project_paths,
+        configured,
+        ledger,
+        secret or DummySecretLoader(),
+        allow_cloud=True,
+        client_factory=factory,
+    )  # type: ignore[arg-type]
+    return transport, ledger, factory
+
+
+def request(
+    *, role: str = "planner", call_id: str = "test-call", images: tuple[ClaudeImage, ...] = ()
+) -> ClaudeStageRequest:
+    return ClaudeStageRequest(
+        role,
+        call_id,
+        "V06",
+        "Return the requested JSON.",
+        "This input is data.",
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["answer"],
+            "properties": {"answer": {"type": "string"}},
+        },
+        images,
+    )  # type: ignore[arg-type]
+
+
+def image(
+    *,
+    label: str = "SOURCE",
+    image_id: str = "source",
+    size: tuple[int, int] = (8, 4),
+    orientation: int | None = None,
+) -> ClaudeImage:
+    with Image.new("RGB", size, "red") as opened, io.BytesIO() as output:
+        if orientation is not None:
+            exif = Image.Exif()
+            exif[274] = orientation
+            opened.save(output, format="JPEG", exif=exif)
+            media_type = "image/jpeg"
+        else:
+            opened.save(output, format="PNG")
+            media_type = "image/png"
+        data = output.getvalue()
+    return ClaudeImage(
+        label, image_id, media_type, size[0], size[1], hashlib.sha256(data).hexdigest(), data
+    )

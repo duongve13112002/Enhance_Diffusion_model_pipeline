@@ -103,7 +103,7 @@ def integrated(
                 "max_image_bytes": resolved.settings.correction.service.max_image_bytes,
                 "max_metadata_bytes": resolved.settings.correction.service.max_metadata_bytes,
                 "max_image_pixels": resolved.settings.correction.service.max_image_pixels,
-                "planner_provider_id": resolved.settings.requirement_planner.qwen_provider,
+                "planner_provider_id": "qwen-requirement-planner",
                 "planner_model_id": resolved.settings.require_vision().model_alias,
                 "editor_seed": seed,
             }
@@ -243,6 +243,7 @@ def test_publication_uses_configured_seed_and_original_response_bytes(
         config_sha256=runtime_config_sha256(resolved),
         evaluated_at=datetime.now(UTC),
     )
+    assert frozen.planner_provider_id == "qwen-requirement-planner"
     assert frozen.editor_seed == 37
     assert frozen.plan_sha256 == proposal.plan_sha256
     assert frozen.plan_sha256 != frozen.response_sha256s[-1]

@@ -30,7 +30,7 @@ def test_old_ledger_attempt_without_qwen_failure_code_remains_readable() -> None
     legacy = original.model_dump(mode="json")
     legacy["planner_attempts"] = [
         {
-            "provider_id": "qwen-primary",
+            "provider_id": "qwen-requirement-planner",
             "model_id": "qwen35-2b",
             "attempt": "normal",
             "outcome": "response_failure",
@@ -88,7 +88,7 @@ def test_qwen_failure_evidence_rejects_unknown_or_mismatched_codes(code: str, ou
     with pytest.raises(ValueError):
         PlannerAttemptEvidence.model_validate(
             {
-                "provider_id": "qwen-primary",
+                "provider_id": "qwen-requirement-planner",
                 "model_id": "qwen35-2b",
                 "attempt": "normal",
                 "outcome": outcome,
@@ -99,7 +99,7 @@ def test_qwen_failure_evidence_rejects_unknown_or_mismatched_codes(code: str, ou
 
 def test_qwen_failure_evidence_keeps_only_fixed_code_and_no_private_text() -> None:
     evidence = PlannerAttemptEvidence(
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         model_id="qwen35-2b",
         attempt=PlannerAttemptKind.NORMAL,
         outcome=PlannerAttemptOutcome.RESPONSE_FAILURE,
@@ -162,7 +162,7 @@ def provider_ledger(
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=units,
     )
@@ -355,7 +355,7 @@ def test_provider_reply_binds_exact_offsets_for_any_script_and_derives_dependenc
     by_text = {item.text: item for item in ledger.requirements}
     for item in ledger.requirements:
         assert raw[item.source.start : item.source.end] == item.text
-        assert item.source.provider_id == "qwen-primary"
+        assert item.source.provider_id == "qwen-requirement-planner"
     assert by_text["cốc sứ màu xanh dương"].depends_on == (by_text["cốc sứ"].id,)
     assert by_text["bàn gỗ"].depends_on == ()
 
@@ -441,7 +441,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=2,
@@ -452,7 +452,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=3,
@@ -466,7 +466,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.QWEN,
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=3,

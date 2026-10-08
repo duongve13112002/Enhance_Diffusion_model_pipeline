@@ -603,6 +603,7 @@ def test_production_facts_preserve_the_configured_candidate_window(
         lambda *_args: SimpleNamespace(capability_id="labelled-capability-double"),
     )
     facts = production_route_facts(resolved, run.settings.route(SDXL))
+    assert facts.qwen_provider_id == "qwen-requirement-planner"
     assert facts.candidate_timeout_seconds == 1000.0
     assert facts.dispatch_timeout_seconds == 1420.0
 

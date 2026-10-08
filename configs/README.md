@@ -348,3 +348,15 @@ An `openai_images_edit` durable-correction route (R2 WP7) is selected by configu
 The loopback mocks under `tests/support/` are test doubles only. No profile may point at them.
 
 `correction.service.job_timeout_seconds` and `CorrectionApiLimits.max_deadline_seconds` share a safety-bound maximum of 86,400 seconds; values must be positive and finite. Profiles above this ceiling refuse at load. The API default remains 3,600 seconds; correction-serve uses the explicitly configured job deadline (for example 4,800 in linux-h200.yaml). This retains tracked profile semantics and avoids an unrelated profile-budget reduction.
+
+## Claude VLM roles and verifier trust
+
+[claude-vlm.example.yaml](claude-vlm.example.yaml) provides the complete disabled Claude block. Development and H200 profiles also declare `claude-haiku-5-5`, disabled unless the operator enables cloud policy and explicit roles. All fields must be present; unsupported model IDs or snapshot combinations refuse setup. Enabling Claude audit refuses until a provider-neutral approval receipt exists; its role flag remains false. Configure project-contained credential, capability, ledger and evidence paths; agents must never inspect credential files. The durable ledger is separate from Gemini and bounds all three roles together.
+
+Every runtime profile must declare `verification.independence_scope`. The current choice is `trust_all`: same-model verification may pass while evidence records `same_model` and an independence flag of false. `model` requires different provider/model identities; `provider` requires different explicit provider identities. Missing or unknown settings refuse. Changing this setting changes profile/evidence hashes and requires requalification; it does not alter route selection.
+
+Install the pinned cloud dependency through the PM-managed environment profile (`anthropic==1.12.1` in `requirements-editor.txt`). Remove inherited Anthropic SDK environment overrides before startup. The client refuses redirects, retries and raw HTTP-core DEBUG tracing. Output cap, timeouts, request/image limits, thinking, effort, sampling, caching and geography are explicit settings checked against the hash-bound snapshot. Audit/verification require canonical EXIF orientation upstream. See [N070](../docs/note/N070-claude-provider-implementation.md) for precise refusal, evidence and qualification boundaries.
+
+Caching requires an explicit `prompt_cache_ttl`: null when off, `5m` or `1h` for system caching.
+
+The bounded smoke command is `python scripts/claude_vlm_smoke.py --project-root <project_root> --config configs/claude-vlm.example.yaml`. Default mode performs no calls and does not read a key. Adding `--live` explicitly authorizes at most four HTTP calls (Models API included); it still requires an enabled role and `policy.allow_cloud`, stops at the first failure and reports ledger counts. The script has not been executed by this implementation attempt.

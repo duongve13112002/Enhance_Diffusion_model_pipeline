@@ -1,0 +1,433 @@
+"""Fix-round CPU regressions: explicit identities, authorization and owned results."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from image_correction.claude_audit import ClaudeAuditExecutionError, ClaudeAuditService
+from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_client import ClaudeStageCompletion
+from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.result_gate import apply_result_gate
+from image_correction.verification_contracts import VerificationProvenance
+from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+from image_correction.visual_verifier import (
+    VisualVerifier,
+    VisualVerifierError,
+    VisualVerifierSettings,
+)
+from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.unit.claude_fixtures import ROOT, DummySecretLoader, client, image, profile, request
+from tests.unit.test_observation_audit import _invocation
+from tests.unit.test_observation_audit import ledger as trusted_ledger
+from tests.unit.test_result_gate import gate, visual_report
+from tests.unit.test_visual_verifier import verification_request as visual_request
+
+
+def provenance(planner: str, verifier: str, same: bool, scope: str) -> VerificationProvenance:
+    return VerificationProvenance.model_validate(
+        {
+            "planner_provider_id": planner,
+            "verifier_provider_id": verifier,
+            "planner_model_id": "model",
+            "verifier_model_id": "model" if same else "other-model",
+            "independence_scope": scope,
+            "verifier_runtime_revision": "anthropic-1.12.1" if verifier == "claude-api" else None,
+            "evidence_source": "live_service",
+            "prompt_revision": "V06",
+            "prompt_sha256": "a" * 64,
+            "source_sha256": "b" * 64,
+            "candidate_sha256": "c" * 64,
+        }
+    )
+
+
+@pytest.mark.parametrize("scope", ["trust_all", "model", "provider"])
+@pytest.mark.parametrize(
+    "planner,verifier",
+    [
+        ("qwen-requirement-planner", "qwen"),
+        ("gemini-flash-lite-planner", "gemini"),
+        ("claude-api", "claude-api"),
+        ("qwen-requirement-planner", "claude-api"),
+    ],
+)
+@pytest.mark.parametrize("same", [False, True])
+def test_real_producer_identity_policy_table(
+    planner: str, verifier: str, same: bool, scope: str
+) -> None:
+    p = provenance(planner, verifier, same, scope)
+    cross = planner == "qwen-requirement-planner" and verifier == "claude-api"
+    relation = (
+        "different_provider" if cross else "same_model" if same else "same_provider_different_model"
+    )
+    trust = (
+        scope == "trust_all"
+        or (scope == "model" and relation != "same_model")
+        or (scope == "provider" and cross)
+    )
+    assert p.relation == relation and p.model_dump()["relation"] == relation
+    assert p.is_trusted_verifier == trust
+    assert p.is_independent_from_planner == (trust and relation != "same_model")
+
+
+@pytest.mark.parametrize(
+    "unknown", ["configured_vision", "openai_compatible", "unknown", "qwen2", "qwen\u200b"]
+)
+@pytest.mark.parametrize("side", ["planner", "verifier"])
+def test_unknown_and_transport_provider_ids_refuse(unknown: str, side: str) -> None:
+    with pytest.raises(ValueError, match="provider"):
+        provenance(
+            unknown if side == "planner" else "qwen",
+            unknown if side == "verifier" else "qwen",
+            True,
+            "trust_all",
+        )
+
+
+def test_provider_scope_final_decision_has_consistent_facts() -> None:
+    report = visual_report(same_model=True)
+    raw = report.provenance.model_dump() | {
+        "independence_scope": "provider",
+        "verifier_model_id": "other",
+        "relation": "same_provider_different_model",
+    }
+    p = VerificationProvenance.model_validate(raw)
+    decision = apply_result_gate(gate(report.model_copy(update={"provenance": p})))
+    assert not decision.independent_visual_evidence and not decision.trusted_visual_evidence
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_reservation_releases_committed_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, budget, factory = client(tmp_path)
+    entered, release = Event(), Event()
+    reserve = budget.reserve
+
+    def held(*args):
+        entered.set()
+        assert release.wait(10)
+        return reserve(*args)
+
+    monkeypatch.setattr(budget, "reserve", held)
+    task = asyncio.create_task(transport.complete(request(), dict))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.counts()["consumed_or_held"] == 0
+    assert budget.counts()["in_flight"] == 0
+    assert factory.client.closed and not factory.client.calls
+
+
+@pytest.mark.asyncio
+async def test_dispatch_environment_change_after_prepare_with_injected_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, budget, factory = client(tmp_path)
+
+    class InjectingLoader(DummySecretLoader):
+        def load(self, configured_path):
+            result = super().load(configured_path)
+            monkeypatch.setenv("ANTHROPIC_BASE_URL", "")
+            return result
+
+    transport._secret_loader = InjectingLoader()
+    with pytest.raises(ClaudeSetupError, match="environment"):
+        await transport.complete(request(), dict)
+    assert not factory.calls and budget.counts()["consumed_or_held"] == 0
+
+
+@pytest.mark.parametrize("field", ["gemini_call_ledger_path", "diagnostic"])
+def test_claude_ledger_separation_is_required(field: str) -> None:
+    import yaml
+
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw["claude"]["ledger"]["path"] = "./runs/shared-ledger.sqlite3"
+    if field == "diagnostic":
+        raw["vlm_diagnostic"]["call_ledger_path"] = "./runs/shared-ledger.sqlite3"
+    else:
+        raw["requirement_planner"]["gemini_call_ledger_path"] = "./runs/shared-ledger.sqlite3"
+    with pytest.raises(ValidationError, match="own durable call ledger"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_claude_example_loads() -> None:
+    configured = load_runtime_settings("configs/claude-vlm.example.yaml", ROOT)
+    assert configured.settings.verification.independence_scope == "trust_all"
+    assert configured.settings.claude is not None and not configured.settings.claude.enabled
+
+
+def test_claude_audit_configuration_and_public_role_refuse_before_spend(tmp_path: Path) -> None:
+    import yaml
+
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw["policy"]["allow_cloud"] = True
+    raw["claude"] = profile()
+    with pytest.raises(ValidationError, match="provider-neutral audit receipt"):
+        RuntimeSettings.model_validate(raw)
+    transport, budget, factory = client(tmp_path)
+    auditor = ClaudeAuditService(
+        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
+    )
+    invoked = _invocation(tmp_path, trusted_ledger())
+    supplied = image(size=(64, 64))
+    Path(invoked.source_image.path).write_bytes(supplied.data)
+    invoked = replace(
+        invoked,
+        source_image=replace(
+            invoked.source_image,
+            manifest=replace(invoked.source_image.manifest, sha256=supplied.sha256),
+        ),
+        request=invoked.request.model_copy(
+            update={
+                "source_sha256": supplied.sha256,
+                "policy": invoked.request.policy.model_copy(update={"allow_cloud": True}),
+            }
+        ),
+    )
+    with pytest.raises(ClaudeAuditExecutionError, match="provider-neutral audit receipt"):
+        auditor.audit(invoked)
+    assert not factory.calls and budget.counts()["consumed_or_held"] == 0
+
+
+def test_audit_persist_is_identical_only_idempotent(tmp_path: Path) -> None:
+    transport, _, _ = client(tmp_path)
+    auditor = ClaudeAuditService(
+        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
+    )
+    invoked = _invocation(tmp_path, trusted_ledger())
+    content = '{"answer":"ok"}'
+    completion = ClaudeStageCompletion(
+        {}, content, hashlib.sha256(content.encode()).hexdigest(), {}
+    )
+    first = auditor._persist(invoked, completion, "observe")
+    assert auditor._persist(invoked, completion, "observe") == first
+    path = tmp_path / first.relative_path
+    path.write_bytes(b"different")
+    with pytest.raises(ClaudeAuditExecutionError) as refused:
+        auditor._persist(invoked, completion, "observe")
+    assert refused.value.code == "claude-audit-artifact-collision"
+    assert path.read_bytes() == b"different"
+
+
+def test_claude_composition_denies_job_cloud_before_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.claude_runtime as module
+
+    calls = []
+    monkeypatch.setattr(
+        module, "claude_stage_client_from_settings", lambda *args: calls.append(args)
+    )
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            claude=SimpleNamespace(
+                enabled=True, roles=SimpleNamespace(verification=SimpleNamespace(enabled=True))
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="cloud"):
+        visual_pipeline_verifier_from_settings(
+            resolved,
+            context=object(),
+            reviewed_plan=object(),
+            authority=object(),
+            allow_cloud=False,
+        )
+    assert not calls
+
+
+@pytest.mark.asyncio
+async def test_claude_public_verifier_denies_job_cloud_before_spend(tmp_path: Path) -> None:
+    from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+
+    transport, budget, factory = client(tmp_path)
+    verifier = VisualVerifier(
+        ROOT,
+        VisualVerifierSettings(
+            independence_scope="trust_all",
+            verifier_provider_id="claude-api",
+            verifier_model_id="claude-haiku-5-5",
+            verifier_runtime_revision="anthropic-1.12.1",
+            protocol="full_payload_v06",
+        ),
+        ClaudeVisualVerifierTransport(transport),
+    )
+    with pytest.raises(VisualVerifierError, match="cloud"):
+        await verifier.verify_live(visual_request())
+    assert not factory.calls and budget.counts()["consumed_or_held"] == 0
+
+
+def test_claude_inline_denies_unbound_request_policy_before_images(tmp_path: Path) -> None:
+    from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+
+    transport, budget, factory = client(tmp_path)
+    cloud = ClaudeVisualVerifierTransport(transport)
+    with pytest.raises(ValueError, match="cloud"):
+        cloud.complete_inline(
+            system_text="x", user_text="x", images=(), owner_run_id="no-cloud", response_schema={}
+        )
+    assert not factory.calls and budget.counts()["consumed_or_held"] == 0
+
+
+@pytest.mark.asyncio
+async def test_http_timeout_keeps_typed_timeout_without_raw_exception() -> None:
+    import httpx2
+
+    from image_correction.claude_client import safe_claude_http_transport
+
+    async def fail(request):
+        raise httpx2.ReadTimeout("test-only-sensitive-error", request=request)
+
+    boundary = safe_claude_http_transport("dummy", 4096, httpx2.MockTransport(fail))
+    try:
+        with pytest.raises(httpx2.TimeoutException) as refused:
+            await boundary.handle_async_request(httpx2.Request("POST", "https://test.invalid"))
+        assert "test-only-sensitive-error" not in str(refused.value)
+    finally:
+        await boundary.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["ledger", "setup", "credential"])
+async def test_planner_setup_ledger_refusal_is_typed_and_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from image_correction.claude_call_ledger import ClaudeLedgerError
+    from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
+    from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
+    from image_correction.requirement_planner import (
+        PlannerProviderError,
+        render_requirement_planner_prompt,
+    )
+    from tests.unit.test_requirement_planner import invocation
+
+    transport, budget, factory = client(tmp_path)
+
+    def refuse(*args):
+        raise ClaudeLedgerError()
+
+    if failure == "ledger":
+        monkeypatch.setattr(budget, "reserve", refuse)
+    elif failure == "setup":
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "")
+    else:
+        from image_correction.secrets import SecretLoadError
+
+        transport._secret_loader = DummySecretLoader(SecretLoadError())
+    provider = ClaudeRequirementPlannerProvider(transport)
+    invoked = invocation(allow_cloud=True)
+    prompt = render_requirement_planner_prompt(
+        invoked,
+        attempt=PlannerAttemptKind.NORMAL,
+        previous_content=None,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+    )
+    with pytest.raises(PlannerProviderError) as refused:
+        await provider.complete(
+            invocation=invoked, prompt=prompt, attempt=PlannerAttemptKind.NORMAL
+        )
+    assert refused.value.outcome == PlannerAttemptOutcome.PROVIDER_FAILURE
+    if failure == "ledger":
+        assert factory.client.closed and not factory.client.calls
+    else:
+        assert not factory.calls
+
+
+def test_local_images_route_denies_cloud_verifier_before_factory(tmp_path: Path) -> None:
+    from image_correction.openai_images_correction_route import (
+        OpenAIImagesCorrectionRouteError,
+        OpenAIImagesCorrectionRouteExecutor,
+    )
+
+    transport, budget, factory = client(tmp_path)
+    invoked = _invocation(tmp_path, trusted_ledger())
+    source = b"test-source"
+    capabilities = object()
+    authorization = SimpleNamespace(
+        job_id="job",
+        support_request=SimpleNamespace(policy=invoked.request.policy, capabilities=capabilities),
+    )
+    route = object.__new__(OpenAIImagesCorrectionRouteExecutor)
+    route._cloud_editor = False
+    route._capabilities = capabilities
+    route._resolved = SimpleNamespace(
+        settings=SimpleNamespace(correction=None, claude=transport.settings)
+    )
+    route._runtime_loader = lambda: SimpleNamespace(
+        load_request_assets=lambda *args, **kwargs: SimpleNamespace(
+            request=invoked.request, source_bytes=source, references=()
+        )
+    )
+    route._registry = SimpleNamespace(validate_destination_now=lambda *args, **kwargs: None)
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="cloud verification"):
+        route._revalidate(authorization, source_sha256=hashlib.sha256(source).hexdigest())
+    assert not factory.calls and budget.counts()["consumed_or_held"] == 0
+
+
+def test_example_declares_existing_common_sections_explicitly() -> None:
+    import yaml
+
+    import image_correction
+
+    source_root = Path(image_correction.__file__).resolve().parents[2]
+    raw = yaml.safe_load((source_root / "configs/claude-vlm.example.yaml").read_text())
+    assert {"paths", "model_setup", "loopback_test_security"} <= raw.keys()
+
+
+@pytest.mark.parametrize("section", ["paths", "model_setup", "loopback_test_security"])
+def test_existing_common_section_override_and_refusal(section: str) -> None:
+    from image_correction.config import (
+        LoopbackTestSecuritySettings,
+        ModelSetupSettings,
+        PathSettings,
+    )
+
+    if section == "paths":
+        assert PathSettings.model_validate({"project_root": "."}).project_root == "."
+        with pytest.raises(ValidationError):
+            PathSettings.model_validate({"project_root": "outside"})
+    elif section == "model_setup":
+        value = ModelSetupSettings.model_validate(
+            {
+                "bootstrap_stale_lock_seconds": 17.0,
+                "bootstrap_lock_timeout_seconds": 23.0,
+                "hf_token_file": None,
+            }
+        )
+        assert (
+            value.bootstrap_stale_lock_seconds == 17.0
+            and value.bootstrap_lock_timeout_seconds == 23.0
+        )
+        with pytest.raises(ValidationError):
+            ModelSetupSettings.model_validate(
+                {"bootstrap_stale_lock_seconds": 0.0, "bootstrap_lock_timeout_seconds": 23.0}
+            )
+    else:
+        value = LoopbackTestSecuritySettings.model_validate(
+            {
+                "mode": "temporary_credentials_v1",
+                "credential_project_root": ".tmp/test-owned-override",
+            }
+        )
+        assert value.credential_project_root == ".tmp/test-owned-override"
+        with pytest.raises(ValidationError):
+            LoopbackTestSecuritySettings.model_validate(
+                {"mode": "temporary_credentials_v1", "credential_project_root": "outside"}
+            )

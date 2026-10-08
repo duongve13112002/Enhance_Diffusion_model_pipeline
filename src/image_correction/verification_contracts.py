@@ -228,22 +228,107 @@ class VerificationEvidenceSource(StrEnum):
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
 
 
+# Protocol-bound lineage allowlist. Transport/configuration names are not providers.
+# Unknown IDs refuse; no model-name inference participates in independence.
+_PROVIDER_LINEAGES = {
+    "qwen": "qwen",
+    "qwen-requirement-planner": "qwen",
+    "anthropic": "claude",
+    "codex": "codex",
+    "codex-replay": "codex",
+    "human-review": "human",
+    "gemini": "gemini",
+    "gemini-flash-lite-planner": "gemini",
+    "gemini-diagnostic": "gemini",
+    "gemini-developer-api": "gemini",
+    "gemini_developer_api": "gemini",
+    "gemini-fallback": "gemini",
+    "claude-api": "claude",
+    "claude-api-planner": "claude",
+    "claude": "claude",
+}
+
+
+def provider_lineage_identity(provider_id: str) -> str:
+    try:
+        return _PROVIDER_LINEAGES[provider_id]
+    except KeyError:
+        raise ValueError("verification provider identity is not allowlisted") from None
+
+
+VerificationIndependenceScope = Literal["trust_all", "model", "provider"]
+VerificationRelation = Literal["same_model", "same_provider_different_model", "different_provider"]
+
+
+def verification_relation(
+    planner_provider: str, planner_model: str, verifier_provider: str, verifier_model: str
+) -> VerificationRelation:
+    if provider_lineage_identity(planner_provider) != provider_lineage_identity(verifier_provider):
+        return "different_provider"
+    return "same_model" if planner_model == verifier_model else "same_provider_different_model"
+
+
+def verification_trust(
+    relation: VerificationRelation, scope: VerificationIndependenceScope
+) -> bool:
+    """One policy derivation shared by provenance and acceptance consumers."""
+    if relation not in {"same_model", "same_provider_different_model", "different_provider"}:
+        raise ValueError("verification relation is invalid")
+    if scope == "trust_all":
+        return True
+    if scope == "model":
+        return relation != "same_model"
+    if scope == "provider":
+        return relation == "different_provider"
+    raise ValueError("verification independence scope is invalid")
+
+
 class VerificationProvenance(VerificationModel):
     """Trusted application metadata kept outside model-produced verifier JSON."""
 
+    independence_scope: VerificationIndependenceScope
+    relation: VerificationRelation
     verifier_provider_id: RegistryId
     verifier_model_id: RegistryId
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
     evidence_source: VerificationEvidenceSource
+    verifier_runtime_revision: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V01", "OBSERVATION_VERIFY_V02"]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest
     candidate_sha256: Sha256Digest
     replay_reviewed: StrictBool = False
 
+    @model_validator(mode="before")
+    @classmethod
+    def derive_relation(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            fields = (
+                "planner_provider_id",
+                "planner_model_id",
+                "verifier_provider_id",
+                "verifier_model_id",
+            )
+            identities = [value.get(field) for field in fields]
+            if all(isinstance(identity, str) for identity in identities):
+                result = dict(value)
+                expected = verification_relation(*(str(identity) for identity in identities))
+                if "relation" in result and result["relation"] != expected:
+                    raise ValueError("verification relation must match explicit identities")
+                result["relation"] = expected
+                return result
+        return value
+
     @model_validator(mode="after")
     def validate_replay_boundary(self) -> Self:
+        if (
+            provider_lineage_identity(self.verifier_provider_id) == "claude"
+            and self.verifier_runtime_revision != "anthropic-1.12.1"
+        ):
+            raise ValueError("Claude verification must bind the pinned SDK revision")
         is_replay = self.evidence_source in {
             VerificationEvidenceSource.REVIEWED_REPLAY,
             VerificationEvidenceSource.LUNA_AGENT_SIMULATION,
@@ -258,13 +343,16 @@ class VerificationProvenance(VerificationModel):
 
         if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
             return False
-        return (
-            self.verifier_provider_id,
-            self.verifier_model_id,
-        ) != (
-            self.planner_provider_id,
-            self.planner_model_id,
+        return self.relation != "same_model" and verification_trust(
+            self.relation, self.independence_scope
         )
+
+    @property
+    def is_trusted_verifier(self) -> bool:
+        """Apply configured trust without mislabelling same-model evidence as independent."""
+        if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
+            return False
+        return verification_trust(self.relation, self.independence_scope)
 
 
 class VerificationReport(VerificationModel):

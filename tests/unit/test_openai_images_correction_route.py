@@ -93,11 +93,13 @@ def qwen_dispatch(
     @dataclass
     class SupportDouble:
         reviewed_plan: Any
+        policy: Any = None
         sam_timeout_seconds: float = 60.0
         deadline_monotonic: float = 0.0
 
     support = SupportDouble(
-        SimpleNamespace(provenance=SimpleNamespace(source_sha256=request.source.descriptor.sha256))
+        SimpleNamespace(provenance=SimpleNamespace(source_sha256=request.source.descriptor.sha256)),
+        policy=SimpleNamespace(allow_cloud=False),
     )
     authorization = SimpleNamespace(
         authorization_id="test-qwen-authorization",

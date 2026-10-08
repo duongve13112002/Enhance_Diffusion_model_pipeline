@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
 
 from pydantic import (
     Field,
@@ -384,6 +384,25 @@ class QwenVisualVerifierTransport:
             self._owned_clients.stop()
 
 
+class VisualProviderTransport(Protocol):
+    @property
+    def evidence_store(self) -> VisualEvidenceStore: ...
+
+    async def __call__(self, call: VisualVerifierCall) -> object: ...
+
+    def close(self) -> None: ...
+
+    def complete_inline(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]: ...
+
+
 class PipelineVisualVerifier:
     """Synchronous CorrectionPipeline adapter for a reviewed visual context."""
 
@@ -394,13 +413,15 @@ class PipelineVisualVerifier:
         reviewed_plan: ReviewedPlanReplay,
         authority: RegistryResolvedReview,
         verifier: VisualVerifier,
-        transport: QwenVisualVerifierTransport,
+        transport: VisualProviderTransport,
+        allow_cloud: bool = False,
     ) -> None:
         self._context = context
         self._reviewed_plan = reviewed_plan
         self._authority = authority
         self._verifier = verifier
         self._transport = transport
+        self._allow_cloud = allow_cloud is True
 
     @property
     def evidence_store(self) -> VisualEvidenceStore:
@@ -422,6 +443,7 @@ class PipelineVisualVerifier:
             reviewed_plan=self._reviewed_plan,
             authority=self._authority,
             final_candidate=final_candidate,
+            allow_cloud=self._allow_cloud,
         )
         try:
             asyncio.get_running_loop()
@@ -464,6 +486,7 @@ def build_visual_verification_request(
     reviewed_plan: ReviewedPlanReplay,
     authority: RegistryResolvedReview,
     final_candidate: ImagePayload | None = None,
+    allow_cloud: bool = False,
 ) -> VisualVerificationRequest:
     """Build exact verification inputs without adding planning or transfer permissions.
 
@@ -560,6 +583,7 @@ def build_visual_verification_request(
     return VisualVerificationRequest(
         request_id=request.request_id,
         original_prompt=context.original_prompt,
+        allow_cloud=allow_cloud,
         requirements=tuple(
             VerificationRequirementInput(
                 requirement_id=item.requirement_id,
@@ -596,9 +620,50 @@ def visual_pipeline_verifier_from_settings(
     authority: RegistryResolvedReview,
     managed_clients: ManagedQwenClientPool | None = None,
     evidence_store: VisualEvidenceStore | None = None,
+    allow_cloud: bool = False,
 ) -> PipelineVisualVerifier:
     """Compose managed or external Qwen without opening a second planning boundary."""
 
+    claude_settings = getattr(resolved.settings, "claude", None)
+    if (
+        claude_settings is not None
+        and claude_settings.enabled
+        and claude_settings.roles.verification.enabled
+    ):
+        from image_correction.claude_runtime import claude_stage_client_from_settings
+        from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+
+        if allow_cloud is not True:
+            raise ValueError("Request policy forbids cloud verification")
+        vision = resolved.settings.require_vision()
+        cloud_transport = ClaudeVisualVerifierTransport(
+            claude_stage_client_from_settings(resolved), evidence_store, allow_cloud=allow_cloud
+        )
+        verifier = VisualVerifier(
+            resolved.project_paths.root,
+            VisualVerifierSettings(
+                independence_scope=resolved.settings.verification.independence_scope,
+                verifier_provider_id="claude-api",
+                verifier_model_id=claude_settings.model_id,
+                verifier_runtime_revision="anthropic-1.12.1",
+                protocol=vision.verification_protocol,
+                timeout_seconds=claude_settings.request_timeout_seconds,
+                max_response_bytes=claude_settings.max_response_bytes,
+                max_prompt_bytes=claude_settings.max_prompt_bytes,
+                max_image_bytes=claude_settings.max_total_image_bytes,
+                max_total_image_bytes=claude_settings.max_total_image_bytes,
+                max_images=claude_settings.max_images,
+            ),
+            cloud_transport,
+        )
+        return PipelineVisualVerifier(
+            context=context,
+            reviewed_plan=reviewed_plan,
+            authority=authority,
+            verifier=verifier,
+            transport=cloud_transport,
+            allow_cloud=allow_cloud,
+        )
     vision = resolved.settings.require_vision()
     owned_clients: ManagedQwenClientPool | None = None
     if vision.deployment_mode == "managed_local":
@@ -623,6 +688,7 @@ def visual_pipeline_verifier_from_settings(
     verifier = VisualVerifier(
         resolved.project_paths.root,
         VisualVerifierSettings(
+            independence_scope=resolved.settings.verification.independence_scope,
             verifier_model_id=vision.model_alias,
             protocol=vision.verification_protocol,
             timeout_seconds=vision.request_timeout_seconds,

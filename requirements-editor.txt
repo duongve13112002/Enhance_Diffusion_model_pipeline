@@ -10,6 +10,8 @@ diffusers @ git+https://github.com/huggingface/diffusers.git@e0118ade2f60234c41b
 # GGUF header reading for the Qwen-Image package verifier (qwen21_artifacts.py).
 gguf==0.19.0
 google-genai==2.23.0
+# R3 Claude Messages provider; uses its own httpx2 HTTP stack.
+anthropic==1.12.1
 # Parent-side Qwen-Image-2.1 admission tokenizer (R2 WP4 QA P2-1): the editor
 # service loads processor/tokenizer.json with tokenizers.Tokenizer.from_file so
 # the parent never imports torch or transformers. Matches both Windows locks.

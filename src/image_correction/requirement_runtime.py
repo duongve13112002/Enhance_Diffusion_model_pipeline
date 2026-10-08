@@ -28,6 +28,11 @@ from image_correction.auto_reference_client import (
 )
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
+from image_correction.claude_audit import ClaudeAuditService
+from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_client import ClaudeClientFactory
+from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
+from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.config import (
     PlacementPlanningSettings,
     PlacementSemanticGuardSettings,
@@ -70,6 +75,7 @@ from image_correction.qwen_service import QwenSupervisorPool
 from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
+    PlannerProvider,
     PlannerProviderDescriptor,
     PlannerProviderKind,
     RequirementPlannerService,
@@ -91,8 +97,9 @@ class RequirementAuditRuntime:
 
     coordinator: RequirementAuditCoordinator
     planner: RequirementPlannerService
-    auditor: QwenAuditService
+    auditor: QwenAuditService | ClaudeAuditService
     gemini_call_ledger: GeminiCallLedger
+    claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
     _closed: bool = field(init=False, repr=False, default=False)
@@ -114,6 +121,9 @@ class RequirementAuditRuntime:
         with self._close_lock:
             if self._closed:
                 return
+            close_auditor = getattr(self.auditor, "close", None)
+            if callable(close_auditor):
+                close_auditor()
             if self._managed_clients is not None:
                 self._managed_clients.stop()
             self._closed = True
@@ -176,6 +186,7 @@ def requirement_audit_runtime_from_settings(
     managed_client_context_builder: ManagedClientContextBuilder | None = None,
     async_managed_client_context_builder: AsyncManagedClientContextBuilder | None = None,
     gemini_client_factory: GeminiClientFactory | None = None,
+    claude_client_factory: ClaudeClientFactory | None = None,
     secret_loader: SecretLoader | None = None,
     pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
     auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
@@ -247,7 +258,7 @@ def requirement_audit_runtime_from_settings(
         cleanup_reserve_seconds=cleanup_reserve_seconds,
     )
     ledger = gemini_call_ledger_from_runtime(resolved)
-    fallback = None
+    fallback: PlannerProvider | None = None
     if planner_settings.gemini_fallback.enabled:
         gemini_settings = settings.editor.gemini
         if gemini_settings is None:
@@ -273,10 +284,28 @@ def requirement_audit_runtime_from_settings(
                 else 1
             ),
         )
+    claude_settings = getattr(settings, "claude", None)
+    claude_ledger = None
+    claude_client = None
+    primary: PlannerProvider = qwen
+    fallback_enabled = planner_settings.gemini_fallback.enabled
+    if claude_settings is not None and claude_settings.enabled:
+        claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
+        claude_client = claude_stage_client_from_settings(
+            resolved,
+            ledger=claude_ledger,
+            client_factory=claude_client_factory,
+            secret_loader=secret_loader,
+        )
+        if claude_settings.roles.planner_primary.enabled:
+            primary = ClaudeRequirementPlannerProvider(claude_client)
+        elif claude_settings.roles.planner_fallback.enabled:
+            fallback = ClaudeRequirementPlannerProvider(claude_client)
+            fallback_enabled = True
     planner = RequirementPlannerService(
-        qwen=qwen,
+        qwen=primary,
         fallback=fallback,
-        fallback_enabled=planner_settings.gemini_fallback.enabled,
+        fallback_enabled=fallback_enabled,
         max_concurrency=planner_settings.max_concurrent_requests,
         max_queue_size=planner_settings.max_queue_depth,
         timeout_seconds=planner_settings.request_timeout_seconds,
@@ -287,7 +316,7 @@ def requirement_audit_runtime_from_settings(
         min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
     )
-    auditor = QwenAuditService(
+    auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
         paths=resolved.project_paths,
         renderer=VlmPromptRenderer(resolved.project_paths.root),
         client_context=client_context,
@@ -302,6 +331,17 @@ def requirement_audit_runtime_from_settings(
             )
         ),
     )
+    if (
+        claude_client is not None
+        and claude_settings is not None
+        and claude_settings.roles.audit.enabled
+    ):
+        auditor = ClaudeAuditService(
+            resolved.project_paths,
+            claude_client,
+            VlmPromptRenderer(resolved.project_paths.root),
+            planner_settings.audit_protocol,
+        )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
             planner=planner,
@@ -317,6 +357,7 @@ def requirement_audit_runtime_from_settings(
         planner=planner,
         auditor=auditor,
         gemini_call_ledger=ledger,
+        claude_call_ledger=claude_ledger,
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
     )

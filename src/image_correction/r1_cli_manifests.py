@@ -646,10 +646,12 @@ def _replay_verifier(resolved: object) -> VisualVerifier:
     vision = getattr(settings, "vision", None)
     paths = getattr(resolved, "project_paths", None)
     root = getattr(paths, "root", None)
-    if vision is None or not isinstance(root, Path):
+    verification_settings = getattr(settings, "verification", None)
+    if vision is None or verification_settings is None or not isinstance(root, Path):
         raise R1ManifestError("visual replay runtime settings are invalid")
     try:
         verifier_settings = VisualVerifierSettings(
+            independence_scope=verification_settings.independence_scope,
             verifier_model_id=vision.model_alias,
             # Reviewed replays are bound to the V06 prompt hash by contract.
             protocol="full_payload_v06",

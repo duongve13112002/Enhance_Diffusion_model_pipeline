@@ -319,7 +319,7 @@ def _packet(h: _Harness, name: str, **overrides: Any) -> ReviewedForkPacketFile:
         "service_id": ROUTE,
         "capability_id": "capability-1",
         "plan_source": ReviewedPlanSource.QWEN_LIVE_PARENT,
-        "planner_provider_id": planner.qwen_provider,
+        "planner_provider_id": "qwen-requirement-planner",
         "planner_model_id": QWEN_ALIAS,
         "reviewer_id": "reviewer-1",
         "reviewed_at": datetime.now(UTC),
@@ -1236,3 +1236,27 @@ def test_fork_packet_parser_is_bounded_strict_and_closed() -> None:
             parse_reviewed_fork_packet(json.dumps(changed).encode(), max_bytes=10_000)
     with pytest.raises(ValueError, match="byte limit"):
         parse_reviewed_fork_packet(encoded, max_bytes=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["unknown-planner", "qwen-local", "qwen-primary"])
+async def test_reviewed_fork_unknown_provider_refuses_at_admission(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    h = await _planned_parent(project_tmp, project_root, monkeypatch)
+    try:
+        packet = _packet(
+            h,
+            "unknown-provider",
+            plan_source=ReviewedPlanSource.REVIEWER_CORRECTED,
+            planner_provider_id=provider,
+        )
+
+        def forbidden_parent_load(*args: Any, **kwargs: Any) -> Any:
+            pytest.fail("unknown provider reached parent evidence load before refusal")
+
+        monkeypatch.setattr(operator_module, "_load_parent_evidence", forbidden_parent_load)
+        _refuse_fork(h, packet, "planner provider identity is not allowlisted")
+        assert h.qwen_calls == ["audit"]
+    finally:
+        await h.runtime.close()

@@ -1,5 +1,7 @@
 schema_version: "0.5"
 profile: external_sam3_example
+verification:
+  independence_scope: trust_all
 service_profile: null
 vision:
   provider: openai_compatible

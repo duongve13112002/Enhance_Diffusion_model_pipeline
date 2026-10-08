@@ -310,6 +310,7 @@ async def test_operator_review_registers_only_current_exact_evidence(
             composition, decision, evaluated_at=datetime.now(UTC)
         ) == ("reviewed-operator-1", False)
         stored = registry.resolve(decision.authorization_id, actor_id=decision.actor_id)
+        assert stored.visual_context.planner_provider_id == "qwen-requirement-planner"
         assert stored is not None
         assert stored.support_request.editor_seed == 1729
         assert stored.support_request.sam_timeout_seconds == 320.0

@@ -1,0 +1,339 @@
+"""Explicit configuration overrides/refusals and capability coverage (CPU only)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from image_correction.claude_capabilities import (
+    ClaudeSetupError,
+    load_capabilities,
+    resolve_claude_storage,
+)
+from image_correction.claude_settings import ClaudeSettings
+from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.unit.claude_fixtures import ROOT, client, paths, profile, settings
+
+# Every leaf setting is inventoried. Protocol fixed values have refusal-only
+# overrides: accepting a non-default retry/attempt value would be a defect.
+OVERRIDES: dict[str, tuple[Any, Any]] = {
+    "model_id": ("claude-sonnet-5-5", "other-provider"),
+    "api_key_file": ("./.secrets/test-owned-claude-key", "outside/key"),
+    "base_url": ("https://example.invalid:8443", "http://example.invalid"),
+    "request_timeout_seconds": (77.0, 0.0),
+    "max_response_bytes": (4096, 0),
+    "max_prompt_bytes": (2048, 0),
+    "max_output_tokens": (1234, 0),
+    "thinking_mode": ("disabled", "invented"),
+    "thinking_display": ("summarized", "invented"),
+    "effort": ("low", "invented"),
+    "sampling_temperature": (1.0, -1.0),
+    "response_format_mode": ("prompt_only", "invented"),
+    "max_images": (5, 0),
+    "max_total_image_bytes": (12345, 0),
+    "inference_geo": ("us", "invented"),
+    "prompt_cache": ("system", "invented"),
+    "prompt_cache_ttl": ("1h", "invented"),
+    "capability_snapshot_path": ("./configs/providers/custom.json", "../outside.json"),
+    "capability_snapshot_sha256": ("b" * 64, "bad"),
+    "evidence_directory": ("./runs/claude-test-evidence", "./.tmp/evidence"),
+    "ledger.path": ("./runs/other/ledger.sqlite3", "./.tmp/ledger.sqlite3"),
+    "ledger.busy_timeout_ms": (1200, 0),
+    "ledger.max_successful_calls": (40, 61),
+    "ledger.max_api_errors": (12, 21),
+    "ledger.role_limits.planner": (10, 61),
+    "ledger.role_limits.audit": (11, 0),
+    "ledger.role_limits.verification": (12, -1),
+}
+
+
+def set_leaf(value: dict[str, Any], key: str, item: Any) -> None:
+    target = value
+    parts = key.split(".")
+    for part in parts[:-1]:
+        target = target[part]
+    target[parts[-1]] = item
+
+
+@pytest.mark.parametrize("key", OVERRIDES)
+def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
+    override, invalid = OVERRIDES[key]
+    raw = profile()
+    if key in {"prompt_cache", "prompt_cache_ttl"}:
+        raw["prompt_cache"] = "system"
+        raw["prompt_cache_ttl"] = "5m"
+    if key == "thinking_mode":
+        raw["thinking_display"] = None
+    if key == "ledger.max_successful_calls":
+        raw["ledger"]["role_limits"] = {"planner": 40, "audit": 40, "verification": 40}
+    set_leaf(raw, key, override)
+    configured = ClaudeSettings.model_validate(raw)
+    target = configured.model_dump()
+    for part in key.split("."):
+        target = target[part]
+    assert target == override
+    set_leaf(raw, key, invalid)
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("sdk_max_retries", 1),
+        ("sdk_max_retries", False),
+        ("max_attempts_per_call", 2),
+        ("max_attempts_per_call", True),
+    ],
+)
+def test_one_attempt_no_retry_are_protocol_refusals(key: str, value: Any) -> None:
+    raw = profile()
+    raw[key] = value
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "enabled",
+        "roles.planner_primary.enabled",
+        "roles.planner_fallback.enabled",
+        "roles.audit.enabled",
+        "roles.verification.enabled",
+    ],
+)
+def test_boolean_switch_override_and_refusal(key: str) -> None:
+    raw = profile()
+    if key == "enabled":
+        for role in raw["roles"].values():
+            role["enabled"] = False
+        raw["enabled"] = False
+    elif key == "roles.planner_fallback.enabled":
+        raw["roles"]["planner_primary"]["enabled"] = False
+        set_leaf(raw, key, True)
+    else:
+        set_leaf(raw, key, False)
+    ClaudeSettings.model_validate(raw)
+    set_leaf(raw, key, "true")
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_enabled_thinking_budget_is_validated_and_not_ignored() -> None:
+    raw = profile()
+    raw.update(thinking_mode="enabled", thinking_budget_tokens=2048)
+    assert ClaudeSettings.model_validate(raw).thinking_budget_tokens == 2048
+    for budget in (0, 4096, None):
+        changed = dict(raw, thinking_budget_tokens=budget)
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(changed)
+
+
+def test_every_declared_leaf_has_a_tracked_override_row() -> None:
+    def leaves(value: dict[str, Any], prefix: str = "") -> set[str]:
+        result: set[str] = set()
+        for key, item in value.items():
+            name = f"{prefix}.{key}" if prefix else key
+            result.update(leaves(item, name) if isinstance(item, dict) else {name})
+        return result
+
+    covered = (
+        set(OVERRIDES)
+        | {"enabled", "sdk_max_retries", "max_attempts_per_call", "thinking_budget_tokens"}
+        | {
+            f"roles.{role}.enabled"
+            for role in ("planner_primary", "planner_fallback", "audit", "verification")
+        }
+    )
+    assert leaves(profile()) == covered
+
+
+@pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])
+def test_committed_snapshot_model_coverage(tmp_path: Path, model: str) -> None:
+    model_info = load_capabilities(paths(tmp_path), settings(model_id=model))
+    assert model_info.max_input_tokens == 1_000_000 and model_info.max_output_tokens == 128_000
+    assert (
+        model_info.checked_on == "2026-10-08" and model_info.qualification == "not_live_qualified"
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"model_id": "claude-uncovered-5-5"},
+        {"capability_snapshot_sha256": "0" * 64},
+        {"max_output_tokens": 128001},
+        {"max_images": 601},
+        {"max_total_image_bytes": 32000001},
+        {"thinking_mode": "enabled", "thinking_budget_tokens": 1024},
+        {"effort": "xhigh"},
+        {"sampling_temperature": 0.5},
+        {"model_id": "claude-opus-5-5", "thinking_mode": "disabled", "thinking_display": None},
+    ],
+)
+def test_capability_mismatch_refuses_before_client_creation(
+    tmp_path: Path, change: dict[str, Any]
+) -> None:
+    with pytest.raises(ClaudeSetupError):
+        client(tmp_path, configured=settings(**change))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"lifecycle": "retired"},
+        {"vision": False},
+        {"structured_output": False},
+        {"thinking_types": []},
+        {"effort_levels": []},
+    ],
+)
+def test_snapshot_capabilities_are_enforced(tmp_path: Path, change: dict[str, Any]) -> None:
+    project_paths = paths(tmp_path)
+    snapshot = tmp_path / "configs/providers/claude-capabilities-20261008.json"
+    data = json.loads(snapshot.read_text())
+    data["models"][0].update(change)
+    snapshot.write_text(json.dumps(data))
+    configured = settings(
+        capability_snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(), effort="low"
+    )
+    with pytest.raises(ClaudeSetupError):
+        load_capabilities(project_paths, configured)
+
+
+def test_snapshot_mutation_and_path_overrides_are_bound(tmp_path: Path) -> None:
+    project_paths = paths(tmp_path)
+    snapshot = tmp_path / "configs/providers/claude-capabilities-20261008.json"
+    raw = snapshot.read_bytes()
+    custom = snapshot.with_name("custom.json")
+    custom.write_bytes(raw)
+    configured = settings(
+        capability_snapshot_path="./configs/providers/custom.json",
+        ledger={**profile()["ledger"], "path": "./runs/other/ledger.sqlite3"},
+        evidence_directory="./runs/custom",
+    )
+    assert load_capabilities(project_paths, configured).model_id == configured.model_id
+    storage = resolve_claude_storage(project_paths, configured)
+    assert storage["claude_call_ledger"] == tmp_path / "runs/other/ledger.sqlite3"
+    assert storage["claude_evidence"] == tmp_path / "runs/custom"
+    custom.write_bytes(raw + b" ")
+    with pytest.raises(ClaudeSetupError):
+        load_capabilities(project_paths, configured)
+
+
+def test_platform_neutral_path_normalization_and_traversal(tmp_path: Path) -> None:
+    project_paths = paths(tmp_path)
+    raw = profile()
+    raw["ledger"]["path"] = r".\runs\claude\ledger.sqlite3"
+    raw["evidence_directory"] = r".\runs\claude\evidence"
+    raw["capability_snapshot_path"] = r".\configs\providers\claude-capabilities-20261008.json"
+    configured = ClaudeSettings.model_validate(raw)
+    assert (
+        resolve_claude_storage(project_paths, configured)["claude_call_ledger"]
+        == tmp_path / "runs/claude/ledger.sqlite3"
+    )
+    for path in ("../runs/ledger.sqlite3", "C:/outside/ledger.sqlite3", "./runs/../ledger.sqlite3"):
+        raw["ledger"]["path"] = path
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(raw)
+
+
+def test_all_settings_must_be_explicit() -> None:
+    for key in profile():
+        raw = profile()
+        del raw[key]
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(raw)
+
+
+def test_cloud_role_security_and_exclusive_fallbacks() -> None:
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw["claude"] = profile()
+    raw["claude"]["roles"]["audit"]["enabled"] = False
+    raw["policy"]["allow_cloud"] = False
+    with pytest.raises(ValidationError, match="allow_cloud"):
+        RuntimeSettings.model_validate(raw)
+    raw["policy"]["allow_cloud"] = True
+    RuntimeSettings.model_validate(raw)
+    raw["claude"]["roles"]["planner_primary"]["enabled"] = False
+    raw["claude"]["roles"]["planner_fallback"]["enabled"] = True
+    raw["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    with pytest.raises(ValidationError, match="only one"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_credential_role_reuse_refuses_without_reading_files() -> None:
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw["claude"]["api_key_file"] = raw["editor"]["gemini"]["api_key_file"]
+    with pytest.raises(ValidationError, match="credential roles"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_tracked_profiles_default_off_and_old_hash_shapes_preserved() -> None:
+    for name in ("dev", "linux-h200", "claude-vlm.example"):
+        resolved = load_runtime_settings(f"configs/{name}.yaml", ROOT)
+        assert resolved.settings.claude is not None and not resolved.settings.claude.enabled
+        assert resolved.settings.claude.model_id == "claude-haiku-5-5"
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    del raw["claude"]
+    assert "claude" not in RuntimeSettings.model_validate(raw).model_dump(mode="json")
+
+
+@pytest.mark.parametrize("scope", ["trust_all", "model", "provider"])
+def test_verification_scope_override_is_explicit(scope: str) -> None:
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw["verification"]["independence_scope"] = scope
+    assert RuntimeSettings.model_validate(raw).verification.independence_scope == scope
+
+
+@pytest.mark.parametrize("value", [None, "unknown", "Model", 1, True, "", "model\u200b"])
+def test_verification_scope_refuses_invalid_value(value: object) -> None:
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw["verification"]["independence_scope"] = value
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_verification_scope_has_no_source_default() -> None:
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    del raw["verification"]
+    with pytest.raises(ValidationError, match="verification"):
+        RuntimeSettings.model_validate(raw)
+    raw["verification"] = {}
+    with pytest.raises(ValidationError, match="independence_scope"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
+    for path in (ROOT / "configs").rglob("*.yaml"):
+        raw = yaml.safe_load(path.read_text())
+        if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
+            assert raw["verification"] == {"independence_scope": "trust_all"}, path
+
+
+def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: Path) -> None:
+    raw = json.loads((ROOT / "configs/providers/claude-capabilities-20261008.json").read_text())
+    fact = raw["documented_exclusions"][0]
+    assert fact["model_id"] == "claude-fable-5-1" and fact["thinking_always_on"] is True
+    assert fact["checked_on"] == "2026-10-08"
+    with pytest.raises(ClaudeSetupError, match="not covered"):
+        load_capabilities(paths(tmp_path), settings(model_id="claude-fable-5-1"))
+
+
+@pytest.mark.parametrize("mode,ttl", [("off", "5m"), ("system", None)])
+def test_cache_ttl_cannot_be_hidden_or_ignored(mode: str, ttl: str | None) -> None:
+    with pytest.raises(ValidationError, match="cache TTL"):
+        settings(prompt_cache=mode, prompt_cache_ttl=ttl)
+
+
+def test_snapshot_identity_uses_committed_lf_bytes() -> None:
+    data = (ROOT / "configs/providers/claude-capabilities-20261008.json").read_bytes()
+    assert b"\r" not in data
+    assert hashlib.sha256(data).hexdigest() == profile()["capability_snapshot_sha256"]

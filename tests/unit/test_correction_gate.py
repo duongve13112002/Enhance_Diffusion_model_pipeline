@@ -67,7 +67,7 @@ class UnusedQwenProvider:
     """Structured tag planning must not call a model provider."""
 
     descriptor = PlannerProviderDescriptor(
-        provider_id="qwen-primary",
+        provider_id="qwen-requirement-planner",
         provider_kind=PlannerProviderKind.QWEN,
         model_id="qwen35-2b",
         deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
@@ -217,7 +217,7 @@ class IncompletePlanner(RequirementPlannerService):
                 **initial_ledger.model_dump(mode="python"),
                 "planner_attempts": (
                     PlannerAttemptEvidence(
-                        provider_id="qwen-primary",
+                        provider_id="qwen-requirement-planner",
                         model_id="qwen35-2b",
                         attempt=PlannerAttemptKind.NORMAL,
                         outcome=PlannerAttemptOutcome.SCHEMA_FAILURE,
@@ -439,7 +439,7 @@ async def test_incomplete_planner_and_audit_failure_fail_closed(tmp_path: Path) 
     assert incomplete_outcome.ledger_sha256 == incomplete_outcome.ledger.sha256
     assert incomplete_outcome.ledger.planner_attempts == (
         PlannerAttemptEvidence(
-            provider_id="qwen-primary",
+            provider_id="qwen-requirement-planner",
             model_id="qwen35-2b",
             attempt=PlannerAttemptKind.NORMAL,
             outcome=PlannerAttemptOutcome.SCHEMA_FAILURE,
@@ -535,7 +535,7 @@ def _reviewed_request(bundle) -> SupportAssemblyRequest:  # type: ignore[no-unty
             replay_id="replay-1",
             plan_id="plan-1",
             evidence_source=PlannerEvidenceSource.QWEN_LIVE,
-            planner_provider_id="qwen-primary",
+            planner_provider_id="qwen-requirement-planner",
             planner_model_id="qwen35-2b",
             prompt_revision="V06",
             prompt_sha256=bundle.original_prompt_sha256,

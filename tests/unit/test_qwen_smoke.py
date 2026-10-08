@@ -43,6 +43,7 @@ def _resolved(project_tmp: Path):
     root.mkdir()
     return resolve_runtime_settings(
         RuntimeSettings(
+            verification={"independence_scope": "model"},
             profile="smoke-test",
             segmentation=managed_segmentation_settings(),
             vision=managed_vision_settings(),
@@ -415,6 +416,7 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
     root.mkdir()
     settings = RuntimeSettings.model_validate(
         {
+            "verification": {"independence_scope": "model"},
             "profile": "delayed-startup",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": managed_vision_payload()

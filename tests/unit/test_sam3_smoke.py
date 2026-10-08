@@ -143,6 +143,7 @@ def _resolved(project_tmp: Path) -> object:
     root.mkdir(exist_ok=True)
     return resolve_runtime_settings(
         RuntimeSettings(
+            verification={"independence_scope": "model"},
             profile="sam3-smoke",
             segmentation=managed_segmentation_settings(),
         ),

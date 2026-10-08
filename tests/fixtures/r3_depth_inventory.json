@@ -186,6 +186,54 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "claude_capabilities.py",
+    "function": "load_capabilities",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(ClaudeCapabilitySnapshot, raw, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Claude snapshot/schema/HTTP parsing uses the shared bounded JSON guard.",
+    "upstream": "Project json_depth guard; installed anthropic 1.12.1 uses the materialized bounded tree.",
+    "byte_cap": "snapshot 262144; HTTP configured <=1048576; wire request <=snapshot max_request_bytes"
+  },
+  {
+    "file": "claude_client.py",
+    "function": "create",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Claude snapshot/schema/HTTP parsing uses the shared bounded JSON guard.",
+    "upstream": "Project json_depth guard; installed anthropic 1.12.1 uses the materialized bounded tree.",
+    "byte_cap": "snapshot 262144; HTTP configured <=1048576; wire request <=snapshot max_request_bytes"
+  },
+  {
+    "file": "claude_client.py",
+    "function": "safe_claude_http_transport.handle_async_request",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Claude snapshot/schema/HTTP parsing uses the shared bounded JSON guard.",
+    "upstream": "Project json_depth guard; installed anthropic 1.12.1 uses the materialized bounded tree.",
+    "byte_cap": "snapshot 262144; HTTP configured <=1048576; wire request <=snapshot max_request_bytes"
+  },
+  {
+    "file": "claude_schema.py",
+    "function": "project_claude_response_schema",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Claude snapshot/schema/HTTP parsing uses the shared bounded JSON guard.",
+    "upstream": "Project json_depth guard; installed anthropic 1.12.1 uses the materialized bounded tree.",
+    "byte_cap": "snapshot 262144; HTTP configured <=1048576; wire request <=snapshot max_request_bytes"
+  },
+  {
     "file": "cli.py",
     "function": "_correction_placement_final_count",
     "parser": "loads_bounded",

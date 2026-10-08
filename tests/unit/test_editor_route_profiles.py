@@ -43,6 +43,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 # for a profile that intentionally has no ``correction`` section (a component/service
 # example that is not a durable-correction profile).
 _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
+    "configs/claude-vlm.example.yaml": None,
     "configs/dev.yaml": (
         "qwen-image-images-edit",
         "flux2-klein-images-edit",

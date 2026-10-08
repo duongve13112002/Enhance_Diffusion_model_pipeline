@@ -1,19 +1,9 @@
-"""R3-A3 off mode is byte-identical to the base commit (AC1, invariant I1; T8).
+"""Off mode keeps the original gate bytes and binds the current profile bytes.
 
-The profile digests were computed from integration parent ``4d3bee1`` by exporting
-``src`` and ``configs`` with ``git archive`` and asserting the isolated import origin.
-Field attribution and commands are in tasks/R3_INTEGRATION_TASK.md, A3 reconciliation.
-The gate-fixture digests retain their original ``6eb159b`` baseline. These tests pin:
-
-* ``runtime_config_sha256`` of every tracked profile that declares a ``references``
-  block (the sglang example fails to load at base and here, a known pre-existing
-  failure outside A3);
-* the review bundle, the pre-editor outcome and the no-op outcome of the existing
-  ``test_correction_gate`` edit and no-op fixtures, which run the coordinator with no
-  automatic reference stage.
-
-A deliberate profile or gate-fixture change outside A3 updates these pins in its own
-change set, with the same base-versus-head computation.
+Decision 194a deliberately changes profile identity by requiring verifier trust.
+R3-CLAUDE-PROVIDER records old/new profile digests in its evidence inventory; no
+recorded runs are rewritten. The three gate-fixture digests retain their original
+6eb159b baseline, independently of configuration additions.
 """
 
 from __future__ import annotations
@@ -29,29 +19,29 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 
-BASE_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "a44f05c43be4a8f88a56ae891abdfd2f7c4c197d68c714a1f9b6047bc1fe9053",
-    "configs/linux-h200.yaml": "c3ef2ea215d8f15a636ecbef4b40b727b588245e7291df5b3b709292effccf88",
+EXPECTED_PROFILE_DIGESTS = {
+    "configs/dev.yaml": "510e4b6b1521678fc536a6b85beb258bb5f292b12af548b5dc074a030da44f10",
+    "configs/linux-h200.yaml": "3c9ab830e338a8f9811b9138dd2ea136d3a8901bbb5e60b9c61e2be0c20be574",
     "configs/services/correction.example.yaml": (
-        "6baf684fa3954685f9b312aea8849ebd934f7a1fefeca4ec987181bf90d8f631"
+        "6eebc9b26cdb67aef8c231703807c89dcc0a91b7d7898862de80f7c5e92618c9"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "84638aeab7e8d0d02eb0c5e0019175282bdab580ff9e64f27c948ff69fc194c5"
+        "daf0d56491e7a0a24b7d14d901efa51624b0aeefc340b971ca7a951729bb64bb"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "33d5661ed3e83b7e3028df20778adfbf87123f2d2200d2682799891ce7f55a63"
+        "b602961f5f7f6c215a9b7bab08ece77b352562e1cda6f86e85b4fc022c578303"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "afb012ff9ebdcdbcbf4a3369b6c0b661c9f938c607b24a88bf8edf8436e72dec"
+        "5757adf762acb3d1cde540e5c40d713dce99d1f5b1d2ef8515e18fb0f1e7fa50"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "273e064e2a9afe4f0a0ae87a9f1fb7704830431cd821b20598cabdb4839d3aec"
+        "d14b6d88c446b98f24f71ae09ab9cf369c8088b3bbccd81006937a81a5e326de"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "a5aca140bedacf55e232d08fc9c8bdc9cbc14a6adc437170ad7b3d9bd443bca8"
+        "953feffba3164b1f556b05335e995a39ed39bbc85a3d385f01a0037949cbed00"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "402907441d8b6bf2b8b123b591940309ce5957535c93138732c77f0e5f1f4e17"
+        "55668ae13be972af14ddd11e2ba20c429bce67cb43b98d4cbd9d1cf1da226b40"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
@@ -64,16 +54,16 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-@pytest.mark.parametrize("profile", sorted(BASE_PROFILE_DIGESTS))
-def test_off_mode_profile_digests_equal_the_base_bytes(profile: str) -> None:
+@pytest.mark.parametrize("profile", sorted(EXPECTED_PROFILE_DIGESTS))
+def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) -> None:
     resolved = load_runtime_settings(profile, ROOT)
     correction = resolved.settings.correction
     assert correction is not None and correction.references is not None
-    # The new switches are declared in the profile, yet off mode keeps the base digest.
+    # Explicit verifier trust and disabled Claude settings are bound to the profile.
     assert correction.references.mode == "off"
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
-    assert runtime_config_sha256(resolved) == BASE_PROFILE_DIGESTS[profile]
+    assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
 
 
 def test_the_pre_existing_sglang_profile_failure_is_unchanged() -> None:

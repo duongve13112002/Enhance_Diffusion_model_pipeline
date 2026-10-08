@@ -275,7 +275,9 @@ async def test_transport_maps_exact_openai_shape_schema_order_and_raw_evidence(
     )
     verifier = VisualVerifier(
         project_root,
-        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
+        VisualVerifierSettings(
+            independence_scope="model", protocol="full_payload_v06", verifier_model_id="qwen-model"
+        ),
         transport,
     )
 
@@ -693,7 +695,11 @@ async def test_sync_adapter_runs_in_worker_and_rejects_nested_event_loop(
         authority=_review_bundle(reviewed_plan),
         verifier=VisualVerifier(
             project_root,
-            VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
+            VisualVerifierSettings(
+                independence_scope="model",
+                protocol="full_payload_v06",
+                verifier_model_id="qwen-model",
+            ),
             transport,
         ),
         transport=transport,
@@ -784,7 +790,9 @@ async def test_managed_concurrent_calls_use_separate_dynamic_replica_leases(
     verifier = VisualVerifier(
         project_root,
         VisualVerifierSettings(
-            protocol="full_payload_v06", verifier_model_id=resolved.settings.vision.model_alias
+            independence_scope="model",
+            protocol="full_payload_v06",
+            verifier_model_id=resolved.settings.vision.model_alias,
         ),
         transport,
     )
@@ -846,7 +854,9 @@ async def test_transport_maps_timeout_without_retry_and_retains_failure_raw(
 ) -> None:
     call = VisualVerifier(
         project_root,
-        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
+        VisualVerifierSettings(
+            independence_scope="model", protocol="full_payload_v06", verifier_model_id="qwen-model"
+        ),
         lambda _: asyncio.sleep(0),
     ).build_call(_visual_request())
     raw_content = json.dumps(_valid_output())
@@ -905,7 +915,9 @@ async def test_transport_maps_timeout_without_retry_and_retains_failure_raw(
     )
     verifier = VisualVerifier(
         project_root,
-        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
+        VisualVerifierSettings(
+            independence_scope="model", protocol="full_payload_v06", verifier_model_id="qwen-model"
+        ),
         timed,
     )
     with pytest.raises(VisualVerifierError) as timeout_error:
@@ -941,7 +953,9 @@ async def test_cancelled_transport_releases_lease_after_inflight_call_drains(
     )
     call = VisualVerifier(
         project_root,
-        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
+        VisualVerifierSettings(
+            independence_scope="model", protocol="full_payload_v06", verifier_model_id="qwen-model"
+        ),
         transport,
     ).build_call(_visual_request())
     task = asyncio.create_task(transport(call))
