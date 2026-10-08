@@ -33,6 +33,57 @@
     "byte_cap": "none: api.py contract validation app has no transport byte cap"
   },
   {
+    "file": "auto_reference_artifacts.py",
+    "function": "decode_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
+  },
+  {
+    "file": "auto_reference_audit.py",
+    "function": "_parse",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
+  },
+  {
+    "file": "auto_reference_client.py",
+    "function": "_error_code",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_bounded(response, _MAX_ERROR_BYTES, deadline, monotonic, cancelled), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
+  },
+  {
+    "file": "auto_reference_client.py",
+    "function": "_parse_bundle",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=max_depth, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
+  },
+  {
+    "file": "auto_reference_synthesis.py",
+    "function": "_synthesize_absent",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(json.dumps(changes.payload))",
+    "bounded": false,
+    "class": "GENERATED-from-bounded-source",
+    "reason": "Deep copy of the validated plan payload; no wire or stored JSON enters this decode.",
+    "upstream": "_synthesize_absent receives _Changes(plan.model_dump(mode='json')) from synthesize_edits; plan already passed bounded audit/review admission."
+  },
+  {
     "file": "b3_cluster_smoke.py",
     "function": "load_launcher_profiles",
     "parser": "yaml.safe_load",
@@ -162,6 +213,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_auto_reference_purge_reasons",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.read_artifact(record.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
   },
   {
     "file": "correction_jobs.py",
@@ -595,10 +656,10 @@
   },
   {
     "file": "gemini_editor.py",
-    "function": "edit",
+    "function": "_interaction_call.create",
     "parser": "client.aio.interactions.create",
     "ordinal": 1,
-    "call": "client.aio.interactions.create(model=self._settings.model_id, input=input_blocks, response_format={'type': 'image', 'image_size': f'{self._settings.output_resolution // 1024}K', 'mime_type': 'image/jpeg'}, generation_config={'thinking_level': self._settings.thinking_level}, background=False, store=False, stream=False, timeout=self._settings.timeout_seconds)",
+    "call": "client.aio.interactions.create(model=self._settings.model_id, input=wire_blocks, response_format={'type': 'image', 'image_size': f'{self._settings.output_resolution // 1024}K', 'mime_type': 'image/jpeg'}, generation_config={'thinking_level': self._settings.thinking_level}, background=False, store=False, stream=False, timeout=self._settings.timeout_seconds)",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",

@@ -60,6 +60,7 @@ from image_correction.config import (
     ConfigurationError,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
+    correction_store_identity_payload,
     load_runtime_settings,
 )
 from image_correction.contracts import (
@@ -1041,7 +1042,7 @@ def planning_identity(resolved: ResolvedRuntimeSettings, *, include_store: bool)
                 else settings.placement_planning.model_dump(mode="json")
             ),
             "development_actor_id": correction.service.development_actor_id,
-            "store": correction.store.model_dump(mode="json") if include_store else None,
+            "store": correction_store_identity_payload(correction) if include_store else None,
             "policy": settings.policy.model_dump(mode="json"),
         }
     )

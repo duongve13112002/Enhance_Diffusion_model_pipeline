@@ -4407,6 +4407,16 @@ class ExecutionSettings(FrozenConfigModel):
 
 
 class CorrectionServiceSettings(FrozenConfigModel):
+    # Independent housekeeping override, including when references is absent.
+    # None preserves existing profile bytes; retained data then requires the
+    # references cadence or startup refuses to run without ongoing cleanup.
+    auto_reference_retention_interval_seconds: StrictFloat | None = Field(
+        default=None,
+        gt=0.0,
+        le=60.0,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
     enabled: StrictBool
     service_id: str = Field(min_length=1, max_length=128)
     bind_host: str = Field(min_length=1, max_length=253)
@@ -4516,6 +4526,8 @@ class CorrectionStoreSettings(FrozenConfigModel):
     database_path: str
     artifact_root: str
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    handoff_max_attempts: StrictInt = Field(ge=1, le=100)
+    handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
     max_transaction_records: StrictInt = Field(gt=0, le=100_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
@@ -4696,6 +4708,212 @@ class SupportPreviewSettings(FrozenConfigModel):
         return self
 
 
+def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool) -> str:
+    """Validate and normalize the knowledge-v1 client origin (R3-A3, ATK-PRO-01/06).
+
+    The value is an origin only (scheme, host and explicit port); the versioned route
+    prefix is a protocol constant added by the client. A loopback IP literal may use
+    plain HTTP. Every other host needs HTTPS and the explicit remote approval. A file,
+    UNC or other non-HTTP scheme is refused, so no shared-filesystem path can stand in
+    for the protocol.
+    """
+
+    if not isinstance(base_url, str) or not base_url:
+        raise ValueError("knowledge client base_url is required")
+    if any(ord(character) < 33 or ord(character) == 127 for character in base_url):
+        raise ValueError("knowledge client base_url contains a control or space character")
+    parsed = urlsplit(base_url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError("knowledge client base_url must use HTTP or HTTPS")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("knowledge client base_url must not contain credentials")
+    if parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
+        raise ValueError("knowledge client base_url must be an origin without path or query")
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("knowledge client base_url port is invalid") from error
+    if parsed.hostname is None or port is None:
+        raise ValueError("knowledge client base_url must include an explicit host and port")
+    if port == 0:
+        # Port 0 is not a connectable destination (R3-A3 review 2 F5).
+        raise ValueError("knowledge client base_url port must be between 1 and 65535")
+    try:
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(
+            parsed.hostname
+        )
+    except ValueError:
+        address = None
+    loopback = address is not None and address.is_loopback
+    if not loopback and not allow_remote_endpoint:
+        raise ValueError("a non-loopback knowledge client endpoint requires explicit approval")
+    if not loopback and scheme != "https":
+        raise ValueError("a non-loopback knowledge client endpoint must use HTTPS")
+    if address is not None:
+        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    else:
+        host = parsed.hostname.casefold()
+    return f"{scheme}://{host}:{port}"
+
+
+class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
+    """Outbound client of the knowledge-v1 automatic-bundle routes (R3-A3).
+
+    Correction reaches the knowledge service only through the versioned HTTP contract,
+    authenticated as the scoped ``correction_retrieval`` principal whose key is a direct
+    ``.secrets`` child. Every byte bound is enforced while streaming, before the body
+    is buffered. ``max_attempts`` counts transport attempts of one idempotent call
+    (create is idempotent on the job, ledger and destination; reads are safe), and
+    ``total_deadline_seconds`` bounds the whole retrieval including blob downloads.
+    """
+
+    base_url: str = Field(min_length=1, max_length=2_048)
+    allow_remote_endpoint: StrictBool
+    api_key_file: str = Field(min_length=1, max_length=4_096)
+    tls_ca_bundle_file: str | None
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    max_attempts: StrictInt = Field(ge=1, le=5)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
+    cancel_poll_interval_seconds: StrictFloat = Field(gt=0, le=1, allow_inf_nan=False)
+    max_bundle_bytes: StrictInt = Field(ge=1_024, le=67_108_864)
+    max_blob_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_total_blob_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
+    allowed_media_types: tuple[str, ...] = Field(
+        min_length=1, max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("correction knowledge client must declare every setting explicitly")
+        return value
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str) -> str:
+        _require_direct_secret_child(value, "correction knowledge client API key file")
+        return value
+
+    @field_validator("allowed_media_types")
+    @classmethod
+    def validate_media_types(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("correction knowledge client media types must be unique")
+        if set(value).difference(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES):
+            raise ValueError("correction knowledge client media type has no raster check")
+        return value
+
+    @model_validator(mode="after")
+    def validate_client(self) -> CorrectionReferenceKnowledgeSettings:
+        normalized = validate_knowledge_client_url(
+            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint
+        )
+        if normalized != self.base_url:
+            raise ValueError("correction knowledge client base_url must be in canonical form")
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="correction knowledge client"
+        )
+        values = (
+            self.connect_timeout_seconds,
+            self.read_timeout_seconds,
+            self.total_deadline_seconds,
+            self.retry_backoff_seconds,
+        )
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError("correction knowledge client timeouts must be finite")
+        if self.total_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
+            raise ValueError("correction knowledge client deadline cannot cover its retries")
+        if self.max_total_blob_bytes < self.max_blob_bytes:
+            raise ValueError("correction knowledge client total blob budget is below one blob")
+        return self
+
+
+class CorrectionReferenceSettings(FrozenConfigModel):
+    """Automatic reference retrieval in correction (R3-A3, decisions 155-157).
+
+    ``off`` makes no knowledge call and leaves every request, prompt, evidence and
+    result byte unchanged; its block is then omitted from configuration dumps, so the
+    configuration digest of every existing profile stays the same (PM decision pending
+    user review). ``auto`` retrieves one frozen multi-keyword bundle per job.
+
+    ``total_reference_limit`` joins the policy and the route's qualified
+    ``max_reference_images`` in the per-route cap. ``per_keyword_max_references`` bounds
+    how many references one keyword may fill. ``max_audit_reference_images`` and
+    ``max_identity_reference_images`` bound the references one Qwen audit or identity
+    call may carry beside its source or candidate image; ``max_keywords`` bounds one
+    bundle request.
+
+    ``use_lease_ttl_seconds`` bounds one consumer dispatch, further capped by the
+    current bundle and execution authorization expiry. ``expiry_safety_margin_seconds``
+    is subtracted from that deadline. Both are explicit profile values and use the
+    same registry clock; neither extends rights or changes off-mode serialization.
+
+    Plan synthesis (R3-A3 attempt 2, T1): ``synthesize_mismatch_edits`` lets a keyword
+    that the reference audit finds present but wrong, with no planned edit, get one
+    system-composed ``mismatch_edit_operation`` edit before the review bundle is frozen.
+    ``synthesize_absent_add`` does the same for a keyword the audit finds absent, through
+    the existing Qwen placement path; it needs placement planning and is ``false`` in
+    every tracked profile until the A5 evaluation compares it on and off (user decision
+    162b). With a flag off the keyword stays text-only and caps the job.
+    """
+
+    mode: Literal["off", "auto"]
+    trigger: Literal["on_vlm_mismatch", "always"]
+    total_reference_limit: StrictInt = Field(ge=0, le=64)
+    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
+    max_keywords: StrictInt = Field(ge=1, le=256)
+    max_audit_reference_images: StrictInt = Field(ge=0, le=64)
+    max_identity_reference_images: StrictInt = Field(ge=0, le=64)
+    synthesize_mismatch_edits: StrictBool
+    mismatch_edit_operation: Literal["replace", "attribute"]
+    synthesize_absent_add: StrictBool
+    retention_sweep_interval_seconds: StrictFloat = Field(gt=0, le=60, allow_inf_nan=False)
+    expiry_safety_margin_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    use_lease_ttl_seconds: StrictFloat = Field(
+        gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS, allow_inf_nan=False
+    )
+    knowledge: CorrectionReferenceKnowledgeSettings | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("correction references must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> CorrectionReferenceSettings:
+        if self.use_lease_ttl_seconds <= self.expiry_safety_margin_seconds:
+            raise ValueError("reference lease TTL must exceed the expiry safety margin")
+        if self.mode == "off":
+            if self.knowledge is not None:
+                raise ValueError("references mode off cannot claim a knowledge client")
+            return self
+        if self.knowledge is None:
+            raise ValueError("references mode auto requires the knowledge client block")
+        # Attempt 2 (T2): every matched keyword is audited in both triggers, because the
+        # audit is also the prompt-consistency check of its reference.
+        if self.max_audit_reference_images < 1:
+            raise ValueError("references mode auto needs at least one audit reference")
+        if self.max_identity_reference_images < 1:
+            raise ValueError("references mode auto needs at least one identity reference")
+        return self
+
+
+def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
+    """Omit an absent or ``off`` reference block from dumps (configuration digest)."""
+
+    return value is None or value.mode == "off"
+
+
 class CorrectionSettings(FrozenConfigModel):
     service: CorrectionServiceSettings
     store: CorrectionStoreSettings
@@ -4705,13 +4923,18 @@ class CorrectionSettings(FrozenConfigModel):
     preservation: dict[str, CorrectionPreservationSettings]
     cloud_budget: CorrectionCloudBudgetSettings
     support_preview: SupportPreviewSettings
+    # R3-A3: optional for ignored local profiles written before it; absent means off.
+    # Every tracked profile declares it (test_auto_reference_config).
+    references: CorrectionReferenceSettings | None = Field(
+        default=None, exclude_if=_omit_off_references
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value)
+        missing = set(cls.model_fields).difference(value) - {"references"}
         if missing:
             raise ValueError("correction profile must declare every setting explicitly")
         return value
@@ -5670,6 +5893,26 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if self.correction is not None:
             owned.append((self.correction.service.inbound_api_key_file, ("inbound", "correction")))
+            references = self.correction.references
+            client = None if references is None else references.knowledge
+            if client is not None:
+                # R3-A3: the client sends the scoped principal's key. In a combined
+                # profile that targets its own knowledge listener this is that same
+                # credential role; otherwise it is an ordinary outbound binding.
+                listener = _outbound_listener(client.base_url)
+                own_api = self.knowledge.api if self.knowledge is not None else None
+                same_listener = own_api is not None and (
+                    listener[1].strip("[]").casefold(),
+                    listener[2],
+                ) == (own_api.bind_host.casefold(), own_api.port)
+                owned.append(
+                    (
+                        client.api_key_file,
+                        ("inbound", "knowledge-service-principal")
+                        if same_listener
+                        else ("outbound", *listener),
+                    )
+                )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
         if self.vlm_diagnostic is not None:
@@ -5716,6 +5959,68 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("an enabled VLM diagnostic is refused next to a correction service")
         if self.service_profile is not None:
             raise ValueError("an enabled VLM diagnostic is refused in a service profile")
+        return self
+
+    @model_validator(mode="after")
+    def validate_correction_references(self) -> RuntimeSettings:
+        """Keep automatic reference retrieval satisfiable by the components it drives.
+
+        R3-A3: ``auto`` needs the Qwen planner and vision profile. On a managed-local
+        Qwen the source (or candidate) plus the configured reference images must fit
+        one server slot beside the largest stage output budget. Where the same profile
+        declares the knowledge service, the client's per-keyword k, blob bound and media
+        types must not exceed what that service serves.
+        """
+
+        correction = self.correction
+        references = None if correction is None else correction.references
+        if references is None or references.mode == "off":
+            return self
+        if self.vision is None or self.requirement_planner is None:
+            raise ValueError("automatic references require the Qwen planner and vision profile")
+        if not self.requirement_planner.enabled:
+            raise ValueError("automatic references require an enabled requirement planner")
+        if references.synthesize_absent_add and (
+            self.placement_planning is None
+            or not self.placement_planning.enabled
+            or self.requirement_planner.audit_protocol != "observation_first_v1"
+        ):
+            # ADD synthesis reuses the observation-first Qwen placement path (T1).
+            raise ValueError("absent-object ADD synthesis requires enabled placement planning")
+        vision = self.vision
+        if (
+            vision.deployment_mode == "managed_local"
+            and vision.context_size is not None
+            and vision.server_parallel_slots is not None
+            and vision.image_max_tokens is not None
+        ):
+            largest_output = max(
+                vision.request_parameters(stage).max_output_tokens for stage in VLM_STAGE_ROLES
+            )
+            images = 1 + max(
+                references.max_audit_reference_images, references.max_identity_reference_images
+            )
+            if (
+                largest_output + images * vision.image_max_tokens
+                >= vision.context_size // vision.server_parallel_slots
+            ):
+                raise ValueError(
+                    "Qwen reference audit images and output must fit below per-slot context"
+                )
+        knowledge = self.knowledge
+        client = references.knowledge
+        if client is None:
+            raise ValueError("references mode auto requires the knowledge client block")
+        if knowledge is not None and knowledge.auto_bundle.enabled:
+            auto = knowledge.auto_bundle
+            if references.per_keyword_max_references > auto.per_keyword_max_references:
+                raise ValueError("correction per-keyword references exceed the knowledge k")
+            if client.max_blob_bytes > auto.blobs.max_blob_bytes:
+                raise ValueError("correction blob bound exceeds the knowledge blob bound")
+            if set(client.allowed_media_types).difference(auto.blobs.allowed_media_types):
+                raise ValueError("correction media types exceed what the knowledge service serves")
+            if references.max_keywords > auto.max_keywords:
+                raise ValueError("correction keyword bound exceeds the knowledge keyword bound")
         return self
 
     @model_validator(mode="after")
@@ -5810,20 +6115,38 @@ def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:
     return placement.min_host_contact_fraction
 
 
+def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str, Any]:
+    """Project inert retry policy out of identity only; profile dumps stay complete."""
+    payload = settings.store.model_dump(mode="json")
+    if _omit_off_references(settings.references):
+        payload.pop("handoff_max_attempts")
+        payload.pop("handoff_retry_backoff_seconds")
+    return payload
+
+
+def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
+    """Runtime evidence projection, distinct from reconstructable profile data."""
+    payload = settings.model_dump(mode="json")
+    if settings.correction is not None:
+        payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
+    return payload
+
+
 def runtime_settings_profile_payload(
     settings: RuntimeSettings, *, mode: Literal["json", "python"] = "json"
 ) -> dict[str, object]:
     """Serialize settings as a profile mapping that ``load_runtime_settings`` accepts.
 
-    ``model_dump`` is the settings-hash serialization and omits a null placement block
-    so that older profiles keep their hash. A profile file must still declare that key,
-    so this serializer restores the explicit null. It also keeps omitted stage-override
-    fields omitted, as their validators require.
+    General dumps omit inert reference and null placement blocks for compatibility.
+    Restore those declarations for a lossless profile round trip; identity projections
+    are separate. Keep omitted stage-override fields omitted, as their validators require.
     """
 
     if not isinstance(settings, RuntimeSettings):
         raise ConfigurationError("runtime settings are invalid")
     raw = settings.model_dump(mode=mode)
+    if settings.correction is not None and settings.correction.references is not None:
+        raw["correction"]["references"] = settings.correction.references.model_dump(mode=mode)
     if settings.vision is not None:
         raw["vision"]["stage_overrides"] = settings.vision.stage_overrides.model_dump(
             mode=mode, exclude_unset=True

@@ -47,6 +47,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
+from .auto_reference_access import explicit_bytes
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
     FLUX_REFERENCE_MAX_PIXELS,
@@ -241,6 +242,20 @@ IMPLEMENTATION_FILES = (
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
     "audit_service.py",
+    # R3-A3: correction-side automatic reference retrieval.
+    "admitted_threads.py",
+    "auto_reference_access.py",
+    "auto_reference_artifacts.py",
+    "auto_reference_audit.py",
+    "auto_reference_client.py",
+    "auto_reference_evidence.py",
+    "auto_reference_execution.py",
+    "auto_reference_keywords.py",
+    "auto_reference_negation.py",
+    "auto_reference_safety.py",
+    "auto_reference_stage.py",
+    "auto_reference_synthesis.py",
+    "auto_references.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -1841,8 +1856,8 @@ def _exercise_reference_request(
     ):
         original_file = f"reference-original-{index}.png"
         sent_file = f"reference-sent-{index}.png"
-        _write_exclusive_bytes(output / original_file, original.image.data)
-        _write_exclusive_bytes(output / sent_file, sent.image.data)
+        _write_exclusive_bytes(output / original_file, explicit_bytes(original.image))
+        _write_exclusive_bytes(output / sent_file, explicit_bytes(sent.image))
         sent_references.append(
             HttpSentReference.model_validate(
                 {

@@ -49,6 +49,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.auto_reference_access import explicit_bytes
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
 from image_correction.editor_contracts import (
@@ -172,6 +173,20 @@ IMPLEMENTATION_FILES = (
     "__init__.py",
     "audit_plan.py",
     "audit_service.py",
+    # R3-A3: correction-side automatic reference retrieval.
+    "admitted_threads.py",
+    "auto_reference_access.py",
+    "auto_reference_artifacts.py",
+    "auto_reference_audit.py",
+    "auto_reference_client.py",
+    "auto_reference_evidence.py",
+    "auto_reference_execution.py",
+    "auto_reference_keywords.py",
+    "auto_reference_negation.py",
+    "auto_reference_safety.py",
+    "auto_reference_stage.py",
+    "auto_reference_synthesis.py",
+    "auto_references.py",
     "candidate_coordinator.py",
     "cli.py",
     "commit_identity.py",
@@ -1729,7 +1744,8 @@ async def _run_reference_qualification(
     for index, request in enumerate(matrix):
         for number, reference in enumerate(request.references):
             _write_new_bytes(
-                output / f"{cases[index]}-reference-{number + 1}.png", reference.image.data
+                output / f"{cases[index]}-reference-{number + 1}.png",
+                explicit_bytes(reference.image),
             )
     calls: list[ReferenceCall] = []
     try:
@@ -2083,7 +2099,7 @@ def load_gemini_reference_evidence(
             _verify_bytes(
                 paths.root,
                 path.parent / f"{call.matrix_case}-reference-{i + 1}.png",
-                ref.image.data,
+                explicit_bytes(ref.image),
             )
         if call.candidate_sha256 is not None:
             candidate_path = paths.resolve(

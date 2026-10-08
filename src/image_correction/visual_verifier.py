@@ -7,12 +7,13 @@ import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     Field,
+    InstanceOf,
     JsonValue,
     StrictBool,
     StrictFloat,
@@ -22,6 +23,11 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    refuse_direct_read,
+    verify_material,
+)
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
@@ -96,7 +102,7 @@ class VerificationReference(VerificationModel):
     """One ordered reference explicitly assigned to verification obligations."""
 
     reference_id: RegistryId
-    image: ImagePayload
+    image: ImagePayload | InstanceOf[AutomaticReferenceImage]
     role_description: str = Field(min_length=1, max_length=2_048)
     requirement_ids: Annotated[tuple[RegistryId, ...], Field(max_length=512)] = ()
     preservation_ids: Annotated[tuple[RegistryId, ...], Field(max_length=512)] = ()
@@ -227,7 +233,7 @@ class VisualVerifierSettings(VerificationModel):
         return self
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(frozen=True, slots=True, repr=False, init=False)
 class VisualImageAttachment:
     """One immutable inline attachment in exact V06 manifest order."""
 
@@ -238,10 +244,48 @@ class VisualImageAttachment:
     media_type: str
     width: int
     height: int
-    data: bytes = field(repr=False)
+    content: bytes | AutomaticReferenceImage
     role_description: str | None = None
     requirement_ids: tuple[str, ...] = ()
     preservation_ids: tuple[str, ...] = ()
+
+    def __init__(
+        self,
+        order: int,
+        label: str,
+        image_id: str,
+        sha256: str,
+        media_type: str,
+        width: int,
+        height: int,
+        data: bytes | AutomaticReferenceImage,
+        role_description: str | None = None,
+        requirement_ids: tuple[str, ...] = (),
+        preservation_ids: tuple[str, ...] = (),
+    ) -> None:
+        object.__setattr__(self, "order", order)
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "image_id", image_id)
+        object.__setattr__(self, "sha256", sha256)
+        object.__setattr__(self, "media_type", media_type)
+        object.__setattr__(self, "width", width)
+        object.__setattr__(self, "height", height)
+        object.__setattr__(self, "content", data)
+        object.__setattr__(self, "role_description", role_description)
+        object.__setattr__(self, "requirement_ids", requirement_ids)
+        object.__setattr__(self, "preservation_ids", preservation_ids)
+
+    @property
+    def data(self) -> bytes:
+        if isinstance(self.content, AutomaticReferenceImage):
+            refuse_direct_read()
+        return self.content
+
+    @property
+    def byte_count(self) -> int:
+        if isinstance(self.content, AutomaticReferenceImage):
+            return self.content.descriptor.byte_count
+        return len(self.content)
 
     def __repr__(self) -> str:
         return (
@@ -389,12 +433,12 @@ class VisualVerifier:
             )
         total_image_bytes = 0
         for image in images:
-            if len(image.data) > self._settings.max_image_bytes:
+            if image.byte_count > self._settings.max_image_bytes:
                 raise VisualVerifierError(
                     "visual_image_too_large",
                     "A visual verification image exceeds its byte budget.",
                 )
-            total_image_bytes += len(image.data)
+            total_image_bytes += image.byte_count
         if total_image_bytes > self._settings.max_total_image_bytes:
             raise VisualVerifierError(
                 "visual_image_budget_exceeded",
@@ -631,36 +675,41 @@ def _attachments(request: VisualVerificationRequest) -> tuple[VisualImageAttachm
 def _attachment(
     order: int,
     label: str,
-    image: ImagePayload,
+    image: ImagePayload | AutomaticReferenceImage,
     *,
     role_description: str | None = None,
     requirement_ids: tuple[str, ...] = (),
     preservation_ids: tuple[str, ...] = (),
 ) -> VisualImageAttachment:
     descriptor = image.descriptor
-    if hashlib.sha256(image.data).hexdigest() != descriptor.sha256:
-        raise VisualVerifierError(
-            "visual_image_hash_mismatch",
-            "A visual verification image does not match its manifest hash.",
-        )
-    try:
-        header = read_encoded_image_header(
-            image.data,
-            max_image_pixels=descriptor.size.width * descriptor.size.height,
-        )
-    except ValueError as error:
-        raise VisualVerifierError(
-            "visual_image_header_invalid",
-            "A visual verification image has invalid encoded metadata.",
-        ) from error
-    if header.media_type != descriptor.media_type.value or (header.width, header.height) != (
-        descriptor.size.width,
-        descriptor.size.height,
-    ):
-        raise VisualVerifierError(
-            "visual_image_manifest_mismatch",
-            "A visual verification image does not match its manifest metadata.",
-        )
+    if isinstance(image, AutomaticReferenceImage):
+        # The access layer checks digest, header and geometry against the descriptor
+        # now and again at release; the attachment keeps only the carrier.
+        verify_material(image)
+    else:
+        if hashlib.sha256(image.data).hexdigest() != descriptor.sha256:
+            raise VisualVerifierError(
+                "visual_image_hash_mismatch",
+                "A visual verification image does not match its manifest hash.",
+            )
+        try:
+            header = read_encoded_image_header(
+                image.data,
+                max_image_pixels=descriptor.size.width * descriptor.size.height,
+            )
+        except ValueError as error:
+            raise VisualVerifierError(
+                "visual_image_header_invalid",
+                "A visual verification image has invalid encoded metadata.",
+            ) from error
+        if header.media_type != descriptor.media_type.value or (
+            header.width,
+            header.height,
+        ) != (descriptor.size.width, descriptor.size.height):
+            raise VisualVerifierError(
+                "visual_image_manifest_mismatch",
+                "A visual verification image does not match its manifest metadata.",
+            )
     return VisualImageAttachment(
         order=order,
         label=label,
@@ -669,7 +718,7 @@ def _attachment(
         media_type=descriptor.media_type.value,
         width=descriptor.size.width,
         height=descriptor.size.height,
-        data=image.data,
+        data=image if isinstance(image, AutomaticReferenceImage) else image.data,
         role_description=role_description,
         requirement_ids=requirement_ids,
         preservation_ids=preservation_ids,

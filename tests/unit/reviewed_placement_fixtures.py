@@ -72,24 +72,39 @@ class PlacementFixture:
 
 
 def placement_fixture(
-    case: Literal["C02", "C05"] = "C02",
+    case: Literal["C02", "C05", "A3"] = "C02",
     *,
     max_added_instances: int | None = None,
     schema_version: Literal["placement-proposal-v1", "placement-proposal-v2"] = (
         "placement-proposal-v2"
     ),
 ) -> PlacementFixture:
-    """Replay actual C02/C05 requirement texts; image/verdict/receipt data are CPU doubles.
+    """Use C02/C05 requirement texts or a synthetic A3 hat; all evidence is CPU doubles.
 
     Like the existing C2 regression, the natural-language prompt concatenates fixture
     requirements; this is not a replay of the original prompt/image or live evidence.
     """
     cases = yaml.safe_load((fixture.ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
-    case_data = next(item for item in cases["cases"] if item["case_id"] == case)
-    items = [(item["kind"], item["text"]) for item in case_data["requirements"]]
+    if case == "A3":
+        items = [("entity", "a hat")]
+    else:
+        case_data = next(item for item in cases["cases"] if item["case_id"] == case)
+        items = [(item["kind"], item["text"]) for item in case_data["requirements"]]
     prompt = " ".join(text for _, text in items)
     ledger = fixture.make_ledger(prompt, items, max_excerpt_units=16)
-    if case == "C02":
+    if case == "A3":
+        ledger = ledger.model_copy(
+            update={"requirements": (ledger.requirements[0].model_copy(update={"id": "q1"}),)}
+        )
+        target = "hat"
+        verdicts = fixture.verdicts(fixture.MISSING)
+        from image_correction.audit_plan import EditOperationKind
+        from image_correction.auto_reference_synthesis import instruction_for
+
+        edits = {0: fixture.add(target, instruction_for(EditOperationKind.ADD, "a hat"))}
+        boxes = [[250, 250, 750, 750]]
+        cap = 1
+    elif case == "C02":
         target = "balcony"
         verdicts = fixture.verdicts(fixture.MISSING, fixture.SAT, fixture.SAT)
         edits = {0: fixture.add(target)}

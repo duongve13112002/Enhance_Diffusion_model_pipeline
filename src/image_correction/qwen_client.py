@@ -25,6 +25,15 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
 
+from image_correction.admitted_threads import OperationGroup
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    ReferenceWireValue,
+    is_release_refusal,
+    refuse_direct_read,
+    release_to_transport,
+    release_to_transport_async,
+)
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
@@ -337,7 +346,7 @@ class LocalImageAttachment:
     path: str | Path
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(frozen=True, slots=True, repr=False, init=False)
 class InlineImageAttachment:
     """Reviewed in-memory image bytes for consumers that already own validated pixels."""
 
@@ -347,7 +356,38 @@ class InlineImageAttachment:
     media_type: str
     width: int
     height: int
-    data: bytes
+    content: bytes | AutomaticReferenceImage
+
+    def __init__(
+        self,
+        label: str,
+        image_id: str,
+        sha256: str,
+        media_type: str,
+        width: int,
+        height: int,
+        data: bytes | AutomaticReferenceImage,
+    ) -> None:
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "image_id", image_id)
+        object.__setattr__(self, "sha256", sha256)
+        object.__setattr__(self, "media_type", media_type)
+        object.__setattr__(self, "width", width)
+        object.__setattr__(self, "height", height)
+        object.__setattr__(self, "content", data)
+        self.__post_init__()
+
+    @property
+    def data(self) -> bytes:
+        if isinstance(self.content, AutomaticReferenceImage):
+            refuse_direct_read()
+        return self.content
+
+    @property
+    def byte_count(self) -> int:
+        if isinstance(self.content, AutomaticReferenceImage):
+            return self.content.descriptor.byte_count
+        return len(self.content)
 
     def __post_init__(self) -> None:
         if (
@@ -361,10 +401,24 @@ class InlineImageAttachment:
             or type(self.height) is not int
             or not 1 <= self.width <= 32_768
             or not 1 <= self.height <= 32_768
-            or not isinstance(self.data, bytes)
-            or not self.data
-            or hashlib.sha256(self.data).hexdigest() != self.sha256
-            or _detect_image_media_type(self.data) != self.media_type
+        ):
+            raise ValueError("inline Qwen image attachment is invalid")
+        if isinstance(self.content, AutomaticReferenceImage):
+            # A carrier is validated against its descriptor only; the release gate
+            # verifies the bytes against that same descriptor before any transport.
+            descriptor = self.content.descriptor
+            if (
+                descriptor.sha256 != self.sha256
+                or descriptor.media_type.value != self.media_type
+                or (descriptor.size.width, descriptor.size.height) != (self.width, self.height)
+            ):
+                raise ValueError("inline Qwen image attachment is invalid")
+            return
+        if (
+            not isinstance(self.content, bytes)
+            or not self.content
+            or hashlib.sha256(self.content).hexdigest() != self.sha256
+            or _detect_image_media_type(self.content) != self.media_type
         ):
             raise ValueError("inline Qwen image attachment is invalid")
 
@@ -544,8 +598,11 @@ class QwenClient:
         self._config = config
         self._evidence_sink = evidence_sink
         self._transport = transport or _OfficialOpenAITransport(config, credential_provider)
+        self._operations = OperationGroup()
 
     def close(self) -> None:
+        # Revoke release admission for every in-flight completion before closing.
+        self._operations.begin_close()
         self._transport.close()
 
     def __enter__(self) -> QwenClient:
@@ -678,6 +735,27 @@ class QwenClient:
     ) -> OwnedRawResponse:
         """Run one no-retry completion over reviewed inline bytes in exact supplied order."""
 
+        # One admission covers the completion; close() revokes it before draining.
+        with self._operations.operation():
+            return self._admitted_inline_completion(
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                stage=stage,
+                response_schema=response_schema,
+            )
+
+    def _admitted_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+    ) -> OwnedRawResponse:
         if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
             raise ValueError("owner_run_id must be a bounded non-empty identifier")
         if (
@@ -702,12 +780,15 @@ class QwenClient:
             )
         messages = self._inline_messages(system_text, user_text, attachments)
         try:
-            response = self._transport.create_completion(
-                messages=messages,
-                model=self._config.expected_model,
-                timeout_seconds=self._config.timeout_seconds,
-                max_output_tokens=self._config.max_output_tokens,
-                response_schema=deep_thaw(response_schema),
+            response = release_to_transport(
+                messages,
+                lambda wire_messages: self._transport.create_completion(
+                    messages=wire_messages,
+                    model=self._config.expected_model,
+                    timeout_seconds=self._config.timeout_seconds,
+                    max_output_tokens=self._config.max_output_tokens,
+                    response_schema=deep_thaw(response_schema),
+                ),
             )
         except (TimeoutError, CancelledError) as error:
             raise QwenClientError(
@@ -716,6 +797,8 @@ class QwenClient:
         except QwenClientError:
             raise
         except Exception as error:
+            if is_release_refusal(error):
+                raise
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
         return self._normalize_response(response, owner_run_id=owner_run_id, stage=stage)
 
@@ -852,8 +935,11 @@ class AsyncQwenClient:
         self._async_transport = transport or _OfficialAsyncOpenAITransport(
             config, credential_provider
         )
+        self._operations = OperationGroup()
 
     async def close(self) -> None:
+        # Revoke release admission for every in-flight completion before closing.
+        self._operations.begin_close()
         await self._async_transport.close()
 
     async def __aenter__(self) -> AsyncQwenClient:
@@ -875,6 +961,29 @@ class AsyncQwenClient:
     ) -> OwnedRawResponse:
         """Run one cancellable no-retry completion with an explicit remaining budget."""
 
+        # One admission covers the completion; cancellation or close() revokes it.
+        with self._operations.operation():
+            return await self._admitted_inline_completion(
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                stage=stage,
+                response_schema=response_schema,
+                timeout_seconds=timeout_seconds,
+            )
+
+    async def _admitted_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+    ) -> OwnedRawResponse:
         if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
             raise ValueError("owner_run_id must be a bounded non-empty identifier")
         if (
@@ -911,12 +1020,15 @@ class AsyncQwenClient:
             attachments,
         )
         try:
-            response = await self._async_transport.create_completion(
-                messages=messages,
-                model=self._config.expected_model,
-                timeout_seconds=min(float(timeout_seconds), self._config.timeout_seconds),
-                max_output_tokens=self._config.max_output_tokens,
-                response_schema=deep_thaw(response_schema),
+            response = await release_to_transport_async(
+                messages,
+                lambda wire_messages: self._async_transport.create_completion(
+                    messages=wire_messages,
+                    model=self._config.expected_model,
+                    timeout_seconds=min(float(timeout_seconds), self._config.timeout_seconds),
+                    max_output_tokens=self._config.max_output_tokens,
+                    response_schema=deep_thaw(response_schema),
+                ),
             )
         except asyncio.CancelledError:
             raise
@@ -927,6 +1039,8 @@ class AsyncQwenClient:
         except QwenClientError:
             raise
         except Exception as error:
+            if is_release_refusal(error):
+                raise
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
         if self._evidence_sink is None:
             return _normalize_completion_response(
@@ -957,17 +1071,22 @@ def _build_inline_messages(
     content: list[dict[str, Any]] = []
     total_bytes = 0
     for attachment in images:
-        if len(attachment.data) > config.max_image_bytes:
+        if attachment.byte_count > config.max_image_bytes:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
-        total_bytes += len(attachment.data)
+        total_bytes += attachment.byte_count
         if total_bytes > config.max_total_image_bytes:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
-        encoded = base64.b64encode(attachment.data).decode("ascii")
+        url: str | ReferenceWireValue
+        if isinstance(attachment.content, AutomaticReferenceImage):
+            url = ReferenceWireValue(attachment.content, "url")
+        else:
+            encoded = base64.b64encode(attachment.content).decode("ascii")
+            url = f"data:{attachment.media_type};base64,{encoded}"
         content.append({"type": "text", "text": f"IMAGE_LABEL: {attachment.label}"})
         content.append(
             {
                 "type": "image_url",
-                "image_url": {"url": f"data:{attachment.media_type};base64,{encoded}"},
+                "image_url": {"url": url},
             }
         )
     content.append({"type": "text", "text": user_text})

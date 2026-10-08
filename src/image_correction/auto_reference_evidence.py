@@ -1,0 +1,585 @@
+"""Evidence records of correction-side automatic reference retrieval (R3-A3).
+
+These are leaf models: they import no correction runtime module, so the gate, the
+pipeline and the candidate summary can all carry them. Every record is frozen, forbids
+extra fields and holds no bytes or wall-clock times, so its canonical JSON is stable.
+
+Fail-closed invariants (task invariants I2 and I4):
+
+* every requested or excluded ENTITY requirement ends in exactly one recorded outcome;
+* every keyword that does not end in ``reference_edit`` or ``no_reference`` names a cap
+  reason, and the recorded cap reasons are exactly the union of those reasons;
+* a reference that is not sent carries a drop reason.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from image_correction.contracts import RegistryId, Sha256Digest
+
+# Protocol-bound schema identifiers. A change is an evidence contract change.
+AUTO_REFERENCE_EVIDENCE_VERSION: Literal["auto-reference-evidence-v1"] = (
+    "auto-reference-evidence-v1"
+)
+AUTO_REFERENCE_OVERLAY_VERSION: Literal["auto-reference-overlay-v1"] = "auto-reference-overlay-v1"
+AUTO_REFERENCE_RECORD_VERSION: Literal["auto-reference-record-v1"] = "auto-reference-record-v1"
+# Protocol-bound bound: the knowledge contract's per-request keyword cap.
+MAX_AUTO_KEYWORDS = 256
+# Protocol-bound bound on recorded allocations: 256 keywords x 16 references each.
+MAX_AUTO_ALLOCATIONS = 4_096
+_KEYWORD_ID = re.compile(r"^K[1-9][0-9]{0,3}$")
+
+KeywordResolution = Literal["matched", "no_match_above_threshold", "retrieval_unavailable"]
+AuditVerdict = Literal["matches", "mismatch", "absent", "unsupported", "not_audited"]
+# Whether the reference agrees with the keyword and its stated attributes (T2). Only a
+# ``consistent`` reference may reach an editor or end in ``audit_matches``.
+ReferenceConsistency = Literal["consistent", "contradicts", "unknown", "not_audited"]
+KeywordDecision = Literal["reference_edit", "no_reference", "text_only"]
+DecisionReason = Literal[
+    # no_reference: nothing to repair with a reference, nothing above threshold, or a
+    # reference that contradicts the prompt (it is dropped, never sent).
+    "audit_matches",
+    "no_match_above_threshold",
+    "reference_contradicts_prompt",
+    # reference_edit: a reviewed edit names this ENTITY with an add/replace/attribute op,
+    # or the stage synthesized that edit before the plan was frozen (T1).
+    "covered_edit",
+    "synthesized_edit",
+    # text_only: each of these caps the job at NEEDS_REVIEW.
+    "edit_unplanned",
+    "audit_unsupported",
+    "retrieval_unavailable",
+    "query_unsupported",
+    "keyword_limit_exceeded",
+    "no_editor_reference",
+    "prompt_names_image",
+    "subject_unsupported",
+    "synthesis_refused",
+    "placement_not_permitted",
+    "placement_rejected",
+    "instruction_unsupported",
+]
+ExclusionReason = Literal[
+    "negated", "removed", "count_zero", "count_unproven", "negation_scope_unproven"
+]
+FacetConstraint = Literal["facet_unconstrained", "facets_stated"]
+SynthesizedOperation = Literal["replace", "attribute", "add"]
+AllocationOutcome = Literal[
+    "sent",
+    "dropped_by_cap",
+    "dropped_by_keyword_limit",
+    "dropped_by_route_cap",
+    "dropped_cloud_destination",
+    "dropped_rights_expiring",
+    "dropped_binding_conflict",
+    "dropped_unsafe_transfer_text",
+]
+IdentityVerdict = Literal["match", "mismatch", "unknown"]
+
+# The cap reason each text-only decision reason records (safety-bound mapping).
+CAP_REASON_BY_DECISION: dict[str, str] = {
+    "edit_unplanned": "auto_reference_edit_unplanned",
+    "audit_unsupported": "auto_reference_audit_unsupported",
+    "retrieval_unavailable": "auto_reference_retrieval_unavailable",
+    "query_unsupported": "auto_reference_retrieval_unavailable",
+    "keyword_limit_exceeded": "auto_reference_keyword_limit_exceeded",
+    "no_editor_reference": "auto_reference_no_editor_reference",
+    "prompt_names_image": "auto_reference_prompt_names_image",
+    "subject_unsupported": "auto_reference_subject_unsupported",
+    "synthesis_refused": "auto_reference_synthesis_refused",
+    "placement_not_permitted": "auto_reference_placement_not_permitted",
+    "placement_rejected": "auto_reference_placement_rejected",
+    "instruction_unsupported": "auto_reference_instruction_unsupported",
+}
+_NO_REFERENCE_REASONS = frozenset(
+    {"audit_matches", "no_match_above_threshold", "reference_contradicts_prompt"}
+)
+_REFERENCE_EDIT_REASONS = frozenset({"covered_edit", "synthesized_edit"})
+# Text-only reasons that may carry a fixed detail code (a placement or refusal code).
+_DETAILED_REASONS = frozenset(
+    {
+        "synthesis_refused",
+        "placement_not_permitted",
+        "placement_rejected",
+        "instruction_unsupported",
+    }
+)
+# A job-level failure that leaves no keyword to record (the negation scope could not be
+# proven, so no keyword may be emitted at all) still caps the job, and so does one
+# ENTITY whose clause is not proven negation-free (T4).
+CAP_REASON_NEGATION_SCOPE = "auto_reference_negation_scope_unproven"
+CAP_REASON_IDENTITY = "auto_reference_identity_unconfirmed"
+RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+# Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound and a
+# keyword's dependent count within one bounded plan.
+MAX_STATED_TEXT_CHARACTERS = 1_024
+MAX_STATED_ITEMS = 64
+# Protocol-bound: one placement call per job plus at most one schema repair
+# (``PlacementLimits.max_schema_repairs`` is 0 or 1), with headroom for its record.
+MAX_PLACEMENT_REPLIES = 4
+StatedText = Annotated[str, Field(min_length=1, max_length=MAX_STATED_TEXT_CHARACTERS)]
+
+
+class AutoEvidenceModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class AutoStatedFacet(AutoEvidenceModel):
+    """One A2 facet stated by a trusted ATTRIBUTE dependent (``name: value``)."""
+
+    name: str = Field(min_length=1, max_length=64)
+    value: StatedText
+
+
+class AutoKeywordOutcome(AutoEvidenceModel):
+    """One ENTITY keyword: what was asked, what came back and what was decided."""
+
+    keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
+    requirement_id: RegistryId
+    query: str = Field(min_length=1, max_length=4_096)
+    # The trusted affirmative ATTRIBUTE dependents the audit and identity judgement
+    # compare the reference against (T2), and the subset sent as A2 facets. Every facet
+    # name not stated is unconstrained (decision 157 Q1).
+    stated_attributes: tuple[StatedText, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
+    stated_facets: tuple[AutoStatedFacet, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
+    facet_constraint: FacetConstraint = "facet_unconstrained"
+    resolution: KeywordResolution
+    audit_verdict: AuditVerdict
+    reference_consistency: ReferenceConsistency = "not_audited"
+    decision: KeywordDecision
+    decision_reason: DecisionReason
+    detail: DetailCode | None = None
+    edit_ids: tuple[RegistryId, ...] = Field(default=(), max_length=512)
+
+    @model_validator(mode="after")
+    def validate_decision(self) -> AutoKeywordOutcome:
+        if len(self.edit_ids) != len(set(self.edit_ids)):
+            raise ValueError("keyword edit identifiers must be unique")
+        names = [item.name for item in self.stated_facets]
+        if len(names) != len(set(names)) or names != sorted(names):
+            raise ValueError("stated facets are unique and sorted by name")
+        if (self.facet_constraint == "facets_stated") != bool(self.stated_facets):
+            raise ValueError("facet constraint must say whether any facet is stated")
+        if self.decision == "reference_edit":
+            if (
+                self.decision_reason not in _REFERENCE_EDIT_REASONS
+                or self.resolution != "matched"
+                or not self.edit_ids
+                or self.reference_consistency != "consistent"
+            ):
+                raise ValueError(
+                    "a reference edit needs a matched, consistent keyword and a covering edit"
+                )
+            if self.decision_reason == "synthesized_edit" and len(self.edit_ids) != 1:
+                raise ValueError("a synthesized reference edit names exactly one edit")
+        elif self.edit_ids:
+            raise ValueError("only a reference edit names covering edits")
+        if self.decision_reason in _REFERENCE_EDIT_REASONS and self.decision != "reference_edit":
+            raise ValueError("a covering-edit reason belongs to a reference edit")
+        if self.decision == "no_reference" and self.decision_reason not in _NO_REFERENCE_REASONS:
+            raise ValueError("a no-reference keyword needs a no-reference reason")
+        if self.decision == "text_only" and self.decision_reason not in CAP_REASON_BY_DECISION:
+            raise ValueError("a text-only keyword needs a cap reason")
+        if (self.decision_reason == "no_match_above_threshold") != (
+            self.resolution == "no_match_above_threshold"
+        ):
+            raise ValueError("only an unmatched keyword records no_match_above_threshold")
+        if self.resolution != "matched" and self.audit_verdict != "not_audited":
+            raise ValueError("only a matched keyword can be audited")
+        if (self.audit_verdict == "not_audited") != (self.reference_consistency == "not_audited"):
+            raise ValueError("an audited keyword records its reference consistency")
+        if self.resolution == "retrieval_unavailable" and self.decision != "text_only":
+            raise ValueError("an unretrieved keyword is always text-only")
+        if self.decision_reason == "audit_matches" and (
+            self.audit_verdict != "matches" or self.reference_consistency != "consistent"
+        ):
+            raise ValueError("audit_matches requires a consistent matches verdict")
+        if (self.decision_reason == "reference_contradicts_prompt") != (
+            self.reference_consistency == "contradicts"
+        ):
+            raise ValueError("a contradicting reference is always dropped with its reason")
+        if self.detail is not None and self.decision_reason not in _DETAILED_REASONS:
+            raise ValueError("only a synthesis or placement refusal carries a detail code")
+        return self
+
+
+class AutoExcludedRequirement(AutoEvidenceModel):
+    """An ENTITY requirement that may never produce a keyword (ATK-NEG-01/02/05/06)."""
+
+    requirement_id: RegistryId
+    reason: ExclusionReason
+
+
+class AutoRequirementRestore(AutoEvidenceModel):
+    """The base observation of a requirement the stage flipped to violated (T1)."""
+
+    requirement_id: RegistryId
+    status: Literal["satisfied"]
+    observation_type: str = Field(min_length=1, max_length=64)
+    evidence: str = Field(min_length=1, max_length=2_048)
+
+
+class AutoEditRestore(AutoEvidenceModel):
+    """The base text of a planner edit the stage rewrote (T1 preservation, T3 instruction)."""
+
+    edit_id: RegistryId
+    change_instruction: str | None = Field(default=None, min_length=1, max_length=4_096)
+    preserve_content: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def validate_restore(self) -> AutoEditRestore:
+        if self.change_instruction is None and self.preserve_content is None:
+            raise ValueError("an edit restore names at least one rewritten field")
+        return self
+
+
+class AutoSynthesizedEdit(AutoEvidenceModel):
+    """One edit the stage added to the plan before freeze, and everything it added."""
+
+    keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
+    requirement_id: RegistryId
+    edit_id: RegistryId
+    operation: SynthesizedOperation
+    requirement_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=512)
+    entity_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=8)
+    region_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=16)
+    placement_reply_sha256: Sha256Digest | None = None
+
+    @model_validator(mode="after")
+    def validate_shape(self) -> AutoSynthesizedEdit:
+        if self.requirement_id not in self.requirement_ids:
+            raise ValueError("a synthesized edit names its keyword's ENTITY requirement")
+        if len(set(self.requirement_ids)) != len(self.requirement_ids):
+            raise ValueError("a synthesized edit names each requirement once")
+        if (self.operation == "add") != (self.placement_reply_sha256 is not None):
+            raise ValueError("only an added object records its placement reply")
+        return self
+
+
+class AutoPlanSynthesis(AutoEvidenceModel):
+    """How the frozen plan differs from the audited plan (T1, T3), so it can be reversed.
+
+    The Qwen audit receipt stays bound to ``base_plan_sha256``; the reviewed plan is the
+    final one. Reversing every recorded change of the final plan must reproduce the base
+    plan's exact canonical digest, and every changed instruction must equal its system
+    template, or the review bundle is refused.
+    """
+
+    base_plan_sha256: Sha256Digest
+    final_plan_sha256: Sha256Digest
+    base_recommendation: Literal["edit", "unchanged"]
+    base_coverage_notes: str = Field(min_length=1, max_length=4_096)
+    requirement_restores: tuple[AutoRequirementRestore, ...] = Field(max_length=512)
+    edit_restores: tuple[AutoEditRestore, ...] = Field(max_length=512)
+    rewritten_edit_ids: tuple[RegistryId, ...] = Field(max_length=512)
+    synthesized_edits: tuple[AutoSynthesizedEdit, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+
+    @model_validator(mode="after")
+    def validate_synthesis(self) -> AutoPlanSynthesis:
+        if self.base_plan_sha256 == self.final_plan_sha256:
+            raise ValueError("a plan synthesis record needs a changed plan")
+        flipped = [item.requirement_id for item in self.requirement_restores]
+        restored = [item.edit_id for item in self.edit_restores]
+        added = [item.edit_id for item in self.synthesized_edits]
+        if len(flipped) != len(set(flipped)) or len(restored) != len(set(restored)):
+            raise ValueError("each requirement and edit is restored once")
+        if len(added) != len(set(added)) or set(added) & set(restored):
+            raise ValueError("a synthesized edit is new, never a restored one")
+        if len(set(self.rewritten_edit_ids)) != len(self.rewritten_edit_ids):
+            raise ValueError("rewritten edit identifiers are unique")
+        rewritten = set(self.rewritten_edit_ids)
+        instruction_restores = {
+            item.edit_id for item in self.edit_restores if item.change_instruction is not None
+        }
+        if instruction_restores != rewritten:
+            raise ValueError("every rewritten instruction records its base text")
+        entities = [entity for item in self.synthesized_edits for entity in item.entity_ids]
+        regions = [region for item in self.synthesized_edits for region in item.region_ids]
+        if len(entities) != len(set(entities)) or len(regions) != len(set(regions)):
+            raise ValueError("synthesized entity and region identifiers are unique")
+        if self.base_recommendation == "unchanged" and not self.synthesized_edits:
+            raise ValueError("an unchanged base plan changes only by a synthesized edit")
+        return self
+
+
+class AutoReferenceEvidence(AutoEvidenceModel):
+    """Planning-time evidence carried in the review bundle (no route decision yet)."""
+
+    schema_version: Literal["auto-reference-evidence-v1"]
+    trigger: Literal["on_vlm_mismatch", "always"]
+    ledger_sha256: Sha256Digest
+    destination: Literal["local"]
+    bundle_id: str | None = Field(default=None, pattern=r"^autobundle-[0-9a-f]{24}$")
+    bundle_sha256: Sha256Digest | None = None
+    threshold_set_digest: Sha256Digest | None = None
+    request_sha256: Sha256Digest | None = None
+    keywords: tuple[AutoKeywordOutcome, ...] = Field(max_length=4 * MAX_AUTO_KEYWORDS)
+    excluded: tuple[AutoExcludedRequirement, ...] = Field(max_length=4 * MAX_AUTO_KEYWORDS)
+    retrieval_failure: RetrievalFailure | None = None
+    audit_template_sha256: Sha256Digest | None = None
+    # Every received audit reply, including one carried by a failed call (T9); each
+    # digest names a stored ``auto_reference_reply`` job artifact.
+    audit_calls: StrictInt = Field(ge=0, le=64)
+    audit_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
+    # Every received placement reply of absent-object ADD synthesis (T1, decision 162b),
+    # accepted or refused, in call order; each also names a stored reply artifact.
+    placement_response_sha256s: tuple[Sha256Digest, ...] = Field(
+        default=(), max_length=MAX_PLACEMENT_REPLIES
+    )
+    plan_synthesis: AutoPlanSynthesis | None = None
+    cap_reasons: tuple[RegistryId, ...] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def validate_complete(self) -> AutoReferenceEvidence:
+        expected_ids = tuple(f"K{index}" for index in range(1, len(self.keywords) + 1))
+        if tuple(item.keyword_id for item in self.keywords) != expected_ids:
+            raise ValueError("keyword identifiers must be K1..Kn in request order")
+        requirement_ids = [item.requirement_id for item in self.keywords]
+        requirement_ids += [item.requirement_id for item in self.excluded]
+        if len(requirement_ids) != len(set(requirement_ids)):
+            raise ValueError("each ENTITY requirement has exactly one recorded outcome")
+        bundle = (
+            self.bundle_id,
+            self.bundle_sha256,
+            self.threshold_set_digest,
+            self.request_sha256,
+        )
+        if any(item is None for item in bundle) and any(item is not None for item in bundle):
+            raise ValueError("bundle identity fields are supplied together")
+        if self.bundle_sha256 is not None and self.retrieval_failure is not None:
+            raise ValueError("a retrieved bundle cannot also record a retrieval failure")
+        digest = self.bundle_sha256 or ""
+        if self.bundle_id is not None and self.bundle_id != f"autobundle-{digest[:24]}":
+            raise ValueError("bundle id does not derive from its digest")
+        if self.bundle_sha256 is None and any(
+            item.resolution != "retrieval_unavailable" for item in self.keywords
+        ):
+            raise ValueError("a keyword resolution needs a retrieved bundle")
+        if self.audit_calls != len(self.audit_response_sha256s):
+            raise ValueError("every audit call records one response digest")
+        if (self.audit_calls > 0) != (self.audit_template_sha256 is not None):
+            raise ValueError("audit calls and their template digest are supplied together")
+        synthesized = {
+            item.keyword_id: item
+            for item in self.keywords
+            if item.decision_reason == "synthesized_edit"
+        }
+        records = () if self.plan_synthesis is None else self.plan_synthesis.synthesized_edits
+        if {item.keyword_id for item in records} != set(synthesized) or len(records) != len(
+            synthesized
+        ):
+            raise ValueError("every synthesized edit belongs to one synthesized keyword")
+        for record in records:
+            keyword = synthesized[record.keyword_id]
+            if keyword.requirement_id != record.requirement_id or keyword.edit_ids != (
+                record.edit_id,
+            ):
+                raise ValueError("a synthesized edit differs from its keyword outcome")
+            if (
+                record.placement_reply_sha256 is not None
+                and record.placement_reply_sha256 not in self.placement_response_sha256s
+            ):
+                raise ValueError("an added object names a recorded placement reply")
+        if self.cap_reasons != cap_reasons_for(
+            self.keywords, retrieval_failure=self.retrieval_failure, excluded=self.excluded
+        ):
+            raise ValueError("cap reasons must be exactly those the keyword outcomes record")
+        return self
+
+    @property
+    def sha256(self) -> str:
+        return canonical_sha256(self.model_dump(mode="json"))
+
+    def keyword(self, keyword_id: str) -> AutoKeywordOutcome:
+        for item in self.keywords:
+            if item.keyword_id == keyword_id:
+                return item
+        raise KeyError(keyword_id)
+
+
+class AutoReferenceAllocation(AutoEvidenceModel):
+    """One editor-projection entry of a reference-edit keyword and what happened to it."""
+
+    keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
+    requirement_id: RegistryId
+    record_id: str = Field(min_length=1, max_length=256)
+    reference_asset_id: RegistryId
+    blob_id: Sha256Digest
+    rank: StrictInt = Field(ge=1, le=16)
+    outcome: AllocationOutcome
+
+
+class AutoEditAssignment(AutoEvidenceModel):
+    """The ordered references one reviewed edit receives on this route attempt."""
+
+    edit_id: RegistryId
+    reference_asset_ids: tuple[RegistryId, ...] = Field(min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_unique(self) -> AutoEditAssignment:
+        if len(self.reference_asset_ids) != len(set(self.reference_asset_ids)):
+            raise ValueError("an edit receives each reference once")
+        return self
+
+
+class AutoIdentityTarget(AutoEvidenceModel):
+    """The verifier-projection image an edited keyword's identity is judged against."""
+
+    keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
+    requirement_id: RegistryId
+    blob_id: Sha256Digest
+    media_type: Literal["image/jpeg", "image/png", "image/webp"]
+
+
+class AutoReferenceOverlay(AutoEvidenceModel):
+    """Per-route allocation of one frozen bundle (decision D2, computed at execution)."""
+
+    schema_version: Literal["auto-reference-overlay-v1"]
+    evidence_sha256: Sha256Digest
+    bundle_sha256: Sha256Digest | None
+    service_id: RegistryId
+    capability_id: RegistryId
+    cloud_route: bool
+    route_max_reference_images: StrictInt = Field(ge=0, le=64)
+    cap: StrictInt = Field(ge=0, le=64)
+    assignments: tuple[AutoEditAssignment, ...] = Field(max_length=512)
+    allocations: tuple[AutoReferenceAllocation, ...] = Field(max_length=MAX_AUTO_ALLOCATIONS)
+    identity_targets: tuple[AutoIdentityTarget, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+
+    @model_validator(mode="after")
+    def validate_overlay(self) -> AutoReferenceOverlay:
+        sent_assets = {
+            item.reference_asset_id for item in self.allocations if item.outcome == "sent"
+        }
+        assigned = {asset for item in self.assignments for asset in item.reference_asset_ids}
+        if assigned != sent_assets:
+            raise ValueError("every sent reference is assigned and only sent ones are")
+        if len(sent_assets) > self.cap:
+            raise ValueError("an overlay cannot send more references than its cap")
+        edit_ids = [item.edit_id for item in self.assignments]
+        if len(edit_ids) != len(set(edit_ids)):
+            raise ValueError("an edit has one assignment")
+        keys = [(item.keyword_id, item.record_id) for item in self.allocations]
+        if len(keys) != len(set(keys)):
+            raise ValueError("each keyword entry is allocated once")
+        if (self.bundle_sha256 is None) and (self.allocations or self.identity_targets):
+            raise ValueError("an overlay without a bundle cannot allocate references")
+        return self
+
+
+class AutoIdentityJudgement(AutoEvidenceModel):
+    keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
+    blob_id: Sha256Digest
+    verdict: IdentityVerdict
+    # The judge also compares the reference with the keyword and its stated attributes
+    # (T2); anything but ``consistent`` is an unconfirmed identity.
+    reference_consistency: Literal["consistent", "contradicts", "unknown"] = "unknown"
+
+    @property
+    def confirmed(self) -> bool:
+        return self.verdict == "match" and self.reference_consistency == "consistent"
+
+
+class AutoReferenceRecord(AutoEvidenceModel):
+    """What one route attempt did with the evidence; bound into the candidate summary."""
+
+    schema_version: Literal["auto-reference-record-v1"]
+    evidence: AutoReferenceEvidence
+    overlay: AutoReferenceOverlay
+    identity_template_sha256: Sha256Digest | None = None
+    identity_calls: StrictInt = Field(ge=0, le=64)
+    identity_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
+    identity: tuple[AutoIdentityJudgement, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    cap_reasons: tuple[RegistryId, ...] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def validate_record(self) -> AutoReferenceRecord:
+        if self.overlay.evidence_sha256 != self.evidence.sha256:
+            raise ValueError("the overlay belongs to another evidence record")
+        if self.overlay.bundle_sha256 != self.evidence.bundle_sha256:
+            raise ValueError("the overlay belongs to another bundle")
+        if self.identity_calls != len(self.identity_response_sha256s):
+            raise ValueError("every identity call records one response digest")
+        if (self.identity_calls > 0) != (self.identity_template_sha256 is not None):
+            raise ValueError("identity calls and their template digest are supplied together")
+        targets = {(item.keyword_id, item.blob_id) for item in self.overlay.identity_targets}
+        judged = [(item.keyword_id, item.blob_id) for item in self.identity]
+        if len(judged) != len(set(judged)) or not set(judged).issubset(targets):
+            raise ValueError("identity judgements must name the overlay's targets once")
+        caps = set(self.evidence.cap_reasons)
+        if self.identity and any(not item.confirmed for item in self.identity):
+            caps.add(CAP_REASON_IDENTITY)
+        if self.identity and set(judged) != targets:
+            caps.add(CAP_REASON_IDENTITY)
+        if not set(self.cap_reasons).issuperset(caps) or (
+            set(self.cap_reasons) - caps - {CAP_REASON_IDENTITY}
+        ):
+            raise ValueError("record cap reasons must cover the evidence and identity gaps")
+        if tuple(sorted(self.cap_reasons)) != self.cap_reasons:
+            raise ValueError("record cap reasons are sorted")
+        return self
+
+
+def canonical_sha256(value: object) -> str:
+    """sha256 over sorted-key compact JSON (the evidence binding encoding)."""
+
+    encoded = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def cap_reasons_for(
+    keywords: tuple[AutoKeywordOutcome, ...],
+    *,
+    retrieval_failure: str | None,
+    excluded: tuple[AutoExcludedRequirement, ...] = (),
+) -> tuple[str, ...]:
+    """Return the sorted cap reasons the given keyword outcomes and exclusions record."""
+
+    caps = {
+        CAP_REASON_BY_DECISION[item.decision_reason]
+        for item in keywords
+        if item.decision == "text_only"
+    }
+    if retrieval_failure == "negation_scope_unproven" or any(
+        item.reason == "negation_scope_unproven" for item in excluded
+    ):
+        caps.add(CAP_REASON_NEGATION_SCOPE)
+    return tuple(sorted(caps))
+
+
+__all__ = [
+    "AUTO_REFERENCE_EVIDENCE_VERSION",
+    "AUTO_REFERENCE_OVERLAY_VERSION",
+    "AUTO_REFERENCE_RECORD_VERSION",
+    "CAP_REASON_BY_DECISION",
+    "CAP_REASON_IDENTITY",
+    "CAP_REASON_NEGATION_SCOPE",
+    "MAX_PLACEMENT_REPLIES",
+    "MAX_STATED_ITEMS",
+    "MAX_STATED_TEXT_CHARACTERS",
+    "AutoEditAssignment",
+    "AutoEditRestore",
+    "AutoExcludedRequirement",
+    "AutoIdentityJudgement",
+    "AutoIdentityTarget",
+    "AutoKeywordOutcome",
+    "AutoPlanSynthesis",
+    "AutoReferenceAllocation",
+    "AutoReferenceEvidence",
+    "AutoReferenceOverlay",
+    "AutoReferenceRecord",
+    "AutoRequirementRestore",
+    "AutoStatedFacet",
+    "AutoSynthesizedEdit",
+    "canonical_sha256",
+    "cap_reasons_for",
+]

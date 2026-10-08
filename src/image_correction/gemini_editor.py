@@ -6,7 +6,8 @@ import asyncio
 import base64
 import binascii
 import hashlib
-from collections.abc import Callable, Mapping
+import os
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
@@ -17,6 +18,13 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
+from image_correction.admitted_threads import OperationGroup
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    ReferenceWireValue,
+    is_release_refusal,
+    release_to_transport_async,
+)
 from image_correction.config import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
@@ -191,11 +199,35 @@ class GeminiEditorPreflight:
         admission = self._admission_rejection(request, instruction)
         return None if admission is None else admission[1]
 
+    def _interaction_call(self, client: Any) -> Callable[[Any], Awaitable[Any]]:
+        """The transport invocation the release gate hands the complete input list to."""
+
+        def create(wire_blocks: Any) -> Awaitable[Any]:
+            result: Awaitable[Any] = client.aio.interactions.create(
+                model=self._settings.model_id,
+                input=wire_blocks,
+                response_format={
+                    "type": "image",
+                    "image_size": f"{self._settings.output_resolution // 1024}K",
+                    "mime_type": "image/jpeg",
+                },
+                generation_config={"thinking_level": self._settings.thinking_level},
+                background=False,
+                store=False,
+                stream=False,
+                timeout=self._settings.timeout_seconds,
+            )
+            return result
+
+        return create
+
     def _admission_rejection(
         self,
         request: EditRequest,
         instruction: CompiledEditorInstruction,
     ) -> tuple[EditorResultStatus, str] | None:
+        if _unsafe_reference_logging(request):
+            return EditorResultStatus.FAILED, "gemini_reference_logging_unsafe"
         rejection = self._validate_request(request, instruction)
         if rejection is not None:
             status = (
@@ -207,11 +239,14 @@ class GeminiEditorPreflight:
         input_bytes = _total_input_bytes(request)
         if input_bytes > self._settings.max_total_input_bytes:
             return EditorResultStatus.FAILED, "gemini_input_budget_exceeded"
-        input_images = [request.source]
+        input_images: list[ImagePayload | AutomaticReferenceImage] = [request.source]
         input_images.extend(reference.image for reference in request.references)
         if request.region_guide is not None:
             input_images.append(request.region_guide.image)
-        if any(len(image.data) > self._settings.max_input_image_bytes for image in input_images):
+        if any(
+            _input_byte_count(image) > self._settings.max_input_image_bytes
+            for image in input_images
+        ):
             return EditorResultStatus.FAILED, "gemini_input_image_too_large"
         return None
 
@@ -281,6 +316,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         self._call_role = call_role
         self._call_ledger = call_ledger
         self._semaphore = asyncio.Semaphore(settings.max_concurrency)
+        self._operations = OperationGroup()
 
     def __repr__(self) -> str:
         return (
@@ -308,7 +344,16 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         admission = self._admission_rejection(request, instruction)
         if admission is not None:
             return _failed(request, *admission)
+        # One admission covers the whole operation, every attempt included.
+        with self._operations.operation():
+            return await self._admitted_edit(request, instruction, pre_dispatch_validate)
 
+    async def _admitted_edit(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+        pre_dispatch_validate: Callable[[], None] | None,
+    ) -> EditorResult:
         async with self._semaphore:
             reservation: GeminiCallReservation | None = None
             transport_claimed = False
@@ -316,44 +361,65 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             result: EditorResult | None = None
             try:
                 loaded = self._secret_loader.load(self._settings.secret_path)
-                reservation = await self._call_ledger.reserve(
-                    self._call_role,
-                    request.request_id,
-                )
                 for attempt_index in range(self._settings.max_safe_transport_attempts):
-                    transport_claimed = await self._call_ledger.claim_transport_attempt(
-                        reservation,
-                        max_attempts=self._settings.max_safe_transport_attempts,
-                    )
-                    if not transport_claimed:
+                    transport_claimed = False
+                    if _unsafe_reference_logging(request):
                         return _failed(
-                            request,
-                            EditorResultStatus.FAILED,
-                            "gemini_call_already_attempted",
+                            request, EditorResultStatus.FAILED, "gemini_reference_logging_unsafe"
                         )
-                    client = self._new_client(loaded.value)
+                    client: _GeminiClient | None = None
                     result = None
                     try:
                         input_blocks = _input_blocks(request, instruction)
-                        if pre_dispatch_validate is not None:
-                            try:
-                                pre_dispatch_validate()
-                            except Exception as error:
-                                raise GeminiPreDispatchRejectedError() from error
-                        response = await client.aio.interactions.create(
-                            model=self._settings.model_id,
-                            input=input_blocks,
-                            response_format={
-                                "type": "image",
-                                "image_size": f"{self._settings.output_resolution // 1024}K",
-                                "mime_type": "image/jpeg",
-                            },
-                            generation_config={"thinking_level": self._settings.thinking_level},
-                            background=False,
-                            store=False,
-                            stream=False,
-                            timeout=self._settings.timeout_seconds,
-                        )
+                        if _unsafe_reference_logging(request):
+                            return _failed(
+                                request,
+                                EditorResultStatus.FAILED,
+                                "gemini_reference_logging_unsafe",
+                            )
+
+                        async def invoke(blocks: Any) -> Any:
+                            nonlocal reservation, transport_claimed, client, result
+                            # H has succeeded and B/L are released. Pre-H refusal
+                            # spends neither a role slot nor a transport attempt.
+                            reservation = await self._call_ledger.reserve(
+                                self._call_role, request.request_id
+                            )
+                            transport_claimed = await self._call_ledger.claim_transport_attempt(
+                                reservation,
+                                max_attempts=self._settings.max_safe_transport_attempts,
+                            )
+                            if not transport_claimed:
+                                return None
+                            if _unsafe_reference_logging(request):
+                                result = _failed(
+                                    request,
+                                    EditorResultStatus.FAILED,
+                                    "gemini_reference_logging_unsafe",
+                                )
+                                return None
+                            client = self._new_client(loaded.value)
+                            if pre_dispatch_validate is not None:
+                                try:
+                                    pre_dispatch_validate()
+                                except Exception as error:
+                                    raise GeminiPreDispatchRejectedError() from error
+                            if _unsafe_reference_logging(request):
+                                result = _failed(
+                                    request,
+                                    EditorResultStatus.FAILED,
+                                    "gemini_reference_logging_unsafe",
+                                )
+                                return None
+                            return await self._interaction_call(client)(blocks)
+
+                        response = await release_to_transport_async(input_blocks, invoke)
+                        if result is not None:
+                            return result
+                        if not transport_claimed:
+                            return _failed(
+                                request, EditorResultStatus.FAILED, "gemini_call_already_attempted"
+                            )
                         try:
                             result = self._parse_response(request, response)
                         except Exception:
@@ -368,6 +434,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             attempt_index + 1 >= self._settings.max_safe_transport_attempts
                         )
                         if _is_safe_retry_status(error) and not final_attempt:
+                            assert reservation is not None
                             retryable = await self._call_ledger.mark_retryable_failure(
                                 reservation,
                                 "rate_limited",
@@ -387,7 +454,8 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             reason,
                         )
                     finally:
-                        await _close_client(client)
+                        if client is not None:
+                            await _close_client(client)
                     assert result is not None
                     ledger_outcome = (
                         "completed" if result.status is EditorResultStatus.COMPLETED else "failed"
@@ -410,7 +478,10 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             except asyncio.CancelledError:
                 ledger_outcome = "cancelled"
                 raise
-            except Exception:
+            except Exception as error:
+                if is_release_refusal(error):
+                    # Lost reference authority is the dispatcher's outcome, not a request failure.
+                    raise
                 return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
             finally:
                 if reservation is not None and transport_claimed:
@@ -500,10 +571,18 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         )
 
 
+def _unsafe_reference_logging(request: EditRequest) -> bool:
+    # The installed Interactions SDK logs the complete request body in this mode.
+    # Refuse automatic data before client creation and at invocation; never alter loggers.
+    return bool(os.environ.get("GOOGLE_GENAI_DEBUG")) and any(
+        isinstance(reference.image, AutomaticReferenceImage) for reference in request.references
+    )
+
+
 def _input_blocks(
     request: EditRequest,
     instruction: CompiledEditorInstruction,
-) -> list[dict[str, str]]:
+) -> list[dict[str, str | ReferenceWireValue]]:
     """Interleave each compiled caption with its image, then the compiled final text.
 
     R3-A1: every text block is compiled text (``compile_gemini_instruction``), bound by
@@ -519,7 +598,7 @@ def _input_blocks(
         for entry, payload in zip(entries, payloads, strict=True)
     ):
         raise ValueError("compiled Gemini manifest differs from the request images")
-    blocks: list[dict[str, str]] = []
+    blocks: list[dict[str, str | ReferenceWireValue]] = []
     for entry, payload in zip(entries, payloads, strict=True):
         if entry.caption is not None:
             blocks.append({"type": "text", "text": entry.caption})
@@ -528,17 +607,32 @@ def _input_blocks(
     return blocks
 
 
-def _image_block(image: ImagePayload) -> dict[str, str]:
+def _image_block(
+    image: ImagePayload | AutomaticReferenceImage,
+) -> dict[str, str | ReferenceWireValue]:
     return {
         "type": "image",
-        "data": base64.b64encode(image.data).decode("ascii"),
+        "data": (
+            ReferenceWireValue(image, "base64")
+            if isinstance(image, AutomaticReferenceImage)
+            else base64.b64encode(image.data).decode("ascii")
+        ),
         "mime_type": image.descriptor.media_type.value,
     }
 
 
+def _input_byte_count(image: ImagePayload | AutomaticReferenceImage) -> int:
+    # A carrier's size comes from its verified descriptor; explicit input is measured.
+    return (
+        image.descriptor.byte_count
+        if isinstance(image, AutomaticReferenceImage)
+        else len(image.data)
+    )
+
+
 def _total_input_bytes(request: EditRequest) -> int:
     total = len(request.source.data)
-    total += sum(len(reference.image.data) for reference in request.references)
+    total += sum(_input_byte_count(reference.image) for reference in request.references)
     if request.region_guide is not None:
         total += len(request.region_guide.image.data)
     return total

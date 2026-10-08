@@ -80,9 +80,12 @@ def placement_payload() -> dict[str, Any]:
     return payload
 
 
-def fixture_authority(payload: dict[str, Any], **overrides: Any) -> RegistryResolvedPlacement:
+def fixture_authority(
+    payload: dict[str, Any], *, context: AuditPlanValidationContext | None = None, **overrides: Any
+) -> RegistryResolvedPlacement:
     """Labeled capability fixture; integration tests resolve through the real registry."""
-    data = PlacementPlanData.validate_payload(payload, context=validation_context())
+    context = context or validation_context()
+    data = PlacementPlanData.validate_payload(payload, context=context)
     now = datetime.now(UTC)
     values: dict[str, Any] = {
         "job_id": "child-1",
@@ -90,7 +93,7 @@ def fixture_authority(payload: dict[str, Any], **overrides: Any) -> RegistryReso
         "proposal_id": "proposal-1",
         "proposal_sha256": "a" * 64,
         "config_sha256": "b" * 64,
-        "policy_sha256": policy_sha256(validation_context().policy),
+        "policy_sha256": policy_sha256(context.policy),
         "plan_sha256": hashlib.sha256(
             json.dumps(
                 data.model_dump(mode="json"),

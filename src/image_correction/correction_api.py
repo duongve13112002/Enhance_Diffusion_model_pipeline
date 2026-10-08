@@ -28,6 +28,7 @@ from pydantic import (
 )
 from starlette.responses import JSONResponse
 
+from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.config import MAX_CORRECTION_JOB_TIMEOUT_SECONDS
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.correction_pipeline import (
@@ -723,7 +724,7 @@ def _expected_payloads(request: EditRequest) -> tuple[ExecutionBinaryMetadata, .
 def _binary_metadata(
     name: str,
     role: ExecutionPayloadRole,
-    image: ImagePayload,
+    image: ImagePayload | AutomaticReferenceImage,
 ) -> ExecutionBinaryMetadata:
     descriptor = image.descriptor
     return ExecutionBinaryMetadata(
@@ -746,7 +747,10 @@ def _request_image(request: EditRequest, part_name: str) -> ImagePayload:
         return request.native_mask.image
     if part_name.startswith("reference-"):
         index = int(part_name.removeprefix("reference-"))
-        return request.references[index].image
+        image = request.references[index].image
+        if not isinstance(image, ImagePayload):
+            raise ValueError("automatic reference images cannot be exported")
+        return image
     raise ValueError("reviewed request image binding is invalid")
 
 

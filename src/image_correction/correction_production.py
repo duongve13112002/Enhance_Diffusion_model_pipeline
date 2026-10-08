@@ -117,7 +117,11 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
-from image_correction.support_assembly import SamSupportExecutor, SupportAssemblyRequest
+from image_correction.support_assembly import (
+    ReferenceImageEvidence,
+    SamSupportExecutor,
+    SupportAssemblyRequest,
+)
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import run_listener
@@ -726,7 +730,9 @@ def _qwen_reference_sizes(
     sizes: list[tuple[int, int]] = []
     for asset_id in ordered:
         image = evidence.reference_images.get(asset_id)
-        if image is None or digests.get(asset_id) != {hashlib.sha256(image.data).hexdigest()}:
+        if not isinstance(image, ReferenceImageEvidence) or digests.get(asset_id) != {
+            hashlib.sha256(image.data).hexdigest()
+        }:
             raise ValueError("Qwen reference bytes differ from the destination reference")
         header = read_encoded_image_header(
             image.data, max_image_pixels=support_request.max_image_pixels
@@ -744,6 +750,7 @@ def _candidate_flux_budget_fits(
     """Allow review when one candidate can fit; registration checks its chosen route."""
 
     compiler_refusal: ReferencePromptError | None = None
+    input_refusal: CorrectionRuntimeError | None = None
     for service_id in service_ids:
         if service_id not in routes:
             return True
@@ -755,10 +762,15 @@ def _candidate_flux_budget_fits(
         except ReferencePromptError as error:
             if compiler_refusal is None:
                 compiler_refusal = error
+        except CorrectionRuntimeError as error:
+            if input_refusal is None:
+                input_refusal = error
         except Exception:
             continue
     if compiler_refusal is not None:
         raise compiler_refusal
+    if input_refusal is not None:
+        raise input_refusal
     return False
 
 
@@ -907,10 +919,17 @@ def _planning_invocation(
         manifest,
         runtime.store.artifact_path(source_record.artifact_id),
     )
+    # A v0.6 curator reference bundle is caller-chosen reference material; the
+    # automatic retrieval stage must treat it as explicit and stay off (D17).
+    curator_bundle = (
+        isinstance(stored_request, CorrectionRequestV06)
+        and stored_request.reference_bundle is not None
+    )
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
         audit=AuditInvocation(request=request, source_image=attachment),
+        curator_reference_bundle=curator_bundle,
     )
 
 

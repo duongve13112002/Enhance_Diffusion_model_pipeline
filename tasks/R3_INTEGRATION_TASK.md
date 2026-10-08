@@ -383,3 +383,495 @@ Automatic approval review rejected deletion of the attempt-owned `.ruff_cache` d
   3. Run the local full suite once at code freeze; check the 18 owned-venv cases there.
   4. Install WeeLLM phase 2 (I3), then the GPU requalification of the affected evidence scopes (161c).
   5. Push and CI.
+
+## A3 merge
+
+### Task brief
+
+- **Task name / responsible role:** accepted R3-A3 merge; integration implementer.
+- **Task difficulty and assigned model:** high-risk; Codex GPT-6 Astra, high effort (user assignment, not independently verified host identity).
+- **Reasoning effort and reason:** high; preserve authorization, evidence, concurrency and parser invariants across both parents.
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md`, `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** resolve the PM-started merge of `557667e` into `4d3bee1` on `r3-integration-20261008`; edit working-tree files only.
+- **Current status:** REVIEWING / NOT READY; working-tree conflicts resolved, scoped validation blockers below.
+- **What was already done:** PM started merge and preserved/staged PM-owned documents. Prior blocked analysis at `.tmp/pm-state/r3-integration-task-astra-blocked.md` (canonical root) supplies the anticipated table and research; no repeat research.
+- **Scope and affected files:** the 13 Python conflicts, narrowly necessary combination regressions and this handoff.
+- **Expected output:** resolved files left unstaged, conflict table, checks and configuration audit for PM review/staging.
+- **Acceptance criteria:** both parent invariants; unchanged A3 off golden; requested static and bounded CPU delta checks; classify any failures against parents.
+- **Constraints and security cautions:** no Git metadata writes, secrets, installs, network/provider/model/GPU calls, full suite or PM-owned document edits. Read-only canonical venv; worktree source, import assertions, at most two pytest workers; owned `.tmp/a3merge` scratch.
+- **What must not be repeated:** failed Git merge/lock attempt, old attempt-7 code as acceptance, parent reviews as candidate acceptance, golden re-pin or historical evidence rebinding.
+
+### Research required before code
+
+Reuse the saved analysis, accepted A8/A9 source research and old Gemini map. Inspect actual conflict functions for R3-RESID precedence, bounded parsing, DV2 acknowledgments, placement/semantic gates, U/B/L ordering, exact revocation reasons, H deadlines and deterministic SQLite closure. No new external API research is needed for this project-owned semantic union.
+
+### Configuration impact
+
+No new configuration or material default. Preserve accepted `CorrectionStoreSettings` handoff retry/backoff and busy timeout, `CorrectionReferenceSettings` mode/TTL/expiry/retention and knowledge client settings, durable request/candidate deadlines, `PlacementPlanningSettings`, `PlacementSemanticGuardSettings`, `SupportPreviewSettings`, editor and embedding identity/endpoint/concurrency settings. Schemas remain in `config.py`; accepted staged changes to dev, linux-h200 and eight example/service profiles remain untouched. Preserve DV2 protocol identities, named parser bounds and off-mode identity projections. No new model/family/variant/task/format, provider/path, device/topology/dtype/RAM/VRAM, worker/batch, geometry/inference/seed, cache/output or residency choice. Audit merge-specific behavior below; accepted A3 settings retain their owning task's detailed audit.
+
+### Plan
+
+1. Resolve imports and independent declarations by union; combine shared functions explicitly.
+2. Trace callers and automatically merged siblings; add tests for uncovered combinations.
+3. Run changed-Python lint/format/flake8, configured mypy and the requested focused test inventory; investigate failures on both parents.
+4. Self-review both-parent deltas, protected bytes and literals; record results and clean owned scratch. PM owns independent review, staging and commit.
+
+### Research evidence
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| Accepted A3 obligations | Saved blocked handoff; `557667e` A9 fix1 Sol and Claude reviews | summary and raw | Preserve 176a/178b, exact pending reasons, unknown outcomes, both deadline clocks and unchanged off golden; N4/N5 remain accepted residuals | documented |
+| Merge strategy | `40beece:tasks/R3_A3_MERGE_MAP_GEMINI.md`; actual conflict hunks | saved summary and raw current code | Independent placement and automatic-use readers coexist; declarations/imports need unions; route finalizer must receive candidate deadline | source-verified |
+| Integration obligations | `4d3bee1`, current task acceptance and conflicted functions | raw | Keep bounded parsers, DV2 tuple/shield behavior, relation ledger/plan and semantic vetoes, explicit SQLite closure | source-verified |
+
+### Completion report
+
+All 13 Python conflict files are marker-free and left unstaged. Both configured source mypy platforms pass; scoped tests retain three classified blockers. No candidate acceptance, commit or push is claimed.
+
+### Conflict table
+
+Paths in this table are under `src/image_correction/` unless prefixed otherwise. Tests are under `tests/unit/`; names below identify coverage, not a claim that every test passes.
+
+| File | Hunk/function | Integration intent | A3 intent | Resolution | Coverage |
+|---|---|---|---|---|---|
+| `correction_jobs.py` | Imports; `_TransactionPlacementReader` / `AutoReferenceUse` declarations | Bounded stored parsing; transaction-bound placement proof | File lease; registry-minted dispatch; U/B/L | Keep both readers and imports; no reservation/lock weakening. Bound the newly introduced purge-marker parse | `test_correction_jobs`, `test_reviewed_placement`, A8/A9/storage; new parser union matrix |
+| `correction_jobs_api.py` | Imports | Relation candidate attestation | Purge/sweep lifecycle and explicit outcomes | Union imports, preserve both handlers | `test_correction_jobs_api`, `test_auto_reference_artifacts`, config retention lifecycle |
+| `correction_pipeline.py` | `CorrectionPipelineInput` fields | Omitted-when-empty relation envelopes (max 1) | Omitted-when-empty route assignments (max 512) | Retain separate fields and their original bounds | Pipeline/validation, support, automatic execution and off golden |
+| `editor_client.py` | Imports | Bounded response JSON | Explicit carrier extraction | Both imports; original parser and byte boundary remain | `test_editor_client`, auto reader inventory, depth |
+| `editor_service.py` | Imports | Bounded request metadata | Explicit bytes at multipart boundary | Both imports | Service/failure contracts, auto reader inventory, depth |
+| `editor_worker_protocol.py` | Imports | Bounded framed JSON | Explicit byte serialization | Both imports | Editor worker/process/telemetry, depth |
+| `flux2_private_http.py` | Imports | Bounded response/provenance | Explicit bytes; accepted implementation closure | Both imports; scope definitions left intact | Private HTTP and evidence hash scopes |
+| `openai_embeddings.py` | Imports; `_embed` response await | DV2 identity/role acknowledgment tuple; retained validation worker ownership | Admitted work; immediate cancellation revocation | Direct admitted await retains ownership internally and revokes synchronously; retain acknowledgment tuple. An outer `asyncio.shield` would hide cancellation from admission | OpenAI embeddings, DV2; new identity/ack/cancel regression |
+| `openai_images_correction_route.py` | Runner return | Candidate deadline replaces support budget after assembly | Final automatic-reference identity judgment | Copy candidate deadline into work, run that work, pass result through original A3 finalizer | Images correction route, auto execution; source trace |
+| `requirement_runtime.py` | Imports; stage/semantic factories | Semantic veto table and placement limits | Inert auto-mode stage factory | Retain both factories; pass configured semantic guard into A3's placement limits | Requirement runtime, auto config; new non-default veto regression |
+| `reviewed_authorizations.py` | `_stored_review_binding`; `_authorization_payload` | Admitted ledger/plan, relation-aware v2/v3 projection | Bound auto evidence; exclude ephemeral route authority | Retain ledger, plan and auto evidence; independently apply relation projection and ephemeral exclusions | Reviewed authorizations/placement, auto authority, golden |
+| `support_assembly.py` | Imports | Bounded stored parsing; relation ceiling | `InstanceOf` use authority and automatic overlay | Union imports; both relation and assignment propagation remain | Support assembly, placement and automatic execution |
+| `tests/unit/test_correction_jobs.py` | Depth regression / first WAL test signature | Depth refusal and explicit SQLite closing | Typed fixture and auto-reference tests | Keep depth regression; typed WAL signature; preserve all `closing(...)` contexts | Correction jobs, handle ownership |
+| PM-owned live files | PM pre-resolution | Integration bytes | Branch history | Untouched; PM already resolved/staged | Exact-byte comparison with `4d3bee1` |
+
+### Automatically merged interactions
+
+- `correction_production._candidate_flux_budget_fits`: first input refusal was swallowed by the existing broad catch. Preserve it after compiler precedence and before budget refusal; a fitting route still wins. New regression covers budget, later input, compiler and fit siblings.
+- New A3 parse sites in `auto_reference_client`, `auto_reference_artifacts`, `auto_reference_audit` and the job-store purge reader now use R3-D's existing request (32) and stored (64) bounds. Duplicate/nonfinite hooks and public refusal classes are retained. Stored bundle calls explicitly select 64; wire uses 32. The closed inventory adds six A3 sites (five bounded, one validated-plan deep copy) and updates the relocated Gemini SDK call while preserving its existing library-internal residual classification.
+- `tests/unit/auto_reference_doubles.py`: migrate the labelled bundle fixture from the removed v1 instruction field/test revision to the real validated DV2 identity helper and approved revision. Production validation remains strict. Development probes caught and corrected the helper's dataclass/Pydantic distinction; no model was loaded.
+- Generic `prepared_at` lifetime probes now use an observed replacement with real SAM support evidence and the matching reference-audit verdict; they no longer depend on an unattested ADD. Foreign-authority victims in the same helper-dependent test use the same executable operation. Every security assertion remains. The new ADD-versus-replacement control proves that automatic material never bypasses placement authority.
+- Reader inventories retain exact equality, adjusted for integration's `_read_artifact` helper and single no-clobber verification read; the maintenance-read sibling still tests metadata-only exports. The publication-race probe hooks `publish_no_clobber` (the current publication door), retains its revocation/file/index cleanup assertions, and passes. The QCS route double explicitly declares correction off and checks candidate-deadline propagation with distinct support/candidate deadlines.
+- **Observed semantic incompatibility, preserved fail-closed:** A3's generic `Stored(_support())` fixture constructs ADD without integration's attested placement authority. The merged real registry refuses at `reviewed_authorizations._validate_review_binding`; no resolver mock, authority bypass or test reclassification was added. This blocks many A3 lifecycle tests before their intended assertion.
+- **Off identity control:** all nine merged off-mode profile digests exactly equal integration parent `4d3bee1`, using read-only source/config snapshots and import assertions (`reports/r3-a3-merge/profile-{integration,merged}.json`). They differ from A3's older absolute golden pins; golden bytes remain exactly `557667e`. No material integration setting is omitted to force an old hash.
+
+### Configuration audit (merge delta)
+
+The accepted incoming settings/profile audit remains owned by [A3 task, attempt 9 fix round 1](R3_A3_CORRECTION_AUTO_RETRIEVAL_TASK.md#configuration-audit); this merge adds no setting or default and does not edit any profile. These rows audit the operational intersections and every literal category introduced or selected by conflict resolution. Test outcomes are recorded below when complete.
+
+| Operational value or behavior | Configuration path | Validation | Example/profile | Override/failure coverage | Literal class |
+|---|---|---|---|---|---|
+| Handoff attempts | `correction.store.handoff_max_attempts` | Required strict int 1..100 unchanged | Ten incoming profiles, explicit 3 | A9/fix1 retry override and invalid-input cases | configurable |
+| Handoff backoff | `correction.store.handoff_retry_backoff_seconds` | Required finite float >0..60 unchanged | Ten profiles, explicit 0.05 | A9/fix1 0.123 override and failure matrix | configurable |
+| Ordinary SQLite wait | `correction.store.busy_timeout_ms` | Existing limits and factory unchanged; B remains nonblocking | Existing correction profiles | Correction jobs WAL test overrides 321 ms; A8 storage | configurable |
+| Use lease lifetime | `correction.references.use_lease_ttl_seconds` | Strict positive finite value; bounded by rights/request | Incoming reference profiles | Auto config/use-guard/release-gate tests | configurable |
+| Expiry margin | `correction.references.expiry_safety_margin_seconds` | Existing finite range and TTL relationship | Incoming reference profiles | Auto config and lease/deadline boundaries | configurable |
+| Retention cadence | `correction.references.retention_sweep_interval_seconds` | Existing strict finite positive interval | Incoming reference profiles | `test_retention_interval_non_default_override`, lifecycle and independent-cadence tests | configurable |
+| Candidate and absolute request deadlines | Existing candidate settings; durable job `deadline_at` | Existing finite/aware checks; candidate deadline reaches runner and finalizer | Existing correction profiles | Images route deadline test; A9 fix1 absolute and monotonic H boundaries | configurable |
+| Placement hypernym vetoes | `placement_semantic_guard.veto_hypernyms` | Existing validated table, no fallback | dev and correction profiles unchanged | New `test_automatic_add_synthesis_preserves_configured_semantic_veto_override` | configurable |
+| Placement synonym vetoes | `placement_semantic_guard.veto_synonyms` | Same original factory receives full guard | Existing profiles | Semantic attestation/profile tests and same table propagation | configurable |
+| Request JSON depth | `MAX_REQUEST_JSON_DEPTH` | Pre-parser depth 32; selected for knowledge wire/error/audit | Protocol constant, no profile | New 33-level UTF-8/16/32 refusal matrix; closed inventory | protocol-bound |
+| Stored JSON depth | `MAX_STORED_JSON_DEPTH` | Pre-parser depth 64; stored bundle/reply/marker | Protocol constant, no profile | New 65-level refusal matrix, store depth regression | protocol-bound |
+| Relation envelope count | Existing input field limit 1 | Preserve original field validator | Existing relation settings unchanged | Pipeline and relation attestation tests | protocol-bound |
+| Automatic assignment count | Existing A3 input field limit 512 | Preserve original field validator; empty field omitted | No deployment choice | Automatic execution/pipeline tests | protocol-bound |
+| Durable keys and refusal precedence | Existing ledger/plan/auto keys and fixed error types | Both projection rules; first compiler then first input; fitting route wins | N/A | New candidate refusal matrix; reviewed authorization tests | protocol-bound |
+| U/B/L, H, ephemeral exclusion, immediate cancellation | Existing authority design | No SQL door under L; no authority serialization; admitted await revokes before owner resumes | No user toggle | New cancellation regression plus A8/A9 (setup incompatibility recorded) | safety-bound |
+| DV2 fixture identity | Approved revision from `qwen3_prompt_identity` | Real `EmbeddingRunIdentity` and threshold validation | Labelled synthetic fixture only | Auto bundle fixtures; DV2 identity tests | test-only |
+| Test events, 30/60/120 s test budgets, synthetic geometry/hashes/values | Regression tests and labelled fixtures only | Events bound worker ownership; distinct route deadlines; no production effect | N/A | New combination matrix and QCS route fixtures | test-only |
+
+No new artifact-bound runtime literal or unclassified deployment value is introduced. Existing incoming A3 constants and profile fields retain their accepted task classifications. Missing execution coverage caused by fixture refusal is a validation blocker, not a claimed audit pass.
+
+### Checks and exact commands
+
+Runner: [run.ps1](reports/r3-a3-merge/run.ps1); exact initial 61-file selection: [test-files.txt](reports/r3-a3-merge/test-files.txt). Every invocation uses canonical Python 3.12.10 / pip 25.0.1, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, worktree `PYTHONPATH` and forward-slash `-o pythonpath`, controller/worker origin assertions, two workers maximum, and `.tmp/a3merge` basetemp/TEMP/TMP/caches. Pytest response files avoid Windows command-length limits. All evidence is Windows CPU unit/contract, synthetic assets and labelled doubles; local mock transports do not qualify a provider.
+
+| Check / command | Result |
+|---|---|
+| `python -m ruff check <changed-python.txt paths>` | PASS, exact output `All checks passed!`; includes incoming Python, resolutions, added tests and six report scripts |
+| `python -m ruff format --check <same paths>` | PASS, exact output `89 files already formatted` |
+| `python -m flake8 <same paths>` | PASS, no diagnostics, exit 0 |
+| `python -m mypy --platform win32`; `--platform linux` using project configuration | Both PASS: `Success: no issues found in 196 source files`; Linux here is static typing only |
+| `powershell -NoProfile -File tasks/reports/r3-a3-merge/run.ps1 -Mode final-tests` | 6,210 passed / 454 failed / 8 skipped, 1,125.13 s; every requested file ran, no full suite |
+| Same runner `-Mode delta` ([nodes](reports/r3-a3-merge/delta-nodes.txt)) | 463 passed / 1 failed / 1 skipped, 90.28 s; inventory/QCS repairs and additional relation/embedding-role/knowledge files. The one new control used the wrong scripted verdict, corrected below |
+| Same runner `-Mode addition -Nodes tests/unit/test_r3_a3_merge.py::test_automatic_material_never_bypasses_the_attested_addition_gate` | 2 passed, 6.36 s; valid replacement admitted, unattested ADD refused |
+| Same runner `-Mode authority-fixture` ([nodes](reports/r3-a3-merge/authority-fixture-nodes.txt)) | 316 passed / 4 failed, 464.96 s; formerly unreachable lifetime assertions now execute. Four test adaptations completed below |
+| Same runner `-Mode authority-final` ([nodes](reports/r3-a3-merge/authority-final-nodes.txt)) | 4 passed, 9.86 s; foreign-authority victim, no-clobber race hook and maintenance inventory corrected |
+| `python tasks/reports/r3-a3-merge/mutants.py` | Four valid killed mutants: outer shield, ignored semantic veto, masked input refusal, missing wire-depth refusal. One focused test per copied source; source origins asserted |
+| `python tasks/reports/r3-a3-merge/parent_checks.py integration --nodes-file .../parent-integration-nodes.txt` | The same 16 missing-project-`.venv` failures reproduced on `4d3bee1`, 3.70 s |
+| Same parent runner `a3 --nodes-file .../parent-a3-nodes.txt` | The same 16 failures on `557667e`; 12 controls passed (unchanged golden file plus representative A8 lifetime case), 9.62 s |
+| `profile_identity.py <each parent or worktree root>` | Nine merged hashes equal integration; A3 hashes equal its original golden pins |
+| `git diff --check -- src tests tasks/R3_INTEGRATION_TASK.md`; conflict-marker scan | PASS; no source/test/task markers |
+| Protected byte comparisons | Five PM files equal `4d3bee1`; off golden equals `557667e` |
+| Git identity/state | Branch `r3-integration-20261008`; HEAD `4d3bee180c3962479133532db94880be4d2ab9cb`; MERGE_HEAD `557667ebc2d27dfa8fb0bb15d84ca1e51eac1754`; 13 unmerged index entries remain for PM staging |
+
+Final scoped reconciliation is **6,969 passed / 112 failed / 9 skipped**, not a claim of one clean rerun. [Effective results](reports/r3-a3-merge/effective-results.json) replaces each node only with its latest relevant receipt; [check summary](reports/r3-a3-merge/check-summary.txt) retains intermediate results. The baseline run was not repeated wholesale. The shared-fixture dependency scan found no additional previously passing direct/transitive `prepared_at` callers needing replay.
+
+Requested key files: evidence hash scopes **64 passed**; JSON depth **125 passed**; JSON indirection **192 passed**; DV2 **99 passed**; missing-object placement **3,593 passed**; B3 **283 passed / 2 platform skips**; correction jobs **38 passed / 1 platform skip**; handle ownership **2 passed**. New union regression matrix: **27 passed** across the relevant receipts. No golden, attestation check, exact inventory comparison, cleanup assertion or revocation assertion was removed.
+
+Development-only runs: the first broad run was interrupted after a repeated setup-failure class appeared; no pass count is claimed for it. An initial new acknowledgment fixture used `query` rather than `query-v1` (2 timeouts / 5 passes), then the corrected seven cases passed. The first standalone A3 collection exposed the DV2 fixture mismatch; two local fixture corrections were needed before the real attestation refusal became visible. A response-file naming collision produced a no-tests run, and a long 320-node Windows command was refused before pytest started; distinct selection/log files and pytest's supported response files corrected these harness issues. Formatting diagnostics were fixed and verified; final static receipts above are authoritative.
+
+### Remaining blockers and parent classification
+
+| Class | Current failing nodes | Evidence / disposition |
+|---|---:|---|
+| ADD-specific A3 fixtures lack integration's attested placement authority | 78 | 74 direct setup refusals and four 15 s event waits whose child fails that setup. `ReviewedExecutionRegistry._validate_review_binding` correctly rejects the ADD; `diagnose_authorization.py` exposes the exact `addition requires attested placement authority` cause. Preserve this gate; construct real attested F4 fixtures before claiming these lifecycle/assembly cases covered. These are integration incompatibilities, not failures demonstrated on both parents |
+| A3 absolute golden epoch differs from accepted integration profiles | 18 | Nine immutable off-golden assertions plus the same nine assertions reused in A9. A3 parent passes; all merged off-mode hashes equal integration's pre-merge hashes. Cannot satisfy the older pins by dropping newer configuration identity or re-pinning under this assignment. PM disposition required |
+| Worktree-local interpreter prerequisite absent | 16 | Exact nodes fail on **both parents** with `ProjectPathError: Required project path does not exist` at `project_editor_python` / `.venv`. Run in PM's canonical code-freeze batch; no install, symlink or path-policy workaround performed |
+
+The complete node list and latest receipt for each failure are in `effective-results.json`; no unclassified failure remains. Parent controls are the exact 16 common failures plus the documented A3 controls; the remaining 78 cases were classified by shared setup/code-path evidence, not individually replayed against both parents.
+
+### Self-review and not_run
+
+| Dimension | Evidence and limitation |
+|---|---|
+| Authorization / evidence | Both parent gates retained; durable ledger/plan/auto evidence and relation projection coexist. Generic A8/A9 release/cancellation/recovery checks execute after legitimate fixture adaptation. ADD-specific qualification remains blocked |
+| Concurrency / lifecycle | U then B then L, no SQL under L, exact-reason revocation/unknown outcomes, absolute and monotonic checks at H and 176a/178b are retained; four new targeted mutants killed. SQLite `closing(...)` and strict fixture teardown retained |
+| Parser / identity | New A3 wire/storage sites bounded; exact closed inventories and hash scopes pass. DV2 passes. Source-bound live evidence is stale after runtime changes; none was rebound |
+| Configuration / literals | Rows above; non-default semantic guard and deadline propagation checked; incoming profile/default choices unchanged |
+| Docs / boundaries | Only assigned task plus cited receipts changed; PM-owned documents and golden untouched. Canonical venv read-only; no Git staging/commit/push, install, real credentials, model/GPU or external provider calls |
+
+**not_run:** full suite (PM code freeze), independent merged-candidate review, native Linux/Ubuntu/Windows CI, live GPU/model/provider/quality/performance, fixed-SQLite and power-loss qualification, historical evidence requalification, author/reviewer mutants unrelated to this union. Accepted A3 N4/N5 residuals remain as recorded in its reviews. No new grammar was introduced; existing deterministic Hypothesis suites ran, exploratory fuzzing was not added.
+
+### Cleanup and frozen receipts
+
+- All tool-owned test/check sessions exited; a scoped process check found no matching test/peer processes. The source snapshot is [196 source hashes](reports/r3-a3-merge/candidate-source-sha256.json); exact static outputs and full pytest XML/logs remain under `tasks/reports/r3-a3-merge/` (about 4.4 MB).
+- **Automatic approval review rejected the combined report-archival/cleanup command with `blocked by policy`, before execution.** No archive-original deletion or scratch deletion occurred; no alternative deletion or permission workaround was attempted. `archive-index.json` was confirmed absent.
+- Read-only post-rejection inventory: **21,760 files / 562,326,674 logical bytes (about 536.3 MiB)** retained under the exact owned `.tmp/a3merge` root, zero reparse points, **0 bytes reclaimed**. [Cleanup receipt](reports/r3-a3-merge/cleanup-blocked.json) and the unexecuted [owned cleanup script](reports/r3-a3-merge/cleanup.ps1) are retained for the PM. The script checks absolute workspace containment, an explicit creation journal and reparse points before deletion; it was not executed in this session.
+
+### Handoff
+
+- **Current status:** REVIEWING / **NOT READY**. Conflict resolution complete in working files; 112 classified validation failures remain. PM has not staged these resolutions.
+- **What was already done:** all 13 conflict unions; bounded A3 parsers/inventory; semantic-veto and deadline propagation; DV2/cancellation union; candidate refusal precedence; legitimate generic lifetime fixture and no-clobber test adaptations; static/source checks, scoped tests, four killed mutants, exact parent controls and protected-byte verification.
+- **What the next agent must do:** reconcile the ADD-specific fixtures with real attested F4 authority; obtain PM disposition of the old absolute golden epoch without weakening identity; run the 16 interpreter-dependent cases in the canonical code-freeze batch; arrange independent high-risk review; remove the journaled scratch through a permitted PM action; then PM stages/commits the explicit changed files and performs batch requalification/CI.
+- **What must not be repeated:** failed Git metadata operations or permission workarounds; full-suite worktree runs; unchanged parent/release-gate reviews or unrelated mutants; golden re-pin, config-identity omission, fabricated placement authority, permissive reader inventories, swallowed teardown errors or historical evidence rebinding.
+- **Lessons for PM:** accepted branch test doubles must be reconciled with the target's current identity and attestation contracts. Keep selection files separate from logs and use pytest response files for long Windows node lists. Protected lessons/status documents were intentionally not edited.
+
+## A3 merge reconciliation
+
+### Task brief
+
+- **Task name / role:** A3 merge reconciliation / integration implementer; user-assigned GPT-6 Astra, high effort (host identity not independently verified).
+- **Objective / scope:** reconcile ADD fixtures and attributed profile assertions; preserve production attestation, protected golden bytes, PM files and Git metadata.
+- **Current status:** IMPLEMENTING. Prior 112 failures comprise 78 ADD setup, 18 old pins and 16 established interpreter residuals.
+- **Expected output / acceptance:** fixture repairs, any necessary production forwarding with combination coverage, per-assertion hash attribution, same scoped selection and requested static checks; one-page handoff.
+- **Constraints:** canonical venv read-only; no secrets, network, model, provider or GPU; at most two workers; owned `.tmp/a3merge2` scratch. No Git metadata writes or PM live-file edits.
+- **What must not be repeated:** parent residual runs, protected golden re-pin, authority bypass, prior blocked cleanup.
+- **Skills:** repository config-audit and handoff-report.
+
+### Research required before code
+
+Trace the current ADD gate, durable placement helper and route consumers; compare each profile identity projection against both parents and attribute changed fields to accepted branch intent. No external API or dependency is introduced.
+
+### Configuration impact
+
+None planned: test fixtures and expected identities only. Existing placement settings, semantic guard, review attestation and automatic-reference configuration remain mandatory and unchanged. If a production forwarding gap is found, it will forward existing registry authority without introducing settings or defaults. All model/provider/resource/device/inference/cache/deadline/lifecycle choices retain the preceding merge audit.
+
+### Research evidence
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| ADD authority | Current `reviewed_authorizations.py::_validate_review_binding`, `resolve_placement`, `_validate_support_evidence` | raw | Requires durable proposal, accepted complete attestation, child claim, current configuration and exact plan/support binding | source-verified |
+| Existing fixture contract | `reviewed_placement_fixtures.py`, `test_reviewed_placement.py::packet`, real operator fork | raw | Reuse proposal publication and complete test-owned attestation; never bypass registry validation | source-verified |
+| Protected golden provenance | `git ls-tree 4d3bee1 tests/unit/test_auto_reference_off_golden.py`; prior snapshot script | raw | File absent on integration parent; incoming A3 bytes are protected pending clarification. Nine old assertions occur here, nine more in A9 | source-verified |
+
+### Plan
+
+1. Build attested ADD fixtures using existing publication/attestation helpers; trace production assembly forwarding and cover the combination.
+2. Attribute projected configuration deltas field by field; update only authorized expectations.
+3. Run the recorded scoped selection, static checks and evidence-scope gate; classify residuals and clean only newly owned scratch if allowed.
+
+### Independent parent identity evidence and concurrent-writer handoff
+
+This session received the PM's explicit instruction to re-pin the nine off-mode profile digests to integration parent `4d3bee1`. That instruction supersedes the protected-pin wording above for those nine profile pins only; gate outcome pins remain unchanged.
+
+**Ownership blocker:** while this session was reading the fixture, another writer changed `reviewed_placement_fixtures.py`, added `auto_reference_placement_fixture.py`, changed `test_auto_reference_execution.py`, appended the reconciliation brief, and ran `probe`/`probe2` receipts under the same scratch root. None of those changes or test results is claimed as this session's work. A patch failed before applying because the fixture had changed. No conflicting edit was retried. Ownership clarification was requested; implementation and shared test runs remain pending that answer.
+
+**Verified identity result:** fresh `git archive --format=zip 4d3bee1 src configs` and `git archive --format=zip 557667e src configs` exports are under `.tmp/a3merge2/integration` and `.tmp/a3merge2/a3`. Each child process asserts its own source import. All nine full merged identity payloads and digests equal the integration export exactly. The A3 export reproduces all nine incoming old pins. No unexplained identity field remains. No pin was edited by this session.
+
+Commands: canonical `.venv/Scripts/python.exe -s -B tasks/reports/r3-a3-merge2/profile_evidence.py`; then the same command with `compare`. `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`; parent-specific `PYTHONPATH` for export children, worktree `PYTHONPATH` for merged code; `TEMP`/`TMP` in `.tmp/a3merge2/temp`. The first comparison hit a report-encoding mistake after all exports and computations completed; `compare` fixes that read and validates the existing receipts without repeating exports or profile computations.
+
+Receipts: [export commands and hashes](reports/r3-a3-merge2/export-integration.json), [parent values](reports/r3-a3-merge2/profile-integration.json), [merged values](reports/r3-a3-merge2/profile-merged.json), [A3 values](reports/r3-a3-merge2/profile-a3.json), [every field, old/new value and owning commit](reports/r3-a3-merge2/hash-attribution.json).
+
+Assertion names: **G** = `test_auto_reference_off_golden.py::test_off_mode_profile_digests_equal_the_base_bytes`; **A** = `test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode`. Each table row covers both individually identified parameterized assertions. Old values are recorded in the field receipt; the new values below come only from the fresh parent export.
+
+| Assertions / profile | Parent digest, exactly reproduced by merged code | Intended integration changes (owning commits) |
+|---|---|---|
+| G[`configs/dev.yaml`], A[`configs/dev.yaml`] | `a44f05c43be4a8f88a56ae891abdfd2f7c4c197d68c714a1f9b6047bc1fe9053` | `339e4a7`, `b557f49`, `c44532d`, `c5ba2c6`, `d48185e`, `e2e93c8` |
+| G[`configs/linux-h200.yaml`], A[`configs/linux-h200.yaml`] | `c3ef2ea215d8f15a636ecbef4b40b727b588245e7291df5b3b709292effccf88` | `339e4a7`, `b557f49`, `d48185e` |
+| G[`configs/services/correction.example.yaml`], A[`configs/services/correction.example.yaml`] | `6baf684fa3954685f9b312aea8849ebd934f7a1fefeca4ec987181bf90d8f631` | `b557f49`, `d48185e` |
+| G[`configs/external-vllm-omni-flux2-klein-9b.example.yaml`], A[`configs/external-vllm-omni-flux2-klein-9b.example.yaml`] | `84638aeab7e8d0d02eb0c5e0019175282bdab580ff9e64f27c948ff69fc194c5` | `339e4a7`, `b557f49` |
+| G[`configs/external-vllm-omni-flux2-klein.example.yaml`], A[`configs/external-vllm-omni-flux2-klein.example.yaml`] | `33d5661ed3e83b7e3028df20778adfbf87123f2d2200d2682799891ce7f55a63` | `339e4a7`, `b557f49` |
+| G[`configs/r1-c06-three-route-evaluation.example.yaml`], A[`configs/r1-c06-three-route-evaluation.example.yaml`] | `afb012ff9ebdcdbcbf4a3369b6c0b661c9f938c607b24a88bf8edf8436e72dec` | `339e4a7`, `b557f49`, `e2e93c8` |
+| G[`configs/r1-gemini-planner-e2e.example.yaml`], A[`configs/r1-gemini-planner-e2e.example.yaml`] | `273e064e2a9afe4f0a0ae87a9f1fb7704830431cd821b20598cabdb4839d3aec` | `339e4a7`, `b557f49` |
+| G[`configs/r1-private-flux-evaluation.example.yaml`], A[`configs/r1-private-flux-evaluation.example.yaml`] | `a5aca140bedacf55e232d08fc9c8bdc9cbc14a6adc437170ad7b3d9bd443bca8` | `339e4a7`, `b557f49`, `e2e93c8` |
+| G[`configs/r1-white-mug-e2e.example.yaml`], A[`configs/r1-white-mug-e2e.example.yaml`] | `402907441d8b6bf2b8b123b591940309ce5957535c93138732c77f0e5f1f4e17` | `339e4a7`, `b557f49` |
+
+| Commit | Exact intended identity change |
+|---|---|
+| `b557f49` | `correction.support_preview.relation_envelope_mode`: absent to `disabled`, all nine profiles; C07 relation-envelope configuration. |
+| `d48185e` | `placement_semantic_guard`: absent to explicit supported language, hypernym and synonym tables; dev, linux-h200, correction service. |
+| `339e4a7` | `knowledge.embedding.family=qwen3_embedding`, `modalities=[text]`, `allowed_image_media_types=[]`: previously absent; all except correction service; E2 identity carried by the DV2 merge. |
+| `c5ba2c6` | Dev `editor.local_services.{qwen-image,qwen-image-2048}.qwen_image.condition_size_policy`: absent to `runtime_default`; QCS. |
+| `c44532d` | Dev ordered routes prepend Qwen; `max_edit_rounds` 2 to 3; candidate timeout 900 to 1400; job timeout 2400 to 4500; QPREF. |
+| `e2e93c8` | WeeLLM revision `de0fa79...` to `f9330d1...`: dev's three local services and four Images routes; C06 local FLUX; private-FLUX local and route. Approved decision-158 pin bump; exact full paths/values in receipt. |
+
+Attribution was checked with read-only `git log 4d3bee1 -S <field/value> -- <config/source>` and `git show <commit> -- <profiles>`. A1 and R3-RESID fixture changes do not account for any additional projected field delta. A3's inert off-mode reference and handoff settings introduce no delta versus `4d3bee1`.
+
+**Production trace:** current OpenAI Images and Gemini routes already pass `registry.resolve_placement(job_id, actor_id=...)` to `composer.compose` after automatic allocation; composer forwards it to support assembly. This is source inspection, not combination-test acceptance. No production file was edited here.
+
+| This session's check | Result |
+|---|---|
+| Parent/merged identity and incoming A3 pin validation | 9/9 equal in each comparison |
+| Ruff on `profile_evidence.py` | `All checks passed!` |
+| Ruff format --check on `profile_evidence.py` | `1 file already formatted` |
+| flake8 on `profile_evidence.py` | No diagnostics, exit 0 |
+| Shared changed-Python checks, configured mypy win32/linux, evidence scopes, same scoped pytest selection | `not_run`: concurrent writer and active probes; no fresh pass/fail/skip count claimed |
+
+**Per-class disposition:** 78 ADD fixtures pending the active writer and stable validation; 18 pins fully attributed and parent-derived replacements ready but not written here; 16 missing-worktree-venv failures retain prior both-parent environment residual evidence, not rerun. No new assertion was weakened.
+
+**Configuration audit:** no runtime configuration, schema, profile, default or authorization changed by this session. Export commit IDs and expected values are test-only evidence pins; paths are task-owned report/scratch paths. No production literal requires an override test. No network, provider, model, GPU, secret access or Git metadata writes occurred. Scratch cleanup is `not_run`: the root is shared with another active task; parent exports and small reports are retained. Do not delete the root based on this session's ownership alone.
+
+- **Current status:** BLOCKED on concurrent-writer ownership; identity research complete.
+- **What was already done:** fresh parent exports, isolated computations, exact payload equality, old-pin reproduction, complete per-assertion field attribution.
+- **What the next agent must do:** coordinate one writer; use the recorded parent values for the authorized nine pins; finish attested ADD fixtures and combination tests; run the requested stable selection and static checks; PM reviews/stages/commits.
+- **What must not be repeated:** simultaneous fixture writes, tests over changing files, parent controls for the 16 known residuals, Git metadata commands, pinning merged-only values, weakening attestation, or deleting another task's active scratch.
+
+### A3 merge reconciliation: PM-confirmed ownership continuation
+
+The PM's second ownership confirmation assigns the existing working tree and
+`reports/r3-a3-merge2/` to this continuation. The earlier concurrent-writer blocker
+and protected-profile-pin restriction above are superseded. No Git metadata operation
+is authorized. The nine integration-parent values in the per-assertion table above
+are now the golden profile pins; the original three gate-outcome pins stay unchanged.
+
+**Research evidence:** the existing parent exports, isolated import assertions and
+full identity payload receipts were inspected; `profile_evidence.py compare` verifies
+9/9 parent/merged equalities and reproduces the old pins on A3. The field/commit table
+above remains the attribution for both assertions per profile (18 total). No new
+external API, dependency, configuration field or production default is introduced.
+
+**Fixture reconciliation:** `reviewed_placement_fixtures.py` adds a labelled one-hat
+A3 case using the existing proposal generator. `auto_reference_placement_fixture.py`
+uses the existing publication helper and `valid_attestation`, writes the complete
+test-owned attestation, records an accepted hash-bound decision, claims the child,
+and supplies validated settings to the real registry. `test_auto_reference_execution.py`
+binds its ADD plan, request, support masks and provenance to that proposal; dependent
+assembly factories pass the resulting registry authority. Initial plan construction
+uses the existing labelled capability helper; execution authority is independently
+resolved from durable artifacts, never from that helper token.
+
+**Production trace:** OpenAI Images and Gemini already call
+`prepare_auto_reference_support`, then pass `registry.resolve_placement` into
+`ReviewedCorrectionComposer.compose`, which forwards it to support assembly.
+No production forwarding gap was found and no runtime file is changed by this
+reconciliation. Combination regressions cover automatic allocation plus attested
+ADD, missing authority refusal, corrupted durable attestation refusal and the
+unchanged REPLACE path. Evidence remains CPU unit / mock_contract only.
+
+### Reconciliation configuration audit
+
+| Changed value / behavior | Configuration path / validation | Example or profile | Override or failure test | Literal class |
+|---|---|---|---|---|
+| One-hat ADD, q1, normalized placement box, synthetic source | Test proposal passes existing placement/parser/ledger checks | `placement_fixture("A3")`; C02/C05 retained | Execution allocation/assembly and missing-authority refusal; reviewed-placement suite | test-only |
+| Complete attestation, reviewer/child IDs, accepted decision, five-minute fixture deadline | Existing source-attestation parser, proposal hash, publication and child claim; real registry revalidation | `attested_addition_store` | `test_automatic_material_never_bypasses_the_attested_addition_gate[add]` corrupts actual attestation | test-only |
+| ADD fixture model/route/capability, guard/planning settings and 65,536-pixel cap | `RuntimeSettings.model_validate`, resolved profile and configuration hash; proposal binds all limits | Test-owned dev-derived settings; no tracked profile changed | Shared ADD execution/use-guard tests; non-ADD control in combination regression | test-only |
+| Placement authority passed by test assembly factories | Existing mandatory production authorization checks, no flag/default added | Shared A3 support fixture | Ready with actual authority; `placement_not_permitted` without it | safety-bound |
+| Nine profile digest pins shared by 18 assertions | Exact exported `4d3bee1` payload and SHA-256; field attribution above | All nine individually listed profiles | Off golden and A9 retry-digest parametrizations | test-only |
+| Runner interpreter/source/temp/cache/worker selection | Canonical read-only venv; parent and worker import assertions; `.tmp/a3merge2`; two workers | `reports/r3-a3-merge2/run.ps1` | Scoped pytest and requested static commands | test-only |
+
+No runtime model, provider, artifact, device, memory, worker, batch, inference,
+retry/deadline, cache/output or lifecycle configuration changes in this continuation;
+the preceding merge's runtime audit remains applicable.
+
+### Reconciliation completion and checks
+
+**Result:** both assigned merge-caused classes are resolved. No additional production
+change was needed. The full 61-file selection ran once on stable bytes, then only the
+three failed test corrections and the consolidated A9 pin import were checked again.
+The scoped input snapshot had zero drift. The later diff contains test-only changes:
+two root arguments, one precise exception expectation, shared-pin import restoration,
+formatting and the synthetic-fixture docstring.
+
+| Original class | Final disposition |
+|---|---|
+| 78 unattested ADD fixtures | 78 passed: 76 in the scoped run, two in the focused correction. The last two peer-store tests had assumed `tmp_path` was the store's project root; the attested fixture's actual root is the worktree. Both now forward `stored.store._project_root`, matching the existing A8 peer/reopen helpers. Sibling sweep covered every A3 `CorrectionJobStore` constructor; production containment checks remain unchanged. |
+| 18 old profile assertions | 18 passed. Nine independent `4d3bee1` values above replace the nine golden pins; A9 imports that same table. Removed the inherited duplicate integration-pin module. No merged-only pin or unexplained field delta; gate outcome pins unchanged. |
+| 16 missing worktree `.venv` cases | Still fail with the exact known `ProjectPathError`; 15 editor-process cases and one FLUX Windows-launcher case. Both-parent evidence remains in the preceding merge receipts. No environment workaround, install or repeated parent run. |
+| New combination regression | Its corrupt-attestation control initially expected the registry wrapper; the storage integrity check correctly rejects altered bytes earlier. Now assert `CorrectionJobIntegrityError`, then independently assert automatic material access raises `AutoReferenceRevokedError`. ADD and REPLACE controls both pass. |
+
+| Check / actual command | Result / receipt |
+|---|---|
+| `run.ps1 -Mode scoped -Nodes @(Get-Content tasks/reports/r3-a3-merge/test-files.txt)` | **6,647 passed, 19 failed, 8 skipped**, 3,045.77 s; [raw XML](reports/r3-a3-merge2/scoped.xml), [log](reports/r3-a3-merge2/scoped.txt), [classification](reports/r3-a3-merge2/scoped-summary.json) |
+| `run.ps1 -Mode delta-final -Nodes @('tests/unit/test_auto_reference_revocation.py::test_use_lease_coordinates_independent_store_instances','tests/unit/test_auto_reference_revocation.py::test_revocation_coordinates_another_process','tests/unit/test_r3_a3_merge.py::test_automatic_material_never_bypasses_the_attested_addition_gate','tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode')` | **13 passed, 0 failed, 0 skipped**, 24.17 s; [XML](reports/r3-a3-merge2/delta-final.xml) |
+| Latest result per node of that same selection | **6,650 passed, 16 failed, 8 skipped**. This combines the two receipts; it is not a second full run. No obsolete nodes or duplicate passes are counted. [Final summary](reports/r3-a3-merge2/final-summary.json) |
+| `tests/unit/test_evidence_hash_scopes.py` within scoped selection | **64 passed**; not redundantly rerun |
+| Canonical Python `-m ruff check @changed` | `All checks passed!`, exit 0; [output](reports/r3-a3-merge2/ruff-check-final.txt) |
+| Canonical Python `-m ruff format --check @changed` | Exact output: **`87 files already formatted`**, exit 0; [output](reports/r3-a3-merge2/ruff-format-final.txt) |
+| Canonical Python `-m flake8 @changed` | No diagnostics, exit 0; [output](reports/r3-a3-merge2/flake8-final.txt) |
+| Canonical Python `-m mypy --platform win32`; same with `linux` | Each: `Success: no issues found in 196 source files`, exit 0; [win32](reports/r3-a3-merge2/mypy-win32.txt), [linux](reports/r3-a3-merge2/mypy-linux.txt). Project configuration, no file-list override; source unchanged afterward |
+| `profile_evidence.py compare` | 9/9 complete parent/merged payloads and digests equal; incoming A3 pins reproduced; per-assertion attribution above |
+
+`run.ps1` above is [the recorded runner](reports/r3-a3-merge2/run.ps1): canonical
+read-only venv, user site/bytecode disabled, worktree `PYTHONPATH` and forward-slash
+pytest `-o pythonpath`, initial and worker import assertions, two workers, basetemp,
+TEMP/TMP and caches under `.tmp/a3merge2`. The final static list is
+[86 changed source/test paths](reports/r3-a3-merge2/changed-python.txt) plus the
+new `reconcile_results.py` report helper. The initial lint found one import-order and
+two formatting issues; all were corrected. After the helper's final receipt logic
+changed, static checks were repeated on its final bytes. Mypy was not repeated on
+unchanged source. No flaky-test retry is hidden in these results.
+
+**Eight skips:** Linux fork inheritance, POSIX symlink probe, native Linux ownership,
+unavailable directory links, two absent approved FLUX tokenizer cases, Linux procfs,
+and absent ignored WP12 diagnostic evidence. Exact messages are in the final summary.
+
+**Self-review:** checked mandatory placement authorization and durable bindings,
+ADD/REPLACE and corruption controls, sibling store-root propagation, profile/digest
+attribution, unchanged production forwarding, configuration/literal rows, import/temp
+containment, static output, result accounting and cleanup. No authorization check or
+assertion was bypassed. The only expectation correction outside the justified pins
+matches the earlier storage-integrity refusal of intentionally corrupted bytes.
+
+**not_run:** full repository suite (PM code freeze), fresh independent review,
+native Linux/CI, live GPU/model/provider/network qualification, quality/performance,
+historical evidence requalification and new runtime mutants (this continuation changes
+no runtime lines). Parent controls for the 16 established residuals were reused.
+
+**Lifecycle / cleanup:** an inherited `fixture-class` test tree was found and stopped
+with its six children; all seven exited. Both new pytest runners and static checks
+finished and were joined. [Final process receipt](reports/r3-a3-merge2/process-exit.json)
+contains no remaining worktree Python process. The exact owned `.tmp/a3merge2` root
+passed containment and no-reparse checks and was removed: **12,635 files,
+365,223,496 logical bytes reclaimed** (about 348 MiB); [cleanup receipt](reports/r3-a3-merge2/cleanup-reconciliation.json).
+Small cited receipts remain under `tasks/reports/`. The older `.tmp/a3merge` with its
+previous cleanup-policy rejection was not retried or removed.
+
+**Git / files:** branch `r3-integration-20261008`, HEAD `4d3bee1`; merge remains in
+progress for PM staging/commit. No Git metadata write, commit or push. Reconciliation
+paths are the attested fixture helper, `reviewed_placement_fixtures.py`, A3 execution,
+revocation, use-guard and one-door tests, the off golden, `test_r3_a3_merge.py`, this
+task and the cited report directory. No PM-owned live file was edited.
+
+- **Current status:** REVIEWING; assigned reconciliation complete, with only the 16 documented environment failures remaining. No live/release acceptance claim.
+- **What was already done:** attested ADD fixture/factory union, real authority forwarding by test consumers, nine parent-derived profile pins with all 18 assertions attributed, combination controls, scoped/static checks, final result accounting and owned scratch cleanup.
+- **What the next agent must do:** PM reviews and stages the resolved merge plus this test-only reconciliation, arranges independent review, and runs the 16 interpreter-dependent cases in the canonical code-freeze batch before batch requalification/CI.
+- **What must not be repeated:** parent controls, unchanged scoped checks, unrelated mutants, Git metadata attempts, authorization bypasses, merged-only golden pins, historical evidence rebinding, or deletion of the older policy-blocked scratch.
+- **Lesson for PM:** a shared attested fixture can change the storage root as well as authority; sibling peer/reopen factories must forward the actual store root. Corruption controls should assert the first concrete refusal boundary, then separately prove the consumer gate refuses.
+
+### Continuation ownership receipt (2026-10-08, 17:14 ICT)
+
+The PM's initial ownership confirmation was superseded by observed writes during this
+continuation: `reviewed_placement_fixtures.py` changed at 17:11:06,
+`auto_reference_placement_fixture.py` at 17:11:41, and
+`test_auto_reference_execution.py` at 17:12:13. This continuation did not make those
+writes. New `probe5` through `probe9` receipts and `inspect_fixture.py` also appeared.
+An attempted fixture patch failed its expected-line check before applying; it was not
+retried. A new asynchronous ownership question is pending. All incoming edits remain.
+
+- **Per-class disposition:** the 78 ADD cases still need a stable complete rerun;
+  the unowned `probe9` receipt records one passing setup control, not closure of the
+  class. The 18 hash assertions have the parent-derived attribution above but remain
+  unmodified. The 16 missing-worktree-venv cases remain the established both-parent
+  environment residual; no new parent runs were performed.
+- **Production inspection:** Images Edit and Gemini pass resolved placement authority
+  after automatic-reference preparation; `ReviewedCorrectionComposer.compose` forwards
+  it to assembly. No production forwarding change is justified by this inspection.
+- **This continuation's checks:** `run.ps1 -Mode reconcile-probe1 -Nodes
+  tests/unit/test_auto_reference_execution.py::test_stored_material_is_reloaded_and_rechecked_i5`
+  produced **0 passed / 1 failed / 0 skipped**; registry resolution refused the then-current
+  fixture. This is a development receipt over subsequently changed bytes, not acceptance.
+  `diagnose_fixture.py` exposed `automatic reference edit binding is invalid` underneath
+  that refusal. Later unowned fixture edits supersede that diagnosis.
+- **Configuration audit:** no runtime, schema, profile, default or authorization changes
+  by this continuation. The diagnostic's scratch paths and fixture inputs are `test-only`;
+  it uses the existing registry without bypasses. Canonical Python, disabled user site
+  and bytecode, worktree import assertion and project-local TEMP were used.
+- **not_run:** stable scoped selection, changed-Python lint/format/flake8, configured
+  win32/Linux mypy, evidence hash scopes, independent review and cleanup. Shared-tree
+  writes block stable acceptance; no new complete pass/fail/skip count is claimed.
+  No Git metadata writes, secrets, installs, network/provider/model/GPU calls occurred.
+  This continuation's `reconcile-probe1` basetemp and `reconcile-diagnosis1` scratch are
+  retained under `.tmp/a3merge2`; no shared root or earlier scratch was deleted.
+- **Current status:** BLOCKED on newly observed concurrent writes; clarification pending.
+- **What was already done:** preserved the current tree; inspected both production route
+  forwarding paths; checked attribution-owning commit identities; recorded the new
+  concurrency evidence and the one development failure.
+- **What the next agent must do:** establish one active writer, retain the latest fixture
+  repairs, apply parent-derived pins, complete the class and combination tests, then run
+  the requested stable selection and static checks. PM owns review, staging and commit.
+- **What must not be repeated:** applying a stale patch after a failed context check,
+  treating an unowned probe as this continuation's acceptance, testing changing bytes,
+  weakening ADD authority, Git metadata writes or deleting shared active scratch.
+
+### Fixture-writer ownership receipt (2026-10-08, after 17:16 ICT)
+
+This writer discovered the other continuation's `profile_evidence.py`, `hash_handoff.py`,
+`scoped.txt`, static outputs and ownership receipts after they appeared in the shared
+report directory. Edits paused and the owned `fixture-class` pytest session was
+interrupted (exit 15; six progress dots, no completed-suite count). Do not combine
+overlapping receipts into acceptance. A single-writer clarification is pending.
+
+**Changes made by this writer:** extended the existing placement proposal fixture with
+a synthetic A3 hat case; added `auto_reference_placement_fixture.py` using public
+publication, complete `valid_attestation`, immutable decision and child-claim APIs;
+adapted `Stored` and ADD support to exact proposal/configuration/source bindings;
+forwarded registry placement authority at direct assembly calls in execution,
+use-guard, revocation and one-door tests. Generalized the existing test-only
+`fixture_authority` context argument. No production source was changed by this writer.
+The initial plan-construction token is a labelled fixture only; executable A3 use
+resolves the real durable proposal and attestation on every registry admission.
+
+**Hash disposition:** `hash_attribution.py` independently compared both existing parent
+snapshots and the merged identity projections, asserting full integration-parent
+payload equality for all nine profiles. `hash-attribution.json` records every exact
+old/new field, including E2's seven newly explicit null fields. Owning commits are the
+six commits already recorded above; there is no unattributed field. Added
+`auto_reference_integration_identity.py` with integration-parent values and changed
+the nine A9 assertions to use it. The nine assertions in the protected historical
+golden remain untouched and will still fail. `4d3bee1` contains no such golden file;
+the user clarification about the intended protected parent/reference remains pending.
+
+| Owned check | Actual result / scope |
+|---|---|
+| `run.ps1 -Mode execution -Nodes tests/unit/test_auto_reference_execution.py` | 17 passed / 0 failed / 0 skipped, 46.85 s; development receipt, later fixture changes and concurrent writes prevent final acceptance |
+| `run.ps1 -Mode control -Nodes tests/unit/test_r3_a3_merge.py::test_automatic_material_never_bypasses_the_attested_addition_gate` | 1 passed / 1 failed / 0 skipped, 16.77 s. ADD corruption is refused by `CorrectionJobIntegrityError`, while the updated control expects `ReviewedAuthorizationError`; fix the test's expected exact store-integrity error |
+| `run.ps1 -Mode script -Nodes tasks/reports/r3-a3-merge2/hash_attribution.py` | Nine full projected-payload and hash equalities against integration parent; field deltas attributed by read-only commit inspection |
+| Same scoped selection, requested static checks and evidence hash scopes | `not_run` by this writer on final stable bytes; other writer's outputs must not be represented as this writer's checks |
+
+Earlier probe1-8 failures record fixture migration issues (policy, configuration alias
+closure, typed plan, source identity, single settings source, planner identity and
+automatic instruction template), followed by the passing probe9 and execution receipt.
+Lesson for PM: construct the fixture against the complete F4 contract before broad
+testing; preserve its generated IDs and system instruction, configuration and source
+identity. Do not infer production authority from a locally constructed plan token.
+
+### Fixture-writer configuration audit and handoff
+
+| Changed behavior/value | Validation | Profile/example | Test/evidence | Literal class |
+|---|---|---|---|---|
+| Synthetic hat, q1, generated edit/region IDs, 8x8 raster and placement box | Existing placement grouping, geometry, proposal roundtrip and attestation validators | Test-only A3 placement case | Execution file development pass; stable class rerun pending | test-only |
+| Route-local aliases, 65,536 pixel bound, auto reference settings, semantic/placement settings and current provider identity | Real `RuntimeSettings` and registry proposal-configuration equality | Test-owned dev-derived resolved configuration; no profile edited | `Stored` resolves through real registry; stable rerun pending | test-only |
+| Five-minute proposal/child deadline, reviewer, publication/attestation/claim IDs | Existing public store chronology and binding checks | Independent per-test store | Execution file development pass; lifecycle class incomplete | test-only |
+| Assembly authority argument | Existing mandatory production placement gate unchanged | None | Direct A3 assembly cases; positive pass, corruption control needs expected-error repair | test-only wiring; existing safety-bound gate |
+| Nine integration-parent A9 pins | Exact both-parent/merged identity projection and commit attribution | Nine tracked profiles, unchanged | `hash-attribution.json`; A9 rerun pending | test-only |
+
+- **Current status:** BLOCKED on concurrent-writer ownership; incomplete, not release-ready.
+- **What was already done:** fixture and A9 changes above; 17-test development pass,
+  attributed nine hashes, positive/corruption control attempted. Branch remains
+  `r3-integration-20261008`, HEAD `4d3bee1`; no Git metadata operation was attempted.
+- **What the next agent must do:** establish one writer, repair the control's expected
+  integrity exception, review the 65,536-pixel fixture update and new helper typing/
+  formatting, finish all 78 ADD cases, resolve the protected-nine-pin instruction,
+  include both new helper files in changed-Python checks, run the same scoped selection
+  plus shared placement-helper dependents and required static/evidence checks. Retain
+  the 16 both-parent missing-venv failures as the environment residual.
+- **What must not be repeated:** concurrent writes or tests over moving bytes; claimed
+  full counts from progress dots; production authority weakening; protected golden
+  re-pin; parent environment reruns; Git metadata writes; deletion of shared scratch.
+- **not_run / cleanup:** final static/tests, native Linux/CI, independent review,
+  GPU/model/provider/network and cleanup. Shared `.tmp/a3merge2` is actively used by
+  another writer; zero bytes reclaimed. This writer's owned test sessions have ended.

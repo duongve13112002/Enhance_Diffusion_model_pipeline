@@ -22,6 +22,10 @@ from dataclasses import dataclass
 
 from PIL import Image
 
+from image_correction.auto_reference_access import (
+    AutomaticReferenceImage,
+    transformed_reference,
+)
 from image_correction.contracts import ImageSize
 from image_correction.deterministic_composite import (
     CompositeCode,
@@ -106,18 +110,38 @@ def _sent_reference(
     target = sent_geometry(size.width, size.height, strategy.max_resolution, size_multiple)
     if target == (size.width, size.height):
         return reference
+    replacement: ImagePayload | AutomaticReferenceImage
+    sent_image_id = _sent_image_id(reference.image.descriptor.image_id)
     try:
-        decoded = canonical_rgba8(
-            reference.image.data, max_image_pixels=strategy.max_image_pixels, role="source"
-        )
+        if isinstance(reference.image, AutomaticReferenceImage):
+            # The access layer derives the same bicubic PNG; its bytes never leave it.
+            replacement = transformed_reference(
+                reference.image,
+                image_id=sent_image_id,
+                algorithm="bicubic",
+                width=target[0],
+                height=target[1],
+                max_decode_pixels=strategy.max_image_pixels,
+                png_compress_level=strategy.png_compress_level,
+            )
+        else:
+            decoded = canonical_rgba8(
+                reference.image.data, max_image_pixels=strategy.max_image_pixels, role="source"
+            )
+            data = downscaled_png(decoded, target, strategy.png_compress_level)
+            descriptor = ImageDescriptor(
+                image_id=sent_image_id,
+                role=ImageRole.REFERENCE,
+                sha256=hashlib.sha256(data).hexdigest(),
+                media_type=ImageMediaType.PNG,
+                size=ImageSize(width=target[0], height=target[1]),
+                byte_count=len(data),
+            )
+            replacement = ImagePayload(descriptor=descriptor, data=data)
     except CompositeRefusalError as error:
         # A reference that cannot be decoded unambiguously cannot be resampled exactly.
         raise CompositeRefusalError(CompositeCode.RESOLUTION_UNSUPPORTED) from error
-    data = downscaled_png(decoded, target, strategy.png_compress_level)
-    image = _payload(
-        _sent_image_id(reference.image.descriptor.image_id), ImageRole.REFERENCE, data, target
-    )
-    return reference.model_copy(update={"image": image})
+    return reference.model_copy(update={"image": replacement})
 
 
 def is_planned_sent_source(
@@ -254,7 +278,7 @@ def plan_sent_edit(
             mask_size,
         )
         update[field] = binding.model_copy(update={"image": image})
-    payload = {**request.model_dump(mode="python"), **update}
+    payload = {**{name: getattr(request, name) for name in type(request).model_fields}, **update}
     # Full validation re-runs every binding and capability rule on the sent request.
     sent_request = EditRequest.model_validate(payload)
     return SentEdit(

@@ -6,24 +6,30 @@ model lifecycle, and candidate execution remain outside the database lock.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import re
 import sqlite3
 import stat
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, NoReturn, SupportsIndex, cast
 from uuid import uuid4
+from weakref import ref
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
+from image_correction.admitted_threads import AUTHORITY_LOCK
 from image_correction.commit_identity import (
     CommitCheck,
     CommitHighWater,
@@ -32,6 +38,7 @@ from image_correction.commit_identity import (
     is_commit_token,
     new_commit_token,
 )
+from image_correction.gpu_lease import _lock_file, _unlock_file
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -41,9 +48,37 @@ from image_correction.json_depth import (
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
 
+if TYPE_CHECKING:
+    from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+
+# Construction is necessary but insufficient: the live issuer must also register identity.
+_AUTO_REFERENCE_MINT = object()
+_AUTO_REFERENCE_DISPATCH: ContextVar[object | None] = ContextVar(
+    "automatic_reference_dispatch_owner", default=None
+)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class AutoReferenceLease:
+    """Store-owned dispatch capability; identity membership is checked on every read."""
+
+    job_id: str
+    bundle_id: str
+    blob_sha256s: frozenset[str]
+    consumer: Callable[..., object]
+    route: str
+    authorization_id: str
+    deadline: datetime
+    now: Callable[[], datetime]
+    recheck: Callable[[], object]
+    use: AutoReferenceUse
+    origin_pid: int = field(default_factory=os.getpid)
+
+
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_LOGGER = logging.getLogger(__name__)
 
 
 class CorrectionJobStoreError(RuntimeError):
@@ -60,6 +95,57 @@ class CorrectionJobConflictError(CorrectionJobStoreError):
 
 class CorrectionJobLimitError(CorrectionJobStoreError):
     """A configured store concurrency or transaction bound was reached."""
+
+
+class AutoReferencePurgeError(CorrectionJobStoreError):
+    """An automatic reference image purge did not complete (R3-A3 T11).
+
+    The started marker stays durable and the job stays a purge target until a later
+    purge completes; the material reload already fails closed.
+    """
+
+    reason_code = "revoked_drain_incomplete"
+
+
+class AutoReferencePurgeNotCommittedError(CorrectionJobStoreError):
+    """Revocation failed before a durable started marker was established."""
+
+    reason_code = "not_committed"
+
+
+class AutoReferencePurgeStateUnknownError(CorrectionJobStoreError):
+    """The requested marker cannot be inspected, so its durable phase is unknown.
+
+    Restore readable marker storage and retry the same reason. Never infer that
+    revocation did not commit, or that draining completed, from this refusal.
+    """
+
+    reason_code = "commit_state_unknown"
+
+
+class _AutoReferencePurgeInspectionError(CorrectionJobStoreError):
+    """A later unreadable marker cannot erase reasons already durably observed."""
+
+    def __init__(self, message: str, observed_reasons: frozenset[str]) -> None:
+        super().__init__(message)
+        self.observed_reasons = observed_reasons
+
+
+class AutoReferenceRevokedError(CorrectionJobStoreError):
+    """An attempt lost its automatic-reference authority and cannot be accepted."""
+
+
+class AutoReferenceHandoffBusyError(AutoReferenceRevokedError):
+    """The single nonblocking reservation attempt found an active writer."""
+
+    reason_code = "handoff_busy"
+
+
+class AutoReferenceUseNestedError(CorrectionJobStoreError):
+    """A consumer tried to dispatch automatic references from inside another dispatch.
+
+    Use leases are exclusive and never nest; the inner call is refused instead.
+    """
 
 
 def _missing_commit_token(generation: int) -> CorrectionJobStoreError:
@@ -134,6 +220,51 @@ class CorrectionArtifactKind(StrEnum):
     TECHNICAL_REPORT = "technical_report"
     VISUAL_REPORT = "visual_report"
     FINAL_REPORT = "final_report"
+    # R3-A3: the exact frozen automatic bundle bytes and each content-addressed
+    # member image, stored at planning so every route attempt rereads them.
+    AUTO_REFERENCE_BUNDLE = "auto_reference_bundle"
+    AUTO_REFERENCE_IMAGE = "auto_reference_image"
+    # R3-A3 T9: every received automatic-reference Qwen reply (audit, placement,
+    # identity), stored before the evidence that names its digest.
+    AUTO_REFERENCE_REPLY = "auto_reference_reply"
+    # R3-A3 T11: the durable started and completed markers of an image purge.
+    AUTO_REFERENCE_PURGE = "auto_reference_purge"
+
+
+# Safety-bound: outputs derived from revoked reference bytes cannot remain available.
+_AUTO_REFERENCE_DERIVED_KINDS = frozenset(
+    {
+        CorrectionArtifactKind.RAW_CANDIDATE,
+        CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+        CorrectionArtifactKind.SUPPORT_MASK,
+        CorrectionArtifactKind.TECHNICAL_REPORT,
+        CorrectionArtifactKind.VISUAL_REPORT,
+        CorrectionArtifactKind.FINAL_REPORT,
+    }
+)
+
+# Protocol-bound purge marker identities (R3-A3 T11, decision 161e).
+AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE = (
+    "application/vnd.image-correction.auto-reference-purge-started+json"
+)
+AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE = (
+    "application/vnd.image-correction.auto-reference-purge-completed+json"
+)
+_AUTO_REFERENCE_PURGE_VERSION = "auto-reference-purge-v1"
+AUTO_REFERENCE_PURGE_REASONS = frozenset(
+    {"job_ended", "rights_expired", "rights_revoked", "rights_unverifiable"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AutoReferencePurgeResult:
+    """What one purge did; ``already_complete`` means an earlier purge finished it."""
+
+    job_id: str
+    reason: str
+    removed: int
+    already_absent: int
+    already_complete: bool
 
 
 class CorrectionStoreLimits(BaseModel):
@@ -142,6 +273,11 @@ class CorrectionStoreLimits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    # Configurable defaults for injected stores; deployment profiles declare both.
+    handoff_max_attempts: StrictInt = Field(default=3, ge=1, le=100)
+    handoff_retry_backoff_seconds: StrictFloat = Field(
+        default=0.05, gt=0.0, le=60.0, allow_inf_nan=False
+    )
     max_transaction_records: StrictInt = Field(gt=0, le=10_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     retention_seconds: StrictInt = Field(ge=0, le=315_360_000)
@@ -358,8 +494,9 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
 class CorrectionJobStore:
     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
 
-    # Version 7 prevents older workers from recovering placement children unguarded.
-    _SCHEMA_VERSION = 7
+    # Protocol-bound: quiescent migration fences binaries without B-bracket handoff.
+    _SCHEMA_VERSION = 8
+    _PRE_HANDOFF_SCHEMA_VERSION = 7
     _PRE_PLACEMENT_SCHEMA_VERSION = 6
     _PRE_TOKEN_SCHEMA_VERSION = 5
     # Schema 4 predates the persistent identity columns.
@@ -377,6 +514,9 @@ class CorrectionJobStore:
             raise TypeError("limits must be CorrectionStoreLimits")
         self._project_root = resolve_project_root(project_root)
         self._limits = limits
+        self._auto_reference_leases: set[AutoReferenceLease] = set()
+        self._origin_pid = os.getpid()
+        self._handoff_busy_count = 0
         try:
             self._database_path = resolve_project_path(
                 self._project_root,
@@ -1093,6 +1233,12 @@ class CorrectionJobStore:
             current = self._load_job(connection, job_id)
             if current.etag != expected_etag:
                 raise CorrectionJobConflictError("correction job ETag is stale")
+            if to_state is CorrectionJobState.COMPLETED and self._auto_reference_purge_marked(
+                connection, job_id
+            ):
+                # Acceptance and revocation serialize in the same write transaction.
+                to_state = CorrectionJobState.FAILED
+                reason_code = "auto_reference_authority_revoked"
             if to_state not in _ALLOWED_TRANSITIONS.get(current.state, frozenset()):
                 raise CorrectionJobConflictError(
                     f"cannot transition correction job from {current.state.value} "
@@ -1143,7 +1289,12 @@ class CorrectionJobStore:
                 occurred_at=now,
                 version=version,
             )
-            return self._load_job(connection, job_id)
+            updated = self._load_job(connection, job_id)
+        if to_state.is_terminal:
+            # T11: the job ended, so its automatic reference images go now. The
+            # committed transition stands whatever the purge outcome.
+            self._purge_auto_references_at_job_end(job_id)
+        return updated
 
     def request_cancel(
         self,
@@ -1322,7 +1473,23 @@ class CorrectionJobStore:
                 self._unlink_artifact_if_owned(staging, staging_identity)
         created_at = datetime.now(UTC)
         with self._write_transaction() as connection:
-            self._load_job(connection, job_id)
+            owner = self._load_job(connection, job_id)
+            if kind in _AUTO_REFERENCE_DERIVED_KINDS and self._auto_reference_purge_marked(
+                connection, job_id
+            ):
+                if target_created and staging_identity is not None:
+                    self._unlink_artifact_if_owned(target, staging_identity)
+                raise AutoReferenceRevokedError("automatic reference authority revoked")
+            if kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE and (
+                owner.state.is_terminal or self._auto_reference_purge_marked(connection, job_id)
+            ):
+                # T11: once the job ended or its purge started, the purged image set is
+                # final; a late write is removed again and refused.
+                if target_created and staging_identity is not None:
+                    self._unlink_artifact_if_owned(target, staging_identity)
+                raise CorrectionJobConflictError(
+                    "automatic reference images are purged or their job has ended"
+                )
             if kind is CorrectionArtifactKind.SUPPORT_PREVIEW:
                 sealed = connection.execute(
                     "SELECT artifact_id FROM correction_artifacts WHERE job_id = ? AND kind = ?",
@@ -1425,6 +1592,19 @@ class CorrectionJobStore:
         if row is None:
             raise CorrectionJobConflictError("correction artifact does not exist")
         record = _artifact_from_row(row)
+        if record.kind in _AUTO_REFERENCE_DERIVED_KINDS:
+            started, _ = self._auto_reference_purge_reasons(record.job_id)
+            if started - {"job_ended"}:
+                raise AutoReferenceRevokedError(
+                    "automatic reference derived artifacts were revoked"
+                )
+        if record.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE:
+            if self.auto_reference_purge_state(record.job_id) != "none":
+                raise AutoReferenceRevokedError("automatic reference images were purged")
+            raise AutoReferenceRevokedError("automatic reference read requires a bound lease")
+        return self._read_artifact_record(record)
+
+    def _read_artifact_record(self, record: CorrectionArtifactRecord) -> bytes:
         self._validate_artifact_root()
         try:
             path = resolve_project_path(
@@ -1441,6 +1621,131 @@ class CorrectionJobStore:
         if len(data) != record.size_bytes or hashlib.sha256(data).hexdigest() != record.sha256:
             raise CorrectionJobIntegrityError("correction artifact integrity validation failed")
         return data
+
+    def read_auto_reference_image(
+        self,
+        artifact_id: str,
+        *,
+        lease: AutoReferenceLease,
+        job_id: str,
+        bundle_id: str,
+        blob_sha256: str,
+        consumer: Callable[..., object],
+        route: str,
+        authorization_id: str,
+    ) -> bytes:
+        """One door for automatic bytes: exact capability, subject and fresh authority."""
+        if (
+            type(lease) is not AutoReferenceLease
+            or lease.origin_pid != os.getpid()
+            or lease not in self._auto_reference_leases
+            or lease.job_id != job_id
+            or lease.bundle_id != bundle_id
+            or blob_sha256 not in lease.blob_sha256s
+            or lease.consumer is not consumer
+            or lease.route != route
+            or lease.authorization_id != authorization_id
+            or lease.now() >= lease.deadline
+        ):
+            raise AutoReferenceRevokedError("automatic reference lease binding differs or expired")
+        # The callback is not authority. Resolve the issuer and durable grant afresh
+        # at the store boundary as well, including for callers of the lease API.
+        validate_auto_reference_subject(lease.use, job_id, self)
+        issuer = AutoReferenceUse._registry(lease.use)
+        grant = issuer._auto_reference_grant(lease.use)
+        if (
+            grant.authorization.authorization_id != authorization_id
+            or grant.authorization.service_id != route
+            or grant.material.bundle is None
+            or grant.material.bundle.bundle_id != bundle_id
+            or blob_sha256 not in grant.material.blobs
+        ):
+            raise AutoReferenceRevokedError("automatic reference lease authority differs")
+        lease.recheck()
+        if self.auto_reference_purge_state(job_id) != "none":
+            raise AutoReferenceRevokedError("automatic reference authority revoked")
+        records = [
+            item for item in self.artifacts_for_job(job_id) if item.artifact_id == artifact_id
+        ]
+        if len(records) != 1 or (
+            records[0].kind is not CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
+            or records[0].sha256 != blob_sha256
+        ):
+            raise AutoReferenceRevokedError("automatic reference artifact binding differs")
+        data = self._read_artifact_record(records[0])
+        lease.recheck()
+        if lease.now() >= lease.deadline:
+            raise AutoReferenceRevokedError("automatic reference lease expired during read")
+        return data
+
+    @contextmanager
+    def bound_auto_reference_lease(
+        self,
+        *,
+        job_id: str,
+        bundle_id: str,
+        bundle_artifact_sha256: str,
+        blob_sha256s: frozenset[str],
+        consumer: Callable[..., object],
+        route: str,
+        authorization_id: str,
+        deadline: datetime,
+        use: AutoReferenceUse,
+    ) -> Iterator[AutoReferenceLease]:
+        validate_auto_reference_subject(use, job_id, self)
+        issuer = AutoReferenceUse._registry(use)
+        grant = issuer._auto_reference_grant(use)
+        current_expiry = issuer._check_auto_reference_grant(use)
+        if (
+            not grant.active.locked()
+            or grant.dispatch_owner != [_AUTO_REFERENCE_DISPATCH.get()]
+            or grant.material.bundle is None
+            or grant.material.bundle.bundle_id != bundle_id
+            or grant.bundle_sha256 != bundle_artifact_sha256
+            or frozenset(grant.material.blobs) != blob_sha256s
+            or grant.authorization.authorization_id != authorization_id
+            or grant.authorization.service_id != route
+            or deadline > current_expiry
+            or deadline
+            > issuer.auto_reference_now()
+            + timedelta(
+                seconds=grant.settings.use_lease_ttl_seconds
+                - grant.settings.expiry_safety_margin_seconds
+            )
+        ):
+            raise AutoReferenceRevokedError("automatic reference lease mint binding differs")
+        # Neither the clock nor the resolver is supplied by the lease requester.
+        now = issuer.auto_reference_now
+
+        def recheck() -> object:
+            return issuer._check_auto_reference_grant(use)
+
+        with self.auto_reference_use(
+            job_id,
+            bundle_artifact_sha256=bundle_artifact_sha256,
+            expires_at=deadline,
+            now=now,
+            recheck=recheck,
+        ):
+            lease = AutoReferenceLease(
+                job_id,
+                bundle_id,
+                blob_sha256s,
+                consumer,
+                route,
+                authorization_id,
+                deadline,
+                now,
+                recheck,
+                use,
+            )
+            with AUTHORITY_LOCK:
+                self._auto_reference_leases.add(lease)
+            try:
+                yield lease
+            finally:
+                with AUTHORITY_LOCK:
+                    self._auto_reference_leases.discard(lease)
 
     def artifact_path(self, artifact_id: str) -> Path:
         """Return a contained artifact path after rechecking immutable bytes."""
@@ -1471,6 +1776,481 @@ class CorrectionJobStore:
             raise CorrectionJobStoreError(
                 "correction artifact path changed outside the project"
             ) from error
+
+    def auto_reference_purge_state(self, job_id: str) -> Literal["none", "started", "completed"]:
+        """Whether a purge of the job's automatic images never ran, started or completed."""
+
+        started, completed = self._auto_reference_purge_reasons(job_id)
+        if completed - {"job_ended"}:
+            # Every rights reason drains the same closed set of images and outputs.
+            return "completed"
+        if started - completed:
+            return "started"
+        return "completed" if completed else "none"
+
+    def pending_auto_reference_purge_reason(self, job_id: str) -> str | None:
+        """Resume only committed work, preferring the wider pending rights drain."""
+        started, completed = self._auto_reference_purge_reasons(job_id)
+        if completed - {"job_ended"}:
+            return None
+        pending = started - completed
+        rights = pending - {"job_ended"}
+        return min(rights or pending) if pending else None
+
+    def _auto_reference_purge_reasons(self, job_id: str) -> tuple[set[str], set[str]]:
+        """A later rights revocation must drain outputs kept by normal job cleanup."""
+        started: set[str] = set()
+        completed: set[str] = set()
+        for record in self.artifacts_for_job(job_id):
+            if record.kind is not CorrectionArtifactKind.AUTO_REFERENCE_PURGE:
+                continue
+            try:
+                payload = loads_bounded(
+                    self.read_artifact(record.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+                )
+                reason = payload["reason"]
+                if reason not in AUTO_REFERENCE_PURGE_REASONS or payload["job_id"] != job_id:
+                    raise ValueError("invalid marker subject or reason")
+                if record.media_type == AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE:
+                    started.add(reason)
+                elif record.media_type == AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE:
+                    completed.add(reason)
+                else:
+                    raise ValueError("invalid marker media type")
+            except Exception as error:
+                raise _AutoReferencePurgeInspectionError(
+                    "automatic reference purge marker is invalid or unreadable",
+                    frozenset(started | completed),
+                ) from error
+        return started, completed
+
+    def auto_reference_purge_targets(
+        self, *, after_job_id: str = "", include_retained_outputs: bool = False
+    ) -> tuple[str, ...]:
+        """Pending drains, plus normally cleaned jobs when applying a rights notice.
+
+        Keyset pagination prevents active, unexpired jobs from starving later jobs.
+        Each page is bounded by ``max_recovery_jobs``.
+        """
+
+        targets: list[str] = []
+        cursor = after_job_id
+        while len(targets) < self._limits.max_recovery_jobs:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    "SELECT DISTINCT job_id FROM correction_artifacts "
+                    "WHERE kind = ? AND job_id > ? ORDER BY job_id LIMIT ?",
+                    (
+                        CorrectionArtifactKind.AUTO_REFERENCE_IMAGE.value,
+                        cursor,
+                        self._limits.max_recovery_jobs,
+                    ),
+                ).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                cursor = str(row[0])
+                started, completed = self._auto_reference_purge_reasons(cursor)
+                rights_completed = bool(completed - {"job_ended"})
+                if not rights_completed and (
+                    include_retained_outputs or not completed or bool(started - completed)
+                ):
+                    targets.append(cursor)
+                    if len(targets) == self._limits.max_recovery_jobs:
+                        break
+        return tuple(targets)
+
+    @contextmanager
+    def _auto_reference_lease(self, job_id: str) -> Iterator[None]:
+        """Exclude simultaneous use/purge across threads and processes, without waiting.
+
+        The persistent lock inode is never unlinked: separate opens must always lock
+        the same object. No model call holds a database transaction or another job's
+        lease. Reuse the existing Windows/Linux descriptor-lock adapter.
+        """
+        origin_pid = os.getpid()
+        _validate_identifier(job_id, "job_id")
+        directory = self._validated_artifact_directory(job_id, create=False)
+        path = directory / "auto-reference-use.lock"  # Protocol-bound storage name.
+        if path.is_symlink() or path.is_junction():
+            raise CorrectionJobStoreError("automatic reference lease cannot be a link")
+        try:
+            # Restrictive POSIX mode; Windows inherits project ACLs. No payload is stored.
+            descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                identity = os.fstat(descriptor)
+                self._validate_owned_artifact_path(
+                    path, expected_identity=identity, expected_size=0, label="reference lease"
+                )
+                locked = _lock_file(descriptor)
+                if not locked:
+                    raise AutoReferencePurgeError("automatic reference use is still active; retry")
+                self._validated_artifact_directory(job_id, create=False)
+                self._validate_owned_artifact_path(
+                    path, expected_identity=identity, expected_size=0, label="reference lease"
+                )
+            except BaseException:
+                os.close(descriptor)
+                raise
+        except OSError as error:
+            raise CorrectionJobStoreError("automatic reference lease is unavailable") from error
+        try:
+            yield
+        finally:
+            try:
+                try:
+                    if os.getpid() == origin_pid:
+                        _unlock_file(descriptor)
+                finally:
+                    os.close(descriptor)
+            except OSError as error:
+                raise CorrectionJobStoreError("automatic reference lease release failed") from error
+
+    def check_auto_reference_use(
+        self,
+        job_id: str,
+        *,
+        bundle_artifact_sha256: str,
+        expires_at: datetime,
+        now: Callable[[], datetime],
+    ) -> None:
+        """Raise unless the purge token, the exact bundle binding and expiry are current."""
+
+        if self.auto_reference_purge_state(job_id) != "none" or expires_at <= now():
+            raise AutoReferenceRevokedError("automatic reference authority revoked or expired")
+        bundles = [
+            item.sha256
+            for item in self.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
+        ]
+        if bundles != [bundle_artifact_sha256]:
+            raise AutoReferenceRevokedError("automatic reference bundle binding changed")
+
+    @contextmanager
+    def auto_reference_use(
+        self,
+        job_id: str,
+        *,
+        bundle_artifact_sha256: str,
+        expires_at: datetime,
+        now: Callable[[], datetime],
+        recheck: Callable[[], object] | None = None,
+    ) -> Iterator[None]:
+        """Hold the job's use lease around one consumer call (``AutoReferenceUse``).
+
+        Purge-start is the irreversible generation change (no regrant/reset exists).
+        Authority is checked once the lease is held and again when the call returns or
+        fails, so a revocation committed during the call invalidates its return (even
+        after provider success) or its error. Purge cannot complete its drain until the
+        lease exits. The lease never waits: a lease held elsewhere (a draining purge or
+        another use of the job) refuses this use instead of blocking or nesting.
+        """
+
+        def check() -> None:
+            if recheck is not None:
+                recheck()
+            self.check_auto_reference_use(
+                job_id,
+                bundle_artifact_sha256=bundle_artifact_sha256,
+                expires_at=expires_at,
+                now=now,
+            )
+
+        interrupt: BaseException | None = None
+        try:
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(self._auto_reference_lease(job_id))
+                except AutoReferencePurgeError as error:
+                    raise AutoReferenceRevokedError(
+                        "automatic reference use is unavailable"
+                    ) from error
+                check()
+                try:
+                    yield
+                except BaseException as error:
+                    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                        interrupt = error
+                    try:
+                        check()
+                    except AutoReferenceRevokedError as revoked:
+                        self.record_auto_reference_revocation(job_id)
+                        if interrupt is not None:
+                            raise interrupt from revoked
+                        raise revoked from error
+                    raise
+                check()
+        except BaseException as cleanup_error:
+            # Descriptor/database cleanup failures must not swallow process interrupts.
+            if interrupt is not None and cleanup_error is not interrupt:
+                raise interrupt from cleanup_error
+            raise
+
+    def record_auto_reference_revocation(self, job_id: str) -> None:
+        """Record revocation even when cancellation or an interrupt must propagate."""
+        self._require_transaction_capacity(2)
+        with self._write_transaction() as connection:
+            current = self._load_job(connection, job_id)
+            now = datetime.now(UTC)
+            version = current.version + 1
+            reason = "auto_reference_authority_revoked"  # Protocol-bound outcome.
+            state = current.state if current.state.is_terminal else CorrectionJobState.FAILED
+            etag = _job_etag(
+                job_id=job_id,
+                actor_id=current.actor_id,
+                request_sha256=current.request_sha256,
+                state=state,
+                reason_code=reason,
+                candidate_index=current.candidate_index,
+                cancel_requested=current.cancel_requested,
+                version=version,
+                updated_at=now,
+                deadline_at=current.deadline_at,
+            )
+            connection.execute(
+                "UPDATE correction_jobs SET state = ?, reason_code = ?, version = ?, "
+                "etag = ?, updated_at = ? WHERE job_id = ?",
+                (state.value, reason, version, etag, now.isoformat(), job_id),
+            )
+            self._insert_event(
+                connection,
+                job_id=job_id,
+                from_state=current.state,
+                to_state=state,
+                reason_code=reason,
+                occurred_at=now,
+                version=version,
+            )
+
+    def purge_auto_reference_images(self, job_id: str, *, reason: str) -> AutoReferencePurgeResult:
+        """Invalidate immediately; complete deletion only after admitted uses drain."""
+        _validate_identifier(job_id, "job_id")
+        if reason not in AUTO_REFERENCE_PURGE_REASONS:
+            raise ValueError("automatic reference purge reason is invalid")
+        self._mark_auto_reference_purge(job_id, reason)
+        interrupt: BaseException | None = None
+        try:
+            with self._revoked_auto_reference_drain(), self._auto_reference_lease(job_id):
+                try:
+                    return self._purge_auto_reference_images_locked(job_id, reason=reason)
+                except (asyncio.CancelledError, KeyboardInterrupt, SystemExit) as error:
+                    interrupt = error
+                    raise
+        except BaseException as error:
+            if interrupt is not None and error is not interrupt:
+                raise interrupt from error
+            raise
+
+    @contextmanager
+    def _revoked_auto_reference_drain(self) -> Iterator[None]:
+        """Once D is established, no ordinary drain failure can undo that outcome."""
+        try:
+            yield
+        except AutoReferencePurgeError:
+            raise
+        except Exception as error:
+            raise AutoReferencePurgeError("automatic reference drain is incomplete") from error
+
+    def _purge_auto_reference_images_locked(
+        self,
+        job_id: str,
+        *,
+        reason: str,
+    ) -> AutoReferencePurgeResult:
+        """Unlink every automatic reference image file of one job (T11, decision 161e).
+
+        Every artifact row (digest, size and media type) and the bundle bytes stay.
+        Rights purges also drain derived outputs; normal job cleanup keeps them.
+        The started marker commits before any unlink, and from
+        then on ``add_artifact`` refuses a new automatic image for the job, so the
+        purged set is final. A target must be a regular file at its content-addressed
+        path; a link, a junction or a changed file is never followed or removed and
+        leaves the purge incomplete. An incomplete purge raises
+        ``AutoReferencePurgeError`` and writes no completed marker.
+        """
+
+        _validate_identifier(job_id, "job_id")
+        if reason not in AUTO_REFERENCE_PURGE_REASONS:
+            raise ValueError("automatic reference purge reason is invalid")
+        self._mark_auto_reference_purge(job_id, reason)
+        with self._revoked_auto_reference_drain():
+            return self._drain_auto_reference_images(job_id, reason=reason)
+
+    def _drain_auto_reference_images(self, job_id: str, *, reason: str) -> AutoReferencePurgeResult:
+        started, completed = self._auto_reference_purge_reasons(job_id)
+        pending_rights = (started - completed) - {"job_ended"}
+        if reason == "job_ended" and pending_rights:
+            # Resume the outstanding rights drain, never downgrade it to image-only cleanup.
+            reason = sorted(pending_rights)[0]
+        if reason in completed or completed - {"job_ended"}:
+            return AutoReferencePurgeResult(
+                job_id=job_id, reason=reason, removed=0, already_absent=0, already_complete=True
+            )
+        images = tuple(
+            item
+            for item in self.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
+            or (reason != "job_ended" and item.kind in _AUTO_REFERENCE_DERIVED_KINDS)
+        )
+        try:
+            directory = self._validated_artifact_directory(job_id, create=False)
+        except CorrectionJobStoreError as error:
+            raise AutoReferencePurgeError(
+                "automatic reference purge cannot validate the job directory"
+            ) from error
+        removed = absent = failed = 0
+        for record in images:
+            name = f"{record.kind.value}-{record.sha256}.blob"
+            if record.relative_path != f"{job_id}/{name}":
+                failed += 1
+                continue
+            path = directory / name
+            try:
+                current = path.lstat()
+            except FileNotFoundError:
+                absent += 1
+                continue
+            except OSError:
+                failed += 1
+                continue
+            if not stat.S_ISREG(current.st_mode) or current.st_size != record.size_bytes:
+                failed += 1
+                continue
+            try:
+                data = self._read_stable_artifact(
+                    path, expected_size=record.size_bytes, expected_identity=current
+                )
+                if hashlib.sha256(data).hexdigest() != record.sha256:
+                    failed += 1
+                    continue
+                self._validated_artifact_directory(job_id, create=False)
+                self._validate_owned_artifact_path(
+                    path, expected_identity=current, expected_size=record.size_bytes, label="purge"
+                )
+                path.unlink()
+            except FileNotFoundError:
+                absent += 1
+                continue
+            except (OSError, CorrectionJobStoreError):
+                failed += 1
+                continue
+            removed += 1
+        if failed:
+            raise AutoReferencePurgeError(
+                f"automatic reference purge left {failed} image file(s) in place"
+            )
+        self.add_artifact(
+            job_id,
+            CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
+            AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE,
+            _purge_marker(
+                job_id, reason, "completed", tuple(sorted(item.sha256 for item in images))
+            ),
+        )
+        return AutoReferencePurgeResult(
+            job_id=job_id,
+            reason=reason,
+            removed=removed,
+            already_absent=absent,
+            already_complete=False,
+        )
+
+    def _mark_auto_reference_purge(self, job_id: str, reason: str) -> None:
+        """Idempotent D: immutable marker identity, ordinary store timeout, no L."""
+        durable = False
+        inspected = False
+        try:
+            started, completed = self._auto_reference_purge_reasons(job_id)
+            inspected = True
+            durable = reason in started or reason in completed
+            if durable:
+                return
+            # Capacity and subject validation precede publication, so failure here
+            # never needs to guess whether add_artifact reached COMMIT.
+            self._require_transaction_capacity(1)
+            if self.get_job(job_id) is None:
+                raise CorrectionJobConflictError("correction job does not exist")
+            self.add_artifact(
+                job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_PURGE,
+                AUTO_REFERENCE_PURGE_STARTED_MEDIA_TYPE,
+                _purge_marker(job_id, reason, "started", ()),
+            )
+        except Exception as error:
+            if isinstance(error, _AutoReferencePurgeInspectionError):
+                durable = durable or reason in error.observed_reasons
+            if not inspected and not durable:
+                raise AutoReferencePurgeStateUnknownError(
+                    "automatic reference marker state is unreadable; restore storage and retry"
+                ) from error
+            if not durable and inspected:
+                # add_artifact can raise during cleanup after COMMIT. Reconcile
+                # from durable state rather than classifying its failing statement.
+                try:
+                    started, completed = self._auto_reference_purge_reasons(job_id)
+                    durable = reason in started or reason in completed
+                except Exception as observation:
+                    if (
+                        isinstance(observation, _AutoReferencePurgeInspectionError)
+                        and reason in observation.observed_reasons
+                    ):
+                        durable = True
+                    else:
+                        raise AutoReferencePurgeStateUnknownError(
+                            "automatic reference marker commit state is unreadable"
+                        ) from observation
+            failure = AutoReferencePurgeError if durable else AutoReferencePurgeNotCommittedError
+            raise failure(failure.reason_code) from error
+
+    @staticmethod
+    def _auto_reference_purge_marked(connection: sqlite3.Connection, job_id: str) -> bool:
+        return (
+            connection.execute(
+                "SELECT 1 FROM correction_artifacts WHERE job_id = ? AND kind = ? LIMIT 1",
+                (job_id, CorrectionArtifactKind.AUTO_REFERENCE_PURGE.value),
+            ).fetchone()
+            is not None
+        )
+
+    def _purge_auto_references_at_job_end(self, job_id: str) -> None:
+        """Purge after a committed terminal transition; report, never swallow, a failure.
+
+        The transition already stands, so a failure is logged at error level instead of
+        raised to a caller that would treat the transition as failed. The started marker
+        stays durable, the material reload fails closed, and the job stays in
+        ``auto_reference_purge_targets`` until a later purge (the recovery sweep)
+        completes.
+        """
+
+        try:
+            with self._connection() as connection:
+                pending = connection.execute(
+                    """
+                    SELECT 1 FROM correction_artifacts AS image
+                    WHERE image.job_id = ? AND image.kind = ? AND NOT EXISTS (
+                        SELECT 1 FROM correction_artifacts AS marker
+                        WHERE marker.job_id = image.job_id AND marker.kind = ?
+                          AND marker.media_type = ?
+                    ) LIMIT 1
+                    """,
+                    (
+                        job_id,
+                        CorrectionArtifactKind.AUTO_REFERENCE_IMAGE.value,
+                        CorrectionArtifactKind.AUTO_REFERENCE_PURGE.value,
+                        AUTO_REFERENCE_PURGE_COMPLETED_MEDIA_TYPE,
+                    ),
+                ).fetchone()
+            if pending is not None:
+                self.purge_auto_reference_images(job_id, reason="job_ended")
+        except CorrectionJobStoreError as error:
+            _LOGGER.error(
+                "auto_reference_purge_incomplete",
+                extra={
+                    "job_id": job_id,
+                    "purge_reason": "job_ended",
+                    "error_type": type(error).__name__,
+                },
+            )
 
     def _composite_link(self, record: CandidateAttemptRecord) -> _CompositeLink | None:
         """Read the composite binding named by the hash-bound final report, if any."""
@@ -1535,6 +2315,8 @@ class CorrectionJobStore:
         composite_link = self._composite_link(record)
         with self._write_transaction() as connection:
             self._load_job(connection, record.job_id)
+            if self._auto_reference_purge_marked(connection, record.job_id):
+                raise AutoReferenceRevokedError("automatic reference authority revoked")
             result_artifact = connection.execute(
                 """
                 SELECT job_id, kind, sha256 FROM correction_artifacts
@@ -1989,7 +2771,8 @@ class CorrectionJobStore:
         return tuple(str(row[0]) for row in rows)
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self, *, nonblocking: bool = False) -> Iterator[sqlite3.Connection]:
+        timeout_ms = 0 if nonblocking else self._limits.busy_timeout_ms
         database_path = self._validated_database_path()
         try:
             pre_connect = database_path.lstat()
@@ -2004,7 +2787,7 @@ class CorrectionJobStore:
         try:
             connection = sqlite3.connect(
                 database_path,
-                timeout=self._limits.busy_timeout_ms / 1000.0,
+                timeout=timeout_ms / 1000.0,
                 isolation_level=None,
             )
         except (OSError, sqlite3.Error) as error:
@@ -2013,12 +2796,94 @@ class CorrectionJobStore:
             ) from error
         try:
             self._validate_open_database(connection, pre_connect=pre_connect)
-            connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
+            connection.execute(f"PRAGMA busy_timeout = {timeout_ms}")
             connection.execute("PRAGMA foreign_keys = ON")
             yield connection
             self._validate_open_database(connection, pre_connect=None)
         finally:
             connection.close()
+
+    @contextmanager
+    def _handoff_reservation(self) -> Iterator[None]:
+        """Private B; one nonblocking try, fresh WAL readers, rollback before invoke.
+
+        The connection never escapes. No generation or token is committed. The zero
+        wait per attempt is safety-bound; the release gate owns bounded retries.
+        """
+        if self._origin_pid != os.getpid():
+            raise AutoReferenceRevokedError("automatic reference store belongs to another process")
+        owner = (os.getpid(), threading.get_ident())
+        failure: BaseException | None = None
+        cleanup_failed = False
+        reserved = False
+        try:
+            self._validate_handoff_files()
+            with self._connection(nonblocking=True) as connection:
+                mode = connection.execute("PRAGMA journal_mode").fetchone()
+                if mode != ("wal",):
+                    raise AutoReferenceRevokedError("automatic reference store requires WAL")
+                connection.execute("BEGIN IMMEDIATE")
+                reserved = True
+                try:
+                    yield
+                except BaseException as error:
+                    failure = error
+                finally:
+                    # Never operate on inherited SQLite handles after fork.
+                    if owner != (os.getpid(), threading.get_ident()):
+                        raise AutoReferenceRevokedError(
+                            "automatic reference reservation owner changed"
+                        )
+                    self._validate_handoff_files()
+                    connection.execute("ROLLBACK")
+        except BaseException as error:
+            if failure is None:
+                failure = error
+            else:
+                cleanup_failed = True
+        if failure is not None:
+            if isinstance(failure, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                raise failure from None
+            if not reserved:
+                cause: BaseException | None = failure
+                while cause is not None:
+                    if (
+                        isinstance(cause, sqlite3.Error)
+                        and getattr(cause, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
+                    ):
+                        with AUTHORITY_LOCK:
+                            self._handoff_busy_count += 1
+                        raise AutoReferenceHandoffBusyError("handoff_busy") from failure
+                    cause = cause.__cause__
+            if cleanup_failed or not isinstance(failure, AutoReferenceRevokedError):
+                raise AutoReferenceRevokedError(
+                    "automatic reference reservation failed"
+                ) from failure
+            raise failure
+
+    def _validate_handoff_files(self) -> None:
+        """Refuse aliases that could split SQLite's pathname-derived WAL authority."""
+        database = self._validated_database_path()
+        # Protocol-bound SQLite sidecar names; one link is a safety invariant.
+        for suffix in ("", "-wal", "-shm"):
+            path = database.with_name(database.name + suffix)
+            try:
+                identity = path.lstat()
+            except FileNotFoundError:
+                if suffix:
+                    continue
+                raise AutoReferenceRevokedError(
+                    "automatic reference database is unavailable"
+                ) from None
+            if (
+                path.is_symlink()
+                or path.is_junction()
+                or not stat.S_ISREG(identity.st_mode)
+                or identity.st_nlink != 1
+            ):
+                raise AutoReferenceRevokedError(
+                    "automatic reference database aliases are unsupported"
+                )
 
     def _validate_open_database(
         self,
@@ -2390,11 +3255,16 @@ class CorrectionJobStore:
             self._LEGACY_SCHEMA_VERSION,
             self._PRE_TOKEN_SCHEMA_VERSION,
             self._PRE_PLACEMENT_SCHEMA_VERSION,
+            self._PRE_HANDOFF_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         )
         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
             raise CorrectionJobStoreError("correction database schema is incompatible")
-        if versions[0] in (self._PRE_PLACEMENT_SCHEMA_VERSION, self._SCHEMA_VERSION):
+        if versions[0] in (
+            self._PRE_PLACEMENT_SCHEMA_VERSION,
+            self._PRE_HANDOFF_SCHEMA_VERSION,
+            self._SCHEMA_VERSION,
+        ):
             token_table = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                 (self._COMMIT_TOKEN_TABLE,),
@@ -2675,6 +3545,7 @@ class CorrectionJobStore:
                     and rows[0][0]
                     in (
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
+                        self._PRE_HANDOFF_SCHEMA_VERSION,
                         self._SCHEMA_VERSION,
                     )
                     and isinstance(rows[0][1], str)
@@ -2689,7 +3560,10 @@ class CorrectionJobStore:
                     ).fetchone()
                     if current_token is None or not is_commit_token(current_token[0]):
                         raise _missing_commit_token(rows[0][2])
-                    if rows[0][0] == self._PRE_PLACEMENT_SCHEMA_VERSION:
+                    if rows[0][0] in (
+                        self._PRE_PLACEMENT_SCHEMA_VERSION,
+                        self._PRE_HANDOFF_SCHEMA_VERSION,
+                    ):
                         connection.execute(
                             "UPDATE correction_store_meta SET schema_version = ?",
                             (self._SCHEMA_VERSION,),
@@ -2786,6 +3660,115 @@ class _TransactionPlacementReader:
     def get_placement_publication(self, proposal_id: str) -> PlacementPublicationRecord | None:
         _validate_identifier(proposal_id, "proposal_id")
         return self._store._load_placement_publication(self._connection, proposal_id)
+
+
+class AutoReferenceUse:
+    """Registry-minted authority to hand one job's automatic reference bytes to consumers.
+
+    It binds one job, its exact stored bundle digest and the bundle expiry. It is never
+    serialized: only ``ReviewedExecutionRegistry`` mints it, and a pipeline input rebuilt
+    from public fields has none. Every consumer of automatic reference bytes (editor,
+    compiler, preflight, reference cap, sent-edit planning, technical and visual
+    verification, the composite final check and the identity judgement) runs through
+    ``dispatch``, which checks authority, holds the job's use lease for the whole call
+    and rechecks afterwards. Between dispatches no lease is held, so a purge can complete
+    there and the next dispatch is refused. One accessor admits one call at a time; a
+    call from inside another is refused, so exclusive leases never nest.
+    """
+
+    __slots__ = ("__weakref__", "_issuer")
+
+    def __init__(
+        self,
+        issuer: ReviewedExecutionRegistry,
+        *,
+        _key: object,
+    ) -> None:
+        if _key is not _AUTO_REFERENCE_MINT or type(self) is not AutoReferenceUse:
+            raise AutoReferenceRevokedError("automatic reference use is not registry minted")
+        self._issuer = ref(issuer)
+
+    def _registry(self) -> ReviewedExecutionRegistry:
+        from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+
+        # Never invoke an override supplied by an unregistered subclass.
+        if type(self) is not AutoReferenceUse:
+            raise AutoReferenceRevokedError("automatic reference use type is invalid")
+        issuer_ref = getattr(self, "_issuer", None)
+        issuer = issuer_ref() if type(issuer_ref) is ref else None
+        if type(issuer) is not ReviewedExecutionRegistry:
+            raise AutoReferenceRevokedError("automatic reference issuer is no longer live")
+        issuer._auto_reference_grant(self)
+        return issuer
+
+    def __reduce_ex__(self, protocol: SupportsIndex, /) -> NoReturn:
+        raise TypeError("automatic reference use cannot be serialized or copied")
+
+    @property
+    def job_id(self) -> str:
+        return self._registry()._auto_reference_grant(self).authorization.job_id
+
+    def require_current(self) -> None:
+        """Fail fast between split subcalls of one dispatched consumer (no lease)."""
+
+        self._registry()._check_auto_reference_grant(self)
+
+    def dispatch[**P, T](self, consumer: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+        """Run ``consumer`` under the use lease; its return stands only if still current."""
+
+        issuer = AutoReferenceUse._registry(self)
+        grant = issuer._auto_reference_grant(self)
+        if not grant.active.acquire(blocking=False):
+            raise AutoReferenceUseNestedError("automatic reference use cannot nest")
+        owner = object()
+        context_token = _AUTO_REFERENCE_DISPATCH.set(owner)
+        with AUTHORITY_LOCK:
+            grant.dispatch_owner.append(owner)
+        try:
+            with issuer._dispatch_auto_reference_grant(self, consumer):
+                return consumer(*args, **kwargs)
+        finally:
+            with AUTHORITY_LOCK:
+                grant.dispatch_owner.clear()
+            _AUTO_REFERENCE_DISPATCH.reset(context_token)
+            grant.active.release()
+
+
+def validate_auto_reference_subject(
+    use: AutoReferenceUse | None, job_id: str, store: CorrectionJobStore | None
+) -> None:
+    """Compare the carrying input's subject independently of the supplied authority."""
+    if type(use) is not AutoReferenceUse:
+        raise AutoReferenceRevokedError("automatic reference use authority is missing or invalid")
+    issuer = AutoReferenceUse._registry(use)
+    grant = issuer._auto_reference_grant(use)
+    if grant.authorization.job_id != job_id or issuer.store is not store:
+        raise AutoReferenceRevokedError("automatic reference use subject differs")
+    AutoReferenceUse.require_current(use)
+
+
+def dispatch_auto_reference_use[**P, T](
+    use: AutoReferenceUse | None,
+    carries_automatic_references: bool,
+    consumer: Callable[P, T],
+    /,
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> T:
+    """The single accessor through which automatic reference bytes reach any consumer.
+
+    Without automatic references and without authority the consumer runs unchanged, so
+    references-off requests, prompts and results stay byte-identical. Automatic
+    references without registry-minted authority are refused before any call.
+    """
+
+    if use is None:
+        if carries_automatic_references:
+            raise AutoReferenceRevokedError("automatic reference use authority is missing")
+        return consumer(*args, **kwargs)
+    if type(use) is not AutoReferenceUse:
+        raise AutoReferenceRevokedError("automatic reference use authority is invalid")
+    return AutoReferenceUse.dispatch(use, consumer, *args, **kwargs)
 
 
 def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
@@ -2992,6 +3975,22 @@ def _job_etag(
     return hashlib.sha256(payload).hexdigest()
 
 
+def _purge_marker(job_id: str, reason: str, phase: str, image_sha256s: tuple[str, ...]) -> bytes:
+    # Canonical marker bytes; the instant keeps two purges of one job distinct.
+    return json.dumps(
+        {
+            "schema_version": _AUTO_REFERENCE_PURGE_VERSION,
+            "job_id": job_id,
+            "reason": reason,
+            "phase": phase,
+            "at": datetime.now(UTC).isoformat(),
+            "image_sha256s": list(image_sha256s),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
 def _validate_identifier(value: str, label: str) -> None:
     if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise ValueError(f"{label} is invalid")
@@ -3021,6 +4020,7 @@ def _rollback(connection: sqlite3.Connection) -> None:
 
 
 __all__ = [
+    "AutoReferenceUse",
     "CandidateAttemptRecord",
     "CorrectionArtifactKind",
     "CorrectionArtifactRecord",
@@ -3037,4 +4037,5 @@ __all__ = [
     "PlacementDecisionRecord",
     "PlacementDispatchRecord",
     "PlacementPublicationRecord",
+    "dispatch_auto_reference_use",
 ]

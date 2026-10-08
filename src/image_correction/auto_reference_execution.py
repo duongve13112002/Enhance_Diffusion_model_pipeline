@@ -1,0 +1,210 @@
+"""Route-attempt seam for automatic references (R3-A3, decision D2 revised).
+
+The planning-time evidence and the frozen bundle are stored with the job; nothing is
+allocated at review time. Each route attempt:
+
+1. resolves registered execution authority, reviewed evidence, bundle metadata, member
+   locators and stored audit/placement replies; image bytes are read and hash-checked
+   only inside the consumer's fully bound dispatch lease;
+2. allocates the bundle to this route (``allocate_references``) and adds the sent
+   references to the reviewed support evidence, so support assembly binds them exactly
+   like reviewed references, and the A1 compiler indexes them from the final sent list;
+   reviewed explicit references never share an attempt with them (D17, T6);
+3. after the pipeline returns, judges reference identity on a PASSED candidate, stores
+   every received identity reply (T9) and caps any recorded gap at NEEDS_REVIEW
+   (``finalize_result``).
+
+With references off (no registry read at all), or a review bundle without automatic
+evidence, both functions are the identity, so the route's request, prompt, evidence
+and result bytes are unchanged.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import timedelta
+from typing import Any
+
+from image_correction.auto_reference_audit import JudgeCallable, JudgeReply
+from image_correction.auto_references import (
+    AutoReferenceIntegrityError,
+    PreparedAutoReferences,
+    allocate_references,
+    finalize_result,
+)
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.correction_jobs import (
+    AutoReferenceRevokedError,
+    dispatch_auto_reference_use,
+    validate_auto_reference_subject,
+)
+from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.editor_contracts import EditorCapabilities
+from image_correction.qwen_client import InlineImageAttachment
+from image_correction.reviewed_authorizations import (
+    ReviewedExecutionAuthorization,
+    ReviewedExecutionRegistry,
+)
+from image_correction.support_assembly import SupportAssemblyRequest
+
+
+def prepare_auto_reference_support(
+    *,
+    registry: ReviewedExecutionRegistry,
+    authorization: ReviewedExecutionAuthorization,
+    support: SupportAssemblyRequest,
+    resolved: ResolvedRuntimeSettings,
+    service_id: str,
+    capabilities: EditorCapabilities,
+    deadline_monotonic: float,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> tuple[SupportAssemblyRequest, PreparedAutoReferences | None]:
+    """Return the route's support request with its allocated automatic references."""
+
+    correction = resolved.settings.correction
+    references = None if correction is None else correction.references
+    if references is None or references.mode != "auto":
+        # Off: no registry read and no change. The configuration digest binds the mode,
+        # so an authorization made under ``auto`` is already stale here.
+        return support, None
+    material = registry.auto_reference_material(authorization)
+    if material is None:
+        return support, None
+    if support.job_id != authorization.job_id:
+        raise AutoReferenceRevokedError("automatic reference support job differs")
+    if (
+        service_id != authorization.service_id
+        or capabilities.capability_id != authorization.capability_id
+        or support.reviewed_plan != authorization.support_request.reviewed_plan
+        or support.policy != authorization.support_request.policy
+    ):
+        raise AutoReferenceRevokedError("automatic reference route or reviewed support differs")
+    # A reference whose rights end before this attempt's deadline is never sent (D4).
+    horizon = registry.auto_reference_now() + timedelta(
+        seconds=max(0.0, deadline_monotonic - monotonic())
+    )
+    prepared = allocate_references(
+        material,
+        support.reviewed_plan.plan,
+        service_id=service_id,
+        capabilities=capabilities,
+        policy=support.policy,
+        total_reference_limit=references.total_reference_limit,
+        per_keyword_max_references=references.per_keyword_max_references,
+        cloud_route=resolved.settings.editor.route_uses_cloud_boundary(service_id),
+        horizon=horizon,
+    )
+    prepared = replace(prepared, use=registry.auto_reference_use(authorization, material))
+    if prepared.use is not None:
+        registry.bind_auto_reference_allocation(prepared.use, prepared)
+    evidence = support.evidence
+    if prepared.bindings:
+        if evidence is None:
+            raise AutoReferenceIntegrityError("automatic references need reviewed support")
+        # D17 at execution (T6): planning keeps automatic retrieval off when a request
+        # names explicit references; if reviewed references still reach this attempt,
+        # the overlay never joins them.
+        if evidence.reference_bindings or evidence.reference_images:
+            raise AutoReferenceIntegrityError(
+                "automatic references cannot join reviewed explicit references"
+            )
+        evidence = replace(
+            evidence,
+            reference_bindings=(*evidence.reference_bindings, *prepared.bindings),
+            reference_images={**evidence.reference_images, **prepared.images},
+        )
+    return replace(
+        support,
+        evidence=evidence,
+        auto_references=prepared.overlay,
+        auto_reference_use=prepared.use,
+    ), prepared
+
+
+def finalize_auto_reference_result(
+    result: CorrectionPipelineResult,
+    prepared: PreparedAutoReferences | None,
+    *,
+    registry: ReviewedExecutionRegistry,
+    authorization: ReviewedExecutionAuthorization,
+    resolved: ResolvedRuntimeSettings,
+    support: SupportAssemblyRequest,
+    judge: JudgeCallable | None,
+    owner_run_id: str,
+    deadline_monotonic: float,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> CorrectionPipelineResult:
+    """Attach the route record, judge identity and cap gaps; identity when off.
+
+    Every received identity reply is stored with the job before the record names its
+    digest (T9).
+    """
+
+    if prepared is None:
+        return result
+    correction = resolved.settings.correction
+    references = None if correction is None else correction.references
+    if references is None or references.mode != "auto":
+        raise AutoReferenceIntegrityError("automatic evidence needs references mode auto")
+
+    def record_replies(replies: tuple[JudgeReply, ...]) -> None:
+        registry.store_auto_reference_replies(authorization, replies)
+
+    use = prepared.use
+    carries_references = (
+        prepared.evidence.bundle_sha256 is not None
+        or bool(prepared.bindings)
+        or bool(prepared.images)
+        or bool(prepared.identity_items)
+    )
+    if carries_references and use is None:
+        raise AutoReferenceRevokedError("automatic references require current use authority")
+    if carries_references or use is not None:
+        validate_auto_reference_subject(use, result.job_id, registry.store)
+        assert use is not None
+        registry.validate_auto_reference_prepared(use, prepared)
+        if support.job_id != result.job_id or authorization.job_id != result.job_id:
+            raise AutoReferenceRevokedError("automatic reference finalization job differs")
+
+    def guarded_judge(
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        # The dispatch below already holds the lease; this check only stops later split
+        # calls once a revocation has committed, without taking a nested lease.
+        if use is not None:
+            use.require_current()
+        assert judge is not None
+        return judge(
+            system_text=system_text,
+            user_text=user_text,
+            images=images,
+            owner_run_id=owner_run_id,
+            response_schema=response_schema,
+        )
+
+    # The identity judgement reads the reference bytes, so it is one dispatched consumer:
+    # one lease covers every split call and the reply storage, revocation marks at once,
+    # purge completion waits for it, and a revocation during it invalidates the result.
+    return dispatch_auto_reference_use(
+        use,
+        carries_references,
+        finalize_result,
+        result,
+        prepared,
+        judge=None if judge is None else guarded_judge,
+        max_identity_reference_images=references.max_identity_reference_images,
+        max_extra_calls=support.policy.max_extra_vlm_calls,
+        owner_run_id=owner_run_id,
+        remaining_seconds=lambda: deadline_monotonic - monotonic(),
+        record_replies=record_replies,
+    )
+
+
+__all__ = ["finalize_auto_reference_result", "prepare_auto_reference_support"]

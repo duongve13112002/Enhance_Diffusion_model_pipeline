@@ -131,7 +131,9 @@ def qwen_dispatch(
     executor._prompt_token_counter = counter
     executor._resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1), placement_planning=None
+            execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1),
+            placement_planning=None,
+            correction=None,
         )
     )
     executor._transport_slots = _TransportGate(2)
@@ -186,7 +188,12 @@ def qwen_dispatch(
             route = self.route_resolver(request.capabilities)
             assert route is not None
             result = route.editor(request, instruction)
-            return SimpleNamespace(runner=lambda work: work, work=result)
+
+            def runner(work: Any) -> Any:
+                assert work.deadline_monotonic == context.deadline_monotonic
+                return work
+
+            return SimpleNamespace(runner=runner, work=result)
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ComposerDouble)
     monkeypatch.setattr(
@@ -200,7 +207,7 @@ def qwen_dispatch(
         capability_id=request.capabilities.capability_id,
         authorization_id=authorization.authorization_id,
         support_deadline_monotonic=now + 60,
-        deadline_monotonic=now + 60,
+        deadline_monotonic=now + 120,
         max_logical_calls=1,
         max_safe_transport_attempts=1,
         retry_ambiguous_outcomes=False,

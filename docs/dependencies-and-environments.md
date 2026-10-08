@@ -18,6 +18,15 @@ Before any install or build, configure the selected package/build tools and subp
 
 ## Required operating systems
 
+R3-A3 attempt 8 requires release qualification on a SQLite runtime with the WAL-reset
+fix (3.50.7 or a later fixed 3.50 maintenance build, or 3.51.3+). Record the actual
+`sqlite3.sqlite_version` and build provenance on each platform; a Python version alone
+is not evidence of the linked SQLite version. N061 has not qualified a replacement
+runtime. This is a release gate, not an added runtime refusal or permission to install
+a dependency. Store schema 8 requires stopping every old process before migrating
+schema 7; a hot rolling upgrade is unsupported. See
+[N061](note/N061-sqlite-wal-reset-runtime.md).
+
 Windows and Linux are both supported targets for the entire project. Shared Python code, schemas and service protocols must be platform-neutral. Platform-specific adapters own executable naming, virtual-environment paths, process signals, permissions, native runtime archives and accelerator discovery. Never infer Linux compatibility from a Windows run or vice versa.
 
 The CPU contract suite runs in a Windows/Linux CI matrix. Native runtime manifests include operating system, architecture and accelerator/runtime identity; loading the wrong platform artifact is a hard error. Maintain separate generated locks or evidence reports when dependency resolution differs by platform rather than pretending one wheelhouse is portable. Current live hardware evidence comes from Windows/RTX 5070; later Linux/H200 validation remains a separate gate.

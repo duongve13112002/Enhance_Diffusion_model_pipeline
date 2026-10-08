@@ -16,6 +16,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from image_correction.correction_jobs import (
+    AutoReferenceRevokedError,
     CandidateAttemptRecord,
     CorrectionArtifactKind,
     CorrectionJobConflictError,
@@ -589,6 +590,11 @@ class CandidateCoordinator:
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
+            if (
+                current.state.is_terminal
+                and current.reason_code == "auto_reference_authority_revoked"
+            ):
+                return current
             if current.cancel_requested or cancel_event.is_set():
                 return self._store.transition(
                     job_id,
@@ -611,6 +617,13 @@ class CandidateCoordinator:
                     reason_code="candidate_cleanup_failed",
                 )
             if execution_error or not isinstance(result, CorrectionPipelineResult):
+                if self._store.auto_reference_purge_state(job_id) != "none":
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.FAILED,
+                        expected_etag=current.etag,
+                        reason_code="auto_reference_authority_revoked",
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
@@ -636,6 +649,13 @@ class CandidateCoordinator:
             )
             try:
                 self._persist_candidate(route, ordinal, result)
+            except AutoReferenceRevokedError:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.FAILED,
+                    expected_etag=current.etag,
+                    reason_code="auto_reference_authority_revoked",
+                )
             except (CorrectionJobStoreError, ValueError, TypeError, OSError):
                 if not composite_automation:
                     raise
@@ -1623,6 +1643,10 @@ def _result_summary(
         summary["reference_aspect_refusal"] = result.reference_aspect_refusal.model_dump(
             mode="json"
         )
+    if result.auto_references is not None:
+        # R3-A3: present only when the job has automatic reference evidence, so
+        # earlier summaries keep their shape.
+        summary["auto_references"] = result.auto_references.model_dump(mode="json")
     prompt_record = None if compiled is None else editor_prompt_record(compiled)
     if prompt_record is not None:
         # R3-A1: the exact sent text, its tag style and the ordered image hashes with the

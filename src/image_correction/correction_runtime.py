@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from image_correction.auto_reference_artifacts import store_replies
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateReviewDecision,
@@ -1078,6 +1079,26 @@ class DurableCorrectionRuntime:
             and len(payload) > self._settings.max_metadata_bytes
         ):
             raise CorrectionRuntimeError("placement planning metadata exceeds its configured bound")
+        auto = outcome.auto_reference_payload
+        if auto is not None and auto.bundle_bytes is not None:
+            # R3-A3: the exact received bundle bytes and every member blob, stored
+            # before the evidence that names them; route attempts reread and recheck
+            # them, and no other process or filesystem path supplies them.
+            self._store.add_artifact(
+                job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+                "application/json",
+                auto.bundle_bytes,
+            )
+            for blob_id in sorted(auto.blobs):
+                media_type, data = auto.blobs[blob_id]
+                self._store.add_artifact(
+                    job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, media_type, data
+                )
+        if auto is not None and auto.replies:
+            # T9: every received audit and placement reply, stored before the evidence
+            # names its digest (including the replies of a failed call).
+            store_replies(self._store, job_id, auto.replies)
         self._store.add_artifact(
             job_id,
             CorrectionArtifactKind.PLANNING_EVIDENCE,
@@ -1534,6 +1555,8 @@ def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
         store.artifact_root,
         CorrectionStoreLimits(
             busy_timeout_ms=store.busy_timeout_ms,
+            handoff_max_attempts=store.handoff_max_attempts,
+            handoff_retry_backoff_seconds=store.handoff_retry_backoff_seconds,
             max_transaction_records=store.max_transaction_records,
             max_recovery_jobs=store.max_recovery_jobs,
             retention_seconds=store.retention_seconds,
@@ -1603,7 +1626,7 @@ def _planning_request(
 def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSettings:
     """Map runtime-owned limits without silently introducing another default."""
 
-    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.config import ResolvedRuntimeSettings, runtime_settings_identity_payload
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise TypeError("resolved settings are invalid")
@@ -1636,7 +1659,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         require_same_size=resolved.settings.policy.require_same_size,
         config_sha256=hashlib.sha256(
             json.dumps(
-                resolved.settings.model_dump(mode="json"),
+                runtime_settings_identity_payload(resolved.settings),
                 ensure_ascii=False,
                 sort_keys=True,
                 separators=(",", ":"),

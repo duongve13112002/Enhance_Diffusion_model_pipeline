@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from pydantic import (
     Field,
@@ -21,7 +21,9 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.admitted_threads import OperationGroup, run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
+from image_correction.auto_reference_audit import inline_judgement
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import (
@@ -274,6 +276,7 @@ class QwenVisualVerifierTransport:
         self._owned_clients = owned_clients
         self._closed = False
         self._lock = RLock()
+        self._operations = OperationGroup()
 
     @property
     def evidence_store(self) -> VisualEvidenceStore:
@@ -289,7 +292,10 @@ class QwenVisualVerifierTransport:
             raise VisualCompositionError(
                 "visual_model_mismatch", "Visual verification model identity changed."
             )
-        return await asyncio.to_thread(self._execute, call)
+        # One admission covers the call; cancelling the awaiting task, a lapsed
+        # timeout or close() revokes it before the worker can release automatic bytes.
+        with self._operations.operation():
+            return await run_admitted_thread(self._execute, call)
 
     def _execute(self, call: VisualVerifierCall) -> str:
         attachments = tuple(
@@ -300,7 +306,7 @@ class QwenVisualVerifierTransport:
                 media_type=image.media_type,
                 width=image.width,
                 height=image.height,
-                data=image.data,
+                data=image.content,
             )
             for image in call.images
         )
@@ -325,6 +331,38 @@ class QwenVisualVerifierTransport:
         self._record(call, raw)
         return raw.content
 
+    def complete_inline(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """One R3-A3 identity judgement through this route's selected Qwen client.
+
+        Returns the raw content and its digest; the caller parses it strictly and
+        treats any failure as an unknown identity. A failure that still received reply
+        text raises ``JudgeReplyError`` so the reply is kept as evidence (T9).
+        """
+
+        with self._lock:
+            if self._closed:
+                raise VisualCompositionError(
+                    "visual_transport_closed", "Visual verification transport is closed."
+                )
+        with self._operations.operation():
+            return inline_judgement(
+                self._client_context,
+                stage="verify",
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                response_schema=response_schema,
+            )
+
     def _record(self, call: VisualVerifierCall, response: OwnedRawResponse) -> None:
         self._evidence.register(
             VisualRawEvidence(
@@ -336,6 +374,8 @@ class QwenVisualVerifierTransport:
         )
 
     def close(self) -> None:
+        # Revoke release admission for every in-flight call before any drain or stop.
+        self._operations.begin_close()
         with self._lock:
             if self._closed:
                 return
@@ -390,6 +430,25 @@ class PipelineVisualVerifier:
         raise VisualCompositionError(
             "visual_sync_event_loop_active",
             "Synchronous visual verification must run in the pipeline worker thread.",
+        )
+
+    def complete_inline(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """Delegate an R3-A3 identity judgement to the verification transport."""
+
+        return self._transport.complete_inline(
+            system_text=system_text,
+            user_text=user_text,
+            images=images,
+            owner_run_id=owner_run_id,
+            response_schema=response_schema,
         )
 
     def close(self) -> None:

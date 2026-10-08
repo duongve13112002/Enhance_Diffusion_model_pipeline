@@ -17,6 +17,8 @@ from typing import Any, Protocol
 
 from PIL import Image
 
+from image_correction.auto_reference_access import AutomaticReferenceImage
+
 from .config import SDXL_INPAINT_REVISION, SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
 from .contracts import ImageSize
 from .edit_compiler import CompiledEditorInstruction, compile_edit_instruction
@@ -581,7 +583,10 @@ class SdxlDiffusersBackend:
         )
 
 
-def _decode_image(payload: ImagePayload, mode: str) -> Image.Image:
+def _decode_image(payload: ImagePayload | AutomaticReferenceImage, mode: str) -> Image.Image:
+    if isinstance(payload, AutomaticReferenceImage):
+        # In-process editors are not release-gate consumers; the carrier has no bytes.
+        raise ValueError("automatic reference material is not available to in-process editors")
     # An animated or multi-frame input is refused, never silently read as frame 0.
     require_single_frame_image(payload.data)
     with Image.open(io.BytesIO(payload.data)) as loaded:

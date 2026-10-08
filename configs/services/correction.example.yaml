@@ -347,6 +347,9 @@ correction:
   service:
     enabled: true
     service_id: correction
+    # Set this independent cadence before removing the optional references block
+    # while jobs still retain automatic images; otherwise startup fails closed.
+    # auto_reference_retention_interval_seconds: 1.0
     bind_host: 0.0.0.0
     port: 8070
     allow_remote_bind: true
@@ -386,10 +389,13 @@ correction:
   store:
     database_path: ./data/correction/jobs.sqlite3
     artifact_root: ./runs/corrections
+    # Ordinary SQL writes wait here; handoff attempts each use timeout zero.
     busy_timeout_ms: 5000
     max_transaction_records: 100
     max_recovery_jobs: 1000
     retention_seconds: 604800
+    handoff_max_attempts: 3
+    handoff_retry_backoff_seconds: 0.05
     recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
@@ -428,5 +434,52 @@ correction:
     max_editor_logical_calls: 1
     max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
+  # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
+  # off makes no knowledge call and keeps
+  # every byte unchanged (PM decision pending user review: enable per deployment
+  # after the A4 calibration and A5 qualification). The per-route cap is
+  # min(policy.max_reference_images, the route's qualified max, total_reference_limit).
+  # Two audit or identity references beside one image fit a 16384/2 Qwen slot.
+  references:
+    mode: "off"
+    trigger: on_vlm_mismatch
+    total_reference_limit: 2
+    per_keyword_max_references: 2
+    max_keywords: 8
+    max_audit_reference_images: 2
+    max_identity_reference_images: 2
+    # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
+    # edit gets one system-composed edit of this operation. Absent-object ADD
+    # synthesis stays off until the A5 evaluation compares it on and off (user
+    # decision 162b); it needs placement planning.
+    synthesize_mismatch_edits: false
+    mismatch_edit_operation: replace
+    synthesize_absent_add: false
+    # Maximum active-service delay before expired reference bytes are purged.
+    retention_sweep_interval_seconds: 1.0
+    expiry_safety_margin_seconds: 1.0
+    use_lease_ttl_seconds: 300.0
+    knowledge: null
+    # Knowledge client for mode "auto" (replace null with this block). A loopback
+    # origin may use HTTP; any other host needs https://, allow_remote_endpoint: true
+    # and, for a private CA, tls_ca_bundle_file. The key file is a direct .secrets
+    # child holding the scoped correction_retrieval principal key.
+    # BEGIN knowledge client example
+    # knowledge:
+    #   base_url: "http://127.0.0.1:8095"
+    #   allow_remote_endpoint: false
+    #   api_key_file: ".secrets/correction-retrieval.key"
+    #   tls_ca_bundle_file: null
+    #   connect_timeout_seconds: 5.0
+    #   read_timeout_seconds: 30.0
+    #   total_deadline_seconds: 120.0
+    #   max_attempts: 3
+    #   retry_backoff_seconds: 0.5
+    #   cancel_poll_interval_seconds: 0.05
+    #   max_bundle_bytes: 1048576
+    #   max_blob_bytes: 16777216
+    #   max_total_blob_bytes: 67108864
+    #   allowed_media_types: ["image/png", "image/jpeg", "image/webp"]
+    # END knowledge client example
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

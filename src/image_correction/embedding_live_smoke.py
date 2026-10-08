@@ -532,8 +532,10 @@ def _ram_released(
 
 
 def _config_sha256(resolved: ResolvedRuntimeSettings) -> str:
+    from image_correction.config import runtime_settings_identity_payload
+
     encoded = json.dumps(
-        resolved.settings.model_dump(mode="json"),
+        runtime_settings_identity_payload(resolved.settings),
         allow_nan=False,
         separators=(",", ":"),
         sort_keys=True,
