@@ -2,7 +2,7 @@
 
 Purpose: explicit DB-API selection and truthful live engine provenance (decisions 176b/177).
 Usage: configure each owning store/ledger policy; see [task evidence](../../tasks/R3_SQLITE_DRIVER_TASK.md).
-Verification: Attempt 2 passed the requested scoped Windows CPU/native/mock tests, static checks and six targeted mutants; archived ee4aa4a fails the new regressions. Independent attempt-2 review remains pending; see the task for counts and residuals. Both approved wheel hashes and the installed Windows native binary were verified. Linux/CI execution and correction-job part 2 remain unqualified.
+Verification: Attempt 2 passed the requested scoped Windows CPU/native/mock tests, static checks and six targeted mutants; archived ee4aa4a fails the new regressions. Independent Sonnet attempt-2 review passed at 54898a4; see the task for counts and residuals. Both approved wheel hashes and the installed Windows native binary were verified. Linux/CI execution and correction-job part 2 remain unqualified.
 
 ## Policy and deployment
 

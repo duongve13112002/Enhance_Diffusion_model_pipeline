@@ -835,6 +835,8 @@ def _config_sha256(resolved: object) -> str:
 
 def _implementation_sha256() -> str:
     names = (
+        "admitted_threads.py",
+        "auto_reference_access.py",
         "edit_compiler.py",
         "editor_contracts.py",
         "gemini_editor.py",

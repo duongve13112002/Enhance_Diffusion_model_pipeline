@@ -24,6 +24,7 @@ from image_correction import (
     flux2_private_http,
     flux2_service_concurrency_smoke,
     gemini_reference_smoke,
+    gemini_smoke,
     images_edit_capacity_one_qualification,
     images_edit_qualification,
     images_edit_served_evidence,
@@ -33,6 +34,22 @@ from image_correction import (
 
 SOURCE = Path(image_correction.__file__).parent
 MODULES = frozenset(path.stem for path in SOURCE.glob("*.py"))
+
+
+@pytest.mark.parametrize("filename", ["auto_reference_access.py", "admitted_threads.py"])
+def test_gemini_smoke_hash_binds_every_call_admission(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    copied = project_tmp / "gemini-scope"
+    copied.mkdir()
+    for source in SOURCE.glob("*.py"):
+        shutil.copyfile(source, copied / source.name)
+    expected = gemini_smoke._implementation_sha256()
+    monkeypatch.setattr(gemini_smoke, "__file__", str(copied / "gemini_smoke.py"))
+    assert gemini_smoke._implementation_sha256() == expected
+    target = copied / filename
+    target.write_bytes(target.read_bytes() + b"\n# test-only evidence invalidation\n")
+    assert gemini_smoke._implementation_sha256() != expected
 
 
 def test_shared_json_guard_is_scoped_with_every_static_caller() -> None:

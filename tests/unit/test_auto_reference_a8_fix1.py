@@ -531,8 +531,14 @@ def test_configured_handoff_retry_precedes_transport(
         async def asleep(delay):
             sleep(delay)
 
+        def wait_revoked(admission, delay):
+            assert admission.live()
+            sleep(delay)
+            return not admission.live()
+
         monkeypatch.setattr(access.time, "sleep", sleep)
         monkeypatch.setattr(access.asyncio, "sleep", asleep)
+        monkeypatch.setattr(admitted.OperationAdmission, "wait_revoked", wait_revoked)
         plan = access.ReferenceWireValue(first_image(prepared), "bytes")
 
         async def invoke(value):

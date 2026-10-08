@@ -516,10 +516,16 @@ async def _release_in_worker[ResultT](
 
     def prepare() -> Any:
         nonlocal release
+        admission = current_admission()
+        if admission is None or not admission.live():
+            raise AutoReferenceRevokedError("automatic reference worker admission refused")
         release = _Release(plan)
         for delay in release.retry_delays():
-            if delay:
-                time.sleep(delay)
+            if not admission.live() or (delay and admission.wait_revoked(delay)):
+                raise AutoReferenceRevokedError("automatic reference worker admission refused")
+            # Revocation can win after the wait expires and before the next H.
+            if not admission.live():
+                raise AutoReferenceRevokedError("automatic reference worker admission refused")
             try:
                 return release.hand_off()
             except AutoReferenceHandoffBusyError:

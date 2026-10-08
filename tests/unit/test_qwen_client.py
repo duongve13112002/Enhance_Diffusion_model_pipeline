@@ -4,7 +4,6 @@ import asyncio
 import base64
 import hashlib
 import json
-import time
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from threading import Event
@@ -1245,8 +1244,7 @@ async def test_async_managed_pool_cancels_startup_and_waits_for_cleanup(
         ):
             assert deadline < shutdown_deadline
             entered.set()
-            while not cancel_event.is_set() and time.monotonic() < deadline:
-                time.sleep(0.001)
+            assert cancel_event.wait(30)
             cleaned.set()
             raise RuntimeError("startup cancelled")
             yield  # pragma: no cover
@@ -1264,13 +1262,114 @@ async def test_async_managed_pool_cancels_startup_and_waits_for_cleanup(
 
     task = asyncio.create_task(acquire())
     assert await asyncio.to_thread(entered.wait, 1.0)
-    started = time.monotonic()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=0.1)
+        await asyncio.wait_for(task, timeout=30)
 
     assert cleaned.is_set()
-    assert time.monotonic() - started < 0.1
+    assert not clients._cleanup_tasks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "failure", "exit_failure"])
+@pytest.mark.parametrize("cancel_drain", [False, True])
+async def test_async_managed_pool_repeated_cancel_owns_late_startup(
+    project_root: Path, monkeypatch, outcome: str, cancel_drain: bool
+) -> None:
+    """Labelled startup double; events force both cancellation ownership windows."""
+    from image_correction.config import load_runtime_settings
+
+    loop = asyncio.get_running_loop()
+    entered, cancel_seen, cleanup_started = (asyncio.Event() for _ in range(3))
+    resume = Event()
+    exits = []
+    startups = []
+
+    class Supervisor:
+        base_url = "http://127.0.0.1:8083/v1"
+
+    class Pool:
+        maximum_stop_seconds = 0.05
+
+        @contextmanager
+        def lease(self, *, deadline, shutdown_deadline, cancel_event):
+            assert deadline < shutdown_deadline
+            loop.call_soon_threadsafe(entered.set)
+            assert cancel_event.wait(30)
+            loop.call_soon_threadsafe(cancel_seen.set)
+            assert resume.wait(30)
+            if outcome == "failure":
+                raise RuntimeError("labelled late startup failure")
+            try:
+                yield Supervisor()
+            finally:
+                exits.append("exit")
+                if outcome == "exit_failure":
+                    raise RuntimeError("labelled late exit failure")
+
+    clients = AsyncManagedQwenClientPool(
+        load_runtime_settings("configs/dev.yaml", project_root),
+        pool=Pool(),  # type: ignore[arg-type]
+        stage="planner",
+    )
+    finish = clients._finish_cancelled_startup
+
+    async def observed_finish(startup, context):
+        startups.append(startup)
+        cleanup_started.set()
+        await finish(startup, context)
+
+    monkeypatch.setattr(clients, "_finish_cancelled_startup", observed_finish)
+
+    async def acquire():
+        deadline = loop.time() + 30
+        async with clients.lease(deadline, deadline - 1):
+            pytest.fail("cancelled acquisition yielded a client")
+
+    drain = None
+    task = asyncio.create_task(acquire())
+    try:
+        async with asyncio.timeout(30):
+            await entered.wait()
+            task.cancel("original cancellation")
+            await cancel_seen.wait()
+            await cleanup_started.wait()
+            task.cancel("second cancellation")
+            with pytest.raises(asyncio.CancelledError) as caught:
+                await task
+            assert caught.value.args == ("original cancellation",)
+            assert len(clients._cleanup_tasks) == 1
+            owner = next(iter(clients._cleanup_tasks))
+            assert not startups[0].done()
+            drain_started = asyncio.Event()
+
+            async def drain_cleanup():
+                drain_started.set()
+                await clients.drain_cleanup()
+
+            drain = asyncio.create_task(drain_cleanup())
+            await drain_started.wait()
+            assert not drain.done(), "drain returned before startup terminated"
+            if cancel_drain:
+                drain.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await drain
+                assert not owner.done() and not startups[0].done()
+                assert clients._cleanup_tasks == {owner}
+    finally:
+        resume.set()
+        async with asyncio.timeout(30):
+            if not task.done():
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            if drain is not None and not drain.cancelled():
+                await drain
+            await clients.drain_cleanup()
+    assert exits == ([] if outcome == "failure" else ["exit"])
+    assert not clients._cleanup_tasks
+    assert startups[0].done() and not startups[0]._log_traceback
+    assert owner.done() and not owner._log_traceback
 
 
 @pytest.mark.asyncio

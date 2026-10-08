@@ -30,6 +30,8 @@ from typing import Any, Literal, Protocol
 AUTHORITY_LOCK = threading.RLock()
 """The single linearization point for automatic-reference release authority."""
 
+_AUTHORITY_CHANGED = threading.Condition(AUTHORITY_LOCK)
+
 
 class OwnedOperation(Protocol):
     """What an owner needs from a detached operation it no longer awaits."""
@@ -62,6 +64,13 @@ class OperationAdmission:
         with AUTHORITY_LOCK:
             return self._live_locked(os.getpid())
 
+    def wait_revoked(self, timeout: float) -> bool:
+        """Wait at most the retry delay, waking on own, parent or group closure."""
+        with _AUTHORITY_CHANGED:
+            return _AUTHORITY_CHANGED.wait_for(
+                lambda: not self._live_locked(os.getpid()), timeout=timeout
+            )
+
     def _live_locked(self, process: int) -> bool:
         """Leaf check: caller holds L; no callbacks or nested lock acquisition."""
         admission: OperationAdmission | None = self
@@ -79,12 +88,14 @@ class OperationAdmission:
     def revoke(self) -> None:
         with AUTHORITY_LOCK:
             self._state = "revoked"
+            _AUTHORITY_CHANGED.notify_all()
 
     def close(self) -> None:
         """Mark a normally completed operation; a revoked one stays revoked."""
         with AUTHORITY_LOCK:
             if self._state == "live":
                 self._state = "closed"
+                _AUTHORITY_CHANGED.notify_all()
 
 
 _ADMISSION: ContextVar[OperationAdmission | None] = ContextVar(
@@ -142,6 +153,7 @@ class OperationGroup:
             self._closing = True
             for admission in self._live:
                 admission._state = "revoked"
+            _AUTHORITY_CHANGED.notify_all()
 
 
 class _OperationWaiter(asyncio.Future[Any]):
