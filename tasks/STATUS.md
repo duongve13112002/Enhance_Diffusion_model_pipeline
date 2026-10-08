@@ -12,7 +12,7 @@ Live status. Closed history is archived verbatim (documentation release 0.22, 20
 - **Queued after merges:** R3-SEMANTIC-DEFAULT (spec plus PM corrections), R3-AUTO-MODE, R3-VERIFIER-SELECT, R3-VLM-SELECT plus prompt enhancement, R3-E2E collector and generator, preservation report mode, Qwen/Gemini/Haiku comparison, doc fixes.
 - **Then:** local full suite at code freeze, WeeLLM phase 2 and GPU requalification (PREC `allow_tf32: true`, DINO, GEN-QI21), push and CI.
 - **User actions open:** confirm PM decisions pending review (below); later label rounds (184b, E2E); takeown of sandbox-locked dirs in `r3-integration/.tmp/`.
-Sections dated 2026-10-07 (decisions 159-169, R3-A3 a1 triage, R3-E1/E2, R3-P a3, CI runs, R2 close-out notes) are archived verbatim in [archive/STATUS_R3_2026-10-07.md](archive/STATUS_R3_2026-10-07.md).
+Sections dated 2026-10-07 (decisions 159-169, R3-A3 a1 triage, R3-E1/E2, R3-P a3, CI runs, decisions 166-169) are archived verbatim in [archive/STATUS_R3_2026-10-07.md](archive/STATUS_R3_2026-10-07.md).
 
 ## R2 close-out 2026-10-08 (user away; PM decisions pending user review)
 
