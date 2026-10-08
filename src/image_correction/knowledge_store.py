@@ -294,6 +294,12 @@ class KnowledgeStore:
             return self._sqlite.connection_identity(connection)
 
     @property
+    def sqlite_engine_identity(self) -> SqliteIdentity:
+        """Return the engine qualified at setup without opening the store file."""
+
+        return self._sqlite.identity
+
+    @property
     def database_path(self) -> Path:
         return self._database_path
 

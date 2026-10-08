@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib
 import multiprocessing
+import subprocess
 import sys
 import threading
 import time
@@ -55,35 +56,95 @@ def test_source_origin():
     assert Path(image_correction.__file__).resolve().parent == SOURCE.resolve()
 
 
-def test_driver_import_chokepoint():
-    exceptions = {"sqlite_driver.py", "correction_jobs.py"}  # Temporary part-2 exception.
-    found = set()
-    for path in SOURCE.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            names = []
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                names = [node.module or ""]
-            elif (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in ("import_module", "__import__")
-            ) or (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "__import__"
-            ):
-                names = (
-                    [node.args[0].value]
-                    if node.args and isinstance(node.args[0], ast.Constant)
-                    else []
+def sqlite_imports(source):
+    """Resolve importlib aliases and literal module names without executing source."""
+    tree = ast.parse(source)
+    aliases = {"__import__": "__import__"}
+    values = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                aliases[alias.asname or alias.name.split(".")[0]] = (
+                    alias.name if alias.asname else alias.name.split(".")[0]
                 )
-            if any(name.split(".")[0] in ("sqlite3", "pysqlite3") for name in names):
-                module_path = path.relative_to(SOURCE).as_posix()
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and isinstance(node.value.value, str):
+                    values[target.id] = node.value.value
+
+    def qualified(node):
+        if isinstance(node, ast.Name):
+            return aliases.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            return f"{qualified(node.value)}.{node.attr}"
+        return ""
+
+    found = []
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        elif isinstance(node, ast.Call) and qualified(node.func) in (
+            "importlib.import_module",
+            "importlib.util.find_spec",
+            "__import__",
+            "builtins.__import__",
+        ):
+            argument = (
+                node.args[0]
+                if node.args
+                else next(
+                    (item.value for item in node.keywords if item.arg in ("name", "fullname")),
+                    None,
+                )
+            )
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                names = [argument.value]
+            elif isinstance(argument, ast.Name):
+                names = [values.get(argument.id, "")]
+        if any(name.split(".")[0] in ("sqlite3", "pysqlite3") for name in names):
+            found.append(node.lineno)
+    return found
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'from importlib import import_module; import_module("sqlite3")',
+        'from importlib import import_module as load; load("sqlite3")',
+        'import importlib as loader; loader.import_module("sqlite3")',
+        'import importlib.util; importlib.util.find_spec("sqlite3")',
+        'import importlib.util as util; util.find_spec("sqlite3")',
+        'from importlib.util import find_spec as find; find(fullname="sqlite3")',
+        'import builtins as b; b.__import__("sqlite3")',
+        'from builtins import __import__ as load; load("sqlite3")',
+        'from importlib import import_module as load; name = "pysqlite3"; load(name)',
+        "import sqlite3 as sql",
+    ],
+)
+def test_import_linter_aliases(source):
+    assert sqlite_imports(source)
+
+
+def test_driver_import_chokepoint():
+    exceptions = {
+        "src/image_correction/sqlite_driver.py",
+        "src/image_correction/correction_jobs.py",
+    }  # Temporary part-2 exception.
+    found = set()
+    for directory in (ROOT / "src", ROOT / "scripts"):
+        for path in directory.rglob("*.py"):
+            lines = sqlite_imports(path.read_text(encoding="utf-8"))
+            if lines:
+                module_path = path.relative_to(ROOT).as_posix()
                 found.add(module_path)
-                assert module_path in exceptions, (module_path, node.lineno)
-    assert "correction_jobs.py" in found
+                assert module_path in exceptions, (module_path, lines)
+    assert "src/image_correction/correction_jobs.py" in found
     tree = ast.parse((SOURCE / "sqlite_driver.py").read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Import):
@@ -209,7 +270,14 @@ def test_profile_policy_and_override(project_tmp):
     assert selected.identity.driver == "stdlib"
     assert selected.identity.minimum_version == "3.49.0"
     assert selected.identity.accepted_risk == overridden.sqlite_accepted_risk
-    for profile in (ROOT / "configs").rglob("*.yaml"):
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", "configs"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    for profile in (ROOT / name for name in tracked if name.endswith(".yaml")):
         data = yaml.safe_load(profile.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             continue
@@ -530,7 +598,7 @@ def test_health_runtime_failure_is_structured(driver, project_tmp, monkeypatch):
     def unavailable():
         raise SqliteSetupError("simulated engine failure")
 
-    monkeypatch.setattr(store, "_connect", unavailable)
+    monkeypatch.setattr(KnowledgeStore, "sqlite_engine_identity", property(lambda _: unavailable()))
     with _client(store) as client:
         response = client.get("/health")
     assert response.status_code == 503
@@ -634,3 +702,197 @@ def test_threaded_busy_wait_allows_lock_holder_to_finish(driver, project_tmp):
         second.result(timeout=3)
     with closing(driver.connect(path)) as connection:
         assert connection.execute("select count(*) from writes").fetchone() == (2,)
+
+
+@pytest.mark.parametrize("location", ["prefix", "distribution", "native", "stdlib"])
+def test_driver_origin_gates(location, monkeypatch, project_tmp):
+    from types import SimpleNamespace
+
+    import image_correction.sqlite_driver as module
+
+    name = "stdlib" if location == "stdlib" else "pysqlite3"
+    if location == "prefix":
+        monkeypatch.setattr(sys, "prefix", str(project_tmp / "other-environment"))
+    elif location == "distribution":
+        distribution = importlib.metadata.distribution("pysqlite3")
+        monkeypatch.setattr(
+            module.importlib.metadata,
+            "distribution",
+            lambda _: SimpleNamespace(
+                version=distribution.version,
+                locate_file=lambda _: project_tmp / "untrusted/dbapi2.py",
+            ),
+        )
+    elif location == "native":
+        native = importlib.import_module("pysqlite3._sqlite3")
+        monkeypatch.setattr(native, "__file__", str(project_tmp / "untrusted/native.pyd"))
+    else:
+        native = importlib.import_module("sqlite3")
+        monkeypatch.setattr(native, "__file__", str(project_tmp / "untrusted/__init__.py"))
+    with pytest.raises(SqliteSetupError, match="outside"):
+        SqliteDriver(policy(name))
+
+
+def test_file_connection_identity_rechecked_and_closed(driver, monkeypatch, project_tmp):
+    from dataclasses import replace
+
+    connection = driver.module.connect(str(project_tmp / "changed.sqlite3"))
+    monkeypatch.setattr(driver.module, "connect", lambda *_a, **_k: connection)
+    monkeypatch.setattr(
+        driver,
+        "connection_identity",
+        lambda _: replace(driver.identity, sqlite_source_id="different engine"),
+    )
+    try:
+        with pytest.raises(SqliteSetupError, match="changed after qualification"):
+            driver.connect(str(project_tmp / "changed.sqlite3"))
+        with pytest.raises(driver.ProgrammingError, match="closed"):
+            connection.execute("select 1")
+    finally:
+        connection.close()
+
+
+@given(st.tuples(st.integers(0, 999), st.integers(0, 999), st.integers(0, 999)), st.integers(0, 2))
+def test_version_rejects_noncanonical_leading_zeros(parts, index):
+    canonical = [str(part) for part in parts]
+    assert sqlite_version_tuple(".".join(canonical)) == parts
+    canonical[index] = "0" + canonical[index]
+    with pytest.raises(ValueError):
+        sqlite_version_tuple(".".join(canonical))
+
+
+@given(st.text(max_size=1050))
+def test_risk_reason_visible_allowlist(text):
+    visible = any("!" <= char <= "~" for char in text)
+    if visible and len(text) <= 1024:
+        assert SqlitePolicy("stdlib", "3.51.3", text).accepted_risk == text
+    else:
+        with pytest.raises(ValueError):
+            SqlitePolicy("stdlib", "3.51.3", text)
+
+
+@given(
+    st.text(
+        alphabet=[
+            " ",
+            "\t",
+            "\n",
+            "\u200b",
+            "\ufeff",
+            "\u3164",
+            "\u2800",
+            "\u115f",
+            "\u1160",
+            "\u00ad",
+            "\u034f",
+            "\u2060",
+            "\uffa0",
+            "\u2028",
+        ],
+        min_size=1,
+        max_size=40,
+    )
+)
+def test_invisible_only_risk_reason_refused(text):
+    with pytest.raises(ValueError):
+        SqlitePolicy("stdlib", "3.51.3", text)
+
+
+def test_health_after_rollback_does_not_signal_restart(driver, project_tmp, monkeypatch):
+    from tests.unit.test_knowledge_api import _client
+    from tests.unit.test_knowledge_store import publisher_record
+
+    limits = store_limits().model_copy(update={"sqlite_policy": driver.policy})
+    store = KnowledgeStore(project_tmp, "health-rollback.sqlite3", "blobs", limits)
+
+    def publish(index):
+        store.create_version(
+            publisher_record(f"publisher-{index}", f"version-{index}"),
+            actor_id="curator",
+            idempotency_key=f"publish-{index}",
+            expected_version_id=None,
+        )
+
+    publish(1)
+    backup = project_tmp / "old.sqlite3"
+    with (
+        closing(driver.connect(str(store.database_path))) as source,
+        closing(driver.connect(str(backup))) as destination,
+    ):
+        source.backup(destination)
+    publish(2)
+    with (
+        closing(driver.connect(str(backup))) as source,
+        closing(driver.connect(str(store.database_path))) as destination,
+    ):
+        source.backup(destination)
+    with pytest.raises(KnowledgeStoreError, match="generation rolled back"):
+        store.get_current("publisher-2")
+
+    def forbidden():
+        pytest.fail("health must not open a connection after rollback")
+
+    original_connect = store._connect
+    monkeypatch.setattr(store, "_connect", forbidden)
+    with _client(store) as client:
+        response = client.get("/health")
+    monkeypatch.setattr(store, "_connect", original_connect)
+    assert response.status_code == 200
+    assert response.json()["sqlite"] == driver.identity.as_dict()
+    # The original instance remains poisoned; health does not suggest the restart
+    # that would adopt the rolled-back generation and forget the lost commit.
+    with pytest.raises(KnowledgeStoreError, match="generation rolled back"):
+        store.get_current("publisher-2")
+    restarted = KnowledgeStore(project_tmp, "health-rollback.sqlite3", "blobs", limits)
+    assert restarted.get_current("publisher-2") is None
+
+
+def test_health_held_read_slot_opens_no_connection(driver, project_tmp, monkeypatch):
+    from tests.unit.test_knowledge_api import _client
+
+    store = KnowledgeStore(
+        project_tmp,
+        "held.sqlite3",
+        "blobs",
+        store_limits(
+            max_read_connections=1,
+        ).model_copy(update={"sqlite_policy": driver.policy}),
+    )
+    with store.read_snapshot():
+        with pytest.raises(KnowledgeStoreError, match="saturated"):
+            store.get_current("absent")
+
+        def forbidden():
+            pytest.fail("health bypassed the held read slot with another connection")
+
+        monkeypatch.setattr(store, "_connect", forbidden)
+        with _client(store) as client:
+            response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json()["sqlite"] == driver.identity.as_dict()
+
+
+def test_profile_inventory_ignores_local_files(monkeypatch, project_tmp):
+    # No local profile is created or edited: a filesystem scan is forbidden outright.
+    def forbidden(*_a, **_k):
+        pytest.fail("profile policy test must use tracked paths")
+
+    monkeypatch.setattr(Path, "rglob", forbidden)
+    test_profile_policy_and_override(project_tmp)
+
+
+def test_import_chokepoint_scans_scripts(project_tmp, monkeypatch):
+    source = project_tmp / "src/image_correction"
+    source.mkdir(parents=True)
+    (source / "correction_jobs.py").write_text("import sqlite3\n", encoding="utf-8")
+    (source / "sqlite_driver.py").write_text("import importlib\n", encoding="utf-8")
+    scripts = project_tmp / "scripts"
+    scripts.mkdir()
+    (scripts / "probe.py").write_text(
+        'from importlib.util import find_spec as load; load("sqlite3")\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(test_driver_import_chokepoint.__globals__, "ROOT", project_tmp)
+    monkeypatch.setitem(test_driver_import_chokepoint.__globals__, "SOURCE", source)
+    with pytest.raises(AssertionError, match=r"scripts/probe\.py"):
+        test_driver_import_chokepoint()

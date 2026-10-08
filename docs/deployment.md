@@ -302,6 +302,8 @@ simulated-worker evidence, not measured live multi-request overlap** — the
 real overlap, queueing and latency measurement is WP12-B step 8 (the
 loopback cluster smoke), which has not run.
 
+Knowledge health returns `status` (`alive`, or `degraded` when an operator accepted SQLite risk), `service: knowledge-curator`, `protocol_version: v1`, and `sqlite`: `driver`, `module_version`, `distribution_version`, `sqlite_version`, `sqlite_source_id`, `minimum_version`, `wal_reset_fixed`, `accepted_risk`. This public engine provenance was measured at setup; health opens no database file or connection and exposes no database-instance identity. Keep accepted-risk text free of private information. A SQLite driver setup error returns 503 with `status: unhealthy` and `reason: sqlite_runtime_unavailable`. Detected database rollback remains a data-request refusal; health must not turn it into a restart signal. Existing GPU-cleanup liveness failures still return 503.
+
 **`/health` and service-info.** `GET`/`HEAD /health` is public on every
 service (correction also exposes `/health/live`). Capacity/service detail is
 exposed inconsistently by design/history: SAM 3 and the editor expose

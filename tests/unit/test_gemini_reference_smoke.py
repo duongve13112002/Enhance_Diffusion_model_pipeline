@@ -3888,3 +3888,71 @@ def test_diagonal_cli_provisioning_selects_the_separate_namespace(
     assert module._binding_directory(resolved, "diagonal-two").exists()
     assert not module._binding_directory(resolved).exists()
     assert module._ledger_snapshot(resolved)[1] == 0
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("sqlite_source_id", "different SQLite source"),
+        ("distribution_version", "0.0.0"),
+        ("module_version", "0.0.0"),
+        ("minimum_version", "3.0.0"),
+        ("accepted_risk", "a different accepted risk"),
+    ],
+)
+async def test_reference_sqlite_identity_mismatch_refused(project_root, project_tmp, field, value):
+    resolved, path, payload, _, _ = await synthetic_report(project_root, project_tmp)
+    payload["sqlite_identity"][field] = value
+    sha = rewrite(path, payload)
+    with pytest.raises(GeminiReferenceError, match="stale"):
+        load_gemini_reference_evidence(resolved, path, sha)
+
+
+async def test_reference_ledger_reads_all_run_off_loop(project_root, project_tmp, monkeypatch):
+    import threading
+
+    resolved = reference_profile(project_root)
+    loop_thread = threading.get_ident()
+    original_rows = module._ledger_rows
+    original_open = module._open_ledger
+    reads = []
+
+    def rows(*args):
+        reads.append(threading.get_ident())
+        assert threading.get_ident() != loop_thread, "reference ledger read on event loop"
+        return original_rows(*args)
+
+    def open_ledger(*args):
+        assert threading.get_ident() != loop_thread, "ledger setup on event loop"
+        ledger = original_open(*args)
+        original_connect = ledger._connect
+
+        def connect():
+            assert threading.get_ident() != loop_thread, "ledger provenance on event loop"
+            return original_connect()
+
+        monkeypatch.setattr(ledger, "_connect", connect)
+        return ledger
+
+    monkeypatch.setattr(module, "_ledger_rows", rows)
+    monkeypatch.setattr(module, "_open_ledger", open_ledger)
+    await run_reference_qualification(
+        resolved,
+        options(project_tmp),
+        client_factory=FakeClientFactory(PaletteFollowingDouble(interaction())),
+        secret_loader=FakeSecretLoader(),
+    )
+    assert reads
+
+
+async def test_reference_unavailable_sqlite_runtime_refused(project_root, project_tmp, monkeypatch):
+    from image_correction.sqlite_driver import SqliteSetupError
+
+    resolved, path, _, _, _ = await synthetic_report(project_root, project_tmp)
+
+    def unavailable(_):
+        raise SqliteSetupError("unavailable test runtime")
+
+    monkeypatch.setattr(module, "SqliteDriver", unavailable)
+    with pytest.raises(GeminiReferenceError, match="SQLite runtime is unavailable"):
+        load_gemini_reference_evidence(resolved, path, digest(path))

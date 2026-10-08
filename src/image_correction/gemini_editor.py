@@ -51,7 +51,7 @@ from image_correction.gemini_call_ledger import (
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
-from image_correction.resources import wait_non_abandonable_task
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 
 GEMINI_FLASH_LITE_IMAGE_MODEL: Literal["gemini-3.1-flash-lite-image"] = (
@@ -337,7 +337,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                         input_blocks = _input_blocks(request, instruction)
                         if pre_dispatch_validate is not None:
                             try:
-                                pre_dispatch_validate()
+                                await run_non_abandonable_thread(pre_dispatch_validate)
                             except Exception as error:
                                 raise GeminiPreDispatchRejectedError() from error
                         response = await client.aio.interactions.create(

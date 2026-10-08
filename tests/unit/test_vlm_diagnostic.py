@@ -1577,3 +1577,185 @@ def test_deployed_diagnostic_coverage_requires_all_source_units() -> None:
     with pytest.raises(ObservationAuditError):
         observation_schema(omitted)
     observation_schema(covered)
+
+
+@pytest.mark.parametrize("driver_name", ["stdlib", "pysqlite3"])
+@pytest.mark.parametrize("after_paid", [False, True])
+async def test_sqlite_provenance_contention_leaves_loop_available(
+    project_tmp,
+    monkeypatch,
+    driver_name,
+    after_paid,
+):
+    """Replay SOL-1 with an exclusive native lock and a heartbeat releasing it."""
+    import threading
+    from contextlib import closing
+
+    from tests.unit.test_sqlite_driver import policy
+
+    diagnostic = settings()
+    ledger = GeminiCallLedger(
+        project_tmp,
+        ".tmp/heartbeat.sqlite3",
+        sqlite_policy=policy(driver_name),
+        diagnostic_limit=diagnostic.max_paid_calls,
+        busy_timeout_ms=1000,
+    )
+    with closing(ledger._sqlite.connect(str(ledger.path), isolation_level=None)) as conn:
+        conn.execute("pragma journal_mode=delete")
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    client = GeminiDiagnosticStageClient(
+        diagnostic,
+        ledger=ledger,
+        secret_loader=FakeSecretLoader(fail=not after_paid),
+        evidence=DiagnosticEvidenceWriter(project_tmp, "runs/probe", run_id="heartbeat"),
+        client_factory=mock.factory,
+    )
+    monkeypatch.setattr(client, "_record", lambda _request, result: result)
+    held = threading.Event()
+    heartbeat = threading.Event()
+    observed = []
+    failures = []
+
+    def holder():
+        try:
+            with closing(ledger._sqlite.connect(str(ledger.path), isolation_level=None)) as conn:
+                conn.execute("begin exclusive")
+                held.set()
+                observed.append(heartbeat.wait(0.35))
+                conn.execute("rollback")
+        except BaseException as error:
+            failures.append(error)
+            held.set()
+
+    thread = threading.Thread(target=holder)
+
+    async def begin_lock():
+        thread.start()
+        assert await asyncio.to_thread(held.wait, 2)
+        assert not failures
+
+    original_settle = ledger.settle
+    settlements = []
+
+    async def settle(reservation, state):
+        settlements.append(state)
+        await original_settle(reservation, state)
+        await begin_lock()
+
+    if after_paid:
+        monkeypatch.setattr(ledger, "settle", settle)
+    else:
+        await begin_lock()
+
+    async def pulse():
+        if after_paid:
+            while not held.is_set():
+                await asyncio.sleep(0.001)
+        await asyncio.sleep(0.02)
+        heartbeat.set()
+
+    pulse_task = asyncio.create_task(pulse())
+    request, validator_for = planner_request()
+    try:
+        result = await client.complete(
+            request, case_id="fox", validator=validator_for("gemini_diagnostic")
+        )
+        await pulse_task
+    finally:
+        heartbeat.set()
+        await asyncio.to_thread(thread.join, 2)
+    assert not thread.is_alive() and not failures
+    assert observed == [True], "SQLite provenance blocked the event-loop heartbeat"
+    assert result.paid_call_dispatched is after_paid
+    assert result.request_settings["sqlite_identity"] == ledger._sqlite.identity.as_dict()
+    assert len(mock.requests) == int(after_paid)
+    assert settlements == (["completed"] if after_paid else [])
+
+
+@pytest.mark.parametrize("after_paid", [False, True])
+async def test_provenance_cancellation_waits_without_double_settlement(
+    project_tmp,
+    monkeypatch,
+    after_paid,
+):
+    import threading
+
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    client, ledger, _ = make_client(
+        project_tmp, mock, secret_loader=FakeSecretLoader(fail=not after_paid)
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    ended = threading.Event()
+    original_identity = GeminiCallLedger.sqlite_identity.fget
+
+    def identity(owner):
+        entered.set()
+        try:
+            assert release.wait(2)
+            return original_identity(owner)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(GeminiCallLedger, "sqlite_identity", property(identity))
+    original_settle = ledger.settle
+    settlements = []
+
+    async def settle(reservation, state):
+        settlements.append(state)
+        await original_settle(reservation, state)
+
+    monkeypatch.setattr(ledger, "settle", settle)
+    request, validator_for = planner_request()
+    task = asyncio.create_task(
+        client.complete(
+            request,
+            case_id="fox",
+            validator=validator_for("gemini_diagnostic"),
+        )
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        assert not task.done() and not ended.is_set()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert ended.is_set()
+    assert settlements == (["completed"] if after_paid else [])
+    assert len(mock.requests) == int(after_paid)
+
+
+@pytest.mark.parametrize("after_paid", [False, True])
+async def test_provenance_failure_translates_without_resettlement(
+    project_tmp,
+    monkeypatch,
+    after_paid,
+):
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    client, ledger, _ = make_client(
+        project_tmp, mock, secret_loader=FakeSecretLoader(fail=not after_paid)
+    )
+
+    def broken(_):
+        raise GeminiCallLedgerError("test provenance read failure")
+
+    monkeypatch.setattr(GeminiCallLedger, "sqlite_identity", property(broken))
+    original_settle = ledger.settle
+    settlements = []
+
+    async def settle(reservation, state):
+        settlements.append(state)
+        await original_settle(reservation, state)
+
+    monkeypatch.setattr(ledger, "settle", settle)
+    request, validator_for = planner_request()
+    with pytest.raises(VlmDiagnosticError, match="failed closed"):
+        await client.complete(request, case_id="fox", validator=validator_for("gemini_diagnostic"))
+    assert settlements == (["completed"] if after_paid else [])
+    assert len(mock.requests) == int(after_paid)

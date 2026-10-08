@@ -301,3 +301,195 @@ tests/unit/test_sqlite_driver.py
 tests/unit/test_vlm_diagnostic.py
 tests/unit/test_wp9_diagnostic_script.py
 ```
+
+## Fix round 1
+
+### Task brief
+
+- **Task / role:** PM-triaged fix round 1; Developer; user-assigned GPT-6.1 Sol / high effort on Codex; no delegation or model override.
+- **Objective / scope:** Fix eight merged classes in one attempt; runtime/tests/docs, sibling sweeps, 3-5 delta mutants and requested checks.
+- **Current status:** IMPLEMENTING; both reviews read at HEAD e6e1238; candidate dbb8edb.
+- **What was already done:** Part-1 implementation and two independent reviews; reuse pre-mortem/native research.
+- **Expected output / acceptance:** Tracked reviewer regressions, whole-class fixes, row audit and exact commit manifest.
+- **Constraints / what must not be repeated:** No installs/network/provider/GPU/models/secrets inspection/commit/push/local-profile or PM-owned live edits/full suite/correction_jobs.py edits.
+- **Preloaded skills:** Repository config-audit and handoff-report.
+
+### Research required before code
+
+Reuse part-1 research; inspect owned-thread cancellation, DB-API identity/origin checks, health and evidence callers. No new external integration/API.
+
+### Research evidence
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| SQLite identity/origins | Part-1 research, both reviews, sqlite_driver.py at e6e1238 | Raw source / recorded probes | Keep private qualification, complete runtime binding and close-on-error | source-verified / reused experiment |
+| Thread lifecycle | resources.py run_non_abandonable_thread, ledger async methods at e6e1238 | Raw source | Await owned worker completion before cancellation; preserve settlement ordering | source-verified |
+| Health/evidence | knowledge_api/store, gemini_smoke/reference_smoke; review probes at e6e1238 | Raw source / probe summaries | Health uses setup identity; evidence compares runtime and policy | source-verified |
+
+### Configuration impact
+
+- Existing SqliteSettings/SqlitePolicy triples under knowledge.store, requirement_planner, vlm_diagnostic and correction.store: canonical minimum and visible accepted-risk validation; no fields/defaults/profile edits.
+- knowledge.store.max_read_connections: health opens no connection; data admission unchanged.
+- requirement_planner triple: bind producer ledger policy, config digest and runtime evidence; unavailable driver translates to refusal.
+- Ledger busy timeout/lifecycle: unchanged budgets, owned off-loop provenance, cancellation waits; no extra settlement/retry.
+- Models/providers/endpoints/devices/dtype/RAM/VRAM/workers/batch/inference/directories: unchanged. Test scratch under .tmp/sqlite-f1. Correction runtime remains part 2 / R3 release gate.
+
+Completion dispositions, audit and checks follow below.
+
+### Completion report
+
+**Result:** READY for scoped delta review; R3 release remains gated. All eight merged items are addressed. Nineteen tracked paths changed; branch `r3-sqlite-driver-20261008`, HEAD unchanged at `e6e12382811603c04936dad64ef5241538a51a38`. No staging, commit or push.
+
+### Per-item disposition and sibling sweep
+
+| Item / class | Disposition and tracked regressions | Sibling sweep |
+|---|---|---|
+| 1 — Claude F1: liveness/integrity and connection bounds | Health reads `sqlite_engine_identity` from the qualified setup adapter, opens no file/connection, and catches only SqliteSetupError for SQLite 503. `test_health_after_rollback_does_not_signal_restart` and `test_health_held_read_slot_opens_no_connection` cover both drivers; original store stays poisoned even though health is 200. Restart demonstration retains the lost-commit hazard, never recommends restart. | Knowledge health is the only changed health route; existing GPU-cleanup 503 reasons preserved. Knowledge data/status paths retain admitted owned-thread reads; retrieval engine identity already returns setup identity. |
+| 2 — SOL-1 / Claude N1: async blocking and ownership | New ledger `read_sqlite_identity` awaits the existing non-abandonable worker. Diagnostic settings/local results await it, translating GeminiCallLedgerError into VlmDiagnosticError even after settlement. Both-driver native DELETE/exclusive-lock heartbeat regression; pre/post-paid cancellation and failure tests assert no second settlement or dispatch. | Both generic smoke producers; reference setup/binding, per-call rows, report identity; SQLite-reading pre-dispatch witness callback now runs in an owned worker. The correction-route callback was inspected and its 19 tests pass. WP9 remains synchronous. |
+| 3 — SOL-2: provenance admission | Concurrency loader compares all eight runtime fields, binds all three planner policy fields into config digest, translates unavailable driver into refusal; both producers reject a mismatched supplied ledger before dispatch. Positive unchanged-report admission precedes tamper tests. | Reference loader already compares complete identity: five mismatch regressions kill RA, and new unavailable-driver refusal test covers setup translation. `rg sqlite_identity src scripts` finds no additional evidence loader consuming the new field. Schema consistency still rejects a forged fix flag. |
+| 4 — Claude F3: missing negative tests | Origin tests cover pysqlite3 project-prefix/distribution path, native-module parent and stdlib wrapper origin; both-driver file-connection identity mismatch asserts refusal and actual closure. RA/RB/RC are killed. | Each selected origin boundary and connection cleanup checked independently; no import fallback or exception alias introduced. Stdlib native-extension origin remains outside the existing wrapper-origin contract, as in the review. |
+| 5 — Claude F2: untracked profile dependence | Profile test uses `git ls-files -- configs` and tracked YAML paths. A tracked regression forbids filesystem `rglob`; the archived old test function trips that guard without creating/editing a local profile. | No shipped or local profile changed; normal schema loading still validates any deliberately selected local profile. |
+| 6 — validation: invisible reasons / noncanonical versions | Version components use canonical ASCII integers (0 or nonzero-leading, at most three digits). Risk reason must contain a visible ASCII glyph U+0021–U+007E; other Unicode text is retained verbatim, length bound unchanged. Hypothesis canonical/leading-zero, arbitrary-reason and invisible-only invariants pass. | Shared SqlitePolicy supplies all four SqliteSettings owners and runtime evidence validation. Existing invalid spelling/type/Unicode-digit/required-field tests also pass. Conservative visible alphabet is documented explicitly, with no hidden normalization. |
+| 7 — import-linter bypass | AST alias resolution covers from-import/aliases, importlib and util aliases, find_spec, builtins import aliases, positional/keyword names and literal-name variables. Ten alias regressions; miniature scripts-tree regression proves scan coverage. | Scans src and scripts; only exact sqlite_driver.py chokepoint plus the named correction_jobs.py part-2 exception. No new production native imports outside the chokepoint. Arbitrary computed module names are not claimed resolved. |
+| 8 — documentation | Deployment and architecture document every public health identity field, degradation, setup errors, no store reads, rollback refusal and GPU liveness. README sentence moved beside platform/setup context. N061 link replaced by a branch-resolving task research reference, explicitly noting r3-a3 / A3 merge arrival. Dependency heading spacing and note index updated. | Changed documentation agrees with implemented health/evidence/policy contracts; N061 is neither copied nor claimed present. |
+
+Research supplement: retained Sol `probes.py` and `linter_probe.py` read in full (project-owned probe source at this HEAD). Claude probe files were deleted by that reviewer; their full recorded steps/results were read and reproduced as tracked tests. Current regression heartbeat releases the lock through the event loop, making loop availability observable rather than relying on elapsed-time tolerance.
+
+### Configuration audit
+
+All model/family/variant/task/format/provider/endpoints/device topology/dtype/RAM/VRAM/workers/batch/geometry/inference/seed/directory/retry/deadline values remain unchanged. Each existing policy owner is listed separately; profiles are the unchanged tracked inventory from part 1.
+
+| Operational value / path | Validation / behavior | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|
+| knowledge.store.sqlite_driver | Exact selected engine; health setup identity; origin gates | dev, H200, knowledge/embedding profiles | profile override; origin gates; both-driver health regressions | configurable |
+| knowledge.store.sqlite_minimum_version | Canonical ASCII triplet; independent minimum/fix gates unchanged | same | canonical/leading-zero Hypothesis; existing minimum pre-file test | configurable |
+| knowledge.store.sqlite_accepted_risk | Null or bounded reason containing visible ASCII; health degradation | same | arbitrary/invisible Hypothesis; health engine/degradation tests | configurable |
+| requirement_planner.sqlite_driver | Producer policy equality; complete evidence comparison and digest binding | all non-null planner profiles | producer refusal; every-field tamper; unavailable-driver; hash override tests | configurable |
+| requirement_planner.sqlite_minimum_version | Canonical triplet, digest and identity binding | same | version property; minimum tamper/hash override | configurable |
+| requirement_planner.sqlite_accepted_risk | Visible reason, exact identity/digest binding | same | risk properties; risk tamper/hash override | configurable |
+| vlm_diagnostic.sqlite_driver | Selected live provenance queried in owned worker | dev diagnostic block | both-driver exclusive-lock heartbeat before/after paid call | configurable |
+| vlm_diagnostic.sqlite_minimum_version | Shared canonical validator; existing runtime gate | same | required-value/ambiguous policy and version properties | configurable |
+| vlm_diagnostic.sqlite_accepted_risk | Shared visible-text validator; actual identity retained | same | risk properties; diagnostic provenance result assertion | configurable |
+| correction.store.sqlite_driver | Required schema only here; runtime migration deferred | dev, H200, correction/route profiles | tracked policy inventory/override | configurable; part-2 release gate |
+| correction.store.sqlite_minimum_version | Shared canonical validator; runtime gate deferred | same | version properties / required-value checks | configurable; part-2 release gate |
+| correction.store.sqlite_accepted_risk | Shared visible-text validator; runtime provenance deferred | same | risk properties / required-value checks | configurable; part-2 release gate |
+| knowledge.store.max_read_connections | Existing semaphore bounds data reads; health opens zero connections | dev / knowledge profiles | held max_read_connections=1 regression, both drivers | configurable |
+| Ledger busy timeout / read and pre-dispatch lifecycle | Existing budgets; worker ownership until completion; unchanged settlement/transport order | existing planner/diagnostic profiles | 1000 ms contention probe; cancellation/failure settlement counts; editor/reference/route suites | configurable (budget); safety-bound (ownership) |
+| Runtime evidence fields, health statuses, policy digest keys | Complete identity equality; strict schema; fixed public status/reason fields | report / health schemas | positive admission then per-field tamper; health setup 503; evidence hash scopes | protocol-bound |
+| Canonical parser width, existing 1024 limit, visible alphabet | Bounded syntax and explicit acceptance allowlist, not deployment choices | policy docs | Hypothesis and ambiguity tests | protocol-bound (syntax/limit); safety-bound (visible acceptance) |
+| Origin containment / per-connection recheck / close-on-error | Existing fail-closed gates retained | selected project environment | origin and actual-closure tests; RB/RC | safety-bound |
+| Dependency pins / approved wheel hashes / fix floors | Unchanged artifact identity and upstream safety floors | requirements / CI / part-1 note | existing pins/floor tests in main run; wheel download/install not_run | artifact-bound (wheel); safety-bound (fix floors) |
+| Test-only fixtures, clocks, native lock budgets and payloads | Labelled CPU/mock contracts; no provider qualification | tests only | focused suites; M4/M5 | test-only |
+
+No new source default, ignored new setting or unclassified literal. Correction runtime omission is explicitly the requested part-2 release gate.
+
+### Checks and exact commands
+
+Common environment and command prefixes (canonical Python/pip and worktree import origin were asserted before tests; mutant children assert their own copied import origin):
+
+```powershell
+$env:PYTHONNOUSERSITE='1'; $env:PYTHONDONTWRITEBYTECODE='1'
+$env:PYTHONPATH='D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-sqlite-driver/src'
+$env:TEMP=(Get-Location).Path+'/.tmp/sqlite-f1/temp'; $env:TMP=$env:TEMP
+$env:HYPOTHESIS_STORAGE_DIRECTORY=(Get-Location).Path+'/.tmp/sqlite-f1/hypothesis'
+$env:MYPY_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite-f1/mypy'
+$env:RUFF_CACHE_DIR=(Get-Location).Path+'/.tmp/sqlite-f1/ruff'
+$sqlitePython='D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+$sqliteSource=$env:PYTHONPATH
+# All pytest runs:
+# -q -p no:cacheprovider -o "pythonpath=$sqliteSource" --basetemp=.tmp/sqlite-f1/<run>
+# -n 2 only for initial/final/smoke selections and route-delta; remaining runs serial.
+```
+
+Main command: `& $sqlitePython -m pytest -q -n 2 -p no:cacheprovider -o "pythonpath=$sqliteSource" --basetemp=.tmp/sqlite-f1/final` followed by these exact paths:
+
+```text
+tests/unit/test_sqlite_driver.py tests/unit/test_knowledge_store.py tests/unit/test_gemini_call_ledger.py tests/unit/test_reference_retrieval.py tests/unit/test_gemini_reference_smoke.py tests/unit/test_gemini_smoke.py tests/unit/test_vlm_diagnostic.py tests/unit/test_gemini_editor.py tests/unit/test_config.py tests/unit/test_config_r1_edges.py tests/unit/test_config_preservation.py tests/unit/test_vlm_diagnostic_config.py tests/unit/test_knowledge_runtime.py tests/unit/test_knowledge_api.py tests/unit/test_evidence_hash_scopes.py tests/unit/test_editor_route_profiles.py tests/unit/test_embedding_gemma2_config.py tests/unit/test_wp12_service_profiles.py tests/unit/test_wp12_a2_profiles.py tests/unit/test_knowledge_index.py tests/unit/test_requirement_pins.py
+```
+
+| Check / exact selection | Actual result / evidence |
+|---|---|
+| Main requested selection above | 1470 passed, 24 skipped, 2 failed, 201.45 s; [tests.txt](../.tmp/sqlite-f1/reports/tests.txt). Failures: extra None broke a monkeypatched binding signature (fixed); existing 500 ms bootstrap deadline expired under xdist (no bootstrap change; serial passes). This was not a wholly green single invocation. |
+| failure-delta: test_gemini_call_ledger.py::test_legacy_wal_bootstrap_waits_only_within_configured_budget; test_gemini_reference_smoke.py::test_ledger_change_between_snapshot_and_open_is_refused_before_any_reservation; ::test_reference_ledger_reads_all_run_off_loop | 3 passed, 4.08 s; [failure-delta.txt](../.tmp/sqlite-f1/reports/failure-delta.txt). Both main-run failures resolved in focused execution. |
+| smoke-corrected: test_gemini_smoke.py | 24 passed, 6.95 s; [smoke-corrected.txt](../.tmp/sqlite-f1/reports/smoke-corrected.txt). Final positive admission and substantive tamper tests. |
+| added: test_sqlite_driver.py::test_import_chokepoint_scans_scripts; test_gemini_reference_smoke.py::test_reference_unavailable_sqlite_runtime_refused | 2 passed, 3.37 s; [added.txt](../.tmp/sqlite-f1/reports/added.txt). Subsequent raw-regex lint correction does not change the tested path. |
+| route-delta: test_gemini_correction_route.py, -n 2 | 19 passed, 5.71 s; [route-delta.txt](../.tmp/sqlite-f1/reports/route-delta.txt). Covers the second production pre-dispatch callback consumer. |
+| Initial driver/smoke/reference/diagnostic files, -k 'sqlite or provenance or off_loop or producer_refuses' | 123 passed, 2 failed (test-only guard left active after health; fixed), 20.94 s; initial.txt retained. |
+| Ruff: python -m ruff check src tests scripts | One broad sweep found four import-order errors; focused --fix corrected all four, output `Found 4 errors (4 fixed, 0 remaining).` Later edited/new test files received scoped checks; final outputs `All checks passed!` Logs: ruff.txt, ruff-fixed.txt, lint-delta.txt, lint-added.txt, lint-added-fixed.txt. |
+| Format: python -m ruff format --check src tests scripts | **Exact output: `494 files already formatted`** ([format.txt](../.tmp/sqlite-f1/reports/format.txt)). Broad check once. Later source/test delta check: `2 files already formatted`; added test files were formatted, then linted. Initial changed-file formatting: 6 reformatted / 6 unchanged. |
+| python -m flake8 src tests | No output; flake8.txt, broad run once. |
+| python -m mypy | **`Success: no issues found in 184 source files`**; project pyproject.toml configuration, [mypy.txt](../.tmp/sqlite-f1/reports/mypy.txt), broad run once. Later conditional call preserves types; no broader type/API change. |
+| git diff --check; scoped status/diff; AGENTS/CLAUDE bytes | Clean diff; excluded configs, correction_jobs.py and PM-owned live files unchanged; instruction copies byte-identical. |
+
+Evidence classes: unit / mock_contract / Windows CPU native SQLite. Six skips require unavailable symlink privileges; eighteen profiles intentionally have no editor. No cloud/GPU/quality/performance claim.
+
+Test-authoring corrections: one initial guard scope error; a scripted replacement assertion prevented a fixture edit (rerun corrected it); initial concurrency reports had zero real-clock overlap on Windows and gave vacuous refusals. Final tests use the existing logical-clock pattern and assert unchanged-report admission first. Only affected selections were repeated.
+
+### Archived-candidate regressions and targeted mutants
+
+No full-suite/base replay. Archived `dbb8edb` src and all mutant src stayed under the task scratch; every child asserted imported source before invoking pytest.
+
+| Target / focused tests | Result |
+|---|---|
+| dbb8edb health rollback and held slot, both drivers; native diagnostic heartbeat pre/post paid, both drivers; canonical/invisible properties | 10 substantive failures / 9 pass in the initial archived selection (the initial concurrency cases were vacuous and are superseded below); [dbb8edb.txt](../.tmp/sqlite-f1/reports/dbb8edb.txt). |
+| dbb8edb corrected concurrency identity cases | 7 failed / 1 passed (fix-flag inconsistency already rejected by schema); [dbb8edb-sol2.txt](../.tmp/sqlite-f1/reports/dbb8edb-sol2.txt). |
+| dbb8edb producer policy refusals, diagnostic and qualification | 2 failed (DID NOT RAISE); dbb8edb-producers.txt. |
+| dbb8edb original tracked profile test with forbidden rglob | AssertionError `ignored profile filesystem scan`; no local file created/edited; dbb8edb-F2.txt. |
+| RA: remove reference engine comparison; five reference identity tamper cases | Killed: 5 DID NOT RAISE failures; RA.txt. |
+| RB: disable per-connection identity check; both-driver mismatch/closure test | Killed: 2 DID NOT RAISE failures; RB.txt. |
+| RC: disable pysqlite3 origin condition; four origin tests | Killed: project-prefix case DID NOT RAISE; 1 failed / 3 pass. Distribution/native/stdlib forms refuse at surviving gates; RC.txt. |
+| M4: owned identity read becomes synchronous; four native heartbeat cases | Killed: 4 event-loop-heartbeat failures; M4.txt. |
+| M5: remove concurrency identity comparison; corrected eight tamper cases | Killed: 7 DID NOT RAISE failures / 1 schema refusal; M5.txt. Initial vacuous 8-pass mutant run retained in delta-checks.txt as superseded, never counted as killed. |
+
+Exact child commands/source replacements: [delta_checks.py](../.tmp/sqlite-f1/reports/delta_checks.py), [corrected_checks.py](../.tmp/sqlite-f1/reports/corrected_checks.py), corrected-mutations.json and producer-baseline.json. Target file hashes/results: [mutants.json](../.tmp/sqlite-f1/reports/mutants.json). RA/RB/RC/M4 were not replayed after unrelated binding-signature/test-clock fixes; their targeted bytes/selections are unchanged.
+
+### Self-review, residuals and not_run
+
+| Dimension | Disposition |
+|---|---|
+| Correctness / edge and failure paths | Complete merged-list/sibling sweep; setup vs integrity, positive evidence admission, native origin/refusal/close checks, no fallback. |
+| Configuration / literals | Every affected triple, resource bound and lifecycle row above; no profile default changes; visible alphabet documented. |
+| Security / evidence / secrets | Full identity/policy admission; new negative tests kill surviving mutants; no credential access, payload copying or authority expansion. |
+| Concurrency / cancellation / lifecycle | Owned reads and callback drain; pre/post-paid heartbeat and cancellation/failure settlement assertions; editor/reference/correction-route tests. |
+| API / platform / docs | Existing DB-API/thread APIs reused; Windows native evidence only; explicit health fields and valid branch-local research reference. |
+| Tests / scope / Git | Required selection plus risk-focused additions; all observed failures addressed in focused runs; no full-suite/worktree/PM/part-2 publication work. |
+| Quality / performance | Not measured; mock report labels never become provider qualification. |
+
+Required residuals: CI still selects PyPI's best compatible wheel, so a later different compatible artifact can make CI fail closed at the approved hash check; `warnings.catch_warnings` remains process-global/non-thread-safe; correction_jobs.py part 2 remains an R3 release gate. Observed bootstrap timing sensitivity under two-worker load is retained as a test/environment residual; serial passed and bootstrap logic was not changed.
+
+**not_run:** Linux native/import-order execution; hosted Ubuntu/Windows CI; wheel availability/download/installation; full suite; GPU/model/provider/network/paid calls; live quality/performance; correction-job/A3 all-writer migration/recovery; fresh independent delta reviews (PM responsibility). No unchanged wheel/native qualification or old author mutant replay.
+
+**Cleanup:** removed 215.82 MiB of owned source copies, caches and disposable test scratch. Retained 179.72 MiB: small cited reports plus 477 protected ledger/run/model/credential/link entries (mostly synthetic test runs and ledgers); no protected tree was entered for deletion. [cleanup.json](../.tmp/sqlite-f1/reports/cleanup.json) lists exact retained entries. All owned workers/threads/process sessions finished; no server started. PM-owned LESSONS_LEARNED.md was not edited; test-authoring corrections above are the handoff lesson.
+
+### Exact paths for one commit
+
+Exclude all .tmp reports/fixtures; do not include the existing review commits as new file edits.
+
+```text
+README.md
+docs/architecture.md
+docs/dependencies-and-environments.md
+docs/deployment.md
+docs/note/README.md
+docs/note/sqlite-driver-part1.md
+src/image_correction/gemini_call_ledger.py
+src/image_correction/gemini_editor.py
+src/image_correction/gemini_reference_smoke.py
+src/image_correction/gemini_smoke.py
+src/image_correction/knowledge_api.py
+src/image_correction/knowledge_store.py
+src/image_correction/sqlite_driver.py
+src/image_correction/vlm_diagnostic.py
+tasks/R3_SQLITE_DRIVER_TASK.md
+tests/unit/test_gemini_reference_smoke.py
+tests/unit/test_gemini_smoke.py
+tests/unit/test_sqlite_driver.py
+tests/unit/test_vlm_diagnostic.py
+```
+
+### Handoff
+
+- **Current status:** REVIEWING; fix round 1 READY for scoped delta review, R3 release gated.
+- **What was already done:** Whole merged list fixed; required selection plus focused repairs/additions and caller sweep; configuration audit; five killed mutants; archived dbb8edb failures; permitted cleanup.
+- **What the next agent must do:** Review only this delta and listed fixed classes; PM decides integration. Retain wheel/warning residuals and part-2/platform/all-writer gates.
+- **What must not be repeated:** Provider/install/GPU/network calls, local-profile/PM-owned edits, full-suite worktree runs, unchanged mutant/base replay, protected-evidence deletion or treating synthetic cloud-shaped reports as live qualification.

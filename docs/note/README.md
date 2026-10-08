@@ -86,4 +86,4 @@ Record important unverified assumptions as such. Do not invent an access date, c
 
 [docs/sources.md](../sources.md) lists external entrypoints. This index explains why individual research notes exist and where they are used. [implementation-notes.md](../../implementation-notes.md) records project decisions, deviations and tradeoffs; link evidence notes there. [tasks/STATUS.md](../../tasks/STATUS.md) records implementation progress. Avoid duplicating contradictory conclusions across these files.
 
-- [SQLite driver part 1](sqlite-driver-part1.md): explicit policies, DB-API identity and mixed-WAL limits; Windows CPU probes verified, Linux/CI and correction-job part 2 pending.
+- [SQLite driver part 1](sqlite-driver-part1.md): explicit policies, DB-API identity and mixed-WAL limits; Fix-round-1 tracked regressions and targeted mutants; Windows CPU probes verified, Linux/CI and correction-job part 2 pending.

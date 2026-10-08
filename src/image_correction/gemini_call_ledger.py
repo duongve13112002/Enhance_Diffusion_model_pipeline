@@ -191,6 +191,17 @@ class GeminiCallLedger:
             return self._sqlite.connection_identity(connection)
 
     @property
+    def sqlite_policy(self) -> SqlitePolicy:
+        """Return the validated policy of this ledger's selected engine."""
+
+        return self._sqlite.policy
+
+    async def read_sqlite_identity(self) -> SqliteIdentity:
+        """Measure ledger provenance off-loop, retaining ownership on cancellation."""
+
+        return await run_non_abandonable_thread(lambda: self.sqlite_identity)
+
+    @property
     def instance_id(self) -> str:
         """Return the immutable database instance identifier without changing it."""
 

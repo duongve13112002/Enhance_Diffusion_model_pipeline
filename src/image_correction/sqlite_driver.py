@@ -31,7 +31,8 @@ class SqliteSetupError(RuntimeError):
 def sqlite_version_tuple(value: str) -> tuple[int, int, int]:
     if (
         not isinstance(value, str)
-        or re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", value) is None
+        or re.fullmatch(r"(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})", value)
+        is None
     ):
         raise ValueError("SQLite version must be a numeric major.minor.patch triplet")
     major, minor, patch = (int(part) for part in value.split("."))
@@ -56,11 +57,13 @@ class SqlitePolicy:
         sqlite_version_tuple(self.minimum_version)
         if self.accepted_risk is not None and (
             not isinstance(self.accepted_risk, str)
-            or not self.accepted_risk.strip()
+            # Safety-bound: a closed visible-glyph alphabet cannot admit Unicode fillers.
+            or not any("!" <= char <= "~" for char in self.accepted_risk)
             or len(self.accepted_risk) > 1024
         ):
             raise ValueError(
-                "SQLite accepted risk must be null or a nonblank reason of at most 1024 characters"
+                "SQLite accepted risk must be null or contain visible ASCII text "
+                "in a reason of at most 1024 characters"
             )
 
 

@@ -101,6 +101,7 @@ from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_retrieval import RequirementRetrievalResult
 from image_correction.references import ReferenceRole, RightsPolicy
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.sqlite_driver import SqliteSetupError
 
 _API_PREFIX = "/knowledge-v1"
 _CURATOR_MAPPING_VERSION = "curator-mapping-v1"
@@ -816,13 +817,14 @@ def create_knowledge_app(
                 },
             )
         try:
-            identity = await _run_owned_thread(lambda: store.sqlite_identity.as_dict())
-        except RuntimeError:
+            identity = store.sqlite_engine_identity.as_dict()
+        except SqliteSetupError:
             return JSONResponse(
                 status_code=503,
                 content={
                     "status": "unhealthy",
                     "service": "knowledge-curator",
+                    "protocol_version": "v1",
                     "reason": "sqlite_runtime_unavailable",
                 },
             )

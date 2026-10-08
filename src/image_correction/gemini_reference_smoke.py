@@ -103,10 +103,11 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, l
 from image_correction.paths import resolve_project_path
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
-from image_correction.resources import wait_non_abandonable_task
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 from image_correction.sqlite_driver import (
     SqliteDriver,
+    SqliteSetupError,
 )
 
 # Artifact-bound synthetic fixture and metric revision, not deployment defaults.
@@ -1605,7 +1606,9 @@ async def _run_reference_qualification(
     # mode=ro may create WAL/SHM sidecars. Opening GeminiCallLedger commits a generation
     # token, so it waits until every zero-cost local check below has passed.
     instance_id, used_before = (
-        _binding(resolved, options.experiment) if options.experiment else _binding(resolved)
+        await run_non_abandonable_thread(_binding, resolved, options.experiment)
+        if options.experiment
+        else await run_non_abandonable_thread(_binding, resolved)
     )
     if options.experiment:
         with (directory / "binding.json").open("rb") as stream:
@@ -1726,7 +1729,7 @@ async def _run_reference_qualification(
         ) from None
     # Every zero-cost local check has passed. Only now is the ledger opened, which commits
     # a generation token; nothing is reserved until the first call.
-    ledger = _open_ledger(resolved, instance_id)
+    ledger = await run_non_abandonable_thread(_open_ledger, resolved, instance_id)
     adapter = GeminiEditorAdapter(
         settings,
         loader,
@@ -1781,7 +1784,7 @@ async def _run_reference_qualification(
             finally:
                 _ACTIVE_CASE.reset(token)
             trace = tracking.traces.get(case_id)
-            row = _ledger_rows(resolved)[1].get(sequence)
+            row = (await run_non_abandonable_thread(_ledger_rows, resolved))[1].get(sequence)
             if (
                 trace is None
                 or row is None
@@ -1867,7 +1870,7 @@ async def _run_reference_qualification(
             "model_revision": GEMINI_MODEL_REVISION,
             "runtime_revision": GEMINI_RUNTIME_REVISION,
             "sdk_version": "2.23.0",
-            "sqlite_identity": ledger.sqlite_identity.as_dict(),
+            "sqlite_identity": (await ledger.read_sqlite_identity()).as_dict(),
             "image_codecs": codecs,
             "implementation_sha256": implementation_sha256,
             "config_sha256": config_sha256,
@@ -2065,7 +2068,10 @@ def load_gemini_reference_evidence(
     planner = resolved.settings.requirement_planner
     if planner is None:
         raise GeminiReferenceError("SQLite ledger policy is unavailable")
-    current_sqlite = SqliteDriver(planner.sqlite_policy).identity.as_dict()
+    try:
+        current_sqlite = SqliteDriver(planner.sqlite_policy).identity.as_dict()
+    except SqliteSetupError as error:
+        raise GeminiReferenceError("Gemini reference SQLite runtime is unavailable") from error
     if (
         report.sqlite_identity.model_dump(mode="json") != current_sqlite
         or not report.passed

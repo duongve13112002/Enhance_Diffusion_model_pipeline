@@ -82,6 +82,7 @@ Record the environment path, interpreter identity, dependency command, effective
 - **Parallelism:** the suite runs on two `pytest-xdist` workers (`pytest-xdist==3.8.0` in `requirements-dev.txt`) and prints the 30 slowest tests.
 - **Coverage:** the 85% gate is measured on Ubuntu only. The Windows leg runs the same tests without coverage tracing.
 - **Local runs:** local full suites on the development laptop stay serial unless the PM chooses at most two workers, to limit heat.
+
 ## R3 SQLite driver wheels (decisions 176b/177)
 
 The base runtime `requirements.txt` pins `pysqlite3==0.6.1` for CPython 3.12 on Windows AMD64 and Linux x86_64. Other platforms receive no guessed wheel or fallback: a profile selecting an unavailable driver fails setup. `requirements-dev.txt` includes the base requirements; Ubuntu/Windows CPU CI therefore installs pysqlite3 and the parametrized driver tests exercise both it and stdlib.
