@@ -65,7 +65,14 @@ from .resource_envelope import (
     discover_resource_inventory,
     validate_managed_cuda_environment,
 )
-from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
+from .resources import (
+    TorchPrecisionError,
+    require_owned_torch_precision,
+    tf32_environment,
+    torch_precision_ownership,
+    torch_tf32_scope,
+    validate_device_dtype,
+)
 
 # Runtime pins of requirements-embedding-gemma2.txt; 5.17.0 has no embedding_gemma2.
 EMBEDDINGGEMMA2_TRANSFORMERS_VERSION: Final = "5.19.0"
@@ -260,6 +267,8 @@ class TransformersEmbeddingGemma2BackendFactory:
                 host_memory_releaser=self._host_memory_releaser,
             )
             ownership_transferred = True
+        except TorchPrecisionError as error:
+            failure = EmbeddingGemma2BackendError(error.code, str(error))
         except EmbeddingGemma2BackendError as error:
             failure = EmbeddingGemma2BackendError(error.code, str(error))
         except QwenEmbeddingBackendError as error:
@@ -441,6 +450,9 @@ class EmbeddingGemma2Backend:
                 execution_precision={
                     "compute_dtype": self._settings.dtype,
                     "tf32": dict(tf32),
+                    "precision_owner": torch_precision_ownership(
+                        self._libraries.torch, self._settings.allow_tf32
+                    ),
                     "tf32_environment": tf32_environment(self._settings.allow_tf32),
                 },
             )
@@ -697,6 +709,7 @@ def _release_runtime_allocations(
 def _load_optional_libraries() -> EmbeddingGemma2Libraries:
     try:
         torch = importlib.import_module("torch")
+        require_owned_torch_precision(torch)
         transformers = importlib.import_module("transformers")
         transformers_version = transformers.__version__
         torch_version = torch.__version__

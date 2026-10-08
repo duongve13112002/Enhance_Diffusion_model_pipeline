@@ -296,6 +296,18 @@ def serve_curator_service(
             validate_host_service_set(resolved, "embedding")
         except HostServiceSetError as error:
             raise KnowledgeRuntimeConfigurationError(str(error)) from error
+    from .resources import initialize_owned_torch_precision
+
+    runtime = assemble_knowledge_runtime_settings(resolved)
+    if (
+        runtime.managed_embedding is not None
+        and runtime.api.enable_index
+        and runtime.api.enable_retrieval
+        and runtime.api.enable_bundles
+    ):
+        initialize_owned_torch_precision(
+            (runtime.managed_embedding.allow_tf32,), "knowledge_server"
+        )
     composition = compose_curator_service(resolved, authorizer=authorizer)
     api = composition.api_settings
     run_listener(

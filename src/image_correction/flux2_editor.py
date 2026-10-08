@@ -298,6 +298,7 @@ class Flux2KleinNativeMaskBackend:
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
     _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
+    _precision_owner: dict[str, object] | None = field(default=None, init=False, repr=False)
     _precision_environment: dict[str, str | None] | None = field(
         default=None, init=False, repr=False
     )
@@ -427,12 +428,19 @@ class Flux2KleinNativeMaskBackend:
         self._inference_consumed = True
         try:
             with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
+                from .resources import torch_precision_ownership
+
+                self._precision_owner = torch_precision_ownership(torch, self.config.allow_tf32)
                 self._precision = dict(tf32)
                 self._precision_environment = tf32_environment(self.config.allow_tf32)
                 output = pipeline(**kwargs)
         except LocalEditorError:
             raise
         except Exception as error:
+            from .resources import TorchPrecisionError
+
+            if isinstance(error, TorchPrecisionError):
+                raise LocalEditorError(error.code, str(error)) from error
             code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
             raise LocalEditorError(code, "FLUX native-mask inference failed.") from error
         images = getattr(output, "images", None)
@@ -474,7 +482,11 @@ class Flux2KleinNativeMaskBackend:
         except LocalEditorError:
             raise
         except Exception as error:
+            from .resources import TorchPrecisionError
+
             self.unload()
+            if isinstance(error, TorchPrecisionError):
+                raise LocalEditorError(error.code, str(error)) from error
             raise LocalEditorError("setup_required", "FLUX/WeeLLM runtime setup failed.") from error
 
     def _runtime_identity(self) -> tuple[str, str, str]:
@@ -623,6 +635,7 @@ class Flux2KleinNativeMaskBackend:
                         ),
                         "tf32": self._precision,
                         "tf32_environment": self._precision_environment,
+                        "precision_owner": self._precision_owner,
                     }
                 ),
                 provenance_id=f"provenance-{suffix}",
@@ -837,9 +850,12 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
     admit_float32_streaming(config, "flux2_klein_native_mask")
     try:
         distribution = importlib.metadata.distribution("weellm")
+        torch = importlib.import_module("torch")
+        from .resources import require_owned_torch_precision
+
+        require_owned_torch_precision(torch, config.allow_tf32)
         weellm = importlib.import_module("weellm")
         diffusers = importlib.import_module("diffusers")
-        torch = importlib.import_module("torch")
     except (ImportError, importlib.metadata.PackageNotFoundError) as error:
         raise LocalEditorError("setup_required", "Pinned WeeLLM is not installed.") from error
     if getattr(weellm, "__version__", None) != _EXPECTED_WEELLM_VERSION:

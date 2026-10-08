@@ -356,15 +356,18 @@ The loopback mocks under `tests/support/` are test doubles only. No profile may 
 | editor.local.dtype and editor.local_services.<id>.dtype | Existing profile values; FLUX/Qwen bfloat16 | SDXL float16/bfloat16/float32; FLUX/Qwen bfloat16/float32, float16 refused as not source-qualified. CPU SDXL requires float32. No automatic dtype substitution. |
 | editor.local.weights_variant and editor.local_services.<id>.weights_variant | fp16 for SDXL; null for other backends | SDXL fp16 or none, required explicitly. none means no filename variant. It must equal manifest weights_variant; no mapping from dtype, inference from a filename, fallback or checkpoint substitution. |
 | editor.local.artifact_manifest_sha256 and editor.local_services.<id>.artifact_manifest_sha256 | Reviewed SDXL variant-metadata manifest digest; null for others | Lowercase SHA-256 binds the configured manifest (artifact_manifest_path); complete exact file closure, casing, sizes and hashes verified before load. The existing fp16 file hashes remain unchanged. A none selection requires its own complete pinned local manifest/files. |
-| segmentation.allow_tf32 | false | Strict boolean; both CUDA matmul and cuDNN are applied/read back before load and compute, then restored. External segmentation cannot select a local true policy. |
-| editor.local.allow_tf32 and editor.local_services.<id>.allow_tf32 | false | Same semantics; external bindings cannot select local true. Candidate provenance contains observed flags. |
+| segmentation.allow_tf32 | false | Strict boolean; the owned worker establishes cuDNN conv/rnn once from configuration and verifies them. Per-operation scopes write/read/restore only CUDA matmul. External segmentation cannot select a local true policy. |
+| editor.local.allow_tf32 and editor.local_services.<id>.allow_tf32 | false | Same semantics; external bindings cannot select local true. The selected listener and qualification parents initialize before model-class preflight; compute children initialize separately. Candidate provenance contains observed flags and process ownership. |
 | knowledge.embedding.allow_tf32 | false | Same semantics for managed Qwen/Gemma. Other providers cannot select local true. Embedding dtype defaults remain unchanged; Gemma float16 still refuses. |
 
 Changing precision or artifact selection invalidates bound qualification configuration hashes.
 F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
 floating parameter, GGUF F32 conservatively counts the expanded full component closure
 plus the configured reserve. Concurrent services in one process may overlap under the
-same TF32 policy; conflicting active policies fail clearly. SDXL retains Diffusers'
+same TF32 policy; one owned process accepts only one policy for its entire lifetime.
+Mixed hosted policies refuse before Torch/model loading; use independent owned workers
+for different policies. Library processes without verified startup refuse with
+`unsupported_precision_baseline`. SDXL retains Diffusers'
 documented VAE force_upcast behavior, without replacing its VAE or modifying settings.
 See [N065](../docs/note/N065-explicit-model-precision.md) for source evidence and limits.
 

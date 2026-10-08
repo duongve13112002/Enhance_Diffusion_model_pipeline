@@ -256,6 +256,9 @@ def _run_generation(
         )
         if len(requests) > config.max_batch_size:
             raise ValueError("editor worker batch exceeds its trusted capacity")
+        from .resources import initialize_owned_torch_precision
+
+        initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
         import torch
 
         torch.set_num_threads(config.cpu_threads)
@@ -312,6 +315,7 @@ def _run_generation(
             code
             not in {
                 "setup_required",
+                "unsupported_precision_baseline",
                 "unsupported_runtime",
                 "out_of_memory",
                 "deadline_exceeded",

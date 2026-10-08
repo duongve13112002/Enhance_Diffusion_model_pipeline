@@ -34,6 +34,7 @@ from image_correction.local_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.support.precision import labelled_owner_marker
 
 
 def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
@@ -253,6 +254,7 @@ class FakeRunner:
                     )
                 )
         child = QualificationChildEvidence(
+            precision_owner=labelled_owner_marker(self.plan.backend.allow_tf32, "editor_smoke"),
             runtime=_runtime(),
             cases=tuple(cases),
             calls=tuple(calls),
@@ -367,6 +369,25 @@ def test_only_same_runtime_report_mints_bound_capabilities(
     )
 
 
+def test_qualification_owner_cannot_substitute_configured_policy(project_tmp, monkeypatch):
+    original_loader = load_sdxl_editor_capabilities
+    resolved, output, _identity = _successful_run(project_tmp, monkeypatch)
+    snapshot = project_tmp / "models/editors/snapshot"
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
+    path = output / "sdxl-editor-qualification.json"
+    payload = json.loads(path.read_bytes())
+    payload["precision_owner"]["policy"] = True
+    path.write_text(json.dumps(payload))
+    with pytest.raises(EditorLiveSmokeError, match="ownership differs"):
+        original_loader(
+            resolved,
+            path,
+            runtime_identity_provider=lambda _config: pytest.fail("Runtime probed before binding"),
+        )
+
+
 def test_capability_loader_decodes_hash_verified_bytes_without_path_reopen(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -449,6 +470,7 @@ def test_child_evidence_is_serialized_before_cache_cleanup_failure(
     report = json.loads((output / "sdxl-editor-qualification.json").read_bytes())
     evidence = QualificationChildEvidence.model_validate(
         {
+            "precision_owner": report["precision_owner"],
             "runtime": report["runtime"],
             "cases": report["cases"],
             "calls": report["calls"],

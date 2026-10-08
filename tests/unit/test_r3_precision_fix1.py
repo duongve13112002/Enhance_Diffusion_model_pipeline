@@ -404,7 +404,8 @@ except RuntimeError:
     print(json.dumps({{"admitted": False}}))
 else:
     import torch
-    torch.backends.cudnn.allow_tf32 = {enabled!r}  # Explicit test-owned baseline.
+    from image_correction.resources import initialize_owned_torch_precision
+    initialize_owned_torch_precision(({enabled!r},), "cli", torch=torch)
     class Capture(logging.Handler):
         def emit(self, record):
             if hasattr(record, 'tf32_environment'):
@@ -456,8 +457,17 @@ def test_real_cpu_scope_restores_exact_matmul_mode_and_cudnn(
             pytest.raises(KeyboardInterrupt) if failure else nullcontext(),
             torch_tf32_scope(torch, enabled),
         ):
-            with torch_tf32_scope(torch, enabled):
-                assert read_tf32(torch) == (enabled, enabled)
+            from image_correction.resources import TorchPrecisionError, _legacy_matmul_observation
+
+            if _legacy_matmul_observation(torch)[0] == "value":
+                with torch_tf32_scope(torch, enabled):
+                    assert read_tf32(torch) == (enabled, enabled)
+            else:
+                with (
+                    pytest.raises(TorchPrecisionError, match="overlapping"),
+                    torch_tf32_scope(torch, enabled),
+                ):
+                    pytest.fail("unobservable joining baseline admitted")
             if failure:
                 raise KeyboardInterrupt("test-only cancellation")
         assert torch.get_float32_matmul_precision() == baseline
@@ -873,6 +883,13 @@ def test_candidate_and_sam_environment_observations_refuse_contradictions() -> N
             weights_cast=None,
             tf32=configured_tf32(True),
             tf32_environment=environment,
+            precision_owner={
+                "schema_version": "torch-owned-cudnn-v1",
+                "process_id": 1,
+                "policy": True,
+                "owner_id": "0" * 32,
+                "entrypoint": "cli",
+            },
         ).tf32_environment
         == environment
     )

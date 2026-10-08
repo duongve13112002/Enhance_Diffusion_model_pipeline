@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from image_correction.flux2_editor import (
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.support.precision import labelled_owner_marker
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
@@ -147,6 +149,10 @@ def _valid_evidence(
                 )
             )
     child = smoke.Flux2ChildEvidence(
+        precision_owners=tuple(
+            labelled_owner_marker(plan.backend.allow_tf32, "flux2_smoke", index + 1)
+            for index in range(len(calls))
+        ),
         runtime=runtime,
         cases=tuple(cases),
         calls=tuple(calls),
@@ -168,6 +174,7 @@ def _resolved(root: Path, *, source_max_side: int = 64, source_max_pixels: int =
     local = SimpleNamespace(
         deployment_mode="managed_local",
         backend="flux2_klein_native_mask",
+        allow_tf32=False,
         device="cuda",
         request_deadline_seconds=2.0,
         worker_startup_timeout_seconds=3.0,
@@ -333,6 +340,7 @@ def test_flux_report_never_claims_production_or_pixel_exact() -> None:
         driver_version="test",
     )
     report = smoke.Flux2QualificationReport(
+        precision_owners=tuple(labelled_owner_marker(False, "flux2_smoke", i) for i in range(1, 5)),
         schema_version="0.1",
         evidence_type="gpu_live",
         test="flux2_native_mask_qualification",
@@ -529,6 +537,16 @@ def test_flux_run_writes_and_revalidates_private_evidence(
     assert report.service_concurrency_proven is False
     assert closed == [True]
     assert smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
+
+    path = output / smoke._REPORT
+    original = path.read_bytes()
+    payload = report.model_dump(mode="json")
+    for owner in payload["precision_owners"]:
+        owner["policy"] = True
+    smoke._write_new_bytes(output / "opposite-policy.json", json.dumps(payload).encode())
+    with pytest.raises(smoke.Flux2QualificationError, match="ownership differs"):
+        smoke.validate_flux2_qualification_report(resolved, output / "opposite-policy.json")
+    assert path.read_bytes() == original
 
     # A profile limit above the exercised geometry is rejected even with current hashes.
     local = resolved.settings.editor.local  # type: ignore[attr-defined]
@@ -794,13 +812,14 @@ def test_subprocess_runner_aggregates_synthetic_children_and_closes(
     evidence = _valid_evidence(plan)
     generated = {
         call.case_names: smoke.Flux2GenerationEvidence(
+            precision_owner=evidence.child.precision_owners[index],
             runtime=evidence.child.runtime,
             cases=tuple(item for item in evidence.child.cases if item.name in set(call.case_names)),
             call=call,
             inference_complete=True,
             core_unloaded=True,
         )
-        for call in evidence.child.calls
+        for index, call in enumerate(evidence.child.calls)
     }
     runner = smoke.SubprocessFlux2QualificationRunner(
         plan,

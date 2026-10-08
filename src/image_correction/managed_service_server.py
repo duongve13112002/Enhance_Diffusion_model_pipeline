@@ -219,6 +219,9 @@ def serve_editor_service(
     configured_service_id = _required_attr(api, "service_id")
     if service_id != configured_service_id:
         raise ManagedServiceServerError("requested editor service is not configured")
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((_required_attr(local, "allow_tf32"),), "editor_server")
     security = _inbound_security(resolved, api)
     _validate_host_set(resolved, "editor", selected_route_id)
     with managed_runtime_environment(resolved, configured_service_id):

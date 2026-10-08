@@ -302,13 +302,13 @@ def test_tf32_applies_both_flags_and_restores_on_every_exit(enabled: bool, failu
 
 
 def test_tf32_concurrent_same_policy_overlaps_conflicting_policy_refuses() -> None:
-    with configured_cudnn(torch, True):
+    with configured_cudnn(torch, False):
         before = read_tf32(torch)
         entered = threading.Event()
         leave = threading.Event()
 
         def operation() -> None:
-            with torch_tf32_scope(torch, True):
+            with torch_tf32_scope(torch, False):
                 entered.set()
                 assert leave.wait(30)
 
@@ -316,11 +316,11 @@ def test_tf32_concurrent_same_policy_overlaps_conflicting_policy_refuses() -> No
         worker.start()
         try:
             assert entered.wait(30)
-            with torch_tf32_scope(torch, True):
-                assert read_tf32(torch) == (True, True)
+            with torch_tf32_scope(torch, False):
+                assert read_tf32(torch) == (False, False)
             with (
                 pytest.raises(RuntimeError, match="same TF32 policy"),
-                torch_tf32_scope(torch, False),
+                torch_tf32_scope(torch, True),
             ):
                 pytest.fail("conflicting policy was admitted")
         finally:
@@ -356,7 +356,8 @@ def test_child_process_applies_and_reports_verified_tf32(enabled: bool) -> None:
         "from image_correction.resources import read_tf32,torch_tf32_scope;"
         "assert pathlib.Path(image_correction.__file__).resolve().parent=="
         f"pathlib.Path({str(ROOT / 'src/image_correction')!r});"
-        f"torch.backends.cudnn.allow_tf32={enabled!r};"
+        "from image_correction.resources import initialize_owned_torch_precision;"
+        f"initialize_owned_torch_precision(({enabled!r},),'cli',torch=torch);"
         "baseline=read_tf32(torch);"
         f"scope=torch_tf32_scope(torch,{enabled!r});"
         "evidence=scope.__enter__();"

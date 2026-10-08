@@ -316,7 +316,10 @@ def project_editor_python(root: Path) -> Path:
     values = {key.strip(): value.strip() for key, value in values.items()}
     executable = directory / executable_name
     if values.get("include-system-site-packages") != "false" or not executable.is_file():
-        raise LocalEditorError("setup_required", "Local editor requires the project .venv.")
+        raise LocalEditorError(
+            "setup_required",
+            "Local editor requires the project .venv.",
+        )
     return executable
 
 
@@ -750,6 +753,7 @@ class EditorProcessAdapter:
                         not in {
                             "out_of_memory",
                             "setup_required",
+                            "unsupported_precision_baseline",
                             "runtime_failed",
                             "deadline_exceeded",
                             "unsupported_runtime",

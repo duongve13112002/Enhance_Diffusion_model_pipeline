@@ -351,6 +351,9 @@ def run_sdxl_editor_service_concurrency_smoke(
         raise EditorServiceConcurrencyError(
             "service qualification requires CUDA batch capacity two"
         )
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((local.allow_tf32,), "editor_qualification")
     editor_resource_envelope_from_settings(
         resolved,
         resource_inventory_probe=resource_inventory_probe,
@@ -970,6 +973,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_worker_protocol.py",
     "local_editor.py",
     "json_depth.py",
+    "resources.py",
 )
 
 

@@ -65,9 +65,9 @@ def test_fresh_process_exact_restore_and_later_global_control(
 ) -> None:
     result = probe(case, enabled, exit_kind)
     control = probe(case, enabled, "control")
-    refused = case == "default" and not enabled
+    refused = case == "cpu_bf16"  # Its legacy mode is unobservable; exact capture refuses.
     assert result["outcome"] == (
-        "RuntimeError"
+        "TorchPrecisionError"
         if refused
         else "CancelledError"
         if exit_kind == "cancel"
@@ -94,13 +94,21 @@ def test_fresh_process_exception_nested_and_last_concurrent_user(
 ) -> None:
     result = probe("inherited", enabled, exit_kind)
     control = probe("inherited", enabled, "control")
-    assert result["outcome"] == ("ValueError" if exit_kind == "error" else "ok")
+    assert result["outcome"] == (
+        "ValueError"
+        if exit_kind == "error"
+        else "TorchPrecisionError"
+        if enabled and exit_kind == "nested"
+        else "ok"
+    )
+    if exit_kind == "concurrent":
+        assert result["concurrency_refused"] is enabled
     assert result["before"] == result["after"] == control["before"]
     assert result["later"] == control["later"]
     assert result["later_ieee"] == control["later_ieee"]
 
 
-@pytest.mark.parametrize("case", ["parent", "split_cudnn"])
+@pytest.mark.parametrize("case", ["parent", "cuda_all", "split_cudnn"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_uncapturable_baseline_refuses_before_mutation(case: str, enabled: bool) -> None:
     result = probe(case, enabled, "normal")
@@ -137,8 +145,10 @@ def test_same_policy_admission_refuses_existing_cpu_drift(enabled: bool) -> None
     torch = SimpleNamespace(backends=precision_backends(enabled))
     with pytest.raises(RuntimeError), torch_tf32_scope(torch, enabled):
         torch.backends.mkldnn.conv.fp32_precision = "bf16"
+        entered = False
         with pytest.raises(RuntimeError), torch_tf32_scope(torch, enabled):
-            pytest.fail("joined drifted execution")
+            entered = True
+        assert not entered
 
 
 def test_missing_selector_refuses_without_mutation() -> None:

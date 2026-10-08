@@ -8,6 +8,17 @@ from types import SimpleNamespace
 from typing import Any
 
 
+def labelled_owner_marker(policy: bool, entrypoint: str, generation: int = 1) -> dict[str, object]:
+    """Synthetic wire marker for qualification doubles, never live startup evidence."""
+    return {
+        "schema_version": "torch-owned-cudnn-v1",
+        "process_id": generation,
+        "policy": policy,
+        "owner_id": f"{generation:032x}",
+        "entrypoint": entrypoint,
+    }
+
+
 def precision_backends(enabled: bool = False) -> SimpleNamespace:
     """Model the declared selector surface without changing real Torch state."""
     return SimpleNamespace(
@@ -32,14 +43,36 @@ def precision_backends(enabled: bool = False) -> SimpleNamespace:
 
 @contextmanager
 def configured_cudnn(torch: Any, enabled: bool) -> Iterator[None]:
-    """Supply a test-owned cuDNN baseline; production scope never writes it.
+    """Simulate an owned test process; never prove DEFAULT restoration with this harness."""
+    import image_correction.resources as resources
 
-    This harness configures legacy state, not a proof of DEFAULT restoration.
-    Pristine/inherited behavior is checked only in isolated fresh processes.
-    """
-    original = torch.backends.cudnn.allow_tf32
-    torch.backends.cudnn.allow_tf32 = enabled
+    original = (
+        torch.backends.cudnn.conv.fp32_precision,
+        torch.backends.cudnn.rnn.fp32_precision,
+    ) == ("tf32", "tf32")
+    names = (
+        "_TF32_OWNER",
+        "_TF32_STARTED",
+        "_TF32_POISONED",
+        "_TF32_BASELINE",
+        "_TF32_ACTIVE",
+        "_TF32_TORCH",
+        "_TF32_POLICY",
+        "_TF32_USERS",
+        "_TF32_LEASES",
+    )
+    saved = {name: getattr(resources, name) for name in names}
+    resources._TF32_OWNER = None
+    resources._TF32_STARTED = False
+    resources._TF32_POISONED = False
+    resources._TF32_BASELINE = None
+    resources._TF32_ACTIVE = None
+    resources._TF32_LEASES = set()
+    resources._TF32_USERS = 0
+    resources.initialize_owned_torch_precision((enabled,), "cli", torch=torch)
     try:
         yield
     finally:
         torch.backends.cudnn.allow_tf32 = original
+        for name, value in saved.items():
+            setattr(resources, name, value)

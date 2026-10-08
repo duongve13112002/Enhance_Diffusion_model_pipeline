@@ -327,6 +327,7 @@ class SdxlDiffusersBackend:
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
     _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
+    _precision_owner: dict[str, object] | None = field(default=None, init=False, repr=False)
     _precision_environment: dict[str, str | None] | None = field(
         default=None, init=False, repr=False
     )
@@ -447,6 +448,9 @@ class SdxlDiffusersBackend:
         )
         try:
             with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
+                from .resources import torch_precision_ownership
+
+                self._precision_owner = torch_precision_ownership(torch, self.config.allow_tf32)
                 self._precision = dict(tf32)
                 self._precision_environment = tf32_environment(self.config.allow_tf32)
                 output = pipeline(
@@ -467,6 +471,10 @@ class SdxlDiffusersBackend:
                     callback_on_step_end_tensor_inputs=["latents"],
                 )
         except Exception as error:
+            from .resources import TorchPrecisionError
+
+            if isinstance(error, TorchPrecisionError):
+                raise LocalEditorError(error.code, str(error)) from error
             code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
             raise LocalEditorError(code, "SDXL inference failed.") from error
         images = getattr(output, "images", None)
@@ -491,6 +499,9 @@ class SdxlDiffusersBackend:
         try:
             tf32_environment(self.config.allow_tf32)
             torch = self.torch_loader()
+            from .resources import require_owned_torch_precision
+
+            require_owned_torch_precision(torch, self.config.allow_tf32)
             from .editor_artifacts import verify_sdxl_inpaint_snapshot
             from .paths import ProjectPaths
 
@@ -546,7 +557,11 @@ class SdxlDiffusersBackend:
         except LocalEditorError:
             raise
         except Exception as error:
+            from .resources import TorchPrecisionError
+
             self.unload()
+            if isinstance(error, TorchPrecisionError):
+                raise LocalEditorError(error.code, str(error)) from error
             raise LocalEditorError("setup_required", "SDXL runtime setup failed.") from error
 
     def _generator_device(self) -> str:
@@ -643,6 +658,7 @@ class SdxlDiffusersBackend:
                         else any(dtype != self.config.dtype for dtype in self._stored_dtypes),
                         "tf32": self._precision,
                         "tf32_environment": self._precision_environment,
+                        "precision_owner": self._precision_owner,
                     }
                 ),
                 provenance_id=f"provenance-{suffix}",

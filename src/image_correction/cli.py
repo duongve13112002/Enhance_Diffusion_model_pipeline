@@ -2223,6 +2223,25 @@ def main(
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
+    if args.command == "embedding-live-smoke" and args.confirm_live:
+        from .resources import TorchPrecisionError, initialize_owned_torch_precision
+
+        try:
+            resolved = load_runtime_settings(args.config, args.project_root)
+            managed = assemble_knowledge_runtime_settings(resolved).managed_embedding
+            if managed is not None:
+                initialize_owned_torch_precision((managed.allow_tf32,), "cli")
+        except (
+            ConfigurationError,
+            KnowledgeRuntimeConfigurationError,
+            TorchPrecisionError,
+        ) as error:
+            print(
+                json.dumps(
+                    {"status": "failed", "reason": getattr(error, "code", "embedding_live_smoke")}
+                )
+            )
+            return 2
     if args.command == "doctor":
         return _doctor(args.project_root, args.config)
     if args.command == "qwen-bootstrap":

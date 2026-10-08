@@ -603,20 +603,19 @@ def test_invalid_pipeline_output_is_rejected(project_tmp: Path, result: object, 
     assert caught.value.code == code
 
 
-def test_non_finite_transformer_and_latents_fail_closed(project_tmp: Path) -> None:
+@pytest.mark.parametrize("failure", ["transformer", "latents"])
+def test_non_finite_transformer_and_latents_fail_closed(project_tmp: Path, failure: str) -> None:
     pipeline = QwenPipeline()
-    pipeline.transformer.finite = False
+    if failure == "transformer":
+        pipeline.transformer.finite = False
+    else:
+        pipeline.latents_finite = False
     adapter, _pipeline, _loads = backend(qwen_config(project_tmp), pipeline)
     with pytest.raises(LocalEditorError) as caught:
         adapter.edit_batch((EditorWorkItem(request("qwen-a")),))
-    assert caught.value.code == "qwen_non_finite_transformer"
-
-    latent = QwenPipeline()
-    latent.latents_finite = False
-    second, _p, _l = backend(qwen_config(project_tmp), latent)
-    with pytest.raises(LocalEditorError) as denoise:
-        second.edit_batch((EditorWorkItem(request("qwen-a")),))
-    assert denoise.value.code == "qwen_non_finite_denoise"
+    assert caught.value.code == (
+        "qwen_non_finite_transformer" if failure == "transformer" else "qwen_non_finite_denoise"
+    )
 
 
 def test_loader_failure_is_a_setup_error_and_releases_state(project_tmp: Path) -> None:

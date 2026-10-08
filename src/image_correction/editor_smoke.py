@@ -182,6 +182,7 @@ class QualificationCallEvidence(_SmokeModel):
 
 
 class QualificationChildEvidence(_SmokeModel):
+    precision_owner: dict[str, object]
     runtime: SdxlRuntimeIdentity
     cases: tuple[QualificationCaseEvidence, ...]
     calls: tuple[QualificationCallEvidence, ...]
@@ -189,6 +190,11 @@ class QualificationChildEvidence(_SmokeModel):
 
     @model_validator(mode="after")
     def require_complete_execution(self) -> Self:
+        from .resources import validate_precision_owner
+
+        validate_precision_owner(
+            self.precision_owner, cast(bool, self.precision_owner.get("policy"))
+        )
         if {item.name for item in self.cases} != _CASE_NAMES:
             raise ValueError("qualification child evidence is incomplete")
         batch_calls = [item for item in self.calls if item.batch_size == 2]
@@ -236,6 +242,7 @@ class ResourceEvidence(_SmokeModel):
 
 
 class SdxlQualificationReport(_SmokeModel):
+    precision_owner: dict[str, object]
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live"]
     test: Literal["sdxl_editor_qualification"]
@@ -271,6 +278,11 @@ class SdxlQualificationReport(_SmokeModel):
 
     @model_validator(mode="after")
     def require_qualifying_measurements(self) -> Self:
+        from .resources import validate_precision_owner
+
+        validate_precision_owner(
+            self.precision_owner, cast(bool, self.precision_owner.get("policy"))
+        )
         if {item.name for item in self.cases} != _CASE_NAMES:
             raise ValueError("qualification report has partial case evidence")
         by_name = {item.name: item for item in self.cases}
@@ -414,6 +426,11 @@ class SubprocessQualificationRunner:
                 self.plan.output_directory / _CHILD_REPORT_NAME,
                 QualificationChildEvidence,
             )
+            from .resources import validate_precision_owner
+
+            validate_precision_owner(fragment.precision_owner, self.plan.backend.allow_tf32)
+            if fragment.precision_owner["process_id"] != child_pid:
+                raise EditorLiveSmokeError("SDXL ownership belongs to a different child")
         finally:
             self.close()
         after = _gpu_board_samples(self.process_config.backend)
@@ -519,6 +536,9 @@ def run_sdxl_editor_live_smoke(
         raise EditorLiveSmokeError("SDXL qualification requires managed local settings")
     if local.device != "cuda":
         raise EditorLiveSmokeError("SDXL live qualification requires the configured CUDA runtime")
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((local.allow_tf32,), "editor_qualification")
     from .editor_service import editor_resource_envelope_from_settings
 
     editor_resource_envelope_from_settings(
@@ -598,6 +618,7 @@ def run_sdxl_editor_live_smoke(
             width=width,
             height=height,
             config_sha256=_config_sha256(backend),
+            allow_tf32=backend.allow_tf32,
             artifact_manifest_sha256=backend.artifact_manifest_sha256,
         )
     except Exception as error:
@@ -664,6 +685,12 @@ def load_sdxl_editor_capabilities(
         else _read_bounded(path)
     )
     report = _validate_json(raw, SdxlQualificationReport)
+    from .resources import validate_precision_owner
+
+    try:
+        validate_precision_owner(report.precision_owner, backend.allow_tf32)
+    except ValueError as error:
+        raise EditorLiveSmokeError("SDXL ownership differs from configured precision") from error
     if (
         report.config_sha256 != _config_sha256(backend)
         or report.artifact_manifest_sha256 != backend.artifact_manifest_sha256
@@ -954,6 +981,11 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
         raw_backend["project_root"] = root
         raw_backend["snapshot_path"] = Path(raw_backend["snapshot_path"])
         backend = SdxlBackendConfig(**raw_backend)
+        from .resources import initialize_owned_torch_precision
+
+        precision_owner = initialize_owned_torch_precision((backend.allow_tf32,), "editor_smoke")
+        if precision_owner is None:
+            raise RuntimeError("Qualification startup did not produce precision ownership")
         masks = {
             name: resolve_project_path(
                 root, value, approved_directories={"runs"}, require_exists=True
@@ -1036,6 +1068,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
             completed_calls += 1
         failure_code = "child_evidence_failed"
         child_evidence = QualificationChildEvidence(
+            precision_owner=precision_owner,
             runtime=runtime,
             cases=tuple(cases),
             calls=tuple(calls),
@@ -1183,6 +1216,7 @@ def _build_report(
     width: int,
     height: int,
     config_sha256: str,
+    allow_tf32: bool,
     artifact_manifest_sha256: str = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
 ) -> SdxlQualificationReport:
     if (
@@ -1201,7 +1235,11 @@ def _build_report(
         resource_returned=True,
     )
     batch_call = next(item for item in execution.child.calls if item.batch_size == 2)
+    from .resources import validate_precision_owner
+
+    validate_precision_owner(execution.child.precision_owner, allow_tf32)
     return SdxlQualificationReport(
+        precision_owner=execution.child.precision_owner,
         schema_version="0.1",
         evidence_type="gpu_live",
         test="sdxl_editor_qualification",
@@ -1279,6 +1317,8 @@ def _implementation_sha256() -> str:
     local_editor_path = Path(__file__).with_name("local_editor.py")
     material = b"editor_smoke.py\0" + Path(__file__).read_bytes()
     material += b"\0local_editor.py\0" + local_editor_path.read_bytes()
+    for name in ("resources.py", "editor_contracts.py"):
+        material += b"\0" + name.encode() + b"\0" + Path(__file__).with_name(name).read_bytes()
     return _sha256(material)
 
 

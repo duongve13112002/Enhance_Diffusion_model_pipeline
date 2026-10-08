@@ -173,19 +173,32 @@ TOP_SCOPE_ROOTS = {
 F4_REQUIRED = frozenset({"reviewed_placement.py", "placement_authority.py"})
 # Base and service scopes, and the top scopes whose reports bind (and so re-validate) them.
 # The FLUX and SDXL base digests are computed by flux2_smoke._implementation_sha256 and
-# editor_smoke._implementation_sha256 over these two files each.
+# editor_smoke._implementation_sha256, including precision ownership dependencies.
 BOUND_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "qwen-base": (
         qwen21_qualification.BASE_IMPLEMENTATION_FILES,
         ("qwen-http", "served", "capacity-one"),
     ),
     "qwen-service": (qwen21_qualification.SERVICE_IMPLEMENTATION_FILES, ("qwen-http", "served")),
-    "flux-base": (("flux2_smoke.py", "flux2_editor.py"), ("flux-http", "served")),
+    "flux-base": (
+        (
+            "flux2_smoke.py",
+            "flux2_editor.py",
+            "editor_safetensors.py",
+            "editor_package_identity.py",
+            "resources.py",
+            "editor_contracts.py",
+        ),
+        ("flux-http", "served"),
+    ),
     "flux-service": (
         flux2_service_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES,
         ("flux-http", "served"),
     ),
-    "sdxl-base": (("editor_smoke.py", "local_editor.py"), ("served",)),
+    "sdxl-base": (
+        ("editor_smoke.py", "local_editor.py", "resources.py", "editor_contracts.py"),
+        ("served",),
+    ),
     "sdxl-service": (editor_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES, ("served",)),
 }
 # The package and its entry point: ``-m image_correction`` runs __main__.py.

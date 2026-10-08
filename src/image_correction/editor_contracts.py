@@ -734,17 +734,24 @@ class TorchExecutionPrecision(EditorContractModel):
     tf32: dict[str, StrictBool]
     # Unknown for external/legacy observations; managed operations always record it.
     tf32_environment: dict[str, Literal["0", "1"] | None] | None = None
+    precision_owner: dict[str, object] | None = None
 
     @model_validator(mode="after")
     def validate_flags(self) -> Self:
         from .resources import validate_tf32_environment, validate_tf32_evidence
 
         validate_tf32_evidence(self.tf32)
+        from .resources import validate_precision_owner
+
         if self.tf32_environment is not None:
             try:
                 validate_tf32_environment(self.tf32["requested_allow_tf32"], self.tf32_environment)
             except (RuntimeError, ValueError) as error:
                 raise ValueError("TF32 environment evidence is inconsistent") from error
+        if self.precision_owner is not None:
+            validate_precision_owner(self.precision_owner, self.tf32["requested_allow_tf32"])
+        elif self.tf32_environment is not None:
+            raise ValueError("Managed precision evidence requires verified process ownership")
         if self.stored_dtypes is None:
             if self.weights_cast is not None:
                 raise ValueError("Unknown stored dtype requires unknown weights_cast")

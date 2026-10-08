@@ -898,6 +898,10 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
     ):
         raise EditorModelPackageError("unsupported_runtime", "Diffusers loading must be offline.")
     tf32_environment(config.allow_tf32)
+    torch = importlib.import_module("torch")
+    from .resources import require_owned_torch_precision
+
+    require_owned_torch_precision(torch, config.allow_tf32)
     selection = validate_json_bounded(
         SafetensorsEditorPackageSettings,
         config.safetensors_package_json,
@@ -914,7 +918,6 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
         )
     diffusers = importlib.import_module("diffusers")
     verify_pinned_diffusers(diffusers)
-    torch = importlib.import_module("torch")
     validate_device_dtype(torch, f"cuda:{config.gpu_id}", config.dtype)
     pipeline_name, transformer_name, _, _ = _CLASSES[backend]
     # Safety-bound offline enforcement: loading never reaches the network or a global cache.

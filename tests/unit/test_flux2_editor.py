@@ -277,6 +277,9 @@ class _PinnedLoaderFixture:
         self.weellm.__version__ = weellm_version  # type: ignore[attr-defined]
         self.diffusers = ModuleType("diffusers")
         self.torch = ModuleType("torch")
+        self.torch.__dict__.update(
+            backends=precision_backends(), get_float32_matmul_precision=lambda: "highest"
+        )  # Labelled owned-process selector double, independent of pin validation.
         self.distribution = FakeDistribution(commit=weellm_commit)
         self.weellm.__file__ = str(self.distribution.locate_file("weellm/__init__.py"))
         self.diffusers_checks: list[ModuleType] = []

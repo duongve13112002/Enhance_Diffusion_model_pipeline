@@ -1104,3 +1104,10 @@ Add new full entries here (newest first).
 - Root cause: caller/fixture inventories and exact source boundaries were incomplete before mechanical edits.
 - Prevention: inventory every injected boundary and caller first; validate all match counts and AST boundaries before applying a script, including EOF; keep synthetic manifests complete with their provenance marker. Run delta callers after shared fixture changes.
 - Evidence: [R3-PREC task](R3_PREC_TASK.md); final regressions replace earlier failed runs.
+
+## 2026-10-09 R3-PREC: logging probes and owned-baseline fixtures
+
+- Symptom: a logging-alias probe patched shared `logging.getLogger`, breaking pytest's root logger and an xdist worker; an old test helper read the aggregate cuDNN getter after new-API IEEE initialization and failed during setup.
+- Root cause: a module's imported logging object is shared process state; test setup retained a legacy getter outside the new op-qualified contract.
+- Prevention: replace only the tested module's logging binding or install a bounded handler with teardown. Inventory fixture getters, required policy fields and optional-import stubs alongside runtime getters. Patch module bindings rather than shared importlib; a synthetic layout test must not fall through to GPU-capable converter imports. Fresh startup tests must use real entrypoint initialization without autouse cuDNN prerequisites; classify worker source/venv guards as not_run rather than bypassing them.
+- Evidence: [A2 fix round 1](R3_PREC_A2_TASK.md#attempt-2-fix-round-1--merged-first-review-findings); the failed development run remains reported, not retried away as acceptance evidence.

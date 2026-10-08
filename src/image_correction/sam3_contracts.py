@@ -218,10 +218,11 @@ class SamResponse(SamContractModel):
     provenance: SamProvenance
     # Observations are response metadata, not fabricated configured provenance.
     tf32_environment: dict[str, Literal["0", "1"] | None] | None = None
+    precision_owner: dict[str, object] | None = None
 
     @model_validator(mode="after")
     def validate_environment(self) -> SamResponse:
-        from .resources import validate_tf32_environment
+        from .resources import validate_precision_owner, validate_tf32_environment
 
         if self.tf32_environment is not None:
             try:
@@ -230,6 +231,12 @@ class SamResponse(SamContractModel):
                 )
             except (RuntimeError, ValueError) as error:
                 raise ValueError("SAM TF32 environment evidence is inconsistent") from error
+        if self.precision_owner is not None:
+            validate_precision_owner(
+                self.precision_owner, self.provenance.tf32["requested_allow_tf32"]
+            )
+        elif self.tf32_environment is not None:
+            raise ValueError("Managed SAM evidence requires verified process ownership")
         return self
 
 

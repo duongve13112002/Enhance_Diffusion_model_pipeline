@@ -33,7 +33,14 @@ from .resource_envelope import (
     discover_resource_inventory,
     validate_managed_cuda_environment,
 )
-from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
+from .resources import (
+    TorchPrecisionError,
+    require_owned_torch_precision,
+    tf32_environment,
+    torch_precision_ownership,
+    torch_tf32_scope,
+    validate_device_dtype,
+)
 
 QWEN3_EMBEDDING_MIN_DIMENSIONS = 32
 QWEN3_EMBEDDING_MAX_DIMENSIONS = 1_024
@@ -186,6 +193,8 @@ class TransformersQwenEmbeddingBackendFactory:
                 host_memory_releaser=self._host_memory_releaser,
             )
             ownership_transferred = True
+        except TorchPrecisionError as error:
+            failure = QwenEmbeddingBackendError(error.code, str(error))
         except QwenEmbeddingBackendError as error:
             failure = QwenEmbeddingBackendError(error.code, str(error))
         except (QwenEmbeddingArtifactError, ResourceProbeError):
@@ -341,6 +350,9 @@ class _TransformersQwenEmbeddingBackend:
                 execution_precision={
                     "compute_dtype": self._settings.dtype,
                     "tf32": dict(tf32),
+                    "precision_owner": torch_precision_ownership(
+                        self._libraries.torch, self._settings.allow_tf32
+                    ),
                     "tf32_environment": tf32_environment(self._settings.allow_tf32),
                 },
             )
@@ -425,6 +437,7 @@ async def _join_owned_future[T](future: asyncio.Future[T]) -> bool:
 def _load_optional_libraries() -> QwenEmbeddingLibraries:
     try:
         torch = importlib.import_module("torch")
+        require_owned_torch_precision(torch)
         transformers = importlib.import_module("transformers")
         auto_model = transformers.AutoModel
         auto_tokenizer = transformers.AutoTokenizer

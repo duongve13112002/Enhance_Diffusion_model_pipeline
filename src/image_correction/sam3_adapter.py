@@ -121,6 +121,12 @@ class TransformersSam3RuntimeLoader:
         model_class = self._model_class
         if torch_module is None:
             import torch as torch_module
+        from .resources import TorchPrecisionError, require_owned_torch_precision
+
+        try:
+            require_owned_torch_precision(torch_module, config.allow_tf32)
+        except TorchPrecisionError as error:
+            raise Sam3AdapterError(error.code, str(error)) from error
         if processor_class is None or model_class is None:
             import transformers
 
@@ -200,6 +206,10 @@ class Sam3Adapter:
             except Sam3AdapterError:
                 raise
             except (MemoryError, RuntimeError) as error:
+                from .resources import TorchPrecisionError
+
+                if isinstance(error, TorchPrecisionError):
+                    raise Sam3AdapterError(error.code, str(error)) from error
                 if "out of memory" in str(error).casefold():
                     raise Sam3AdapterError(
                         "out_of_memory", "SAM 3 exhausted its configured device memory."
@@ -282,6 +292,9 @@ class Sam3Adapter:
             torch_module.inference_mode(),
             torch_tf32_scope(torch_module, self.config.allow_tf32) as tf32,
         ):
+            from .resources import torch_precision_ownership
+
+            precision_owner = torch_precision_ownership(torch_module, self.config.allow_tf32)
             precision_environment = tf32_environment(self.config.allow_tf32)
             flat_queries: list[SamQuery] = []
             image_indices: list[int] = []
@@ -332,6 +345,7 @@ class Sam3Adapter:
                 request_id=item.request.request_id,
                 image_id=item.request.image_id,
                 tf32_environment=cast(dict[str, Literal["0", "1"] | None], precision_environment),
+                precision_owner=precision_owner,
                 results=tuple(
                     SamQueryResult(query_id=query.query_id, status="resource_limited")
                     for query in item.request.queries

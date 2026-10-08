@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 
 import image_correction
-from image_correction.resources import torch_tf32_scope
+from image_correction.resources import initialize_owned_torch_precision, torch_tf32_scope
 
 faulthandler.enable()
 assert (
@@ -49,14 +49,15 @@ def state() -> dict[str, object]:
 
 case, policy, exit_kind = sys.argv[1:]
 enabled = policy == "true"
-if case != "default":
-    torch.backends.cudnn.allow_tf32 = enabled
+initialize_owned_torch_precision((enabled,), "cli", torch=torch)
 if case in ("highest", "high", "medium"):
     torch.set_float32_matmul_precision(case)
 elif case == "explicit_ieee":
     torch.backends.cuda.matmul.fp32_precision = "ieee"
 elif case == "parent":
     torch.backends.fp32_precision = "tf32"
+elif case == "cuda_all":
+    torch.backends.cudnn.fp32_precision = "tf32" if enabled else "ieee"
 elif case == "cpu_bf16":
     torch.backends.mkldnn.matmul.fp32_precision = "bf16"
 elif case == "split_cudnn":
@@ -87,6 +88,7 @@ try:
                             assert leave.wait(30)
                     except BaseException as error:
                         errors.append(type(error).__name__)
+                        entered.set()
 
                 thread = threading.Thread(target=worker)
                 thread.start()
@@ -101,13 +103,14 @@ finally:
     if thread is not None:
         # Main lease has exited; the worker now owns the final restoration.
         try:
-            assert state()["cuda_matmul"] == ("tf32" if enabled else "ieee")
+            if not errors:
+                assert state()["cuda_matmul"] == ("tf32" if enabled else "ieee")
         finally:
             assert leave is not None
             leave.set()
             thread.join(30)
         assert not thread.is_alive()
-        assert not errors, errors
+        assert not errors or (enabled and errors == ["TorchPrecisionError"]), errors
 after = state()
 torch.backends.fp32_precision = "ieee"
 later_ieee = state()
@@ -123,6 +126,7 @@ print(
             "later": later,
             "later_ieee": later_ieee,
             "outcome": outcome,
+            "concurrency_refused": bool(errors),
         }
     )
 )

@@ -177,6 +177,151 @@ tests/unit/test_support_assembly.py
 - **What the next agent must do:** Fresh high-risk reviews of this delta, triage operational cuDNN prerequisite and unchanged residuals, integrate under PM ownership, run 47 blocked nodes on main with child-origin proof, then regenerate stale qualification.
 - **What must not be repeated:** Accepted runtime work, the broad run for unchanged bytes, M1-M5 or prior-attempt mutants, fabricated evidence pins, broad/inheriting-state normalization setters, GPU/model/provider calls, or a venv/junction/source-guard workaround.
 
+## Attempt 2 fix round 1 — merged first-review findings
+
+### Configuration impact (before runtime edits)
+
+Existing `allow_tf32` remains the policy setting. Add a preflight rule: every Torch route hosted in one owned process must select the same strict boolean before Torch/model loading; independent workers may select different policies. No new deployment field or material default is needed. Actual worker/server/CLI entrypoints initialize a verified, process-lifetime cuDNN op baseline once; library use without ownership refuses with `unsupported_precision_baseline`. Scope writes remain CUDA-matmul-only. Ownership evidence adds a closed `precision_owner` record (schema, PID, nonce, entrypoint, policy) to managed execution/response/service metadata, distinct from configuration-derived expected identities. Actual managed evidence with environment observations requires the marker; configuration-only/external unknown observations remain explicitly unknown. Existing profiles retain their declared false policy, and true overrides require fresh qualification.
+
+Affected paths: resources; real worker/server/CLI entrypoints and direct owned smoke entrypoints found by caller inventory; precision contracts/consumers; existing examples/operator docs; bounded test fixtures and regression tests. No model/provider/device/resource/geometry/deadline/path/artifact setting changes. All changed implementation scopes are stale; no qualification pins will be rebound.
+
+### Plan and research evidence
+
+1. Replace aggregate cuDNN observations with conv/rnn selectors; establish and read back owned baselines before model imports. Enumerate actual entrypoints and policy sets.
+2. Bind evidence to private immutable scope policy/state; retain legacy matmul observations and verify them after restoring the owned selector. Enclose mutation/publication/release in an idempotent rollback lifetime.
+3. Add production-shaped fresh-process entrypoint tests, complete-policy swaps, legacy setter siblings, one-shot interruption boundaries and the three missing Claude guard regressions. Run delta tests serially, targeted copied-tree mutants, then changed-file static checks.
+4. Update N065/config operator wording, stale scopes and row-by-row audit; clean owned scratch and hand off without Git writes.
+
+Research reused and rechecked: Torch 2.14.0+cu130 `Context.h:382-394,499-559`, CUDA backend separate legacy/new C entrypoints, op-qualified cuDNN selectors and effective inheritance; Python 3.12.10 logging extra aliases/contextmanager before-yield lifetime. Both committed first reviews are the class catalogue. Installed APIs/CPU selector experiments establish available behavior; no GPU/model/provider/network qualification is inferred.
+
+Sol acceptance conditions applied verbatim:
+
+- Fix F2 first if initialization uses new op selectors. Do not make the aggregate getter the authority for an otherwise valid per-op baseline.
+- Enumerate each actual project-owned entrypoint and preflight every policy it may execute. A CLI hosting SAM and editors with different policies must explicitly refuse that topology or use separate owned processes; do not discover the second-policy conflict after loading a model.
+- An ownership marker must originate from verified initialization, remain bound to the Torch object/process/policy, and be included in the closed evidence schema and hash scopes. Logging an unverified boolean is insufficient.
+- Define one policy per process as validated configuration behavior; existing service configurations do not automatically prove that mixed-policy in-process routes remain supported.
+- Keep baseline initialization out of library scopes. No restoration of the cuDNN DEFAULT sentinel and no broad matmul setter workaround. This design resolves F1/F2 but does not itself resolve S1/S2/S3.
+
+### Fix result and sibling sweep
+
+This section supersedes the earlier A2 operational prerequisite and review failures; earlier check tables are historical. Fix base: `f1e2cd22517861f1d92e321edb1d6c4eafee45e7`. No commit or qualification pin change.
+
+| Class | Final change / sibling sweep | Evidence |
+|---|---|---|
+| F1/F2: owned startup and uncapturable aggregate | Op-qualified conv/rnn baseline initialization, permanent for the process; readback includes unchanged parents, CUDA and independent legacy mode. Verified private PID/Torch/policy/nonce owner; idempotent same policy, second/mixed/late/poisoned/unowned refusal. No test entrypoint in the production vocabulary. | Fresh pristine Torch false/true; actual entrypoint startup with labelled downstream stops, no autouse baseline. M6/M7 killed. |
+| S1: self-authorizing evidence / aliasing | Compare the complete evidence to the private admitted policy/snapshot on every exit; logs get detached flags/environment/owner. Managed editor/SAM observations require a closed matching owner; config-only/unknown external identities remain unknown. | Whole-policy substitutions, logging alias, malformed fields/extra keys/wrong PID/Torch, typed consumer tests, explore property. M1 killed. |
+| S2: independent state omitted | Capture readable legacy matmul mode before mutation; record active observation and compare full restored snapshot. No broad setter. Unknown baseline refuses before mutation; unreadable active legacy state refuses joining. | Legacy same-policy setter from medium, false controls, original mode restoration, CPU BF16 and parent siblings. M2 killed. |
+| S3: interruption lifetime | Outer cleanup envelope precedes publication/write; per-user tokens retain restoration authority. Idempotent first/last cleanup retries a one-shot interruption; failed exact restoration poisons admission. | Sixteen fresh interruption cases: baseline/Torch/token/publication/admission and restore/discard/count boundaries, both policies. M8 killed. |
+| F3: guards unprotected | Non-last exits validate; joining drift refuses before the body; generic, CUDA/all and MKLDNN/all parents refuse before writes. Tests restore injected drift before outer cleanup so a mutant cannot be killed by the wrong assertion. | M3: DID NOT RAISE; M4: body entered; M5: CUDA/CPU parent admission. All killed. |
+| F4 / evidence freshness | README/N065 now describe permanent owned cuDNN and CUDA-only restoration. Raw SDXL child/base and FLUX generation/aggregate evidence retain closed ownership. Consumers bind configured policy; runners bind spawned PID. Leaf ownership/schema dependencies are hashed. | Leaf hash changes, qualification opposite-policy refusal, complete/distinct transient owner arrays, enclosing scope checks. M9/M10 killed. |
+
+### Actual startup inventory
+
+| Process entry / owner kind | Configured policy / preflight |
+|---|---|
+| `sam3_worker.main` / `sam3_worker` | Trusted validated adapter policy, before Torch/model load. |
+| `editor_worker.main` / `editor_worker` | Trusted validated selected backend policy, before Torch/model load. |
+| `embedding_server.serve_managed_embedding_service` / `embedding_server` | Managed embedding policy, before composition/model imports. |
+| `knowledge_server.serve_curator_service` / `knowledge_server` | Owned embedding policy only when its feature set is enabled, before composition. |
+| `cli.main` / `cli` | Confirmed in-process embedding smoke; other compute routes delegate to their owned server/qualification entry or separate worker. Artifact bootstrap only verifies/acquires bytes and has no numerical scope. |
+| `embedding_live_smoke.run_managed_embedding_live_smoke` / `embedding_live_smoke` | Validated managed embedding, before artifact verifier/model imports. |
+| `managed_service_server.serve_editor_service` / `editor_server` | Validated selected service binding, before security/composition/model-class preflight. It serves one selected route; ambiguous bindings refuse. |
+| `editor_smoke._run_child`, `flux2_smoke._run_child` / corresponding smoke kinds | Validated child backend before runtime/model imports; source/venv guards remain intact. |
+| SDXL base/service qualification parents / `editor_qualification` | Selected validated local policy before resource/model-class preflight. |
+| FLUX base/service qualification parents / `flux2_qualification` | Same; workers initialize separately. |
+| Qwen base/service/HTTP qualification wrappers / `qwen21_qualification` | Selected validated local/route policy before qualification environment/model-class preflight. |
+
+Each process executes one policy; the helper rejects a mixed policy collection before importing Torch and a second policy before another model callback. Separate workers/listeners have independent PIDs and nonces. No new configuration field: existing strict `allow_tf32` selects the lifetime rule. No baseline initialization inside `torch_tf32_scope`; no cuDNN/default/broad-matmul restoration.
+
+### Research evidence
+
+| Primary source / version | Finding / raw or summary | Class |
+|---|---|---|
+| Installed Torch 2.14.0+cu130: `backends/cudnn/__init__.py:236-242`, `cudnn/rnn.py:121-127`, `backends/__init__.py:63-78,101-119` | Conv/rnn op selectors and CUDA/all parent; setters/getters are available. Aggregate legacy getter is not the authority. Rechecked installed source. | Installed source + CPU selector tests |
+| Same Torch: `backends/cuda/__init__.py:185-186,212-213`; `include/ATen/Context.h:382-394,499-559` | Legacy/new matmul entrypoints are separate; exact capture includes legacy state and effective inheritance. DEFAULT is not a public restoration value. | Installed source; committed reviews reused |
+| Same Torch: `__init__.py:1980-1984`; fresh `normal`, `legacy`, `unobservable_overlap` cases | Independent C getter; mixed new/legacy diagnostics can be unreadable in true scopes. Only the verified diagnostic prefix is classified as active unreadability; baseline unreadability refuses. False/high overlap is actually readable. | Installed source + fresh CPU selectors; no CUDA kernels |
+| Python 3.12.10 contextmanager/logging; actual one-shot trace and logging tests | Cleanup must enclose pre-yield publication and last-user removal; logging extras can alias dictionaries. | Source reused + labelled fault injection |
+| Actual callsites / profiles / hash declarations in this delta | Parent model-class preflight and owned compute entrypoints enumerated above; all changed settings retain profile declarations. No third-party model API/parameter/dependency change. | Project source/static |
+
+### Configuration audit
+
+| Value / path | Validation | Example/profile | Override/refusal test | Literal class |
+|---|---|---|---|---|
+| Existing `segmentation.allow_tf32` | Strict bool; trusted worker config | dev, linux-h200, SAM service profiles: false | Worker fresh false/true definitions; integrated run blocked below | configurable |
+| Existing `editor.local.allow_tf32`, `local_services.<id>.allow_tf32` | Strict bool; selected route/service binding | dev, SDXL/FLUX/Qwen examples and services: false | Fresh listener/base/service/Qwen HTTP variants false/true; worker definitions; mixed/second-policy refusal | configurable |
+| Existing `knowledge.embedding.allow_tf32` | Strict bool; enabled managed route | dev, managed embedding/knowledge profiles: false | Fresh embedding/knowledge/CLI/direct smoke false/true; repeated hosts refuse before callback | configurable |
+| One policy / process, idempotent startup, no restoration | Strict policy tuple; PID/Torch identity, early initialization, poisoned-state refusal | No new field/default; uses the declared policies above | Mixed before import; both orders of second policy; detached marker/wrong PID/Torch | safety-bound |
+| cuDNN conv/rnn baseline; CUDA-only scope write | Op readback and full unchanged-state comparison | Policy selects IEEE/TF32; no hidden user choice | Pristine both policies, IEEE baseline, CUDA/CPU parent sweeps; M5-M7 | configurable policy; protocol-bound selector spellings; safety-bound write set |
+| Raw parents, CPU selectors, independent legacy mode / active observability | Closed selector/mode values; before-write capture; exact restored snapshot; opaque join refusal | Existing dtype/BF16 choices unchanged; incompatible ambient state refuses | Legacy medium setter/control, restoration, CPU drift/BF16, overlap; M2 | protocol-bound vocabulary; safety-bound capture |
+| `precision_owner` (schema/PID/policy/nonce/entrypoint) | Complete closed keys, strict PID/bool, lowercase 32 hex, actual startup origin | Actual managed evidence; config/external unknown is None | Typed editor/SAM schemas, malformed/missing/extra fields, process/Torch mismatch, property | protocol-bound schema/UUID length; safety-bound binding |
+| Qualification owner / ordered per-call owners | Closed markers; complete/distinct transient owners; configured-policy and spawned-PID binding | Generated SDXL/FLUX child and qualification reports | Array siblings and opposite-policy consumer regression; PID runner comparison source-reviewed; native runs blocked | protocol-bound fields; safety-bound binding |
+| Existing five TF32 flags and two environment observations | Strict complete equality; bound to immutable admission; stable through exit; log copies | Actual evidence; declared expected identities remain separate | Complete swap, logging aliases, environment refusal matrix/property, non-last/join drift; M1/M3/M4 | protocol-bound keys/names; safety-bound equality |
+| User count/token/first-last/poison/retry | Idempotent owned cleanup, no await in scope | No worker/concurrency/timeout/resource setting change | Sixteen one-shot boundaries + old overlap/failure tests; M8 | safety-bound |
+| Public precision refusal code and IPC allowlists | `unsupported_precision_baseline` preserved through loaders/adapters/workers | Existing APIs; no deployment default | Unowned loader before Transformers/meta preflight; worker protocol tests and source allowlist sweep | protocol-bound code; safety-bound refusal |
+| Implementation hash file lists | Ownership helper/schema in leaf and enclosing scopes | Existing artifact identities and qualification pins unchanged | Hash dependency tests and full closure tests; M9/M10 | protocol-bound scope lists; artifact-bound existing pins |
+| Other configuration dimensions | No model/family/variant/task/format/provider/path/device/dtype/budget/workers/geometry/steps/guidance/strength/seed/retry/deadline/cache/temp/output/idle change | Existing validated profiles retained | Delta caller/configuration tests; no new override needed | configurable unchanged; artifact-bound unchanged identities |
+| Test markers/getters/stops/paths/timeouts/case values | Only labelled unit fixtures or fresh-process downstream stops; no startup prerequisite supplied | No production test entrypoint or fixture fallback | New production-shaped module excluded from old ownership autouse; children run without pytest fixtures | test-only |
+
+No retained changed-path literal is an unclassified deployment choice. The policy is configurable; marker/selector/error/hash vocabulary is protocol-bound; exact capture, closed binding and cleanup rules are safety-bound; immutable existing artifact pins are artifact-bound; synthetic values are test-only.
+
+### Checks and limits
+
+All commands used canonical project Python `-B -s -X faulthandler`, disabled user site/bytecode, forward-slash source `PYTHONPATH` and pytest `-o pythonpath`, owned TEMP/TMP/Hypothesis/cache/basetemp, direct Codex slot exception, serial test commands and at most two workers. Origin was asserted in the worktree and fresh children; copied mutation runs have explicit origin controls. No model weights, downloads, network/provider calls, installs or GPU compute. Mypy follows the repository's runtime-only file scope (`pyproject.toml:57`).
+
+Reports: [.tmp/prec-a2-fix1/reports](../.tmp/prec-a2-fix1/reports). Exact command selections/options for mutation runs are in `mutants.json`, `leaf-mutants.json` and `qualification-final-mutant.json`; executed focused test file/node selections are the named test classes above and the check rows below. Common pytest options: `-n 2 -q --tb=short`, `--hypothesis-profile=explore` for precision/property selections; copied mutants use `-n 0`.
+
+| Check / report | Result and scope |
+|---|---|
+| New merged regressions plus Qwen failed-model allocation node / `new-final.txt` | 66 passed, 8 native-child skips; intermediate source before later ownership artifact/parent additions. |
+| Core precision/A2/fix1/resources / `core-final.txt` | 342 passed, 8 skips, one stale test marker failure. That exact environment/schema node passed in the caller selection after changing its test-only entrypoint to the closed production vocabulary. Core functions remain byte-identical; only four new entrypoint identifiers were added later (`core-targets-unchanged.json`). |
+| Caller selection / `callers-final.txt` | 210 passed, 5 missing-tokenizer skips; 10 stale-double failures diagnosed below. Includes local/FLUX/Qwen editors, smoke scripts, safetensors load paths, worker wire and server runner nodes. |
+| Caller corrections / `caller-corrections.txt`, `remap-double.txt` | 16 passed, one converter-import failure; after explicit converter double, all 4 selected layouts passed. Every original failure covered by the corrected focused nodes. |
+| Ownership/hash artifact selection / `owned-hash-artifacts.txt` | 125 passed, 9 skips; one over-restrictive call-order guard failed. Guard now requires complete distinct groups and owner-to-call positions without inventing a canonical report order. |
+| Qualification binding / `qualification-binding.txt` | 8 passed: corrected report, aggregation, policy substitution, owner-array siblings. |
+| Added parent entrypoints / `parent-entrypoints.txt` | 8 passed: real selected editor listener and SDXL/FLUX/Qwen base entry functions, both policies, no test baseline. |
+| Parent caller delta / `parent-callers.txt` | 75 passed; 7 missing-policy-field fixture failures. Includes managed server, both base/service qualifiers, and two Qwen runner nodes. |
+| Parent corrections / `parent-corrections.txt` | 15 passed: all seven corrected fixture nodes plus eight fresh SDXL/FLUX/Qwen service and Qwen HTTP startup cases, both policies. |
+| Copied mutation controls / `mutant-baseline-origin.txt` | 24 passed, 55 unrelated nodes deselected; exact pristine/legacy/ownership/exit/join/parent/cleanup targets. |
+| Ten unique mutants / JSON and individual M1-M10 reports | All killed by intended assertions. M1 complete evidence; M2 legacy observation; M3 non-last validation; M4 join validation; M5 CUDA/CPU parent guard; M6 second policy; M7 aggregate cuDNN getter; M8 release retry; M9 leaf ownership hash; M10 qualifier trusting its own policy. M10 replay justified by new parent initialization: copied final baseline 1 passed and mutant killed. M1-M8 targets/functions unchanged after their run; M9 hash target unchanged. |
+| Final Ruff / `ruff-final.txt` | `All checks passed!` on all 41 changed Python files. |
+| Final format / `format-final.txt` | Exact output: **`41 files already formatted`**, exit 0. |
+| Final mypy / `mypy-final.txt` | `Success: no issues found in 24 source files`, exit 0; changed runtime files, silent unchanged imports. |
+| Diff, file scope, runtime freeze | `git diff --check` clean; `runtime-freeze-fix1.json`, `stale-scopes-fix1.json`, `pm-paths.txt`. |
+
+Development failures are not acceptance evidence: initial global logging probe replacement broke pytest/root logging and an xdist worker (1 failed, 24 passed, 21 errors); diagnosed and replaced with only the module binding, not retried away. Initial legacy fixture aggregate getter caused 6 failed/319 passed/98 errors; later delta runs had 3 failed/463 passed then 1 failed/471 passed (incomplete doubles, incorrect trace occurrence, incorrect false/high overlap assumption), all corrected by focused regressions. The caller import stub exposed real Diffusers/TorchAO imports and failed before device-property access because of a test CUDA-device double; the synthetic two-key test now uses an explicit labelled converter and makes no GPU/source-converter qualification claim. Parent fixture failures lacked an existing required policy; no runtime default was added. PowerShell quoting broke one copied-origin `-c` assertion; its 24-pass run is not the accepted mutation control, which was rerun after a file-based origin assertion (24 passes). One leaf baseline filter deselected the M10 control; a separate copied final control passes. Lost transient output from the last small development selection is not counted. Raw retained reports distinguish all failures and skips; lessons updated.
+
+**Stale scopes:** all ten enumerated Qwen base/service/HTTP, served microbatch/capacity-one, FLUX HTTP/service, SDXL service, Gemini-reference and embedding-live scopes intersect this runtime delta. SDXL/FLUX base digests also changed and now include ownership/schema code. Embedding role/threshold/E3 and dependent N4/PM evidence must be regenerated against the final integration; those absent PM scripts were not edited. No approved core/hash/config/artifact pin was rebound to make old evidence pass.
+
+**not_run:**
+
+- Eight fresh positive native-child nodes: `test_real_entrypoint_owned_startup_without_test_baseline` for `sam3_worker`, `editor_worker`, `editor_smoke`, `flux2_smoke` x false/true. Canonical venv and source must share the integrated root; this worktree has no `.venv`. No junction, environment/source-guard bypass or test-supplied cuDNN state. Native qualifier PID checks are source-reviewed, not live process evidence here.
+- The earlier 30 SAM and 17 editor/launcher environment-blocked nodes remain not_run; exact inventory is the prior A2 `not-run-environment.json`. Five selected pinned-tokenizer tests skip missing local files. One embedding/editor-schema hash combination is intentionally inapplicable; it supplies no test result.
+- Remaining unselected test files/nodes, old A2/Claude mutants and unchanged mutant replays are not_run under the delta-only/no-redundancy rule. No consolidated full-suite rerun; acceptance is the bounded passing selections and corrected failing nodes above.
+- GPU fp32 CUDA matmul through cuBLAS/cuBLASLt and SDPA inside true scopes (Claude N1), real model/tokenizer/WeeLLM/embedding/SAM/editor inference, hardware fit, numerics, quality, performance, Linux, CI/full suite, network/provider/cloud and refreshed role/threshold/service qualification: not_run, outside authorized CPU scope or unavailable prerequisites. Pristine true nested/overlapping scopes explicitly refuse while active legacy state is unreadable; no serialization/substitution workaround.
+
+### Self-review coverage
+
+| Dimension | Checked / disposition |
+|---|---|
+| Correctness/API/state capture | Installed source, op-qualified hierarchy, original/active/restored legacy state; no broad setter/default restoration. |
+| Edge/failure/interruption | Before-yield publication, all exits, first/last bookkeeping, precise refusal, exact-readback poison; one-shot boundaries covered, repeated interrupts unqualified. |
+| Concurrency/nesting | Default-false overlap, conflicting policy, non-last/join drift; true opaque overlap refused before admission. |
+| Evidence/closed allowlists | Private admitted policy, detached logs, strict closed marker, wire consumers, qualification policy/PID/call binding; no invented external owner. |
+| Entry/lifecycle | Actual processes and model-class preflight parents above; baseline lifetime permanent, scopes synchronous; no started process left detached. |
+| Configuration/literals | Every row above; no new setting/material default; profiles unchanged and true override exercised. |
+| Hashes/artifacts | Leaf and enclosing ownership dependencies; all stale, no evidence/artifact rebind. |
+| Tests/mutation | Delta-only CPU/double/property/fresh selectors; ten killed classes, failed development runs and blocked native nodes separate. |
+| Security/platform | No credential access, installs/network/GPU/model weights; canonical environment, source guards retained; Linux/live checks not_run. |
+| Docs | F4 corrected in this attempt; N065/index, operator semantics and lessons updated. |
+
+### Fix-round handoff
+
+- **Current status:** REVIEWING; merged classes implemented, bounded CPU/source checks completed; fresh high-risk review and integrated native-child/GPU qualification pending. No independent-review or deployment acceptance claim.
+- **What was already done:** F1/F2/S1/S2/S3/F3/F4, producer/consumer and sibling sweeps, actual startup inventory, ten killed mutants, research/audit/hash inventory, changed-file static checks. PM file list: `pm-paths.txt` (46 files).
+- **What the next agent must do:** review only this fix delta, integrate under PM ownership, run the eight fresh native-entry definitions and prior 47 blocked nodes with canonical child-origin proof, then regenerate stale qualification and satisfy the true GPU gate before advertising it.
+- **What must not be repeated:** full suite/worktree broad replay, unchanged mutants/checks, default normalization, broad matmul setter, artificial startup prerequisites in fresh tests, source/venv workarounds, fabricated ownership/evidence pins, PM-owned/Git writes or unauthorized live work.
+- **Cleanup:** only cited small reports remain below `.tmp/prec-a2-fix1/reports`; exact removal counts in `cleanup-fix1.json`. All started test/probe processes and workers completed; no server/model was started.
+
 # Agent brief footer (append verbatim to every brief; decision 183)
 
 Rules that agents most often break. Breaking one fails the handoff.
@@ -190,7 +335,8 @@ Rules that agents most often break. Breaking one fails the handoff.
 7. **Leave nothing running:** stop every server, worker, test runner and background command you started; no detached processes after your reply.
 8. **Clean up** your own scratch before the handoff, keeping only small reports the handoff cites; never recurse through links or junctions.
 9. **Configuration:** no hardcoded deployment or user choice; every new or changed setting is validated, in the relevant example or profile, and has an override and a refusal test; classify every retained literal.
+10. **Test concurrency (decision 197):** run every pytest, mutant or probe test command through the machine-wide slot limiter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-scripts/test_slot.py -- <absolute interpreter path> -m pytest ...` (absolute paths only). It allows at most 4 test commands at once (2 while a GPU job runs); never bypass it or run test commands in parallel outside it. Exception: a Codex sandbox cannot write the shared lock directory, so Codex agents run tests directly (one test command at a time, -n at most 2) and the PM enforces the limit by scheduling at most 4 test-running agents (2 during GPU jobs).
 
 One-line form for Gemini prompts (agy accepts one line without double quotes):
 
-Rules: work and read only inside your workspace; no subagents, file explorers, web, URL or network tools, read the exact files the task names and finish in this one session; never read or mention any .secrets path; run no commands unless the task says so; do not assume - cite the file or primary source for every claim and label anything unverified as an assumption; report truthfully and list what you could not check; leave nothing running.
+Rules: work and read only inside your workspace; no subagents, file explorers, web, URL or network tools, read the exact files the task names and finish in this one session; never read or mention any .secrets path; run no commands unless the task says so; do not assume - cite the file or primary source for every claim and label anything unverified as an assumption; if the task is ambiguous, write the question instead of guessing; report truthfully and list what you could not check; leave nothing running.

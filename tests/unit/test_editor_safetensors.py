@@ -253,7 +253,6 @@ def test_loader_consumes_selected_layout(
     import torch
 
     selection = _package(tmp_path, backend, layout, monkeypatch)
-    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)  # Test-owned baseline.
     # Labelled native-support double: this test must never query a host GPU.
     monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
     monkeypatch.setattr(
@@ -294,10 +293,28 @@ def test_loader_consumes_selected_layout(
         }
     )
     original = loaders.importlib.import_module
+
+    def convert_tiny_headers(checkpoint):
+        # Labelled converter double for these two synthetic keys; no runtime import/GPU.
+        names = {"img_in.weight": "x_embedder.weight", "txt_in.weight": "context_embedder.weight"}
+        assert set(checkpoint) <= names.keys()
+        return {names[key]: value for key, value in checkpoint.items()}
+
+    converters = SimpleNamespace(
+        convert_flux2_transformer_checkpoint_to_diffusers=convert_tiny_headers
+    )
+
+    def import_double(name):
+        if name == "diffusers":
+            return fake
+        if name == "diffusers.loaders.single_file_utils":
+            return converters
+        return original(name)
+
     monkeypatch.setattr(
-        loaders.importlib,
-        "import_module",
-        lambda name: fake if name == "diffusers" else original(name),
+        loaders,
+        "importlib",
+        SimpleNamespace(import_module=import_double),
     )
     monkeypatch.setattr(loaders, "verify_pinned_diffusers", lambda _: None)
     config = SimpleNamespace(
