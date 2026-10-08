@@ -1728,6 +1728,7 @@ class CorrectionJobStore:
 
         with self.auto_reference_use(
             job_id,
+            consumer_job_id=grant.authorization.job_id,
             bundle_artifact_sha256=bundle_artifact_sha256,
             expires_at=deadline,
             now=now,
@@ -1949,6 +1950,7 @@ class CorrectionJobStore:
         expires_at: datetime,
         now: Callable[[], datetime],
         recheck: Callable[[], object] | None = None,
+        consumer_job_id: str | None = None,
     ) -> Iterator[None]:
         """Hold the job's use lease around one consumer call (``AutoReferenceUse``).
 
@@ -1958,6 +1960,8 @@ class CorrectionJobStore:
         after provider success) or its error. Purge cannot complete its drain until the
         lease exits. The lease never waits: a lease held elsewhere (a draining purge or
         another use of the job) refuses this use instead of blocking or nesting.
+        The lease and purge checks bind the storage owner; failure evidence binds the
+        independently authorized consumer, which can be an attested placement child.
         """
 
         def check() -> None:
@@ -1988,7 +1992,9 @@ class CorrectionJobStore:
                     try:
                         check()
                     except AutoReferenceRevokedError as revoked:
-                        self.record_auto_reference_revocation(job_id)
+                        self.record_auto_reference_revocation(
+                            job_id if consumer_job_id is None else consumer_job_id
+                        )
                         if interrupt is not None:
                             raise interrupt from revoked
                         raise revoked from error

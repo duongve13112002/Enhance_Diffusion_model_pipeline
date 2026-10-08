@@ -4857,10 +4857,13 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     Plan synthesis (R3-A3 attempt 2, T1): ``synthesize_mismatch_edits`` lets a keyword
     that the reference audit finds present but wrong, with no planned edit, get one
     system-composed ``mismatch_edit_operation`` edit before the review bundle is frozen.
-    ``synthesize_absent_add`` does the same for a keyword the audit finds absent, through
-    the existing Qwen placement path; it needs placement planning and is ``false`` in
-    every tracked profile until the A5 evaluation compares it on and off (user decision
-    162b). With a flag off the keyword stays text-only and caps the job.
+    ``synthesize_absent_add`` publishes a placement proposal for an absent keyword through
+    the existing Qwen path. It requires placement planning, a semantic guard and
+    ``review_required`` placement approval; only an F4-attested child executes the ADD.
+    That child uses automatic references through parent-bound authority rechecked at
+    dispatch (decision 190c). The flag stays ``false`` in every tracked profile until the
+    A5 on/off evaluation (decision 162b). With a flag off the keyword stays text-only
+    and caps the job.
     """
 
     mode: Literal["off", "auto"]

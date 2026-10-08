@@ -7,9 +7,12 @@ the span no earlier deadline check covered. These are CPU contract tests, not in
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,14 +28,17 @@ from image_correction.correction_pipeline import (
     PipelineStatus,
     SupportStatus,
 )
+from image_correction.correction_review_operator import fork_reviewed_child
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import EditorResult, EditorResultStatus, EditRequest
 from image_correction.masking import combine_masks
+from image_correction.placement_authority import RegistryResolvedPlacement
 from image_correction.support_assembly import (
     SupportAssemblyRequest,
     assemble_correction_pipeline_input,
 )
+from tests.unit.test_reviewed_placement import integrated, packet
 from tests.unit.test_support_assembly import SamExecutor, _approved, _mask, _request
 from tests.unit.test_support_preview import frozen_request
 
@@ -44,6 +50,35 @@ KINDS = ("visible", "host", "placement", "global", "plural")
 # Live SAM calls the assembler itself makes; plural support reads a frozen preview whose
 # one call happened when the preview was created.
 SAM_CALLS = {"visible": 1, "host": 1, "placement": 0, "global": 0, "plural": 1}
+
+PlacementSupport = tuple[SupportAssemblyRequest, RegistryResolvedPlacement]
+
+
+@pytest.fixture(scope="module")
+def placement_support(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PlacementSupport]:
+    """Real F4 decision and registry authority; labelled human/editor doubles only."""
+    with pytest.MonkeyPatch.context() as patch:
+        composition, fixture, _ = integrated(
+            tmp_path_factory.mktemp("deadline-placement"),
+            Path(__file__).resolve().parents[2],
+            patch,
+        )
+        try:
+            decision = fork_reviewed_child(
+                composition,
+                packet(fixture),
+                reviewer_id="deadline-reviewer",
+                evaluated_at=datetime.now(UTC),
+            )
+            child = composition.runtime.store.get_job(decision.child_job_id)
+            assert child is not None
+            auth = composition.registry.resolve(decision.authorization_id, actor_id=child.actor_id)
+            assert auth is not None
+            authority = composition.registry.resolve_placement(auth.job_id, actor_id=auth.actor_id)
+            assert isinstance(authority, RegistryResolvedPlacement)
+            yield auth.support_request, authority
+        finally:
+            asyncio.run(composition.runtime.close())
 
 
 def _build(kind: str, deadline: float | None) -> tuple[SupportAssemblyRequest, SamExecutor]:
@@ -72,16 +107,25 @@ def _clock_jump_after_mask_tail(now: list[float], at: float) -> Iterator[None]:
 
 
 def _assemble(
-    kind: str, tail_clock: float, *, deadline: float | None = SUPPORT_DEADLINE
+    kind: str,
+    tail_clock: float,
+    *,
+    placement: PlacementSupport,
+    deadline: float | None = SUPPORT_DEADLINE,
 ) -> tuple[CorrectionPipelineInput, SamExecutor, list[float]]:
     now = [START]
     request, executor = _build(kind, deadline)
+    authority = None
+    if kind == "placement":
+        request = replace(placement[0], deadline_monotonic=deadline)
+        authority = placement[1]
     with _clock_jump_after_mask_tail(now, tail_clock):
         work = assemble_correction_pipeline_input(
             request,
             sam_executor=executor,
             monotonic=lambda: now[0],
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            placement_authority=authority,
         )
     assert now[0] == tail_clock  # The labelled hook fired inside the assembler.
     return work, executor, now
@@ -118,8 +162,10 @@ def _run_on_candidate_deadline(
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_assembly_tail_past_the_support_deadline_is_refused_before_the_editor(kind: str) -> None:
-    work, executor, now = _assemble(kind, SUPPORT_DEADLINE + 1.0)
+def test_assembly_tail_past_the_support_deadline_is_refused_before_the_editor(
+    kind: str, placement_support: PlacementSupport
+) -> None:
+    work, executor, now = _assemble(kind, SUPPORT_DEADLINE + 1.0, placement=placement_support)
 
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "support_deadline_expired"
@@ -135,8 +181,10 @@ def test_assembly_tail_past_the_support_deadline_is_refused_before_the_editor(ki
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_timely_support_keeps_the_candidate_deadline_for_the_editor(kind: str) -> None:
-    work, executor, now = _assemble(kind, SUPPORT_DEADLINE - 1.0)
+def test_timely_support_keeps_the_candidate_deadline_for_the_editor(
+    kind: str, placement_support: PlacementSupport
+) -> None:
+    work, executor, now = _assemble(kind, SUPPORT_DEADLINE - 1.0, placement=placement_support)
 
     assert work.support_status is SupportStatus.READY
     assert work.edit_request is not None
@@ -152,15 +200,19 @@ def test_timely_support_keeps_the_candidate_deadline_for_the_editor(kind: str) -
     "offset,refused",
     [(-0.001, False), (0.0, True), (0.001, True)],
 )
-def test_the_completion_boundary_is_inclusive(offset: float, refused: bool) -> None:
-    work, _, _ = _assemble("placement", SUPPORT_DEADLINE + offset)
+def test_the_completion_boundary_is_inclusive(
+    offset: float, refused: bool, placement_support: PlacementSupport
+) -> None:
+    work, _, _ = _assemble("placement", SUPPORT_DEADLINE + offset, placement=placement_support)
     assert (work.support_status is SupportStatus.NEEDS_REVIEW) is refused
     assert (work.edit_request is None) is refused
 
 
 @pytest.mark.parametrize("kind", ["visible", "placement"])
-def test_without_a_support_deadline_the_completion_guard_is_inactive(kind: str) -> None:
-    work, _, _ = _assemble(kind, START + 1.0e6, deadline=None)
+def test_without_a_support_deadline_the_completion_guard_is_inactive(
+    kind: str, placement_support: PlacementSupport
+) -> None:
+    work, _, _ = _assemble(kind, START + 1.0e6, deadline=None, placement=placement_support)
     assert work.support_status is SupportStatus.READY and work.edit_request is not None
 
 
@@ -183,10 +235,10 @@ def test_a_no_op_plan_without_an_edit_request_is_not_refused_by_the_guard() -> N
     ),
 )
 def test_property_ready_with_an_edit_request_implies_the_clock_is_before_the_deadline(
-    kind: str, offset: float
+    kind: str, offset: float, placement_support: PlacementSupport
 ) -> None:
     tail_clock = SUPPORT_DEADLINE + offset
-    work, _, now = _assemble(kind, tail_clock)
+    work, _, now = _assemble(kind, tail_clock, placement=placement_support)
     expired = tail_clock >= SUPPORT_DEADLINE
     if work.support_status is SupportStatus.READY and work.edit_request is not None:
         assert now[0] < SUPPORT_DEADLINE
@@ -198,9 +250,11 @@ def test_property_ready_with_an_edit_request_implies_the_clock_is_before_the_dea
         assert editor_clock == []
 
 
-def test_a_refusal_keeps_the_bound_identity_of_the_ready_work() -> None:
-    ready, _, _ = _assemble("visible", SUPPORT_DEADLINE - 1.0)
-    refused, _, _ = _assemble("visible", SUPPORT_DEADLINE + 1.0)
+def test_a_refusal_keeps_the_bound_identity_of_the_ready_work(
+    placement_support: PlacementSupport,
+) -> None:
+    ready, _, _ = _assemble("visible", SUPPORT_DEADLINE - 1.0, placement=placement_support)
+    refused, _, _ = _assemble("visible", SUPPORT_DEADLINE + 1.0, placement=placement_support)
     for name in (
         "job_id",
         "config_sha256",

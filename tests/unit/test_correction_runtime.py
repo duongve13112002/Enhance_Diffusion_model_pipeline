@@ -1014,9 +1014,9 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["service"]["max_queue_jobs"] = 3
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     # The candidate stage must still cover support + the slowest editor route + cleanup.
-    payload["correction"]["service"]["candidate_timeout_seconds"] = 1120.0
+    payload["correction"]["service"]["candidate_timeout_seconds"] = 1440.0
     # ...and the job must cover planning plus one candidate stage per ordered route.
-    payload["correction"]["service"]["job_timeout_seconds"] = 2600.0
+    payload["correction"]["service"]["job_timeout_seconds"] = 4560.0
     payload["correction"]["service"]["request_timeout_seconds"] = 111.0
     payload["correction"]["service"]["reference_timeout_seconds"] = 77.0
     payload["correction"]["technical_verification"]["sdxl-images-edit"][
@@ -1048,14 +1048,18 @@ def test_configuration_factories_consume_non_default_operational_values(
     assert runtime.max_queue_jobs == 3
     assert candidate.max_queue_jobs == 3
     assert candidate.support_timeout_seconds == 320.0
+    assert candidate.candidate_timeout_seconds == 1440.0
+    assert runtime.job_timeout_seconds == 4560.0
     assert api.request_timeout_seconds == 111.0
     assert runtime.reference_timeout_seconds == 77.0
     assert candidate.max_edit_rounds == resolved.settings.execution.max_edit_rounds
     assert candidate.gpu_ids == resolved.settings.execution.gpu_ids
     assert profiles["sdxl-images-edit"].pixel_change_threshold == 7
-    assert [route.service_id for route in routes] == ["flux2-klein-images-edit", "sdxl-images-edit"]
+    assert [route.service_id for route in routes] == list(
+        resolved.settings.correction.candidate_policy.ordered_service_ids
+    )
     assert (
-        routes[1].resource_domain
+        routes[-1].resource_domain
         == resolved.settings.editor.services["sdxl-images-edit"].resource_domain
     )
 

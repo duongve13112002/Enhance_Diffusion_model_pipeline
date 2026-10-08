@@ -70,8 +70,9 @@ from tests.unit.test_support_assembly import _capabilities
 
 
 @pytest.fixture
-async def inherited(tmp_path, project_root, monkeypatch):
+async def inherited(tmp_path, project_root, monkeypatch, request):
     """Synthesize, publish, attest and claim using production APIs; never copy refs."""
+    decision_kind = getattr(request, "param", "accept")
     fixture = placement_fixture("A3")
     request = fixture.proposal.parent_request.model_copy(
         update={
@@ -276,14 +277,18 @@ async def inherited(tmp_path, project_root, monkeypatch):
                 schema_version="correction-placement-decision-v2",
                 proposal_id=proposal.proposal_id,
                 proposal_sha256=proposal_sha256(proposal),
-                decision="accept",
-                attestation=valid_attestation(proposal),
+                decision=decision_kind,
+                attestation=valid_attestation(proposal) if decision_kind == "accept" else None,
             ),
             reviewer_id="reviewer-1",
             evaluated_at=datetime.now(UTC),
         )
-        authorization = registry.resolve(decision.authorization_id, actor_id="actor-1")
-        assert authorization is not None
+        authorization = (
+            registry.resolve(decision.authorization_id, actor_id="actor-1")
+            if decision_kind == "accept"
+            else None
+        )
+        assert (authorization is not None) == (decision_kind == "accept")
         yield SimpleNamespace(
             composition=composition,
             proposal=proposal,
@@ -423,6 +428,57 @@ async def test_child_end_releases_parent_retention(inherited):
     store.transition(child.job_id, CorrectionJobState.CANCELLED, expected_etag=child.etag)
     sweep_auto_reference_retention(store, now=datetime.now(UTC))
     assert store.auto_reference_purge_state(value.parent.job_id) == "completed"
+
+
+@pytest.mark.parametrize("inherited", ["reject"], indirect=True)
+async def test_rejecting_proposal_ends_parent_image_retention(inherited):
+    value = inherited
+    store = value.composition.registry.store
+    assert value.authorization is None
+    assert store.placement_decision(value.proposal.proposal_id).decision == "reject"
+    assert not store.retain_placement_parent_references(value.parent.job_id, now=value.now)
+    sweep_auto_reference_retention(store, now=datetime.now(UTC))
+    assert store.auto_reference_purge_state(value.parent.job_id) == "completed"
+    assert not any(
+        (store._artifact_root / artifact.relative_path).exists()
+        for artifact in store.artifacts_for_job(value.parent.job_id)
+        if artifact.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
+    )
+
+
+@pytest.mark.parametrize("child_event", ["cancel_requested", "completed", "editor_only"])
+async def test_child_own_editor_failure_never_revokes_parent(inherited, child_event):
+    """Real authority/store, labelled failing editor; cancellation belongs to consumer."""
+    value = inherited
+    store = value.composition.registry.store
+    _, prepared = prepare(value)
+    parent_before = store.get_job(value.parent.job_id)
+    child_before = store.get_job(value.authorization.job_id)
+    failure = RuntimeError("labelled editor double failed")
+
+    def consumer():
+        if child_event == "cancel_requested":
+            store.request_cancel(child_before.job_id, expected_etag=child_before.etag)
+        elif child_event == "completed":
+            store.transition(
+                child_before.job_id, CorrectionJobState.CANCELLED, expected_etag=child_before.etag
+            )
+        raise failure
+
+    expected = RuntimeError if child_event == "editor_only" else AutoReferenceRevokedError
+    with pytest.raises(expected) as caught:
+        prepared.use.dispatch(consumer)
+    assert (caught.value if child_event == "editor_only" else caught.value.__cause__) is failure
+    parent_after = store.get_job(value.parent.job_id)
+    assert parent_after.reason_code == parent_before.reason_code
+    assert parent_after.etag == parent_before.etag
+    assert not store.placement_parent_reference_revoked(child_before.job_id)
+    assert store.auto_reference_purge_state(parent_before.job_id) == "none"
+    child_after = store.get_job(child_before.job_id)
+    if child_event != "editor_only":
+        assert child_after.reason_code == "auto_reference_authority_revoked"
+    else:
+        assert child_after.etag == child_before.etag
 
 
 async def test_parent_refusal_before_preparation_reports_authority_refusal(inherited):
