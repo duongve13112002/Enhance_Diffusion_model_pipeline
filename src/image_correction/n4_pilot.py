@@ -28,13 +28,16 @@ from image_correction.bounded_drift_realdata import (
 )
 from image_correction.bounded_drift_scoring import _digest, _guard, _object, _read, _strict_quotes
 from image_correction.model_artifacts import ArtifactVerificationError
+from image_correction.n4_binding import gpu_profile_bytes, verify_execution
 from image_correction.n4_preservation import (
     MODEL_REVISION,
     LocalMetrics,
     N4PilotSettings,
     N4ResourceError,
     approved_manifest,
+    cleanup_step,
     decode_rgb,
+    finish_errors,
     global_scores,
     prerequisites,
     primary_scores,
@@ -275,8 +278,11 @@ def run_pilot(
     if destination.exists():
         raise CalibrationError("report exists (never overwrite)")
     freeze = _object(_read(owned, freeze_path, _digest(freeze_sha256, "freeze sha256")))
+    binding = verify_execution(owned, freeze) if exploratory else None
     settings = N4PilotSettings.model_validate_json(
-        _read(owned, profile_path, _digest(profile_sha256, "profile sha256"))
+        gpu_profile_bytes(owned, profile_path, profile_sha256)
+        if exploratory
+        else _read(owned, profile_path, _digest(profile_sha256, "profile sha256"))
     )
     if freeze.get("profile_sha256") != profile_sha256:
         raise CalibrationError("frozen profile mismatch")
@@ -318,18 +324,17 @@ def run_pilot(
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=owned, capture_output=True, text=True, check=True
     ).stdout.strip()
-    if head != freeze.get("base_commit"):
+    if head != (binding["implementation_commit"] if binding else freeze.get("base_commit")):
         raise CalibrationError("code base commit differs from freeze")
+    # CPU keeps the historical archival closure; GPU uses the complete committed tree.
     code_files = (
-        *CODE_FILES,
-        settings.model_manifest,
-        *(
-            ("src/image_correction/n4_gpu.py", "scripts/n4_gpu_comparison.py")
-            if exploratory
-            else ()
-        ),
+        tuple(binding["files_sha256"]) if binding else (*CODE_FILES, settings.model_manifest)
     )
-    closure = {path: hashlib.sha256(_read(owned, owned / path)).hexdigest() for path in code_files}
+    closure = (
+        binding["files_sha256"]
+        if binding
+        else {path: hashlib.sha256(_read(owned, owned / path)).hexdigest() for path in code_files}
+    )
     code_sha = hashlib.sha256(json.dumps(closure, sort_keys=True).encode()).hexdigest()
     destination.parent.mkdir(parents=True, exist_ok=True)
     # One frozen pilot can be attempted once even if a caller changes output paths.
@@ -341,6 +346,8 @@ def run_pilot(
         )
     items: list[dict[str, Any]] = []
     backend = LocalMetrics(root, settings, owned) if not reasons else None
+    primary: BaseException | None = None
+    failures: list[tuple[str, BaseException]] = []
     try:
         for row in rows:
             eligible = row["route"] == "flux2-klein-images-edit" and row["role"] == "native_raw"
@@ -426,10 +433,15 @@ def run_pilot(
                         else "primary_computation_failed"
                     )
             items.append(item)
+    except BaseException as error:
+        primary = error
     finally:
         if backend is not None:
-            backend.close()
-    if closure != {
+            cleanup_step(failures, "pilot_close", backend.close)
+    finish_errors(primary, failures)
+    if binding:
+        verify_execution(owned, freeze)
+    elif closure != {
         path: hashlib.sha256(_read(owned, owned / path)).hexdigest() for path in code_files
     }:
         raise CalibrationError("code changed during pilot; report refused")
@@ -444,10 +456,11 @@ def run_pilot(
         "inputs": freeze["inputs"],
         "freeze_sha256": freeze_sha256,
         "profile_sha256": profile_sha256,
-        "base_commit": head,
+        "base_commit": freeze["base_commit"],
+        "gpu_execution": binding,
         "code_files_sha256": closure,
         "code_state_sha256": code_sha,
-        "code_state": "uncommitted worktree bytes",
+        "code_state": "committed GPU blobs" if binding else "uncommitted worktree bytes",
         "model_revision": freeze["model_revision"] if exploratory else MODEL_REVISION,
         "model_variant": settings.model_variant,
         "exploratory": exploratory,

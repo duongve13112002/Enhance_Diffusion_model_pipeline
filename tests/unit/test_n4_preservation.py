@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import gc
 import hashlib
@@ -24,6 +25,7 @@ from pydantic import ValidationError
 
 import image_correction.n4_pilot as pilot
 import image_correction.n4_preservation as metric
+from image_correction import n4_binding as binding_module
 from image_correction.bounded_drift_calibration import CalibrationError
 from image_correction.bounded_drift_realdata import (
     CSV_COLUMNS,
@@ -66,6 +68,586 @@ def test_import_origin() -> None:
     spec = importlib.util.find_spec("image_correction")
     assert spec is not None and spec.origin is not None
     assert Path(spec.origin).parent == ROOT / "src/image_correction"
+
+
+@pytest.fixture
+def library_double(workspace_double: tuple[Any, dict[str, int], list[str]]) -> Any:
+    """No CUDA calls: model library handles and allocator bytes are separate."""
+    torch, state, events = workspace_double
+    state["handles"] = 0
+    state["leak"] = 0
+
+    class TensorDouble:
+        def transpose(self, *args: Any) -> TensorDouble:
+            return self
+
+        def __mul__(self, other: Any) -> TensorDouble:
+            return self
+
+    def operation(name: str) -> Any:
+        def call(*args: Any, **kwargs: Any) -> TensorDouble:
+            events.append(name)
+            state.update(handles=38 * 1024**2, allocated=32 * 1024**2, reserved=32 * 1024**2)
+            return TensorDouble()
+
+        return call
+
+    def zeros(shape: Any, *, device: str, dtype: Any) -> TensorDouble:
+        assert device == "cuda" and dtype in {"float16 double", "float32 double"}
+        events.append(f"zeros:{shape}:{dtype}")
+        return TensorDouble()
+
+    def clear() -> None:
+        events.append("workspaces")
+        state["allocated"] = state["leak"]
+
+    torch.zeros, torch.matmul = zeros, operation("matmul")
+    torch.inference_mode = contextlib.nullcontext
+    torch.float16, torch.float32 = "float16 double", "float32 double"
+    torch.nn = SimpleNamespace(
+        functional=SimpleNamespace(
+            **{name: operation(name) for name in ("linear", "conv2d", "layer_norm", "softmax")}
+        )
+    )
+    torch._C._cuda_clearCublasWorkspaces = clear
+    torch.cuda.mem_get_info = lambda: (
+        128 * 1024**2 - state["handles"] - state["reserved"],
+        128 * 1024**2,
+    )
+    return torch, state, events
+
+
+@pytest.mark.parametrize("dtype", ["float16", "float32"])
+@pytest.mark.parametrize("variant", ["small", "base", "large", "giant"])
+def test_fix2_warmup_separates_library_handles_from_allocator(
+    library_double: Any, dtype: str, variant: str
+) -> None:
+    torch, state, events = library_double
+    result = metric.warmup_cuda(torch, profile(device="cuda", dtype=dtype, model_variant=variant))
+    assert result["pre"]["free_bytes"] - result["post"]["free_bytes"] == 38 * 1024**2
+    assert result["post"]["allocated_bytes"] == result["post"]["reserved_bytes"] == 0
+    assert result["model_loaded"] is False and result["dtype"] == dtype
+    assert all(name in events for name in ("matmul", "linear", "conv2d", "layer_norm", "softmax"))
+    assert events.index("workspaces") < events.index("empty")
+    state.update(allocated=33554432, reserved=33554432)
+    metric.release_cuda(torch)
+    assert metric.cuda_memory(torch) == result["post"]
+
+
+@pytest.mark.parametrize("stage", ["pre_allocated", "pre_reserved", "post_leak"])
+def test_fix2_warmup_cannot_hide_allocator_ownership(library_double: Any, stage: str) -> None:
+    torch, state, _ = library_double
+    if stage == "pre_allocated":
+        state["allocated"] = 1
+    elif stage == "pre_reserved":
+        state["reserved"] = 1
+    else:
+        state["leak"] = 1
+    with pytest.raises(metric.N4ResourceError, match="allocator ownership"):
+        metric.warmup_cuda(torch, profile(device="cuda"))
+
+
+@pytest.mark.parametrize("later", ["threads", "workspace", "both"])
+def test_fix2_close_cross_scope_first_interrupt(workspace_double: Any, later: str) -> None:
+    torch, _, events = workspace_double
+    first = KeyboardInterrupt("first move interrupt")
+
+    def move(**kwargs: Any) -> None:
+        events.append("move")
+        raise first
+
+    def fail() -> None:
+        raise RuntimeError("later cleanup failure")
+
+    backend = object.__new__(metric.LocalMetrics)
+    backend.torch, backend.settings = torch, profile(device="cuda")
+    backend.old_threads, backend.closed, backend.release = 8, False, {}
+    backend.vram_before = metric.cuda_memory(torch)
+    backend.model = SimpleNamespace(to=move)
+    if later in {"threads", "both"}:
+        torch.set_num_threads = lambda count: fail()
+    if later in {"workspace", "both"}:
+        torch._C._cuda_clearCublasWorkspaces = fail
+    with pytest.raises(KeyboardInterrupt) as caught:
+        backend.close()
+    assert caught.value is first
+    failures = caught.value.n4_cleanup_failures  # type: ignore[attr-defined]
+    assert failures[0] == ("model_cpu", first)
+    assert len(failures) >= 2 and "empty" in events
+    assert not hasattr(backend, "model")
+
+
+def test_fix2_pilot_cross_scope_first_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = report_fixture(tmp_path, monkeypatch)
+    first = KeyboardInterrupt("first extraction interrupt")
+    events: list[str] = []
+
+    class InterruptedDouble:
+        def __init__(self, *args: Any) -> None:
+            pass
+
+        def extract(self, rgb: Any) -> Any:
+            raise first
+
+        def close(self) -> None:
+            events.append("close")
+            raise metric.N4ReleaseError("later release error")
+
+    monkeypatch.setattr(pilot, "LocalMetrics", InterruptedDouble)
+    monkeypatch.setattr(pilot, "prerequisites", lambda *a: [])
+    with pytest.raises(KeyboardInterrupt) as caught:
+        pilot.run_pilot(**options)
+    assert caught.value is first and events == ["close"]
+    assert first.n4_cleanup_failures[0][0] == "pilot_close"  # type: ignore[attr-defined]
+
+
+def test_fix2_constructor_cross_scope_first_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace_double: Any
+) -> None:
+    torch, _, events = workspace_double
+    first = KeyboardInterrupt("first load interrupt")
+
+    def load(*args: Any, **kwargs: Any) -> None:
+        raise first
+
+    def fail() -> None:
+        raise RuntimeError("later workspace error")
+
+    torch.get_num_threads = lambda: 8
+    torch.float32 = "labelled float32"
+    torch._C._cuda_clearCublasWorkspaces = fail
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(Dinov2Model=SimpleNamespace(from_pretrained=load)),
+    )
+    monkeypatch.setitem(sys.modules, "pytorch_msssim", SimpleNamespace(ms_ssim=lambda *a: 1))
+    monkeypatch.setattr(metric, "prerequisites", lambda *a: [])
+    monkeypatch.setattr(
+        metric, "approved_manifest", lambda *a: SimpleNamespace(destination="models/x")
+    )
+    monkeypatch.setattr(metric, "warmup_cuda", lambda *a: {"post": metric.cuda_memory(torch)})
+    with pytest.raises(KeyboardInterrupt) as caught:
+        metric.LocalMetrics(tmp_path, profile(device="cuda"))
+    assert caught.value is first and "empty" in events and "threads:8" in events
+
+
+def test_fix2_gpu_peak_interrupt_and_later_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace_double: Any
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    torch, _, events = workspace_double
+
+    def peak() -> None:
+        raise KeyboardInterrupt("first peak interrupt")
+
+    def release() -> None:
+        raise RuntimeError("later workspace error")
+
+    torch.cuda.max_memory_allocated = peak
+    torch._C._cuda_clearCublasWorkspaces = release
+    monkeypatch.setattr(gpu, "_torch", lambda: torch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="test-driver"))
+
+    def run(**kwargs: Any) -> dict[str, Any]:
+        report = {"experiment_status": "diagnostics_only", "items": [], "strata": []}
+        kwargs["output"].write_text(json.dumps(report))
+        return report
+
+    monkeypatch.setattr(gpu, "run_pilot", run)
+    report = gpu.run_gpu(**options)
+    assert report["status"] == "failed_release" and report["error"]["type"] == "KeyboardInterrupt"
+    assert (
+        report["interrupt"] == "KeyboardInterrupt"
+        and report["cleanup_failures"][0]["owner"] == "peak"
+    )
+    assert "empty" in events and report["vram_after"] is not None
+
+
+@pytest.fixture
+def binding_double(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Labelled Git blob/clean-tree double; no commits or project Git mutations."""
+    files = {
+        "src/image_correction/masking.py": (ROOT / "src/image_correction/masking.py").read_bytes(),
+        "src/image_correction/extra.py": b"pass\n",
+        "scripts/run.py": b"pass\n",
+        "configs/evaluation/profile.json": b'{\n  "dtype": "float16"\n}\n',
+    }
+    for name, data in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    state = {"status": b"", "untracked": b""}
+    tree = b""
+    payload = b""
+    for name, data in files.items():
+        oid = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest().encode()
+        tree += b"100644 blob " + oid + b"\t" + name.encode() + b"\0"
+        payload += oid + b" blob " + str(len(data)).encode() + b"\n" + data + b"\n"
+
+    def git(root: Path, *args: str) -> bytes:
+        if args == ("rev-parse", "--show-toplevel"):
+            return str(root).encode()
+        return {
+            "rev-parse": b"a" * 40,
+            "status": state["status"],
+            "ls-files": state["untracked"],
+            "ls-tree": tree,
+        }[args[0]]
+
+    monkeypatch.setattr(binding_module, "_git", git)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=payload))
+    return tmp_path, files, state
+
+
+@pytest.mark.parametrize("attack", ["inverted_mask", "untracked", "modified", "commit", "map"])
+def test_fix2_full_binding_refuses_class_attacks(binding_double: Any, attack: str) -> None:
+    root, _, state = binding_double
+    seal = {"gpu_execution": binding_module.execution_binding(root, "a" * 40)}
+    assert "src/image_correction/extra.py" in seal["gpu_execution"]["files_sha256"]
+    if attack == "inverted_mask":
+        (root / "src/image_correction/masking.py").write_bytes(
+            b"def decode(mask):\n    return ~mask\n"
+        )
+    elif attack == "untracked":
+        state["untracked"] = b"src/image_correction/attack.py\n"
+    elif attack == "modified":
+        state["status"] = b" M configs/evaluation/profile.json\n"
+    elif attack == "commit":
+        seal["gpu_execution"]["implementation_commit"] = "b" * 40
+    else:
+        del seal["gpu_execution"]["files_sha256"]["src/image_correction/extra.py"]
+    with pytest.raises(binding_module.N4BindingError):
+        binding_module.verify_execution(root, seal)
+
+
+def test_fix2_real_inverted_mask_attack_is_bound(
+    binding_double: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import bounded_drift_calibration as calibration
+
+    root, files, _ = binding_double
+    seal = {"gpu_execution": binding_module.execution_binding(root, "a" * 40)}
+    path = root / "src/image_correction/masking.py"
+    attack = b"""
+_original_validator = validate_mask_png
+def validate_mask_png(png, *, width, height):
+    original = _original_validator(png, width=width, height=height)
+    with Image.open(io.BytesIO(original.png)) as image:
+        inverse = ImageChops.invert(image.convert("L"))
+        encoded = encode_binary_mask(inverse)
+    return _original_validator(encoded, width=width, height=height)
+"""
+    path.write_bytes(files["src/image_correction/masking.py"] + attack)
+    spec = importlib.util.spec_from_file_location("image_correction.masking_attack", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    assert module.__file__ is not None and Path(module.__file__) == path
+    with Image.new("L", (4, 4), 0) as image, io.BytesIO() as stream:
+        image.putpixel((0, 0), 255)
+        image.save(stream, format="PNG")
+        png = stream.getvalue()
+    assert np.count_nonzero(calibration.decode_mask(png, width=4, height=4)) == 1
+    monkeypatch.setattr(calibration, "validate_mask_png", module.validate_mask_png)
+    assert np.count_nonzero(calibration.decode_mask(png, width=4, height=4)) == 15
+    with pytest.raises(binding_module.N4BindingError, match=r"masking\.py"):
+        binding_module.verify_execution(root, seal)
+
+
+def test_fix2_committed_hashes_are_checkout_eol_independent(binding_double: Any) -> None:
+    root, files, _ = binding_double
+    original = binding_module.execution_binding(root, "a" * 40)
+    for name, data in files.items():
+        (root / name).write_bytes(data.replace(b"\n", b"\r\n"))
+    assert binding_module.execution_binding(root, "a" * 40) == original
+    name = "configs/evaluation/profile.json"
+    assert binding_module.gpu_profile_bytes(root, Path(name), sha(files[name])) == files[name]
+
+
+@pytest.mark.parametrize("target", ["primary_cpu_report", "prior_failed_gpu_report"])
+@pytest.mark.parametrize("attack", ["missing", "changed", "wrong_identity"])
+def test_fix2_predecessor_bytes_verified_before_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, attack: str
+) -> None:
+    frozen = "b" * 64
+    predecessors = {}
+    for name in ("primary_cpu_report", "prior_failed_gpu_report"):
+        relative = f".tmp/canonical/{name}.json"
+        data = json.dumps(
+            {"freeze_sha256": frozen, "device": "cpu", "status": "failed_release"}
+        ).encode()
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        predecessors[name] = (relative, sha(data))
+    monkeypatch.setattr(binding_module, "PREDECESSORS", predecessors)
+    assert binding_module.predecessor_binding(tmp_path, frozen)
+    relative, _digest_value = predecessors[target]
+    path = tmp_path / relative
+    if attack == "missing":
+        path.unlink()
+    elif attack == "changed":
+        # Keep every parsed identity unchanged: only the byte digest detects this.
+        path.write_bytes(path.read_bytes() + b" \n")
+    else:
+        data = json.dumps({"device": "cuda", "status": "diagnostics_only"}).encode()
+        path.write_bytes(data)
+        predecessors[target] = (relative, sha(data))
+    with pytest.raises((binding_module.N4BindingError, OSError)):
+        binding_module.predecessor_binding(tmp_path, frozen)
+
+
+def test_fix2_preimport_failure_records_binding_without_project_import(binding_double: Any) -> None:
+    root, _, _ = binding_double
+    seal: dict[str, Any] = {
+        "base_commit": "archival-base",
+        "gpu_execution": binding_module.execution_binding(root, "a" * 40),
+    }
+    path = root / "freeze.json"
+    path.write_text(json.dumps(seal))
+    del seal["gpu_execution"]["files_sha256"]["src/image_correction/extra.py"]
+    path.write_text(json.dumps(seal))
+    with pytest.raises(binding_module.N4BindingError):
+        binding_module.preimport(
+            [
+                "run",
+                "--code-root",
+                str(root),
+                "--implementation-commit",
+                "a" * 40,
+                "--freeze",
+                str(path),
+                "--freeze-sha256",
+                sha(path.read_bytes()),
+                "--output",
+                ".tmp/calibration/failed.json",
+            ],
+            root,
+        )
+    report = json.loads((root / ".tmp/calibration/failed.json").read_bytes())
+    assert report["status"] == "failed_binding" and report["model_loaded"] is False
+    assert report["gpu_execution"] == seal["gpu_execution"] and report["observed_gpu_execution"]
+
+
+def test_fix2_gpu_pilot_refuses_binding_before_prerequisites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = gpu_fixture(tmp_path, monkeypatch)
+    del options["driver_timeout_seconds"]
+
+    def refuse(*args: Any) -> Any:
+        raise binding_module.N4BindingError("mask implementation changed")
+
+    monkeypatch.setattr(pilot, "verify_execution", refuse)
+    monkeypatch.setattr(
+        pilot, "prerequisites", lambda *a: pytest.fail("binding must precede prerequisites")
+    )
+    with pytest.raises(binding_module.N4BindingError):
+        pilot.run_pilot(**options, exploratory=True)
+
+
+def test_fix2_pm_script_is_small_only_with_after_exit_gate() -> None:
+    script = (ROOT / "scripts/n4_gpu_release_fix2.ps1").read_text()
+    assert "$profile =" not in script.lower()
+    assert "--detach $gpuWt $ImplementationCommit" in script
+    assert "r3-n4-gpu-small.json" in script and "r3-n4-gpu-base.json" not in script
+    assert script.index("$runExit = $LASTEXITCODE") < script.index("$processMemory = @(")
+    assert "PM post-exit no process memory: PASS" in script
+    assert "throw 'Post-exit process memory remains or is unmeasurable; stop'" in script
+    assert "$env:CUDA_VISIBLE_DEVICES = [string]$VisibleGpuId" in script
+    assert "--driver-timeout-seconds $DriverTimeoutSeconds" in script
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PM script parameter adapter")
+def test_fix2_pm_parameters_override_in_child_shell(tmp_path: Path) -> None:
+    """Execute only the parameter header; no Git mutation, GPU or run command."""
+    header = (ROOT / "scripts/n4_gpu_release_fix2.ps1").read_text().split("# Invoke only", 1)[0]
+    script = tmp_path / "parameters-only.ps1"
+    script.write_text(
+        header + "\n@{root=$ProjectRoot; commit=$ImplementationCommit; "
+        "worktree=$RunWorktree; timeout=$DriverTimeoutSeconds; "
+        "gpu=$VisibleGpuId} | ConvertTo-Json\n"
+    )
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [
+            str(powershell),
+            "-NoProfile",
+            "-File",
+            str(script),
+            "-ProjectRoot",
+            str(tmp_path),
+            "-ImplementationCommit",
+            "a" * 40,
+            "-RunWorktree",
+            str(tmp_path / "alternate"),
+            "-DriverTimeoutSeconds",
+            "0.7",
+            "-VisibleGpuId",
+            "3",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    values = json.loads(result.stdout)
+    assert values == {
+        "root": str(tmp_path),
+        "commit": "a" * 40,
+        "worktree": str(tmp_path / "alternate"),
+        "timeout": 0.7,
+        "gpu": 3,
+    }
+
+
+@pytest.mark.parametrize("residue", ["none", "device", "allocator"])
+def test_fix2_gpu_warmed_baseline_remains_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, library_double: Any, residue: str
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    torch, state, _ = library_double
+    monkeypatch.setattr(gpu, "_torch", lambda: torch)
+    monkeypatch.setattr(gpu, "warmup_cuda", metric.warmup_cuda)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="test-driver"))
+
+    def run(**kwargs: Any) -> dict[str, Any]:
+        state.update(allocated=33554432, reserved=33554432)
+        if residue == "device":
+            state["handles"] += 1
+        elif residue == "allocator":
+            state["leak"] = 1
+        report = {"experiment_status": "diagnostics_only", "items": [], "strata": []}
+        kwargs["output"].write_text(json.dumps(report))
+        return report
+
+    monkeypatch.setattr(gpu, "run_pilot", run)
+    report = gpu.run_gpu(**options)
+    assert (
+        report["warmup"]["pre"]["free_bytes"] - report["warmup"]["post"]["free_bytes"]
+        == 38 * 1024**2
+    )
+    assert report["vram_before"] == report["warmup"]["post"]
+    assert report["status"] == ("diagnostics_only" if residue == "none" else "failed_release")
+    assert report["allocator_returned_to_baseline"] is (residue != "allocator")
+    assert report["device_free_returned_to_baseline"] is (residue == "none")
+
+
+def test_fix2_gpu_first_error_and_later_interrupt_both_retained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace_double: Any
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    torch, _, events = workspace_double
+
+    def first(**kwargs: Any) -> Any:
+        raise ValueError("first model error")
+
+    def later() -> None:
+        raise KeyboardInterrupt("later peak interrupt")
+
+    torch.cuda.max_memory_allocated = later
+    monkeypatch.setattr(gpu, "_torch", lambda: torch)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="test-driver"))
+    monkeypatch.setattr(gpu, "run_pilot", first)
+    report = gpu.run_gpu(**options)
+    assert report["status"] == "failed_release" and report["error"]["type"] == "ValueError"
+    assert report["interrupt"] == "KeyboardInterrupt" and "empty" in events
+
+
+def test_fix2_gpu_failed_release_cli_is_nonzero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from image_correction import n4_gpu as gpu
+
+    monkeypatch.setattr(gpu, "execution_binding", lambda *a: {"test_only": True})
+    monkeypatch.setattr(
+        gpu, "run_gpu", lambda **kw: {"status": "failed_release", "variant": "small"}
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "n4",
+            "run",
+            *[
+                part
+                for name in (
+                    "project-root",
+                    "code-root",
+                    "freeze",
+                    "freeze-sha256",
+                    "profile",
+                    "profile-sha256",
+                    "output",
+                    "implementation-commit",
+                )
+                for part in ("--" + name, "unused")
+            ],
+            "--driver-timeout-seconds",
+            "0.7",
+        ],
+    )
+    assert gpu.main() == 3
+
+
+def test_fix2_gpu_profile_accepts_crlf_with_committed_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace_double: Any
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    options = gpu_fixture(tmp_path, monkeypatch)
+    data = options["profile_path"].read_bytes()
+    # Keep the seal/profile digest over LF bytes while materializing a CRLF checkout.
+    decoded = json.loads(data)
+    lf = (json.dumps(decoded, indent=2) + "\n").encode()
+    options["profile_path"].write_bytes(lf.replace(b"\n", b"\r\n"))
+    options["profile_sha256"] = sha(lf)
+    seal = json.loads(options["freeze_path"].read_bytes())
+    seal["profile_sha256"] = sha(lf)
+    options["freeze_path"].write_text(json.dumps(seal))
+    options["freeze_sha256"] = sha(options["freeze_path"].read_bytes())
+    torch, _, _ = workspace_double
+    torch.cuda.is_available = lambda: False
+    monkeypatch.setattr(gpu, "_torch", lambda: torch)
+    assert gpu.run_gpu(**options)["status"] == "skipped_no_cuda"
+
+
+@pytest.mark.parametrize("predecessor", ["primary_cpu_report", "prior_failed_gpu_report"])
+def test_fix2_seal_verifies_predecessors_before_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, predecessor: str
+) -> None:
+    from image_correction import n4_gpu as gpu
+
+    monkeypatch.setattr(gpu, "execution_binding", lambda *a: {"test_only": True})
+
+    def refuse(*args: Any) -> Any:
+        raise binding_module.N4BindingError("canonical predecessor digest mismatch: " + predecessor)
+
+    monkeypatch.setattr(gpu, "predecessor_binding", refuse)
+    monkeypatch.setattr(
+        gpu, "approved_manifest", lambda *a: pytest.fail("predecessor gate is first")
+    )
+    with pytest.raises(binding_module.N4BindingError, match=predecessor):
+        gpu.seal_gpu(
+            project_root=tmp_path,
+            code_root=tmp_path,
+            implementation_commit="a" * 40,
+            primary_freeze=Path("unread"),
+            primary_freeze_sha256="b" * 64,
+            primary_profile=Path("unread"),
+            profile_path=Path("unread"),
+            profile_sha256="b" * 64,
+            output=Path("unwritten"),
+        )
 
 
 @pytest.mark.parametrize("field", list(json.loads(PROFILE.read_bytes())))
@@ -894,6 +1476,7 @@ def test_cuda_lifecycle_and_dtype_double(
             kwargs = kwargs | {"device": "cpu"}
         return original_tensor(*args, **kwargs)
 
+    monkeypatch.setattr(metric, "warmup_cuda", lambda t, s: {"post": metric.cuda_memory(t)})
     monkeypatch.setattr(torch.Tensor, "to", cpu_to)
     monkeypatch.setattr(torch, "tensor", cpu_tensor)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -976,13 +1559,35 @@ def test_cuda_lifecycle_and_dtype_double(
 
 
 def gpu_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from image_correction import n4_gpu as gpu
+
     options = report_fixture(tmp_path, monkeypatch)
+    binding = {
+        "implementation_commit": "synthetic-base",
+        "files_sha256": {
+            "src/image_correction/n4_gpu.py": "b" * 64,
+            "src/image_correction/masking.py": "c" * 64,
+        },
+        "code_state_sha256": "d" * 64,
+    }
+    monkeypatch.setattr(gpu, "verify_execution", lambda *a: binding)
+    monkeypatch.setattr(pilot, "verify_execution", lambda *a: binding)
+    monkeypatch.setattr(
+        gpu,
+        "warmup_cuda",
+        lambda torch, settings: {
+            "pre": metric.cuda_memory(torch),
+            "post": metric.cuda_memory(torch),
+            "model_loaded": False,
+        },
+    )
     settings = profile(device="cuda", dtype="float16", batch_size=2)
     options["profile_path"].write_text(settings.model_dump_json())
     options["profile_sha256"] = sha(options["profile_path"].read_bytes())
     seal = json.loads(options["freeze_path"].read_bytes())
     seal.update(
         stage="ready_for_gpu_comparison",
+        gpu_execution=binding,
         profile_sha256=options["profile_sha256"],
         model_variant="small",
         exploratory=True,
@@ -1093,6 +1698,8 @@ def test_gpu_seal_definitions_and_digest_binding(
     from image_correction import n4_gpu as gpu
 
     root = tmp_path
+    monkeypatch.setattr(gpu, "execution_binding", lambda *a: {"implementation_commit": "a" * 40})
+    monkeypatch.setattr(gpu, "predecessor_binding", lambda *a: {"test_only": True})
     primary = profile().model_dump(mode="json")
     primary_path = root / "primary-profile.json"
     primary_path.write_text(json.dumps(primary))
@@ -1111,6 +1718,8 @@ def test_gpu_seal_definitions_and_digest_binding(
     )
     options: dict[str, Any] = {
         "code_root": root,
+        "project_root": root,
+        "implementation_commit": "a" * 40,
         "primary_freeze": freeze_path,
         "primary_freeze_sha256": sha(freeze_path.read_bytes()),
         "primary_profile": primary_path,
@@ -1128,7 +1737,7 @@ def test_gpu_seal_definitions_and_digest_binding(
     with pytest.raises(CalibrationError, match="metric definitions"):
         gpu.seal_gpu(**options)
     options["profile_sha256"] = "0" * 64
-    with pytest.raises(CalibrationError):
+    with pytest.raises(ValueError):
         gpu.seal_gpu(**options)
 
 
@@ -1355,7 +1964,8 @@ def test_close_workspace_failure_remains_strict_double(
     if not api_missing:
         assert backend.release["allocator_returned_to_baseline"] is False
     else:
-        assert not backend.release
+        assert backend.release["cleanup_failures"]
+        assert backend.release["allocator_returned_to_baseline"] is False
 
 
 @pytest.mark.parametrize("stage", ["collect", "synchronize", "workspaces", "empty_cache"])
@@ -1436,13 +2046,14 @@ def test_gpu_finally_releases_workspace_double(
     if release_fault is not None or outcome == "peak_interrupt":
         assert report["status"] == "failed_release"
         if release_fault == "missing":
-            assert report["release_error"] == "N4ReleaseError"
-            assert "_cuda_clearCublasWorkspaces" in report["release_error_reason"]
+            assert any(
+                "_cuda_clearCublasWorkspaces" in f["owner"] for f in report["cleanup_failures"]
+            )
         elif release_fault == "persist" and outcome != "peak_interrupt":
             assert report["allocator_returned_to_baseline"] is False
             assert report["device_free_returned_to_baseline"] is False
         else:
-            assert report["release_error"] == "KeyboardInterrupt"
+            assert report["interrupt"] == "KeyboardInterrupt"
     else:
         assert (
             report["status"]

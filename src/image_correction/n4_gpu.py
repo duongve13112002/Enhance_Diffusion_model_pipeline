@@ -13,12 +13,21 @@ from typing import Any
 
 from image_correction.bounded_drift_calibration import CalibrationError
 from image_correction.bounded_drift_scoring import _digest, _guard, _object, _read
+from image_correction.n4_binding import (
+    execution_binding,
+    gpu_profile_bytes,
+    predecessor_binding,
+    verify_execution,
+)
 from image_correction.n4_pilot import ingest_archive, run_pilot
 from image_correction.n4_preservation import (
     N4PilotSettings,
     approved_manifest,
+    cleanup_step,
     cuda_memory,
+    error_evidence,
     release_cuda,
+    warmup_cuda,
 )
 
 # Protocol-bound: computational changes permitted without changing frozen metrics.
@@ -48,6 +57,8 @@ def _write(root: Path, path: Path, value: dict[str, Any]) -> None:
 def seal_gpu(
     *,
     code_root: Path,
+    project_root: Path,
+    implementation_commit: str,
     primary_freeze: Path,
     primary_freeze_sha256: str,
     primary_profile: Path,
@@ -57,12 +68,14 @@ def seal_gpu(
 ) -> dict[str, Any]:
     """Artifact/compute-only continuation of the single registered CPU primary."""
     root = Path(code_root.absolute())
+    binding = execution_binding(root, implementation_commit)
+    predecessors = predecessor_binding(project_root, primary_freeze_sha256)
     freeze = _object(_read(root, primary_freeze, _digest(primary_freeze_sha256, "primary freeze")))
     primary = _object(
         _read(root, primary_profile, _digest(freeze["profile_sha256"], "primary profile"))
     )
     settings = N4PilotSettings.model_validate_json(
-        _read(root, profile_path, _digest(profile_sha256, "GPU profile"))
+        gpu_profile_bytes(root, profile_path, profile_sha256)
     )
     if freeze.get("stage") != "ready_for_cpu_pilot" or settings.device != "cuda":
         raise CalibrationError("GPU seal requires a CPU primary seal and CUDA profile")
@@ -78,6 +91,10 @@ def seal_gpu(
     )
     freeze.update(
         stage="ready_for_gpu_comparison",
+        gpu_execution=binding,
+        predecessors=predecessors,
+        continuation_protocol="n4-gpu-continuation-v2",
+        reviewed_implementation_commit=implementation_commit,
         profile_sha256=profile_sha256,
         primary_freeze_sha256=primary_freeze_sha256,
         model_variant=settings.model_variant,
@@ -118,7 +135,7 @@ def run_gpu(
         raise CalibrationError("GPU output must be create-only under worktree .tmp/calibration")
     freeze = _object(_read(root, freeze_path, _digest(freeze_sha256, "GPU freeze")))
     settings = N4PilotSettings.model_validate_json(
-        _read(root, profile_path, _digest(profile_sha256, "GPU profile"))
+        gpu_profile_bytes(root, profile_path, profile_sha256)
     )
     if (
         settings.device != "cuda"
@@ -146,7 +163,7 @@ def run_gpu(
         },
     )
     report: dict[str, Any] = {
-        "schema_version": "n4-gpu-comparison-v1",
+        "schema_version": "n4-gpu-comparison-v2",
         "status": "not_run",
         "variant": settings.model_variant,
         "exploratory": True,
@@ -167,6 +184,11 @@ def run_gpu(
             "torch": None,
             "cuda_runtime": None,
         },
+        "warmup": None,
+        "gpu_execution": freeze.get("gpu_execution"),
+        "base_commit": freeze.get("base_commit"),
+        "predecessors": freeze.get("predecessors"),
+        "cleanup_failures": [],
         "vram_before": None,
         "vram_peak": None,
         "vram_after": None,
@@ -183,7 +205,10 @@ def run_gpu(
     available = False
     before = None
     torch = None
+    primary: BaseException | None = None
+    failures: list[tuple[str, BaseException]] = []
     try:
+        verify_execution(root, freeze)
         torch = _torch()
         report["environment"].update(torch=str(torch.__version__), cuda_runtime=torch.version.cuda)
         if not torch.cuda.is_available():
@@ -192,7 +217,8 @@ def run_gpu(
             raise CalibrationError("exactly one visible CUDA device required")
         else:
             available = True
-            before = cuda_memory(torch)
+            report["warmup"] = warmup_cuda(torch, settings)
+            before = report["warmup"]["post"]
             report["vram_before"] = before
             torch.cuda.reset_peak_memory_stats()
             report["environment"]["gpu_name"] = torch.cuda.get_device_name()
@@ -226,23 +252,25 @@ def run_gpu(
             report["pilot_report_sha256"] = hashlib.sha256(_read(root, metrics_path)).hexdigest()
             report["strata"] = metrics["strata"]
     except (Exception, KeyboardInterrupt) as error:
+        primary = error
+        if report["warmup"] is None:
+            report["warmup"] = getattr(error, "n4_warmup_report", None)
         report["status"] = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
-        report["error"] = {
-            "type": type(error).__name__,
-            "reason": str(error)
-            if isinstance(error, CalibrationError)
-            else "GPU/setup execution failed",
-        }
+        report["error"] = error_evidence(error)
+        failures.extend(getattr(error, "n4_cleanup_failures", []))
     finally:
         if available and torch is not None:
-            try:
-                try:
-                    report["vram_peak"] = {
-                        "allocated_bytes": int(torch.cuda.max_memory_allocated()),
-                        "reserved_bytes": int(torch.cuda.max_memory_reserved()),
-                    }
-                finally:
-                    release_cuda(torch)
+
+            def peak() -> None:
+                report["vram_peak"] = {
+                    "allocated_bytes": int(torch.cuda.max_memory_allocated()),
+                    "reserved_bytes": int(torch.cuda.max_memory_reserved()),
+                }
+
+            cleanup_step(failures, "peak", peak)
+            cleanup_step(failures, "cuda_release", lambda: release_cuda(torch))
+
+            def measure() -> None:
                 after = cuda_memory(torch)
                 report["vram_after"] = after
                 released = before is not None and all(
@@ -252,13 +280,29 @@ def run_gpu(
                 device_released = before is not None and after["free_bytes"] >= before["free_bytes"]
                 report["device_free_returned_to_baseline"] = device_released
                 if not released or not device_released:
-                    report["status"] = "failed_release"
-            except (Exception, KeyboardInterrupt) as error:
-                report["status"] = "failed_release"
-                report["release_error"] = type(error).__name__
-                report["release_error_reason"] = (
-                    str(error) if isinstance(error, CalibrationError) else "CUDA release failed"
-                )
+                    raise CalibrationError("strict CUDA release baseline not restored")
+
+            cleanup_step(failures, "measurement", measure)
+        cleanup_step(failures, "execution_postflight", lambda: verify_execution(root, freeze))
+        if failures:
+            report["status"] = "failed_release"
+            report["cleanup_failures"] = [
+                {"owner": name, "type": type(error).__name__} for name, error in failures
+            ]
+            first = primary or failures[0][1]
+            if report["error"] is None:
+                report["error"] = error_evidence(first)
+            report["release_error"] = type(failures[0][1]).__name__
+            report["release_error_reason"] = (
+                str(failures[0][1])
+                if isinstance(failures[0][1], CalibrationError)
+                else "owned release/postflight operation failed"
+            )
+        interrupts = ([primary] if primary is not None else []) + [error for _, error in failures]
+        report["interrupt"] = next(
+            (type(error).__name__ for error in interrupts if isinstance(error, KeyboardInterrupt)),
+            None,
+        )
     _write(root, output, report)
     return report
 
@@ -269,6 +313,8 @@ def main() -> int:
     seal = commands.add_parser("seal")
     for name in (
         "code-root",
+        "project-root",
+        "implementation-commit",
         "primary-freeze",
         "primary-freeze-sha256",
         "primary-profile",
@@ -288,12 +334,15 @@ def main() -> int:
         "output",
     ):
         run.add_argument("--" + name, required=True)
+    run.add_argument("--implementation-commit", required=True)
     run.add_argument("--driver-timeout-seconds", type=float, required=True)
     args = parser.parse_args()
     try:
         if args.command == "seal":
             seal_gpu(
                 code_root=Path(args.code_root),
+                project_root=Path(args.project_root),
+                implementation_commit=args.implementation_commit,
                 primary_freeze=Path(args.primary_freeze),
                 primary_freeze_sha256=args.primary_freeze_sha256,
                 primary_profile=Path(args.primary_profile),
@@ -303,6 +352,8 @@ def main() -> int:
             )
             print(json.dumps({"status": "sealed", "selected": False, "promoted": False}))
             return 0
+        # Also enforce the explicit CLI commit when main is called without the bootstrap.
+        execution_binding(Path(args.code_root), args.implementation_commit)
         report = run_gpu(
             project_root=Path(args.project_root),
             code_root=Path(args.code_root),

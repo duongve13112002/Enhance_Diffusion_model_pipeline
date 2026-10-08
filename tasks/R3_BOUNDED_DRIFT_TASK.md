@@ -2200,3 +2200,166 @@ Automatic approval review rejected the native recursive deletion of this assignm
 - **What was already done:** Verified canonical runtime/API declarations/no-initialization behavior/default size; reproduced workspace residue with CPU doubles; fixed both release owners and interruption handling; updated stale pending-metadata tests with test-owned inputs; 271 passed/1 skipped plus focused eight; four killed mutants; static checks, binding/sibling/configuration audits, proposed PM commands and P3 note.
 - **What the next agent must do:** PM arranges fresh high-risk review, reviews the native-source verification limit and explicit GPU-only continuation/manual binding, archives cited reports, then runs the small command once from the fresh detached copy. Require all unchanged release checks, review post-exit VRAM and cooldown before another separately bound variant. Clean `.tmp/n4fix` when permitted; PM alone commits the four paths. If exact native C++ or runtime-enforced binding is required first, resolve it separately without rewriting CPU evidence.
 - **What must not be repeated:** CPU pilot/freeze/source-snapshot rewrite; existing failed GPU seal/attempt/report deletion; old unchanged mutants/full tests without a new concern; speculative workspace-size/backend/cache tuning; tolerance relaxation; threshold/model promotion; agent GPU/network/provider/secret/install activity; publication or deletion of non-owned data.
+
+
+## N4 release fix 2
+
+This section supersedes the fix-1 PM command, manual closure, and detached-uncommitted-copy proposal. It preserves every previous record. Assignment start was clean HEAD `e368bb86f1fa1b011f4792b5c3ee4854fcf51a4c`: the requested `e4031cc` plus the Claude review record. Both failed independent reviews were read. The cuBLAS clear remains unchanged in purpose/order.
+
+### Task brief (instantiated AGENT_TASK_TEMPLATE.md)
+
+- **Task name:** R3-N4 release fix 2.
+- **Responsible role:** PM implementer.
+- **Task difficulty and assigned model:** high-risk GPU lifecycle/evidence binding; GPT-6.1 Sol.
+- **Reasoning effort and reason:** high; ownership/error precedence and immutable implementation identity.
+- **Preloaded skills:** None; repository Python task.
+- **Objective:** Fix all five merged defect classes and prepare a reviewable small-only PM run.
+- **Current status:** REVIEWING; local CPU verification complete; fresh review and PM GPU acceptance pending.
+- **What was already done:** Read instructions, entry docs, lessons, fix-1 handoff, both reviews, N4 callers/configuration/tests and installed source declarations. No new upstream/network lookup.
+- **Scope and affected files:** Exact one-commit path list below.
+- **Expected output:** Enforced continuation contract, strict warm-up/release, tracked regressions, four focused mutants, PM child script and this audit/handoff.
+- **Acceptance criteria:** Reject modified/untracked/mismatched GPU implementation before project imports or compute; verify canonical predecessor bytes; zero allocator warm-up baseline; retain first interrupt/error and ordered cleanup failures; keep strict allocator/free-byte checks and nonzero failure results.
+- **Constraints and security cautions:** Canonical .venv read-only; CPU only; no GPU/model load/download/provider/network/secret access; no commit/push; preserve original CPU freeze/report and failed GPU evidence. Worktree owns temporary data.
+- **What must not be repeated:** No CPU freeze/pilot regeneration, failed-attempt reuse, source overlay into archival 0e83fa6, tolerance change or inference inside implementation tests.
+
+### Configuration impact (completed before runtime edits)
+
+N4PilotSettings in `src/image_correction/n4_preservation.py` and `configs/evaluation/r3-n4-gpu-{small,base,large,giant}.json` retain their selected device/dtype/variant/eager-attention/batch/threads/artifact/cache/geometry/package-version semantics. No new warm-up knob or hidden material default: tiny probe shapes are protocol/artifact-derived; pre/post allocated and reserved bytes must equal zero, and no model is loaded. New required seal/run implementation-commit binds HEAD, clean src/scripts/configs, and committed blob hashes for every package/script/config file. project-root selects the canonical predecessor root. The PM script requires project root, reviewed full commit, fresh project-local worktree, positive finite driver timeout and explicit visible GPU ID; its variant/attempt identity is the small-only task continuation. GPU profile hashes use committed LF bytes, while CPU profile/freeze/report keep their exact archival bytes. No service/provider/topology/concurrency/resource/metric quality or dependency profile is changed.
+
+### Completion report
+
+- **Work completed:** Fixed all five classes; source/API research, sibling sweeps, CPU regressions, four targeted mutants, static checks, command parsing and read-only canonical evidence verification.
+- **Result and evidence:** Local implementation/CPU gates pass; this is not a GPU release PASS. Small evidence bundle: `.tmp/calibration/r3p-n4fix2-20261008/`. Frozen CPU/report/failure digests match the originals (`evidence-identity.json`, `real-preflight.json`).
+- **Important changes and reasons:** Fixed library preamble precedes model loading; complete runtime-enforced committed GPU binding replaces the manual closure; CPU base_commit remains archival provenance; canonical predecessors become a mandatory pre-seal gate; primary exceptions and ordered cleanup failures survive constructor/close/pilot/wrapper boundaries; committed LF hashes remove checkout dependence; child PM script isolates environment/cwd and gates process memory after Python exit.
+- **Problems, risks and remaining work:** Compiled native dispatch and shape-specific lazy CUDA modules are not visible in the wheel. Strict device-free acceptance can still refuse additional residency; it cannot be assumed successful from these tests. Fresh fix-2 review and one PM small GPU run remain pending. Concurrent hostile mutation of a running checkout and a hostile Git/Python installation are outside this isolated-clean-checkout contract; persistent mutations are checked before/after, not arbitrary transient swaps. No thresholds/model/quality promotion.
+
+### Research evidence
+
+[N063](../docs/note/N063-n4-gpu-release-continuation.md) records installed raw sources, API interfaces, version/inspection date and evidence limits. Torch 2.14.0+cu130 headers show lazy per-device/thread cuBLAS/cuBLASLt/cuDNN handle pooling until process exit and distinct workspace ownership. DINOv2 Transformers 5.17.0 uses patch Conv2d, Linear, LayerNorm and eager matmul/softmax/matmul. The warm-up exercises those operation families in the configured dtype on the calling thread, without loading artifacts; all tensor/workspace owners are removed and allocator zero is required before taking the baseline. The 38 MiB physical residency attribution remains a historical-number/source inference; actual dispatch and GPU release are not_run. This baseline cannot hide model-owned allocator memory because no model exists and any allocator residue fails. No post-model baseline calibration is allowed.
+
+Canonical immutable records, read and verified again in this task:
+
+- CPU freeze: `.tmp/calibration/r3p-n4-pilot-cpu-freeze-20261008.json`, `bdb921d9538eeb98c5086dda3548428ad589c999b9837f61b516b1be645ab2b7`.
+- CPU profile archive: `.tmp/calibration/r3p-n4-cpu-profile-20261008.json`, `80851683dabd2e290924616498aa9a0e3533e28db947bd6a07c23620dff7cc61`.
+- CPU report at canonical project `.tmp/worktrees/r3-bounded-drift/.tmp/calibration/r3p-n4-archive-pilot-report-20261008.json`, `6a292bcfd7335055320245f02cf3fea2ce02f18817fa3b98b05d06c0cbee4ee3`.
+- Failed GPU report at canonical project `.tmp/worktrees/r3-n4-gpu/.tmp/calibration/r3p-n4-gpu-small-report-20261008-r3.json`, `5c91266a2b6e155754b2d2a868083b9fba1cf359eb481bfc7833cd64c546b3b4`.
+
+Both predecessor report byte digests and canonical paths are enforced by seal_gpu, then recorded in the new seal/report. The CPU report must match the supplied primary freeze/device. The new reviewed_implementation_commit and gpu_execution.implementation_commit are the actual PM-supplied clean HEAD; never `4eece4a`. Archival `base_commit=0e83fa6679d652d6f42373d9e86266979da200fe` remains separate. GPU map hashes use committed blobs after comparing actual checkout bytes, including CRLF-to-LF text normalization; binary bytes must match exactly. The stdlib-only preflight runs before the first project import in both seal/run. run_pilot independently verifies the GPU map before prerequisites/decode/model load and postflight. Normal, setup-failure, interruption and pre-import-refusal reports retain execution identity; a dirty refusal records the expected seal map and any verified observed map, without claiming invalid bytes were verified.
+
+### Configuration audit and retained literals
+
+No retained literal is classified as defect. Strings naming schemas/fields/checks/owners/operations are protocol-bound. Error messages and path refusal/zero-memory/first-interrupt/create-only rules are safety-bound. The complete inventory for changed operational behavior follows; unrelated service/backend inventory categories have no changed setting because N4 is an isolated evaluator, not a new deployed service.
+
+| Operational value or behavior | Validated configuration path/source | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Warm-up dtype | N4PilotSettings.dtype | float16/float32 selected explicitly; CPU remains FP32 | Four unchanged GPU profiles | fix2_warmup_separates_library_handles_from_allocator, both dtypes | configurable |
+| Selected DINO variant and width/heads | N4PilotSettings.model_variant; ARCHITECTURES | Approved artifact identity; derive dimensions | Small/base/large/giant profiles | Same warm-up test, all four variants; existing architecture rejection tests | configurable (variant); artifact-bound (dimensions) |
+| Patch convolution geometry/3 channels | PATCH_PX and approved RGB artifact architecture | One 14x14 patch, configured width; no resize/model | Same profiles | Warm-up operation/shape/dtype double plus existing geometry tests | artifact-bound |
+| Two synthetic tokens/one patch/zero tensor values | warmup_cuda protocol | Tiny probe only; no loaded model, autograd disabled | Documented N063 protocol; no user switch | fix2_warmup_cannot_hide_allocator_ownership | protocol-bound |
+| Eager attention and model operation families | N4PilotSettings.attention_implementation | Only eager accepted; matmul/scale/softmax/matmul plus linear/conv/layernorm | Four unchanged GPU profiles | Warm-up family assertions; existing invalid-profile tests | configurable (selection); artifact-bound (operation algorithm) |
+| Zero pre/post allocator baseline | warmup_cuda lifecycle invariant | allocated==reserved==0; clear before measurement | N063; no tolerance or disable | fix2_warmup_cannot_hide_allocator_ownership, pre allocated/reserved/post leak | safety-bound |
+| Strict allocated/reserved/free-byte release | LocalMetrics.close; run_gpu | <= baseline allocator; >= baseline free bytes | Existing profiles unchanged | fix2_gpu_warmed_baseline_remains_strict, one-byte device/allocator residue; existing release faults | safety-bound |
+| Model transfer, thread restore and owner order | LocalMetrics, run_pilot, run_gpu | Attempt every owner; primary and ordered errors; first interrupt wins; failed_release/nonzero | Existing cpu_threads and device fields | fix2_close_cross_scope_first_interrupt, constructor/pilot/wrapper cases, CLI result | safety-bound |
+| Complete GPU execution identity | Required --implementation-commit; gpu_execution schema | Full 40-hex HEAD; clean src/scripts/configs including untracked/ignored; full package/scripts/config blob map | PM child command below; no source overlay | fix2_full_binding_refuses_class_attacks; real inverted-mask attack; pilot pre-prerequisite refusal; real dirty-tree refusal | configurable (commit input); protocol-bound (schema/tree selection) |
+| Committed LF profile/blob basis | gpu_profile_bytes and execution_binding | Compare actual canonical text to committed blobs; binary exact; no archival normalization | Five committed evaluation JSON files; CPU archive separate | fix2_committed_hashes_are_checkout_eol_independent; GPU CRLF committed-digest test | protocol-bound |
+| Predecessor canonical paths/digests and CPU archival base | PREDECESSORS; original freeze/report | Actual bytes match reviewed fixed full hashes; CPU freeze/device and failed_release identity | Four exact original paths above | fix2_predecessor_bytes_verified_before_seal; whitespace-only and missing attacks; pre-artifact gate | artifact-bound |
+| Project/worktree/evidence directories | CLI roots; PM ProjectRoot/RunWorktree | Worktree root is Git top-level; containment/no links; direct project worktree; create-only evidence | Exact PM command; unchanged cache fields | binding safe-path checks; existing output containment/create-only tests; child parameter override | configurable (roots); safety-bound (containment/create-only); artifact-bound (this named attempt) |
+| Driver deadline | --driver-timeout-seconds; PM DriverTimeoutSeconds | Positive finite, no new hidden upper/lower resource default | Exact command uses 10 s | Existing driver deadline rejection; non-default 0.7 s and child override | configurable |
+| Visible GPU | PM VisibleGpuId -> CUDA_VISIBLE_DEVICES | Explicit nonnegative ID; evaluator requires exactly one visible device | Exact command selects ID 0, small only | Child parameter override ID 3 and script-use assertion; existing two-device refusal | configurable |
+| Offline/cache/temp isolation | PM child script and existing settings | Required child -NoProfile -File; worktree .tmp/.cache, no caller env/cwd changes | Exact command below | Header-only native child override; PowerShell AST; full script/GPU not_run | configurable (paths); safety-bound (offline/child isolation) |
+| Post-exit process-memory gate | PM nvidia-smi pid,used_memory query | Python exited; query failure, nonzero/N/A memory refuses; output printed even on run failure | Small-only script | Tracked command-order/refusal assertions and AST; physical measurement not_run | safety-bound |
+| Dummy handles/workspaces, mutations and attack pixels | Labelled test fixtures only | No CUDA/model/native provider call | No production profile change | Historical 38/32 MiB independently modelled; 1->15 pixel attack | test-only |
+
+The warm-up's tiny F.linear/F.conv2d/F.layer_norm/F.softmax calls use the installed signatures; probe-only numerical defaults are protocol-bound and do not change model results or the selected inference profile. No deployment choice is hidden in them. Existing model/provider/artifact/cache/device/thread/batch/geometry/resource/package/version fields continue to be validated and honored. No retry/fallback, service concurrency, warm pool or model-selection default is introduced.
+
+### Sibling sweeps and invariants
+
+| Class | Sweep/result |
+|---|---|
+| CUDA ownership | Constructor partial load/transfer/eval; extract tensor locals; CPU-only MS; model CPU/delete; threads; helper gc/sync/workspace/empty; peak and measurements. Every release step is attempted, including after interrupts. No additional N4 GPU owner found. |
+| Exception precedence | Primary body error, model move, thread restore, constructor close, pilot close, warm-up cleanup, wrapper peak/release/measurement/postflight all retain ordered diagnostics. Wrapper writes first error and interrupt separately and returns nonzero for release failure. Successful close remains idempotent; failed close is never reused as release proof. |
+| Executable identity | Every package file, every script and config blob is bound; clean assertion also covers all src. masking.py and all seventeen review-listed omitted modules are included without maintaining an import allowlist. CPU retains its archival manual closure only; it no longer defines GPU execution. |
+| Ancestors | CPU freeze/profile exact archived bytes; both canonical predecessor report bytes verified before sealing; immutable data/input/row bindings retained; no old attempt reuse. |
+| Checkout/platform | Canonical committed LF GPU hashes work across CRLF/LF; CPU archived bytes stay exact. Windows PM script is a child; ordinary Python binding/cleanup paths are platform-neutral. Linux/live GPU remain not_run. |
+| Security | Never inspected .secrets or credentials; hashing src/image_correction/secrets.py is repository code only. No network/install/provider/model/GPU operation. Only reviewer-owned scratch is removable. |
+
+### Actual checks, regressions and mutants
+
+All pytest invocations used canonical `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B`, PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, CUDA_VISIBLE_DEVICES=-1, forward-slash worktree PYTHONPATH and `-o pythonpath`, `-n 2`, `-p no:cacheprovider`; basetemp and TEMP/TMP were under worktree `.tmp/n4fix2/`. Import origin was asserted in the tracked suite and in every copied-source child. No GPU tensor/model inference was performed. Each exact mutant/baseline argv is retained in the JSON evidence.
+
+```powershell
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B -m pytest tests/unit/test_n4_preservation.py tests/unit/test_evidence_hash_scopes.py -n 2 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src --basetemp=.tmp/n4fix2/base-third -p no:cacheprovider -q
+& D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B -m pytest tests/unit/test_n4_preservation.py -n 2 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/src --basetemp=.tmp/n4fix2/base-complete -p no:cacheprovider -q
+```
+
+| Check | Actual result | Evidence file in retained bundle |
+|---|---|---|
+| First/second local N4 passes | 12 then 3 failures: error wrapping/cause/type compatibility and stale missing-hook expectations; corrected to preserve primary/cause and still measure after release failure | first.log, second.log |
+| N4 + scope suite | 266 passed (203 N4 + 63 evidence-scope), 54.58 s | third.log |
+| Later full N4 | 211 passed, 12.48 s | complete-tests.log |
+| Added/strengthened predecessor and CRLF cases | 9 passed, 1.95 s | correction-tests.log |
+| Complete map/real decoder attack/EOL/preimport cases | 8 passed; copied validator demonstrates 1->15 selected pixels and binding refuses | mask-tests.log, mask-correction.log |
+| PM script/parameter override | 2 passed, header-only child PowerShell; no Git mutation or GPU command. GPU ID 3/timeout 0.7 are honored as params | pm-params.log |
+| Old fix-1 runtime baseline | 16 selected regressions fail on the actual three runtime modules from 1b76258. New stdlib binding module retained only for test collection; absent new seams allowed only in copied fixtures; old runtime unchanged. Missing warm-up API is explicit; old pilot ignores binding, old CRLF read fails, old scopes lose interrupts. New binding/predecessor/PM protocol did not exist in fix 1 | fix1-baseline.json/log |
+| Ruff/format/flake8/mypy | One complete sweep of six changed Python files; formatter ran once on that complete scope. Initial lint/type diagnostics corrected; subsequent checks were restricted to corrections/new tests, with one extra test-file format after added attacks. Final corrected scopes pass. MYPYPATH is forward-slash worktree/src; caches local. No unrelated static sweep | ruff.log, format.log, flake8.log, mypy.log; *correction*, *final*, late-*, attack-*, test-* logs |
+| PM command parse | Native PowerShell AST: zero errors; embedded postcheck is valid Python exercised by inspection/compilation constraints, no full PM invocation | command-check.json (zero PowerShell errors and parsed embedded Python); tracked script |
+| Real binding/ancestors | Current dirty implementation refuses. Both canonical reports pass the actual byte/identity gate; no source/reports rewritten | real-preflight.json, evidence-identity.json |
+| Diff/self-review | Changed paths inspected; diff check passes; no model/secret inclusion, AGENTS/CLAUDE rules unchanged | final record below |
+
+Four targeted mutants, each only its focused tests (at most two workers), copied-source origins asserted:
+
+| Mutant | Change / expected failure | Result |
+|---|---|---|
+| M1 | Disable post-warm-up zero allocator ownership; retained allocator leak must refuse | Killed |
+| M2 | Disable checkout/blob comparison; inverted mask must refuse | Killed |
+| M3 | Disable predecessor byte digest; whitespace-only byte mutation must refuse | Killed after strengthening test; initial survivor disclosed |
+| M4 | Drop pilot primary exception; later release error must not replace first KeyboardInterrupt | Killed; actual later N4ReleaseError is the intended regression failure |
+
+`mutants.json` contains exact changes/argv/results. The first harness attempt did not create basetemp's parent and all four runs exited 3 before tests; these are setup failures, not kills. After correcting owned harness setup M1/M2/M4 were killed; M3 initially survived because another identity predicate rejected the fixtures. The stronger byte-only cases kill it. Old unchanged mutants, full suite, Linux/CI, live GPU/model/download/provider/network, after-exit nvidia-smi, other variants, quality/performance and threshold qualification are **not_run**, with no authorization/hardware claim from CPU doubles. No new independent fix-2 review was run; PM owns that gate.
+
+### Exact PM GPU command: small only, after one reviewed fix commit
+
+Do not execute until PM has reviewed and committed exactly the paths below into one fix commit. The inline HEAD is then that full reviewed fix commit (unknown now because this task forbids committing). `n4_gpu_release_fix2.ps1` creates a **new clean detached worktree at that commit**, copies only the immutable CPU freeze/profile data, seals via canonical predecessor checks, and runs small once. It never overlays source, reuses attempts or loops variants. Run the child script exactly as follows; Tee-Object retains the PM process-exit command output including the no-process-memory gate. The output log path must be unused.
+
+```powershell
+powershell.exe -NoProfile -File D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/scripts/n4_gpu_release_fix2.ps1 -ProjectRoot D:/Project_github/Enhance_Diffusion_model_pipeline -ImplementationCommit (git -C D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift rev-parse HEAD) -RunWorktree D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-n4-gpu-releasefix2 -DriverTimeoutSeconds 10 -VisibleGpuId 0 2>&1 | Tee-Object -FilePath D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-bounded-drift/.tmp/calibration/r3p-n4fix2-pm-command-output-20261008.log
+```
+
+The new run owns `.tmp/calibration/r3p-n4-gpu-small-releasefix2-freeze-20261008.json`, `...-report-20261008.json`, `...-report-20261008.metrics.json` and its digest-named attempt files. PM must inspect warm-up pre/post (post allocated/reserved zero), strict before/after allocated/reserved/free bytes, actual implementation/map, ancestor records, process-exit memory, omissions and temperature. A release failure or unmeasurable process memory stops the experiment and preserves all evidence. Do not infer authorization for another variant from a successful small result.
+
+### Exact paths for one commit (PM only; no commit/push performed)
+
+```text
+docs/README.md
+docs/note/README.md
+docs/note/N063-n4-gpu-release-continuation.md
+implementation-notes.md
+scripts/n4_gpu_comparison.py
+scripts/n4_gpu_release_fix2.ps1
+src/image_correction/n4_binding.py
+src/image_correction/n4_gpu.py
+src/image_correction/n4_pilot.py
+src/image_correction/n4_preservation.py
+tasks/IMPLEMENTATION_PLAN.md
+tasks/LESSONS_LEARNED.md
+tasks/PROJECT_CONTEXT.md
+tasks/R3_BOUNDED_DRIFT_TASK.md
+tasks/STATUS.md
+tests/unit/test_n4_preservation.py
+```
+
+Evidence bundle under .tmp/calibration is intentionally untracked; no model/CPU freeze/report/failure artifact belongs in the commit. AGENTS.md/CLAUDE.md have no rules change and must remain byte-identical.
+
+### Handoff
+
+- **Current status:** REVIEWING. Local implementation/CPU/static/mutation checks complete; fresh review and strict PM live acceptance remain pending. No commit/push.
+- **What was already done:** Fixed all merged classes, verified canonical evidence, sampled installed sources, reproduced actual mask inversion, checked cross-scope interrupts, killed four mutants and prepared child small-only PM script.
+- **What the next agent must do:** Independently review this fix; PM commits the exact sixteen paths with the configured user identity, then runs the printed child command from the reviewed clean commit. Preserve/report any strict baseline or post-exit failure rather than widening criteria. Review omissions/temperature before any separate variant decision.
+- **What must not be repeated:** Never regenerate/rewrite/delete CPU freeze/profile/report or failed GPU evidence; never reuse existing attempts, overlay changed source onto archival HEAD, relax allocator/free checks, inspect secrets, run other variants or treat CPU doubles as live qualification. Do not replay unchanged old mutants or unrelated broad tests.
+
+
+Final Git/self-review: branch `r3-bounded-drift-20261006`, HEAD `e368bb86f1fa1b011f4792b5c3ee4854fcf51a4c` unchanged. Exactly the sixteen listed paths are modified/new; no staged or unrelated change, commit or push. AGENTS/CLAUDE bytes match. Final diff check passes. PM parent containment now refuses links/junctions before Git creates a worktree.
+
+Scratch cleanup: execution policy rejected the verified recursive PowerShell deletion command before execution. No alternative deletion or escalation was attempted. `.tmp/n4fix2/` remains: 180,239,831 bytes (171.89 MiB), 7,270 files, zero bytes reclaimed. A subsequent read-only no-reparse inventory verified this exact owned path; see `cleanup.json`. Only this scratch may be removed by PM later; keep all original calibration evidence and the cited small report bundle.
+
+Final format verification: `ruff format --check` on all six changed Python files reports **6 files already formatted**, retained as `format-final-check.log`.

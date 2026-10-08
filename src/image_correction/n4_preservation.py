@@ -504,6 +504,58 @@ class N4ReleaseError(N4ResourceError):
     """An owned CUDA release operation failed or is unavailable."""
 
 
+def cleanup_step(
+    failures: list[tuple[str, BaseException]], name: str, operation: Callable[[], Any]
+) -> None:
+    """Attempt an owner and flatten its ordered release diagnostics."""
+    try:
+        operation()
+    except BaseException as error:
+        nested = getattr(error, "n4_cleanup_failures", None)
+        if nested:
+            failures.extend((name + "." + label, failure) for label, failure in nested)
+        else:
+            failures.append((name, error))
+
+
+def finish_errors(primary: BaseException | None, failures: list[tuple[str, BaseException]]) -> None:
+    """Preserve the first interrupt across scopes, and retain the first error."""
+    prior = list(getattr(primary, "n4_cleanup_failures", []))
+    ordered = prior + failures
+    errors = ([primary] if primary is not None else []) + [error for _, error in ordered]
+    if not errors:
+        return
+    selected: BaseException | None = next(
+        (error for error in errors if isinstance(error, (KeyboardInterrupt, SystemExit))), None
+    )
+    if selected is None:
+        if primary is not None:
+            selected = primary
+        elif isinstance(errors[0], N4ResourceError) or ordered[0][0] == "model_cpu":
+            selected = errors[0]
+        else:
+            selected = N4ReleaseError(
+                "CUDA release failed: " + ", ".join(name for name, _ in ordered)
+            )
+    diagnostic_error: Any = selected
+    diagnostic_error.n4_cleanup_failures = ordered
+    first = getattr(primary, "n4_primary_error", None)
+    diagnostic_error.n4_primary_error = first or primary or errors[0]
+    if selected is not errors[0]:
+        raise selected from errors[0]
+    raise selected
+
+
+def error_evidence(error: BaseException) -> dict[str, Any]:
+    first = getattr(error, "n4_primary_error", error)
+    return {
+        "type": type(first).__name__,
+        "reason": str(first)
+        if isinstance(first, CalibrationError)
+        else "GPU/setup execution failed",
+    }
+
+
 def release_cuda(torch: Any) -> None:
     """Release on the inference thread before measuring the strict baseline.
 
@@ -523,21 +575,78 @@ def release_cuda(torch: Any) -> None:
     # Safety-bound lifecycle order; attempt every owner even after an interrupt.
     for name, operation in (
         ("collect", gc.collect),
-        ("synchronize", torch.cuda.synchronize),
+        ("synchronize", lambda: torch.cuda.synchronize()),
         ("_cuda_clearCublasWorkspaces", clear_workspaces),
-        ("empty_cache", torch.cuda.empty_cache),
+        ("empty_cache", lambda: torch.cuda.empty_cache()),
     ):
-        try:
-            operation()
-        except BaseException as error:
-            failures.append((name, error))
-    for _, failure in failures:
-        if isinstance(failure, (KeyboardInterrupt, SystemExit)):
-            raise failure
-    if failures:
-        raise N4ReleaseError(
-            "CUDA release failed: " + ", ".join(name for name, _ in failures)
-        ) from failures[0][1]
+        cleanup_step(failures, name, operation)
+    finish_errors(None, failures)
+
+
+def warmup_cuda(torch: Any, settings: N4PilotSettings) -> dict[str, Any]:
+    """Create model-path library residency before the strict device baseline.
+
+    No model/artifact is loaded. Shapes are artifact-derived, with two synthetic
+    attention tokens and one convolution patch (protocol-bound minimal probes).
+    Persistent allocator ownership is forbidden both before and after the probe.
+    """
+    pre = cuda_memory(torch)
+    evidence: dict[str, Any] = {
+        "protocol": "dinov2-library-warmup-v1",
+        "dtype": settings.dtype,
+        "variant": settings.model_variant,
+        "operations": ["matmul", "linear", "conv2d", "layer_norm", "eager_attention"],
+        "pre": pre,
+        "post": None,
+        "model_loaded": False,
+        "status": "started",
+    }
+    if pre["allocated_bytes"] != 0 or pre["reserved_bytes"] != 0:
+        refusal = N4ResourceError("warm-up requires zero pre-model CUDA allocator ownership")
+        refusal.n4_warmup_report = evidence  # type: ignore[attr-defined]
+        raise refusal
+    width, _, heads = ARCHITECTURES[settings.model_variant]
+    dtype = getattr(torch, settings.dtype)
+    primary: BaseException | None = None
+    failures: list[tuple[str, BaseException]] = []
+    x = weight = bias = image = kernel = q = attention = value = None
+    try:
+        with torch.inference_mode():
+            x = torch.zeros((2, width), device="cuda", dtype=dtype)
+            weight = torch.zeros((width, width), device="cuda", dtype=dtype)
+            bias = torch.zeros((width,), device="cuda", dtype=dtype)
+            value = torch.matmul(x, weight)
+            value = torch.nn.functional.linear(x, weight, bias)
+            image = torch.zeros((1, 3, PATCH_PX, PATCH_PX), device="cuda", dtype=dtype)
+            kernel = torch.zeros((width, 3, PATCH_PX, PATCH_PX), device="cuda", dtype=dtype)
+            value = torch.nn.functional.conv2d(image, kernel, bias, stride=PATCH_PX)
+            value = torch.nn.functional.layer_norm(x, (width,))
+            q = torch.zeros((1, heads, 2, width // heads), device="cuda", dtype=dtype)
+            # The profile supports only eager DINO attention: bmm -> softmax -> bmm.
+            attention = torch.matmul(q, q.transpose(2, 3)) * (width // heads) ** -0.5
+            attention = torch.nn.functional.softmax(attention, dim=-1)
+            value = torch.matmul(attention, q)
+    except BaseException as error:
+        primary = error
+    finally:
+        del x, weight, bias, image, kernel, q, attention, value
+        cleanup_step(failures, "warmup_release", lambda: release_cuda(torch))
+
+    def measure() -> None:
+        post = cuda_memory(torch)
+        evidence["post"] = post
+        if post["allocated_bytes"] != 0 or post["reserved_bytes"] != 0:
+            raise N4ResourceError("warm-up retained CUDA allocator ownership")
+
+    cleanup_step(failures, "warmup_measurement", measure)
+    try:
+        finish_errors(primary, failures)
+    except BaseException as error:
+        evidence["status"] = "failed"
+        error.n4_warmup_report = evidence  # type: ignore[attr-defined]
+        raise
+    evidence["status"] = "completed"
+    return evidence
 
 
 class LocalMetrics:
@@ -560,11 +669,13 @@ class LocalMetrics:
         self.release: dict[str, Any] = {}
         self.vram_before: dict[str, int] | None = None
         self.tensor_dtype = getattr(torch, settings.dtype)
+        self.warmup: dict[str, Any] | None = None
         try:
             if settings.device == "cuda":
                 if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
                     raise CalibrationError("exactly one visible CUDA device required")
-                self.vram_before = cuda_memory(torch)
+                self.warmup = warmup_cuda(torch, settings)
+                self.vram_before = self.warmup["post"]
             torch.set_num_threads(settings.cpu_threads)
             manifest = approved_manifest(
                 code_root or root,
@@ -587,9 +698,10 @@ class LocalMetrics:
             )
             self.model.to(device=settings.device, dtype=self.tensor_dtype)
             self.model.eval()
-        except BaseException:
-            self.close()
-            raise
+        except BaseException as error:
+            failures: list[tuple[str, BaseException]] = []
+            cleanup_step(failures, "constructor_close", self.close)
+            finish_errors(error, failures)
 
     def extract_many(self, images: list[RGBArray]) -> list[FloatArray]:
         if self.closed:
@@ -658,32 +770,36 @@ class LocalMetrics:
         if self.closed:
             return
         self.closed = True
-        try:
-            if hasattr(self, "model"):
-                # Moving first releases GPU tensors even if a failing call retains the model.
-                try:
-                    if self.settings.device == "cuda":
-                        self.model.to(device="cpu")
-                finally:
-                    del self.model
-        finally:
-            try:
-                self.torch.set_num_threads(self.old_threads)
-            finally:
-                baseline = self.vram_before
-                if baseline is None:
-                    gc.collect()
-                else:
-                    release_cuda(self.torch)
-                    after = cuda_memory(self.torch)
-                    released = all(
-                        after[name] <= baseline[name]
-                        for name in ("allocated_bytes", "reserved_bytes")
-                    )
-                    self.release = {
-                        "before": baseline,
-                        "after": after,
-                        "allocator_returned_to_baseline": released,
-                    }
-                    if not released:
-                        raise N4ResourceError("CUDA allocator did not return to baseline")
+        failures: list[tuple[str, BaseException]] = []
+        if hasattr(self, "model"):
+            if self.settings.device == "cuda":
+                cleanup_step(failures, "model_cpu", lambda: self.model.to(device="cpu"))
+            del self.model
+        cleanup_step(failures, "threads", lambda: self.torch.set_num_threads(self.old_threads))
+        baseline = self.vram_before
+        cleanup_step(
+            failures,
+            "cuda_release" if baseline is not None else "collect",
+            (lambda: release_cuda(self.torch)) if baseline is not None else gc.collect,
+        )
+
+        def measure() -> None:
+            if baseline is None:
+                return
+            after = cuda_memory(self.torch)
+            released = all(
+                after[name] <= baseline[name] for name in ("allocated_bytes", "reserved_bytes")
+            )
+            self.release = {
+                "before": baseline,
+                "after": after,
+                "allocator_returned_to_baseline": released,
+            }
+            if not released:
+                raise N4ResourceError("CUDA allocator did not return to baseline")
+
+        cleanup_step(failures, "measurement", measure)
+        self.release["cleanup_failures"] = [
+            {"owner": name, "type": type(error).__name__} for name, error in failures
+        ]
+        finish_errors(None, failures)

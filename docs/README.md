@@ -32,3 +32,6 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [note/README.md](note/README.md) | Research-note manager: purpose, usage, evidence and status. |
 
 Use [the implementation plan](../tasks/IMPLEMENTATION_PLAN.md) to order the work and [acceptance requirements](../tests/ACCEPTANCE.md) to judge it. Update [implementation-notes.md](../implementation-notes.md) continuously. Missing runtime evidence must remain visibly missing.
+
+
+N4 diagnostic GPU continuations use the committed execution/predecessor contract and library warm-up described in [N063](note/N063-n4-gpu-release-continuation.md). The exact small-only PM child command and CPU evidence are in [N4 release fix 2](../tasks/R3_BOUNDED_DRIFT_TASK.md#n4-release-fix-2); live release acceptance remains pending.
