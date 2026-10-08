@@ -41,6 +41,7 @@ from image_correction.embedding_inputs import EmbeddingImage
 from image_correction.managed_embeddings import ManagedEmbeddingSettings
 from image_correction.qwen_embedding_backend import _DeviceSelection
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.support.precision import configured_cudnn
 
 _QUERY_PROMPT = "task: search result | query: "
 _DOCUMENT_PROMPT = "title: none | text: "
@@ -413,6 +414,11 @@ async def test_factory_loads_offline_without_audio_and_embeds_by_role(project_tm
     query = await backend.encode_role(("Hồ Hoàn Kiếm", "winter uniform"), role="query")
     document = await backend.encode_role(("Hồ Hoàn Kiếm",), role="document")
     images = await backend.encode_role((_image((200, 10, 10)), _image((5, 5, 250))), role="image")
+    from image_correction.resources import configured_tf32
+
+    for result in (query, document, images):
+        assert result.execution_precision is not None
+        assert result.execution_precision["tf32"] == configured_tf32(False)
 
     calls = runtime.processor.calls
     assert calls[0]["text"] == [_QUERY_PROMPT + "Hồ Hoàn Kiếm", _QUERY_PROMPT + "winter uniform"]
@@ -1070,3 +1076,10 @@ async def test_cleanup_failure_still_shuts_down_the_owned_executor(project_tmp: 
         await backend.aclose()
     assert caught.value.code == "managed_embedding_cleanup_failed"
     assert backend._executor._shutdown  # type: ignore[attr-defined]
+
+
+@pytest.fixture(autouse=True)
+def explicit_cudnn_test_baseline():
+    """Test-only legacy baseline; pristine production refusal has separate coverage."""
+    with configured_cudnn(torch, False):
+        yield

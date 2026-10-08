@@ -25,6 +25,7 @@ from image_correction.sam3_adapter import (
     _vision_device,
 )
 from image_correction.sam3_contracts import SamQuery, SamRequest, SamWorkItem
+from tests.support.precision import configured_cudnn
 
 
 def image_bytes(width: int = 6, height: int = 4) -> bytes:
@@ -572,3 +573,10 @@ def test_adapter_classifies_runtime_memory_failures_without_model_details(
         runtime.process_batch((work_item(SamQuery(query_id="q1", text="cup")),))
     assert captured.value.code == expected_code
     assert "allocation failed" not in str(captured.value)
+
+
+@pytest.fixture(autouse=True)
+def explicit_cudnn_test_baseline():
+    """Test-only legacy baseline; pristine production refusal has separate coverage."""
+    with configured_cudnn(torch, False):
+        yield

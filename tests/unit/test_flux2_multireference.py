@@ -178,7 +178,10 @@ class ReferencePipeline(NativePipeline):
 
 
 def _torch() -> SimpleNamespace:
+    from tests.support.precision import precision_backends
+
     return SimpleNamespace(
+        backends=precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),

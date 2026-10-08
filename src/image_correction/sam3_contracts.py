@@ -202,13 +202,9 @@ class SamProvenance(SamContractModel):
 
     @model_validator(mode="after")
     def validate_precision_flags(self) -> SamProvenance:
-        if (
-            set(self.tf32) != {"requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"}
-            or len(set(self.tf32.values())) != 1
-        ):
-            raise ValueError(
-                "SAM TF32 provenance must contain matching requested and observed flags"
-            )
+        from .resources import validate_tf32_evidence
+
+        validate_tf32_evidence(self.tf32)
         return self
 
 

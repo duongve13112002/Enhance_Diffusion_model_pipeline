@@ -253,6 +253,7 @@ def test_loader_consumes_selected_layout(
     import torch
 
     selection = _package(tmp_path, backend, layout, monkeypatch)
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)  # Test-owned baseline.
     # Labelled native-support double: this test must never query a host GPU.
     monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
     monkeypatch.setattr(

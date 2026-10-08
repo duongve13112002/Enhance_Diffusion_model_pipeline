@@ -62,14 +62,12 @@ from image_correction.runtime_pins import (
     RuntimePinError,
     verify_vcs_distribution,
 )
+from tests.support.precision import precision_backends
 
 
 def fake_precision_backends() -> SimpleNamespace:
     """Labelled Torch global-state double for CPU loader/inference tests."""
-    return SimpleNamespace(
-        cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
-        cudnn=SimpleNamespace(allow_tf32=True),
-    )
+    return precision_backends()
 
 
 def test_installed_diffusers_source_exposes_exact_native_inpaint_api() -> None:

@@ -737,12 +737,9 @@ class TorchExecutionPrecision(EditorContractModel):
 
     @model_validator(mode="after")
     def validate_flags(self) -> Self:
-        from .resources import validate_tf32_environment
+        from .resources import validate_tf32_environment, validate_tf32_evidence
 
-        if set(self.tf32) != {"requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"}:
-            raise ValueError("TF32 evidence requires requested and both observed flags")
-        if len(set(self.tf32.values())) != 1:
-            raise ValueError("TF32 evidence differs from the requested policy")
+        validate_tf32_evidence(self.tf32)
         if self.tf32_environment is not None:
             try:
                 validate_tf32_environment(self.tf32["requested_allow_tf32"], self.tf32_environment)

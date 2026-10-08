@@ -45,6 +45,7 @@ from image_correction.sam3_adapter import (
     TransformersSam3RuntimeLoader,
 )
 from image_correction.sam3_contracts import SamProvenance
+from tests.support.precision import configured_cudnn, precision_backends
 from tests.unit.test_local_editor import backend_config, make_request
 from tests.unit.test_r3_precision import ROOT, fixture_snapshot
 
@@ -181,10 +182,7 @@ def native_torch(supported: bool, events: list[str]) -> Any:
             device_count=lambda: 4,
         ),
         _C=SimpleNamespace(_cuda_clearCublasWorkspaces=lambda: None),
-        backends=SimpleNamespace(
-            cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
-            cudnn=SimpleNamespace(allow_tf32=True),
-        ),
+        backends=precision_backends(),
     )
 
 
@@ -406,6 +404,7 @@ except RuntimeError:
     print(json.dumps({{"admitted": False}}))
 else:
     import torch
+    torch.backends.cudnn.allow_tf32 = {enabled!r}  # Explicit test-owned baseline.
     class Capture(logging.Handler):
         def emit(self, record):
             if hasattr(record, 'tf32_environment'):
@@ -452,7 +451,7 @@ def test_real_cpu_scope_restores_exact_matmul_mode_and_cudnn(
     original = torch.get_float32_matmul_precision(), read_tf32(torch)[1]
     try:
         torch.set_float32_matmul_precision(baseline)
-        torch.backends.cudnn.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = enabled  # Explicit test-owned baseline.
         with (
             pytest.raises(KeyboardInterrupt) if failure else nullcontext(),
             torch_tf32_scope(torch, enabled),
@@ -462,7 +461,7 @@ def test_real_cpu_scope_restores_exact_matmul_mode_and_cudnn(
             if failure:
                 raise KeyboardInterrupt("test-only cancellation")
         assert torch.get_float32_matmul_precision() == baseline
-        assert read_tf32(torch)[1] is False
+        assert read_tf32(torch)[1] is enabled
     finally:
         torch.set_float32_matmul_precision(original[0])
         torch.backends.cudnn.allow_tf32 = original[1]
@@ -931,8 +930,12 @@ def test_environment_change_cannot_publish_stale_precision_evidence(
 ) -> None:
     monkeypatch.delenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", raising=False)
     monkeypatch.delenv("NVIDIA_TF32_OVERRIDE", raising=False)
-    baseline = torch.get_float32_matmul_precision(), read_tf32(torch)
-    with pytest.raises(RuntimeError, match="environment changed"), torch_tf32_scope(torch, False):
-        # Still compatible with false, but different from the recorded entry observation.
-        monkeypatch.setenv("NVIDIA_TF32_OVERRIDE", "0")
-    assert (torch.get_float32_matmul_precision(), read_tf32(torch)) == baseline
+    with configured_cudnn(torch, False):
+        baseline = torch.get_float32_matmul_precision(), read_tf32(torch)
+        with (
+            pytest.raises(RuntimeError, match="environment changed"),
+            torch_tf32_scope(torch, False),
+        ):
+            # Still compatible with false, but different from the recorded entry observation.
+            monkeypatch.setenv("NVIDIA_TF32_OVERRIDE", "0")
+        assert (torch.get_float32_matmul_precision(), read_tf32(torch)) == baseline

@@ -83,8 +83,11 @@ def sdxl_backend(root: Path) -> tuple[SdxlDiffusersBackend, RecordingSdxlPipelin
 
 
 def flux_backend(root: Path) -> tuple[Flux2KleinNativeMaskBackend, NativePipeline]:
+    from tests.support.precision import precision_backends
+
     pipeline = NativePipeline()
     torch = SimpleNamespace(
+        backends=precision_backends(),
         Generator=FakeGenerator,
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),

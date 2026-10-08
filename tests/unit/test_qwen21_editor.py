@@ -35,6 +35,7 @@ from image_correction.qwen21_editor import (
 )
 from image_correction.qwen21_qualification import _base_capabilities, qwen21_request
 from tests.config_factories import gguf_package_identity
+from tests.support.precision import precision_backends
 
 _SYSTEM = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
 
@@ -69,10 +70,7 @@ class FakeTokenizer:
 
 def fake_precision_backends() -> SimpleNamespace:
     """Labelled Torch global-state double for CPU loader/inference tests."""
-    return SimpleNamespace(
-        cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
-        cudnn=SimpleNamespace(allow_tf32=True),
-    )
+    return precision_backends()
 
 
 def _tokenizer_loader(_config: Qwen21BackendConfig) -> tuple[Any, int]:

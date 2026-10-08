@@ -52,6 +52,7 @@ from image_correction.local_editor import (
     _request_seed,
     sdxl_native_prompt,
 )
+from tests.support.precision import precision_backends
 
 
 @pytest.fixture(autouse=True)
@@ -68,10 +69,7 @@ def injected_snapshot_verifier(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def fake_precision_backends() -> SimpleNamespace:
     """Labelled Torch global-state double for CPU loader/inference tests."""
-    return SimpleNamespace(
-        cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
-        cudnn=SimpleNamespace(allow_tf32=True),
-    )
+    return precision_backends()
 
 
 def png(width: int = 8, height: int = 6, *, color: int | tuple[int, int, int] = 255) -> bytes:

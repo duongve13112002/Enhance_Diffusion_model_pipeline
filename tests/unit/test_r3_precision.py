@@ -33,7 +33,13 @@ from image_correction.embedding_families import EmbeddingRunIdentity, qwen3_prom
 from image_correction.local_editor import SdxlDiffusersBackend
 from image_correction.model_artifacts import ArtifactFile, ArtifactManifest, ArtifactSource
 from image_correction.paths import ProjectPaths
-from image_correction.resources import editor_compute_bytes, read_tf32, torch_tf32_scope
+from image_correction.resources import (
+    configured_tf32,
+    editor_compute_bytes,
+    read_tf32,
+    torch_tf32_scope,
+)
+from tests.support.precision import configured_cudnn, precision_backends
 from tests.unit.test_editor_safetensors import _package
 from tests.unit.test_local_editor import backend_config
 
@@ -231,115 +237,113 @@ def test_strict_sdxl_loader_separates_dtype_variant_and_applies_flags(
     dtype: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from contextlib import nullcontext
+    with configured_cudnn(torch, True):
+        from contextlib import nullcontext
 
-    monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
-    monkeypatch.setattr(
-        torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation
-    )
-    manifest, directory = fixture_snapshot(tmp_path, variant)
-    pipeline = SimpleNamespace(
-        vae=SimpleNamespace(),
-        to=lambda _device: None,
-    )
+        monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
+        monkeypatch.setattr(
+            torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation
+        )
+        manifest, directory = fixture_snapshot(tmp_path, variant)
+        pipeline = SimpleNamespace(
+            vae=SimpleNamespace(),
+            to=lambda _device: None,
+        )
 
-    def loader(
-        path: Path,
-        *,
-        variant: str | None,
-        torch_dtype: Any,
-        local_files_only: bool,
-        use_safetensors: bool,
-    ) -> Any:
-        assert path == directory
-        assert torch_dtype is getattr(torch, dtype)
-        assert variant == (None if manifest.weights_variant == "none" else "fp16")
-        assert local_files_only is True and use_safetensors is True
-        assert read_tf32(torch) == (True, True)
-        return pipeline
+        def loader(
+            path: Path,
+            *,
+            variant: str | None,
+            torch_dtype: Any,
+            local_files_only: bool,
+            use_safetensors: bool,
+        ) -> Any:
+            assert path == directory
+            assert torch_dtype is getattr(torch, dtype)
+            assert variant == (None if manifest.weights_variant == "none" else "fp16")
+            assert local_files_only is True and use_safetensors is True
+            assert read_tf32(torch) == (True, True)
+            return pipeline
 
-    config = backend_config(
-        tmp_path,
-        snapshot_path=directory,
-        dtype=dtype,
-        weights_variant=variant,
-        artifact_manifest_path="configs/manifest.json",
-        artifact_manifest_sha256=manifest.sha256,
-        allow_tf32=True,
-        enable_model_cpu_offload=False,
-        enable_vae_tiling=False,
-        enable_vae_slicing=False,
-    )
-    before = read_tf32(torch)
-    backend = SdxlDiffusersBackend(config, pipeline_loader=loader, torch_loader=lambda: torch)
-    backend.load()
-    assert read_tf32(torch) == before
-    backend._torch = None  # This CPU loader double owns no CUDA allocation.
-    backend.unload()
+        config = backend_config(
+            tmp_path,
+            snapshot_path=directory,
+            dtype=dtype,
+            weights_variant=variant,
+            artifact_manifest_path="configs/manifest.json",
+            artifact_manifest_sha256=manifest.sha256,
+            allow_tf32=True,
+            enable_model_cpu_offload=False,
+            enable_vae_tiling=False,
+            enable_vae_slicing=False,
+        )
+        before = read_tf32(torch)
+        backend = SdxlDiffusersBackend(config, pipeline_loader=loader, torch_loader=lambda: torch)
+        backend.load()
+        assert read_tf32(torch) == before
+        backend._torch = None  # This CPU loader double owns no CUDA allocation.
+        backend.unload()
 
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
 def test_tf32_applies_both_flags_and_restores_on_every_exit(enabled: bool, failure: bool) -> None:
-    before = read_tf32(torch)
-    try:
-        with torch_tf32_scope(torch, enabled) as evidence:
-            assert read_tf32(torch) == (enabled, enabled)
-            assert evidence == {
-                "requested_allow_tf32": enabled,
-                "cuda_matmul_allow_tf32": enabled,
-                "cudnn_allow_tf32": enabled,
-            }
-            if failure:
-                raise KeyboardInterrupt("test-only cancellation")
-    except KeyboardInterrupt:
-        assert failure
-    assert read_tf32(torch) == before
+    with configured_cudnn(torch, enabled):
+        before = read_tf32(torch)
+        try:
+            with torch_tf32_scope(torch, enabled) as evidence:
+                assert read_tf32(torch) == (enabled, enabled)
+                assert evidence == configured_tf32(enabled)
+                if failure:
+                    raise KeyboardInterrupt("test-only cancellation")
+        except KeyboardInterrupt:
+            assert failure
+        assert read_tf32(torch) == before
 
 
 def test_tf32_concurrent_same_policy_overlaps_conflicting_policy_refuses() -> None:
-    before = read_tf32(torch)
-    entered = threading.Event()
-    leave = threading.Event()
+    with configured_cudnn(torch, True):
+        before = read_tf32(torch)
+        entered = threading.Event()
+        leave = threading.Event()
 
-    def operation() -> None:
-        with torch_tf32_scope(torch, True):
-            entered.set()
-            assert leave.wait(30)
+        def operation() -> None:
+            with torch_tf32_scope(torch, True):
+                entered.set()
+                assert leave.wait(30)
 
-    worker = threading.Thread(target=operation)
-    worker.start()
-    try:
-        assert entered.wait(30)
-        with torch_tf32_scope(torch, True):
-            assert read_tf32(torch) == (True, True)
-        with (
-            pytest.raises(RuntimeError, match="same TF32 policy"),
-            torch_tf32_scope(torch, False),
-        ):
-            pytest.fail("conflicting policy was admitted")
-    finally:
-        leave.set()
-        worker.join(30)
-    assert not worker.is_alive()
-    assert read_tf32(torch) == before
+        worker = threading.Thread(target=operation)
+        worker.start()
+        try:
+            assert entered.wait(30)
+            with torch_tf32_scope(torch, True):
+                assert read_tf32(torch) == (True, True)
+            with (
+                pytest.raises(RuntimeError, match="same TF32 policy"),
+                torch_tf32_scope(torch, False),
+            ):
+                pytest.fail("conflicting policy was admitted")
+        finally:
+            leave.set()
+            worker.join(30)
+        assert not worker.is_alive()
+        assert read_tf32(torch) == before
 
 
 def test_tf32_readback_failure_restores_partial_application() -> None:
     class IgnoredSetter:
-        @property
-        def allow_tf32(self) -> bool:
-            return False
+        allow_tf32 = False
 
-        @allow_tf32.setter
-        def allow_tf32(self, value: bool) -> None:
+        @property
+        def fp32_precision(self) -> str:
+            return "none"
+
+        @fp32_precision.setter
+        def fp32_precision(self, value: str) -> None:
             pass  # Labelled fault injection: backend ignores requested setting.
 
-    fake = SimpleNamespace(
-        backends=SimpleNamespace(
-            cuda=SimpleNamespace(matmul=IgnoredSetter()), cudnn=SimpleNamespace(allow_tf32=True)
-        )
-    )
+    fake = SimpleNamespace(backends=precision_backends(True))
+    fake.backends.cuda.matmul = IgnoredSetter()
     with pytest.raises(RuntimeError, match="did not apply"), torch_tf32_scope(fake, True):
         pytest.fail("ignored policy was admitted")
     assert read_tf32(fake) == (False, True)
@@ -352,6 +356,7 @@ def test_child_process_applies_and_reports_verified_tf32(enabled: bool) -> None:
         "from image_correction.resources import read_tf32,torch_tf32_scope;"
         "assert pathlib.Path(image_correction.__file__).resolve().parent=="
         f"pathlib.Path({str(ROOT / 'src/image_correction')!r});"
+        f"torch.backends.cudnn.allow_tf32={enabled!r};"
         "baseline=read_tf32(torch);"
         f"scope=torch_tf32_scope(torch,{enabled!r});"
         "evidence=scope.__enter__();"
@@ -421,6 +426,8 @@ def test_execution_precision_refuses_unverified_flags_and_records_cast() -> None
             "requested_allow_tf32": False,
             "cuda_matmul_allow_tf32": False,
             "cudnn_allow_tf32": False,
+            "cuda_matmul_fp32_tf32": False,
+            "cpu_mkldnn_untouched": True,
         },
     )
     assert value.model_dump()["weights_cast"] is True
@@ -432,6 +439,8 @@ def test_execution_precision_refuses_unverified_flags_and_records_cast() -> None
                     "requested_allow_tf32": False,
                     "cuda_matmul_allow_tf32": False,
                     "cudnn_allow_tf32": True,
+                    "cuda_matmul_fp32_tf32": True,
+                    "cpu_mkldnn_untouched": True,
                 },
             }
         )
@@ -539,64 +548,66 @@ def test_sdxl_candidate_records_observed_flags_and_cast(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from PIL import Image
+    with configured_cudnn(torch, True):
+        from PIL import Image
 
-    from image_correction.local_editor import EditorWorkItem
-    from tests.unit.test_local_editor import make_request
+        from image_correction.local_editor import EditorWorkItem
+        from tests.unit.test_local_editor import make_request
 
-    monkeypatch.setenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "1")
-    monkeypatch.delenv("NVIDIA_TF32_OVERRIDE", raising=False)
+        monkeypatch.setenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", "1")
+        monkeypatch.delenv("NVIDIA_TF32_OVERRIDE", raising=False)
 
-    manifest, directory = fixture_snapshot(tmp_path, "fp16")
-    config = backend_config(
-        tmp_path,
-        snapshot_path=directory,
-        device="cpu",
-        gpu_id=None,
-        dtype="float32",
-        weights_variant="fp16",
-        artifact_manifest_path="configs/manifest.json",
-        artifact_manifest_sha256=manifest.sha256,
-        allow_tf32=True,
-        enable_model_cpu_offload=False,
-        enable_vae_tiling=False,
-        enable_vae_slicing=False,
-    )
+        manifest, directory = fixture_snapshot(tmp_path, "fp16")
+        config = backend_config(
+            tmp_path,
+            snapshot_path=directory,
+            device="cpu",
+            gpu_id=None,
+            dtype="float32",
+            weights_variant="fp16",
+            artifact_manifest_path="configs/manifest.json",
+            artifact_manifest_sha256=manifest.sha256,
+            allow_tf32=True,
+            enable_model_cpu_offload=False,
+            enable_vae_tiling=False,
+            enable_vae_slicing=False,
+        )
 
-    class Pipeline:
-        vae = SimpleNamespace()
+        class Pipeline:
+            vae = SimpleNamespace()
 
-        def to(self, device: str) -> None:
-            assert device == "cpu"
+            def to(self, device: str) -> None:
+                assert device == "cpu"
 
-        def __call__(self, **kwargs: Any) -> Any:
-            assert read_tf32(torch) == (True, True)
-            return SimpleNamespace(
-                images=[
-                    Image.new("RGB", (kwargs["width"], kwargs["height"])) for _ in kwargs["prompt"]
-                ]
-            )
+            def __call__(self, **kwargs: Any) -> Any:
+                assert read_tf32(torch) == (True, True)
+                return SimpleNamespace(
+                    images=[
+                        Image.new("RGB", (kwargs["width"], kwargs["height"]))
+                        for _ in kwargs["prompt"]
+                    ]
+                )
 
-    backend = SdxlDiffusersBackend(
-        config, pipeline_loader=lambda _path, **_kwargs: Pipeline(), torch_loader=lambda: torch
-    )
-    before = read_tf32(torch)
-    try:
-        result = backend.edit_batch((EditorWorkItem(make_request()),))[0]
-        assert result.provenance is not None
-        precision = result.provenance.execution_precision
-        assert precision is not None
-        assert precision.compute_dtype == "float32"
-        assert precision.weights_variant == "fp16" and precision.weights_cast
-        assert precision.tf32["cudnn_allow_tf32"] is True
-        assert precision.tf32_environment == {
-            "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "1",
-            "NVIDIA_TF32_OVERRIDE": None,
-        }
-        assert read_tf32(torch) == before
-    finally:
-        backend._torch = None
-        backend.unload()
+        backend = SdxlDiffusersBackend(
+            config, pipeline_loader=lambda _path, **_kwargs: Pipeline(), torch_loader=lambda: torch
+        )
+        before = read_tf32(torch)
+        try:
+            result = backend.edit_batch((EditorWorkItem(make_request()),))[0]
+            assert result.provenance is not None
+            precision = result.provenance.execution_precision
+            assert precision is not None
+            assert precision.compute_dtype == "float32"
+            assert precision.weights_variant == "fp16" and precision.weights_cast
+            assert precision.tf32["cudnn_allow_tf32"] is True
+            assert precision.tf32_environment == {
+                "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "1",
+                "NVIDIA_TF32_OVERRIDE": None,
+            }
+            assert read_tf32(torch) == before
+        finally:
+            backend._torch = None
+            backend.unload()
 
 
 def test_worker_launch_serializes_explicit_precision(tmp_path: Path) -> None:
@@ -680,6 +691,8 @@ def test_images_edit_discloses_observed_precision_in_response() -> None:
             "requested_allow_tf32": False,
             "cuda_matmul_allow_tf32": False,
             "cudnn_allow_tf32": False,
+            "cuda_matmul_fp32_tf32": False,
+            "cpu_mkldnn_untouched": True,
         },
     )
     result = result.model_copy(

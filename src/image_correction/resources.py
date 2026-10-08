@@ -383,7 +383,7 @@ _TF32_LOCK = RLock()
 _TF32_USERS = 0
 _TF32_POLICY: bool | None = None
 _TF32_TORCH: Any = None
-_TF32_BASELINE: tuple[tuple[bool, bool], str | None] | None = None
+_TF32_BASELINE: _PrecisionSnapshot | None = None
 
 
 def tf32_environment(allow_tf32: bool) -> dict[str, str | None]:
@@ -413,12 +413,30 @@ def validate_tf32_environment(allow_tf32: bool, observed: Mapping[str, str | Non
 
 
 def configured_tf32(allow_tf32: bool) -> dict[str, bool]:
-    """Expected managed policy; runtime observation must match all three flags."""
+    """Declared CUDA-only policy; CPU selectors remain outside the write set."""
     if type(allow_tf32) is not bool:
         raise ValueError("allow_tf32 must be a strict boolean")
-    return dict.fromkeys(
-        ("requested_allow_tf32", "cuda_matmul_allow_tf32", "cudnn_allow_tf32"), allow_tf32
-    )
+    return {
+        **dict.fromkeys(
+            (
+                "requested_allow_tf32",
+                "cuda_matmul_allow_tf32",
+                "cudnn_allow_tf32",
+                "cuda_matmul_fp32_tf32",
+            ),
+            allow_tf32,
+        ),
+        "cpu_mkldnn_untouched": True,
+    }
+
+
+def validate_tf32_evidence(observed: Mapping[str, bool]) -> None:
+    """Require every declared selector and the unchanged-CPU scope assertion."""
+    requested = observed.get("requested_allow_tf32")
+    if type(requested) is not bool or any(type(value) is not bool for value in observed.values()):
+        raise ValueError("TF32 evidence requires strict boolean observations")
+    if dict(observed) != configured_tf32(requested):
+        raise ValueError("TF32 evidence differs from the declared CUDA-only policy")
 
 
 def validate_device_dtype(torch: Any, device: str, dtype: str) -> None:
@@ -442,30 +460,77 @@ def validate_device_dtype(torch: Any, device: str, dtype: str) -> None:
         raise RuntimeError(f"Selected device {device} does not support native bfloat16")
 
 
-def _precision_snapshot(torch: Any) -> tuple[tuple[bool, bool], str | None]:
-    flags = read_tf32(torch)
-    getter = getattr(torch, "get_float32_matmul_precision", None)
-    precision = getter() if callable(getter) else None
-    if precision is not None and precision not in ("highest", "high", "medium"):
-        raise RuntimeError("Unknown Torch float32 matmul precision")
-    return flags, precision
+@dataclass(frozen=True, slots=True)
+class _PrecisionSnapshot:
+    cuda_matmul: str
+    # Observed only: these selectors are never written by this scope.
+    parents_and_cpu: tuple[str, ...]
+    cudnn: tuple[str, str]
+    cudnn_allow_tf32: bool
 
 
-def _restore_precision(torch: Any, baseline: tuple[tuple[bool, bool], str | None]) -> None:
-    flags, precision = baseline
+def _precision_snapshot(torch: Any) -> _PrecisionSnapshot:
     try:
-        if precision is None:
-            torch.backends.cuda.matmul.allow_tf32 = flags[0]
-        else:
-            torch.set_float32_matmul_precision(precision)
-    finally:
-        torch.backends.cudnn.allow_tf32 = flags[1]
+        backends = torch.backends
+        cpu = backends.mkldnn
+        snapshot = _PrecisionSnapshot(
+            cuda_matmul=backends.cuda.matmul.fp32_precision,
+            parents_and_cpu=(
+                backends.fp32_precision,
+                backends.cudnn.fp32_precision,
+                cpu.fp32_precision,
+                cpu.matmul.fp32_precision,
+                cpu.conv.fp32_precision,
+                cpu.rnn.fp32_precision,
+            ),
+            cudnn=(backends.cudnn.conv.fp32_precision, backends.cudnn.rnn.fp32_precision),
+            cudnn_allow_tf32=backends.cudnn.allow_tf32,
+        )
+    except Exception as error:
+        raise RuntimeError("Torch precision selectors cannot be captured exactly") from error
+    if (
+        snapshot.cuda_matmul not in ("none", "ieee", "tf32")
+        or any(value not in ("none", "ieee", "tf32", "bf16") for value in snapshot.parents_and_cpu)
+        or any(value not in ("none", "ieee", "tf32") for value in snapshot.cudnn)
+        or type(snapshot.cudnn_allow_tf32) is not bool
+    ):
+        raise RuntimeError("Unknown Torch precision selector")
+    return snapshot
+
+
+def _restore_precision(torch: Any, baseline: _PrecisionSnapshot) -> None:
+    # Only CUDA matmul is owned. Never normalize parents, DEFAULT, or CPU policy.
+    torch.backends.cuda.matmul.fp32_precision = baseline.cuda_matmul
     if _precision_snapshot(torch) != baseline:
-        raise RuntimeError("Torch did not restore the prior TF32 policy")
+        raise RuntimeError("Torch did not restore the prior TF32 policy exactly")
+
+
+def _active_precision(baseline: _PrecisionSnapshot, allow_tf32: bool) -> _PrecisionSnapshot:
+    return _PrecisionSnapshot(
+        cuda_matmul="tf32" if allow_tf32 else "ieee",
+        parents_and_cpu=baseline.parents_and_cpu,
+        cudnn=baseline.cudnn,
+        cudnn_allow_tf32=baseline.cudnn_allow_tf32,
+    )
+
+
+def _precision_evidence(observed: _PrecisionSnapshot, allow_tf32: bool) -> dict[str, bool]:
+    evidence = configured_tf32(allow_tf32)
+    evidence["cuda_matmul_allow_tf32"] = observed.cuda_matmul == "tf32"
+    evidence["cudnn_allow_tf32"] = observed.cudnn_allow_tf32
+    evidence["cuda_matmul_fp32_tf32"] = observed.cuda_matmul == "tf32"
+    return evidence
 
 
 def read_tf32(torch: Any) -> tuple[bool, bool]:
-    values = (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32)
+    selector = torch.backends.cuda.matmul.fp32_precision
+    if selector == "none":
+        matmul = torch.backends.cuda.matmul.allow_tf32
+    elif selector in ("ieee", "tf32"):
+        matmul = selector == "tf32"
+    else:
+        raise RuntimeError("Unknown Torch CUDA matmul selector")
+    values = (matmul, torch.backends.cudnn.allow_tf32)
     if any(type(value) is not bool for value in values):
         raise RuntimeError("Torch TF32 readback must contain booleans")
     return values
@@ -473,7 +538,7 @@ def read_tf32(torch: Any) -> tuple[bool, bool]:
 
 @contextmanager
 def torch_tf32_scope(torch: Any, allow_tf32: bool) -> Iterator[dict[str, bool]]:
-    """Apply/read back both flags and restore even on failure or cancellation.
+    """Lease only CUDA matmul; require matching, unchanged cuDNN and CPU state.
 
     This scope is for synchronous model loading/compute, never across an await.
     Process workers and shared library callers use the same restoring contract.
@@ -486,49 +551,62 @@ def torch_tf32_scope(torch: Any, allow_tf32: bool) -> Iterator[dict[str, bool]]:
         if _TF32_USERS:
             if _TF32_POLICY is not allow_tf32 or _TF32_TORCH is not torch:
                 raise RuntimeError("Concurrent Torch services require the same TF32 policy")
+            assert _TF32_BASELINE is not None
+            observed = _precision_snapshot(torch)
+            if observed != _active_precision(_TF32_BASELINE, allow_tf32):
+                raise RuntimeError("Torch TF32 policy changed during active execution")
+            evidence = _precision_evidence(observed, allow_tf32)
         else:
             baseline = _precision_snapshot(torch)
+            # Effective getters cannot distinguish inherited from explicit selectors
+            # under a parent override. cuDNN also hides an unrestorable DEFAULT.
+            if baseline.parents_and_cpu[:2] != ("none", "none"):
+                raise RuntimeError("Torch inherited CUDA precision cannot be captured exactly")
+            if baseline.cudnn_allow_tf32 is not allow_tf32 or any(
+                (value == "tf32") is not allow_tf32 for value in baseline.cudnn
+            ):
+                raise RuntimeError("Torch cuDNN baseline must already match the requested policy")
             try:
-                if baseline[1] is None:
-                    torch.backends.cuda.matmul.allow_tf32 = allow_tf32
-                else:
-                    torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
-                torch.backends.cudnn.allow_tf32 = allow_tf32
-                if read_tf32(torch) != (allow_tf32, allow_tf32):
+                torch.backends.cuda.matmul.fp32_precision = "tf32" if allow_tf32 else "ieee"
+                observed = _precision_snapshot(torch)
+                if observed.cuda_matmul != ("tf32" if allow_tf32 else "ieee"):
                     raise RuntimeError("Torch did not apply the requested TF32 policy")
+                if observed != _active_precision(baseline, allow_tf32):
+                    raise RuntimeError("Torch changed undeclared precision selectors")
+                # Evidence construction is still part of unpublished admission:
+                # cancellation/failure here must roll back the already-owned write.
+                evidence = _precision_evidence(observed, allow_tf32)
             except BaseException:
                 _restore_precision(torch, baseline)
                 raise
             _TF32_BASELINE = baseline
             _TF32_POLICY = allow_tf32
             _TF32_TORCH = torch
-        if read_tf32(torch) != (allow_tf32, allow_tf32):
-            raise RuntimeError("Torch TF32 policy changed during active execution")
+        # All fallible backend reads finish before the lease is counted/published.
         _TF32_USERS += 1
-        evidence = {
-            "requested_allow_tf32": allow_tf32,
-            "cuda_matmul_allow_tf32": torch.backends.cuda.matmul.allow_tf32,
-            "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
-        }
     try:
         logging.getLogger(__name__).info(
             "Torch precision applied", extra={"tf32": evidence, "tf32_environment": environment}
         )
         yield evidence
-        if tf32_environment(allow_tf32) != environment:
-            raise RuntimeError("TF32 environment changed during active execution")
-        if read_tf32(torch) != (allow_tf32, allow_tf32):
-            raise RuntimeError("Torch TF32 policy changed during active execution")
     finally:
         with _TF32_LOCK:
             _TF32_USERS -= 1
-            if not _TF32_USERS:
-                assert _TF32_BASELINE is not None
-                baseline = _TF32_BASELINE
-                _TF32_BASELINE = None
-                _TF32_POLICY = None
-                _TF32_TORCH = None
-                _restore_precision(torch, baseline)
+            assert _TF32_BASELINE is not None
+            baseline = _TF32_BASELINE
+            try:
+                if tf32_environment(allow_tf32) != environment:
+                    raise RuntimeError("TF32 environment changed during active execution")
+                expected = _active_precision(baseline, allow_tf32)
+                if _precision_snapshot(torch) != expected:
+                    raise RuntimeError("Torch TF32 policy changed during active execution")
+                validate_tf32_evidence(evidence)
+            finally:
+                if not _TF32_USERS:
+                    _TF32_BASELINE = None
+                    _TF32_POLICY = None
+                    _TF32_TORCH = None
+                    _restore_precision(torch, baseline)
 
 
 def editor_compute_bytes(dtype: str) -> int:

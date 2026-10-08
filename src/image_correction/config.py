@@ -328,7 +328,7 @@ class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
         keys = [
             self.construct_object(key, deep=deep)
             for key, _ in node.value
-            if key.value in precision_keys
+            if key.tag == "tag:yaml.org,2002:str" and key.value in precision_keys
         ]
         if len(keys) != len(set(keys)):
             raise yaml.constructor.ConstructorError(

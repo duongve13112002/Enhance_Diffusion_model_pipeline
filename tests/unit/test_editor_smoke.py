@@ -594,11 +594,10 @@ def test_capability_free_raw_core_makes_one_native_list_call(
             assert isinstance(images, (list, tuple))
             return SimpleNamespace(images=list(images))
 
+    from tests.support.precision import precision_backends
+
     torch = SimpleNamespace(
-        backends=SimpleNamespace(
-            cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
-            cudnn=SimpleNamespace(allow_tf32=True),
-        ),
+        backends=precision_backends(),
         float32=object(),
         Generator=Generator,
         cuda=SimpleNamespace(empty_cache=lambda: None, OutOfMemoryError=RuntimeError),
