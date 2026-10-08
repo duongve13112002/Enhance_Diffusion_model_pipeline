@@ -45,6 +45,7 @@ from image_correction.correction_runtime import correction_store_from_runtime
 from image_correction.editor_process import project_editor_python
 from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from image_correction.paths import resolve_project_path
+from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
 from image_correction.resource_envelope import discover_resource_inventory
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.sam3_process_ownership import WindowsJob
@@ -757,7 +758,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
     service = correction.service
     return RouteFacts(
         capability_id=capability.capability_id,
-        qwen_provider_id=planner.qwen_provider,
+        qwen_provider_id=QWEN_PLANNER_PROVIDER_ID,
         qwen_model_id=vision.model_alias,
         baseline_components=components,
         jobs_limits=limits,

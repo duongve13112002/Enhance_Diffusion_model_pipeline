@@ -414,7 +414,7 @@ def visual_report() -> VerificationReport:
         payload=payload,
         provenance=VerificationProvenance(
             independence_scope="model",
-            verifier_provider_id="judge",
+            verifier_provider_id="gemini",
             verifier_model_id="judge-model",
             planner_provider_id="qwen",
             planner_model_id="qwen3.5-2b",

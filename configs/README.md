@@ -351,7 +351,7 @@ The loopback mocks under `tests/support/` are test doubles only. No profile may 
 
 ## Claude VLM roles and verifier trust
 
-[claude-vlm.example.yaml](claude-vlm.example.yaml) provides the complete disabled Claude block. Development and H200 profiles also declare `claude-haiku-5-5`, disabled unless the operator enables cloud policy and explicit roles. All fields must be present; unsupported model IDs or snapshot combinations refuse setup. Configure project-contained credential, capability, ledger and evidence paths; agents must never inspect credential files. The durable ledger is separate from Gemini and bounds all three roles together.
+[claude-vlm.example.yaml](claude-vlm.example.yaml) provides the complete disabled Claude block. Development and H200 profiles also declare `claude-haiku-5-5`, disabled unless the operator enables cloud policy and explicit roles. All fields must be present; unsupported model IDs or snapshot combinations refuse setup. Enabling Claude audit refuses until a provider-neutral approval receipt exists; its role flag remains false. Configure project-contained credential, capability, ledger and evidence paths; agents must never inspect credential files. The durable ledger is separate from Gemini and bounds all three roles together.
 
 Every runtime profile must declare `verification.independence_scope`. The current choice is `trust_all`: same-model verification may pass while evidence records `same_model` and an independence flag of false. `model` requires different provider/model identities; `provider` requires different explicit provider identities. Missing or unknown settings refuse. Changing this setting changes profile/evidence hashes and requires requalification; it does not alter route selection.
 

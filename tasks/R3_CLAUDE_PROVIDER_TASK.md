@@ -1,9 +1,9 @@
 # R3-CLAUDE-PROVIDER — attempt 1
 
-- **Status:** implementation complete for CPU/source review; release acceptance pending. Broad requested selection is not green because ten unchanged-source failures remain.
+- **Status:** fix round 1 complete for independent delta review; release acceptance pending. Initial broad selection retains ten inherited failures; fix-round regressions and static checks pass.
 - **Branch:** `r3-claude-provider-20261008`, based on `r3-integration-20261008`; no Git writes, commit or push.
 - **Assignment:** requested GPT-6.1 Sol/high effort; runtime model attestation is unavailable. No agents or skills were invoked. Dates: research 2026-10-08, final checks 2026-10-09.
-- **Authorization:** user decision 193; amended user decision 194a supersedes the PM provider-only independence rule. Approved EXIF decision retained.
+- **Authorization:** user decision 193; current trust decision 196 and approved EXIF decision 194d. Earlier decision 194a history is superseded.
 - **Bounds:** no real credential inspection, external/provider calls, installs, downloads, GPU or production model loading. Existing required CPU tests include labelled local loopback servers; new Claude HTTP tests use SDK-layer MockTransport or an injected client protocol. The smoke script was not executed, including dry-run.
 
 ## Configuration impact
@@ -39,9 +39,9 @@ SDK paths below are relative to the canonical `.venv/Lib/site-packages`; read ra
 - Separate SQLite ledger: unique call/request/role/token binding, atomic global/role/error holds, one dispatch claim, immutable terminal settlement. Every HTTP 200 is `succeeded` for accounting, even refusal/schema/truncation; receipt records `response_identity_verified` separately. Unknown dispatch is ambiguous. Process death leaves reserved/dispatch holds charged across restart without stealing active reservations; no automatic lease reclamation. API errors stop at 20, successful/ambiguous calls at 60; changing budget identity cannot reset history.
 - Projection strips rejected/unconfirmed bounds, preserves semantic constants/enums/required/property data and rechecks existing strict local models. Exact response model, one text block, fixed error messages, no speculative Claude JSON repair. HTTP/body/text/depth/context bounds precede or protect parsing; context includes image labels. Call evidence contains identities/digests/usage/normalization metadata, no credentials or image bytes.
 - All image byte/media/count/geometry checks precede reservation. Planner can normalize EXIF and sRGB; originals and transfer identity are recorded, including encoded versus displayed dimensions. Audit/verifier refuse every EXIF 2-8 with canonicalize-upstream reason and never rotate/flip spatial evidence.
-- `verification.independence_scope` separates trust from factual model independence. Provenance relation is derived from explicit validated provider/model IDs, with exact protocol role aliases, never model-name inference. `trust_all` can pass self-verification with `independent_visual_evidence=false`, `trusted_visual_evidence=true`, relation `same_model`. Model/provider policies apply their precise comparisons. Reviewed Luna stays non-production under all scopes.
+- `verification.independence_scope` separates policy trust/independence from the factual relation. Provenance relation is derived from explicit validated provider/model IDs, with exact protocol role aliases, never model-name inference. `trust_all` can pass self-verification with `independent_visual_evidence=false`, `trusted_visual_evidence=true`, relation `same_model`. Model/provider policies apply their precise comparisons. Reviewed Luna stays non-production under all scopes.
 - Evidence source choice: retain closed `live_service`; explicit `claude-api`, exact model and `anthropic-1.12.1` distinguish cloud/local. Existing prompt revisions reused. Result gate, composite acceptance and final-decision consumers preserve trusted versus independent facts. R1 replay composition explicitly receives the configured policy.
-- Claude audit supports observation and full V06 strict plans. Observation references and guarded automatic-reference Claude verification precisely refuse when their authority seam is unqualified; no Qwen placement receipts are fabricated. No enhancement/rater code or stubs.
+- Claude audit activation and execution are unsupported until a provider-neutral approval receipt exists. Internal strict audit/persistence contracts remain; no paid audit call or Qwen receipt is fabricated. Guarded automatic-reference Claude verification is also unsupported. No enhancement/rater code or stubs.
 - `scripts/claude_vlm_smoke.py` defaults dry-run, explicit --live plus policy/role needed; at most four calls including Models and three Messages probes, charged conservatively and counts printed. It does not qualify visual quality/reference dependence.
 - Gemini runtime seams and VLM role enum are byte-equivalent after Git LF normalization: [report](../.tmp/claude-a1/reports/unchanged-provider-seams.json). Four evidence-manifest constants gain the full nine-module Claude import closure, with no Gemini transport/ledger change.
 
@@ -111,7 +111,7 @@ Every leaf is explicit in dev/H200/Claude example. C tests are `tests/unit/test_
 | `claude.ledger.role_limits.verification` | Strict integer 1..global successful ceiling | `60`; dev/H200/example | C::test_every_config_leaf_has_override_and_refusal[ledger.role_limits.verification] | configurable |
 | `claude.roles.planner_primary.enabled` | Strict bool; mutually exclusive with Claude fallback | `False`; dev/H200/example | C::test_boolean_switch_override_and_refusal[roles.planner_primary.enabled] | configurable |
 | `claude.roles.planner_fallback.enabled` | Strict bool; mutually exclusive with primary and Gemini fallback | `False`; dev/H200/example | C::test_boolean_switch_override_and_refusal[roles.planner_fallback.enabled] | configurable |
-| `claude.roles.audit.enabled` | Strict bool; requires configured planner | `False`; dev/H200/example | C::test_boolean_switch_override_and_refusal[roles.audit.enabled] | configurable |
+| `claude.roles.audit.enabled` | Strict bool; activation unsupported until provider-neutral receipt | `False`; dev/H200/example | C::test_boolean_switch_override_and_refusal[roles.audit.enabled] | configurable |
 | `claude.roles.verification.enabled` | Strict bool; uses existing vision verification protocol | `False`; dev/H200/example | C::test_boolean_switch_override_and_refusal[roles.verification.enabled] | configurable |
 | `claude.evidence_directory` | Project-contained runs child; exclusive reservation-bound metadata files | `./runs/claude-provider/evidence`; dev/H200/example | C::test_every_config_leaf_has_override_and_refusal[evidence_directory] | configurable |
 | `verification.independence_scope` | Required Literal trust_all/model/provider; no default; common standalone section; explicit in 36 profiles | trust_all in all runtime profiles | C::test_verification_scope_override_is_explicit / refuses_invalid_value / has_no_source_default; R::test_configured_independence_table; result gate table | configurable |
@@ -178,3 +178,92 @@ Exact paths for one PM commit: [101-path manifest](../.tmp/claude-a1/reports/com
 - **What was already done:** provider/config/snapshot/ledger/roles/trust/EXIF implementation; tracked pre-mortem/config/property tests; requested import selection; static checks; nine isolated variants; stale-scope/profile inventory and small evidence reports.
 - **What the next agent must do:** fresh two-reviewer high-risk review, PM triage of baseline/process residuals; stage only listed paths; qualify live API/model/cost/quality later under a separately authorized budget; refresh stale external evidence and batch CI.
 - **What must not be repeated:** no installs, real-key inspection, provider/GPU calls or smoke execution in this attempt; no Git writes/PM file edits; no rerunning unchanged broad checks or mutants without a new reason; no changing Gemini runtime or recorded evidence.
+
+## Fix round 1 — PM merged triage (2026-10-09)
+
+Configuration impact recorded before fix-round runtime edits: independence remains required trust_all/model/provider; policy-derived independence now follows decision 196 while relation records actual canonical identities. All producer provider IDs become explicit allowlisted identities; unknown IDs refuse. Request cloud permission is bound into verification requests/composition with fail-closed defaults. Claude audit.enabled remains explicit false in profiles and enabling it is unsupported until a provider-neutral receipt exists. Claude example gains existing required paths/model_setup/loopback_test_security sections. No new deployment choices or silent material defaults. Override/refusal regressions will cover each changed setting. Runtime cancellation and identical-artifact persistence changes add no settings.
+
+Research: both committed reviews read fully; decision 196 and approved EXIF decision 194d supersede earlier wording. Existing pinned SDK research remains applicable; no new SDK API assumed.
+
+### Resolution and sibling sweep
+
+| ID / class | Built fix and tracked regression (under tests/unit/) | Before-fix evidence |
+|---|---|---|
+| C-F1 + G-F01 / identity and policy facts | Canonical QWEN_PLANNER_PROVIDER_ID at operator preview, relation proposal, approval, placement publication and WP8 route-facts producers. Fork/placement identity consumers compare the same identity. Unknown IDs, including configured_vision/openai_compatible, refuse before verification dispatch. verification_relation derives the factual relation; verification_trust derives policy trust. Independence additionally requires a non-self relation and follows the configured scope. | Original operator and placement results contained configured_vision; both new integration assertions failed. WP8 facts assertion also failed. Real-producer table failed for all three same-provider cross-model provider-scope rows; unknown-ID refusals and final-decision facts failed. |
+| C-F2 / missing request authorization | Job allow_cloud is passed by both Images Edit and Gemini routes into composition, pipeline request, direct verifier and transport. Unbound permission defaults false; inline transport requires a bound job grant. Local Images Edit revalidation refuses a cloud verifier before construction/SAM/spend. Planner and audit job gates retained. | Local route and inline: DID NOT RAISE; direct verifier dispatched the labelled double instead of the expected cloud refusal. Composition refusal absent. |
+| C-F3 / Qwen-specific authority | Audit activation is unsupported in RuntimeSettings and ClaudeStageClient.complete. Public audit preserves the spatial EXIF refusal and otherwise returns claude-audit-unsupported before SDK construction/reservation. No Qwen receipt bypass. Both audit protocol tests now expect unsupported. | Configuration accepted audit activation; public audit regression failed. |
+| C-F4 / lost owned-operation result | Owned reserve task retains the committed handle. Cleanup adopts its successful result after cancellation and settles cancelled, freeing both ceilings; call ID remains once-only. Sweep: reservation, dispatch, response, settlement, evidence write and client close. Dispatched unknown results remain charged. | Repeated cancellation during the held reserve thread left consumed_or_held=1 with zero HTTP calls. |
+| G-F02 / idempotent immutable persistence | Exclusive create retained. Existing bytes must equal the digest-bound content; registry registration is idempotent for the same owner/artifact. Different bytes/digest/metadata refuse without overwrite. | Identical second persistence raised FileExistsError. |
+| G-F03 / explicit example declarations | Add paths.project_root, model_setup:null and loopback_test_security:null; load and explicit-presence tests. | The original example actually loaded because service_profile:null does not select standalone validation. The missing-declaration regression fails on its copied original YAML. The review's claimed load failure was not reproduced. |
+| C-notes N3 / surviving guard mutants | New ledger collision rows use valid runs paths for both planner and diagnostic Gemini ledgers. Injected credential loader changes the environment after prepare so an injected factory cannot conceal a missing dispatch recheck. | These guards were already correct; new tests kill both reviewer-surviving mutation classes. |
+
+Additional sweep findings fixed: two consumer comparisons still used configured_vision (20 broad-test failures, then 56 producer/fork/placement tests passed); WP8 generated review requests still carried that selector. Known planner setup/ledger/credential failures now remain typed PlannerProviderError, preserving prior planner attempts through the existing taxonomy. ReadTimeout remains a redacted timeout through the SDK rather than becoming a generic connection failure.
+
+### Research additions and notes N1-N8
+
+| Source | Verified finding | Evidence class |
+|---|---|---|
+| Both committed review files, read fully | PM merged findings define this fix round; trust decision 196 and EXIF decision 194d govern current behavior | supplied review / user-PM instruction |
+| resources.py:16-45; claude_call_ledger.py async methods | Non-abandonable wait can rethrow cancellation after the thread committed, losing its return value; retaining/adopting the task result closes the class | source inspection plus deterministic CPU event regression |
+| Installed anthropic 1.12.1 _base_client.py:2052-2055 | httpx2.TimeoutException becomes APITimeoutError; preserve a sanitized timeout subclass at the HTTP boundary | primary installed source; HTTP-layer double |
+| secrets.py:48-52 | SecretLoadError has a zero-argument constructor and redacted fixed message | local source; labelled dummy-loader regressions |
+
+N1/N2 fixed as classes, including missing credentials. N4 wording now uses 196/194d and four smoke calls. N5: user-owned ignored configs/evaluation/*.local.yaml need verification.independence_scope (current user value trust_all); not inspected or edited. N6: SDK DEBUG can include prompts/image data; N070 documents access-control requirements, without changing global logging. N7: expiry/cancellation after dispatch claim remains conservatively ambiguous unless HTTP 200 was observed. N8: planner normalization lives in call evidence and ledger metadata, linked by call-ID hash, not PlannerAttemptEvidence.
+
+### Fix-round Configuration audit
+
+Existing operational Claude values and profile route selection are unchanged. The following rows supersede affected initial audit/wording rows; no new operator setting was added.
+
+| Value | Validation/use and profile | Override/refusal evidence | Literal class |
+|---|---|---|---|
+| verification.independence_scope | Required trust_all/model/provider; same committed profile values; relation always factual, flags follow scope | real_producer_identity_policy_table; existing three-scope matrix; provider_scope_final_decision_has_consistent_facts; existing override/invalid/missing tests | configurable |
+| claude.roles.audit.enabled | Explicit false in dev/H200/example; true refuses for missing provider-neutral receipt | audit_configuration_and_public_role_refuse_before_spend; existing boolean/schema override; both public protocols refuse | configurable; unsupported boundary safety-bound |
+| Request allow_cloud and composition/transport grant | Strict request bool; route forwards actual reviewed job policy; absence/other truthy values cannot grant cloud | local_images_route_denies_cloud_verifier_before_factory; composition_denies_job_cloud_before_factory; public_verifier_denies_job_cloud_before_spend; inline_denies_unbound_request_policy_before_images; positive verifier tests explicitly grant | safety-bound; request permission, not a deployment default |
+| claude.ledger.path versus Gemini paths | Existing validated durable paths remain distinct after normalization; no production profile edits | ledger_separation_is_required[gemini_call_ledger_path/diagnostic] | configurable |
+| Example paths.project_root | Explicit existing Literal dot declaration; actual root supplied by loader; no alternative root declaration accepted | example_loads; example_declares_existing_common_sections_explicitly; existing_common_section_override_and_refusal[paths] | protocol-bound |
+| Example model_setup | Explicit null; existing optional validated ModelSetupSettings unchanged | common_section_override_and_refusal[model_setup], with non-default lock values and rejected zero | configurable; null disables acquisition |
+| Example loopback_test_security | Explicit null; existing mode/root validation unchanged; cloud excludes active test security | common_section_override_and_refusal[loopback_test_security], canonical owned-root override and outside-root refusal | configurable; null disables test mode |
+| Provider identities, relation/trust enums, audit refusal/collision codes | Explicit allowlisted protocol identities; unknown values refuse, never infer from model prefix | unknown_and_transport_provider_ids_refuse; real operator/placement/WP8 assertions; scope matrix; persistence collision | protocol-bound; allowlist/refusals safety-bound |
+| Owned reservation adoption / byte-equal artifact retry | No deployment choice; cancellation cannot discard a committed handle, and persistence cannot overwrite differing bytes | cancellation_during_reservation_releases_committed_result; audit_persist_is_identical_only_idempotent | safety-bound |
+| Test values and SDK/model pins | Dummy-only fixtures; original SDK/snapshot pins unchanged | pinned snapshot/config tests and SDK HTTP doubles | test-only / artifact-bound respectively |
+
+### Fix-round checks and mutants
+
+Canonical project Python, disabled user site/bytecode, faulthandler, forward-slash worktree/copy PYTHONPATH and pytest -o pythonpath, task-local TEMP/TMP/basetemps. Host ANTHROPIC_BASE_URL removed by name without inspecting its value. Codex exception: direct pytest, one command at a time, at most -n 2. No full suite. [Exact changed Python paths](../.tmp/claude-f1/reports/python-paths.txt) and [test commands](../.tmp/claude-f1/reports/commands.json).
+
+| Run | Actual result |
+|---|---|
+| Copied original-source core regressions | 17 failed, 27 passed; before collection had one incorrect helper import, corrected |
+| Copied original producer/ledger/route/inline probes | 5 failed; two real producer assertions, typed-ledger refusal, route and inline policy refusals |
+| Copied original explicit-example check | 1 failed; original load alone passed, as disclosed above |
+| Additional original-source notes/sweep | Timeout/known setup/credential/WP8 regressions failed; initial credential fixture supplied an invalid constructor argument, corrected and reproduced separately |
+| First focused check | 356 passed, 2 test-fixture failures (cloud grant omitted in fixture and generic-message regex), corrected |
+| Broader 21-file delta | 898 passed, 20 failed; exposed remaining two legacy identity consumer comparisons, fixed |
+| Corrected operator/fork/placement selection | 56 passed |
+| Regression + evidence scopes checkpoint | 116 passed |
+| Latest regression + WP8 facts selection | 55 passed |
+| Final evidence hash scope check | 64 passed |
+| Copied unmutated mutation control | 52 passed at that checkpoint |
+| Ruff / flake8 | All checks passed! / exit 0, no output |
+| Ruff format --check, exact final output | 28 files already formatted |
+| Mypy, project config | Success: no issues found in 205 source files |
+| Live/provider/paid/GPU calls | 0; no smoke execution |
+
+Ten copied-source mutants, all killed: unknown lineage fallback; scope-ignoring independence; real producer identity; local-route cloud policy; unsupported audit configuration; lost reservation result; artifact collision; ledger separation; dispatch environment recheck; explicit example declarations. [Exact mutations, commands and traces](../.tmp/claude-f1/reports/mutants.json). M6 was initially misclassified by the harness because pytest printed plain E assert; saved output proves held budget 1 versus 0. Classification corrected without replay; recorded in lessons. No original source mutation, survivor, worker crash or hang. Controlled initial-attempt crash tests remain labelled as injected faults.
+
+### Fix-round stale evidence, not_run and residuals
+
+- Current delta stales Gemini reference, FLUX HTTP, Qwen HTTP, served micro-batch (including qualification aliases) and capacity-one implementation digests, plus the whole-package placement digest. Initial-attempt Qwen base/service evidence remains stale from that earlier delta. [Scope members](../.tmp/claude-f1/reports/stale-scopes.json). Old plan/verification records using configured_vision or openai_compatible must be regenerated with canonical identity; same-provider provider-scope independence flags must be regenerated. WP8 review requests with legacy Qwen identity need regeneration. Recorded runs were not read or edited.
+- No dev/H200 route or configuration identity change in this fix round. The example's raw YAML bytes change with explicit existing declarations. Default same-model Qwen checks remain trusted under trust_all with independent=false.
+- not_run: full suite, original 169-file broad replay, inherited baseline replay, unchanged original schema/accounting mutants, untouched WP8 process/hardware matrix, Linux/CI/GPU/model/quality/performance, real credentials and all live/smoke calls. Reasons: bounded delta only, no changed relevant target or authorization; PM owns qualification/CI.
+- Residual: provider-neutral audit receipt/approval is a separate task; audit stays unsupported. Source-only/live API uncertainty and conservative post-dispatch debit remain as initially documented. SDK DEBUG data access and ignored-local-profile updates are operator/PM actions.
+- Self-review: identity producers and consumers, closed lineage/policy facts, all role/request cloud gates, unsupported authority, reserve/dispatch/settlement cancellation, immutable persistence, profile declaration, typed errors, docs, static checks and owned cleanup. Gemini SDK/ledger/provider code untouched; Gemini route only forwards reviewed job permission.
+
+Exact fix-round paths for PM: [commit manifest](../.tmp/claude-f1/reports/commit-paths.txt); no staging, commit or push.
+
+- **Current status:** merged fixes implemented and CPU/static validated; awaiting independent delta review, not release acceptance.
+- **What was already done:** all merged classes and sibling sweeps, before-fix regressions, ten killed mutants, configuration audit, corrected docs and stale-scope inventory.
+- **What the next agent must do:** review this delta and triage disclosed residuals; PM stages only listed files and separately schedules qualification/CI and ignored-profile updates.
+- **What must not be repeated:** no live/key/model/GPU calls, provider-neutral receipt bypass, recorded-evidence rewrites, PM file/Git writes, or unchanged broad/mutation replays without a new reason.
+
+Fix-round cleanup: reclaimed 238818306 bytes in 1777 files; copied source, test basetemps and owned caches removed. Only small reports retained. All recorded commands completed; no detached process started. [Cleanup](../.tmp/claude-f1/reports/cleanup.json).

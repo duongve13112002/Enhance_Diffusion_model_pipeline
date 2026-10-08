@@ -356,6 +356,10 @@ class OpenAIImagesCorrectionRouteExecutor:
             cloud_editor=self._cloud_editor,
             evaluated_at=datetime.now(UTC),
         )
+        claude = self._resolved.settings.claude
+        cloud_verifier = claude is not None and claude.enabled and claude.roles.verification.enabled
+        if cloud_verifier and not assets.request.policy.allow_cloud:
+            raise OpenAIImagesCorrectionRouteError("Request policy forbids cloud verification")
         if (
             (self._cloud_editor and not assets.request.policy.allow_cloud)
             or hashlib.sha256(assets.source_bytes).hexdigest() != source_sha256
@@ -424,6 +428,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 context=authorization.visual_context,
                 reviewed_plan=authorization.support_request.reviewed_plan,
                 authority=self._registry.resolve_authority(authorization),
+                allow_cloud=authorization.support_request.policy.allow_cloud,
             )
             owned.own_cleanup(visual.close)
 

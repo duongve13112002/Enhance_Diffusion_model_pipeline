@@ -256,6 +256,7 @@ def test_all_settings_must_be_explicit() -> None:
 def test_cloud_role_security_and_exclusive_fallbacks() -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
     raw["claude"] = profile()
+    raw["claude"]["roles"]["audit"]["enabled"] = False
     raw["policy"]["allow_cloud"] = False
     with pytest.raises(ValidationError, match="allow_cloud"):
         RuntimeSettings.model_validate(raw)

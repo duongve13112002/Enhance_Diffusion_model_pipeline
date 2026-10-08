@@ -626,7 +626,7 @@ async def test_spatial_roles_refuse_every_noncanonical_exif_before_spend(
 ) -> None:
     transport, ledger, factory = client(tmp_path)
     with pytest.raises(ClaudeSetupError, match="canonical EXIF orientation"):
-        await transport.complete(request(role=role, images=(image(orientation=orientation),)), dict)
+        transport.prepare(request(role=role, images=(image(orientation=orientation),)))
     assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
 
 

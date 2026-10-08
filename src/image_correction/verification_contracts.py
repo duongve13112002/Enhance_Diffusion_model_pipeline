@@ -228,13 +228,17 @@ class VerificationEvidenceSource(StrEnum):
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
 
 
-# Protocol-bound aliases of explicitly configured provider identities. Unknown
-# validated provider IDs remain their exact configured identities. No model-name
-# prefix, substring or family inference participates in independence.
+# Protocol-bound lineage allowlist. Transport/configuration names are not providers.
+# Unknown IDs refuse; no model-name inference participates in independence.
 _PROVIDER_LINEAGES = {
     "qwen": "qwen",
     "qwen-requirement-planner": "qwen",
     "qwen-primary": "qwen",
+    "qwen-local": "qwen",
+    "anthropic": "claude",
+    "codex": "codex",
+    "codex-replay": "codex",
+    "human-review": "human",
     "gemini": "gemini",
     "gemini-flash-lite-planner": "gemini",
     "gemini-diagnostic": "gemini",
@@ -248,7 +252,10 @@ _PROVIDER_LINEAGES = {
 
 
 def provider_lineage_identity(provider_id: str) -> str:
-    return _PROVIDER_LINEAGES.get(provider_id, provider_id)
+    try:
+        return _PROVIDER_LINEAGES[provider_id]
+    except KeyError:
+        raise ValueError("verification provider identity is not allowlisted") from None
 
 
 VerificationIndependenceScope = Literal["trust_all", "model", "provider"]
@@ -261,6 +268,21 @@ def verification_relation(
     if provider_lineage_identity(planner_provider) != provider_lineage_identity(verifier_provider):
         return "different_provider"
     return "same_model" if planner_model == verifier_model else "same_provider_different_model"
+
+
+def verification_trust(
+    relation: VerificationRelation, scope: VerificationIndependenceScope
+) -> bool:
+    """One policy derivation shared by provenance and acceptance consumers."""
+    if relation not in {"same_model", "same_provider_different_model", "different_provider"}:
+        raise ValueError("verification relation is invalid")
+    if scope == "trust_all":
+        return True
+    if scope == "model":
+        return relation != "same_model"
+    if scope == "provider":
+        return relation == "different_provider"
+    raise ValueError("verification independence scope is invalid")
 
 
 class VerificationProvenance(VerificationModel):
@@ -323,18 +345,16 @@ class VerificationProvenance(VerificationModel):
 
         if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
             return False
-        return self.relation != "same_model"
+        return self.relation != "same_model" and verification_trust(
+            self.relation, self.independence_scope
+        )
 
     @property
     def is_trusted_verifier(self) -> bool:
         """Apply configured trust without mislabelling same-model evidence as independent."""
         if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
             return False
-        if self.independence_scope == "trust_all":
-            return True
-        if self.independence_scope == "model":
-            return self.relation != "same_model"
-        return self.relation == "different_provider"
+        return verification_trust(self.relation, self.independence_scope)
 
 
 class VerificationReport(VerificationModel):

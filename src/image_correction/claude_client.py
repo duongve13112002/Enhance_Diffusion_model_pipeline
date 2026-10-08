@@ -230,7 +230,11 @@ def safe_claude_http_transport(secret: str, max_response_bytes: int, inner: Any 
                 return httpx2.Response(
                     response.status_code, headers=headers, content=bytes(body), request=request
                 )
-            except Exception:
+            except Exception as error:
+                if isinstance(error, httpx2.TimeoutException):
+                    raise httpx2.ReadTimeout(
+                        "Claude HTTP transport timed out", request=request
+                    ) from None
                 if response is not None:
                     safe_response = httpx2.Response(response.status_code, request=request)
                     if response.status_code == 200:
@@ -619,6 +623,10 @@ class ClaudeStageClient:
         *,
         deadline: float | None = None,
     ) -> ClaudeStageCompletion[T]:
+        if request.role == "audit":
+            raise ClaudeSetupError(
+                "Claude audit is unsupported until a provider-neutral audit receipt exists"
+            )
         kwargs, receipt = await run_non_abandonable_thread(self.prepare, request)
         remaining = (
             self.settings.request_timeout_seconds
@@ -647,10 +655,16 @@ class ClaudeStageClient:
         client = await created if inspect.isawaitable(created) else created
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
-        try:
-            reservation = await self._ledger.areserve(
-                request.call_id, hashlib.sha256(_canonical(kwargs)).hexdigest(), request.role
+        reserve_task = asyncio.create_task(
+            asyncio.to_thread(
+                self._ledger.reserve,
+                request.call_id,
+                hashlib.sha256(_canonical(kwargs)).hexdigest(),
+                request.role,
             )
+        )
+        try:
+            reservation = await wait_non_abandonable_task(reserve_task)
             state = "ambiguous"
             await self._ledger.adispatch(reservation)
             remaining = (
@@ -714,7 +728,16 @@ class ClaudeStageClient:
                 state = "succeeded"
 
             async def cleanup() -> None:
+                nonlocal reservation
                 try:
+                    # Cancellation waits for reserve to terminate but may discard its
+                    # return value. Adopt that committed handle before settlement.
+                    if (
+                        reservation is None
+                        and not reserve_task.cancelled()
+                        and reserve_task.exception() is None
+                    ):
+                        reservation = reserve_task.result()
                     if reservation is not None:
                         await self._ledger.asettle(reservation, state, receipt)
                         await run_non_abandonable_thread(

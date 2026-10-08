@@ -289,6 +289,7 @@ class GeminiCorrectionRouteExecutor:
                 context=authorization.visual_context,
                 reviewed_plan=authorization.support_request.reviewed_plan,
                 authority=self._registry.resolve_authority(authorization),
+                allow_cloud=authorization.support_request.policy.allow_cloud,
             )
             owned.own_cleanup(visual.close)
 

@@ -88,6 +88,7 @@ from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
 from image_correction.requirement_ledger import (
+    QWEN_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptEvidence,
@@ -252,7 +253,7 @@ def preview_reviewed_support(
         raise OperatorReviewError("support preview plan differs from durable request")
     lineage_record = _lineage_record(composition, packet.job_id)
     source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = resolved.settings.require_vision().provider
+    provider: str = QWEN_PLANNER_PROVIDER_ID
     model = resolved.settings.require_vision().model_alias
     if lineage_record is not None:
         lineage = decode_lineage(
@@ -676,7 +677,7 @@ def propose_relation_envelope(
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
     evidence_source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = settings.require_vision().provider
+    provider: str = QWEN_PLANNER_PROVIDER_ID
     model = settings.require_vision().model_alias
     lineage_record = _lineage_record(composition, packet.job_id)
     if lineage_record is not None:
@@ -1052,7 +1053,7 @@ def register_human_reviewed_plan(
     if lineage_record is None:
         _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         evidence_source = PlannerEvidenceSource.QWEN_LIVE
-        planner_provider_id: str = settings.requirement_planner.qwen_provider
+        planner_provider_id: str = QWEN_PLANNER_PROVIDER_ID
         planner_model_id = settings.require_vision().model_alias
         reference_images: dict[str, ReferenceImageEvidence] = {}
     else:
@@ -1312,7 +1313,7 @@ def fork_reviewed_child(
     if ledger is None:
         raise OperatorReviewError("ledger_replacement_required")
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
-        packet.planner_provider_id != planner.qwen_provider
+        packet.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
         or packet.planner_model_id != vision.model_alias
     ):
         raise OperatorReviewError("an unchanged Qwen fork must name the configured Qwen identity")

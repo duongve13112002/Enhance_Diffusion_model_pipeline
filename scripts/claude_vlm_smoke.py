@@ -1,4 +1,4 @@
-"""Bounded Claude VLM smoke. Default dry-run; --live authorizes at most three calls."""
+"""Bounded Claude VLM smoke. Default dry-run; --live authorizes at most four calls."""
 
 from __future__ import annotations
 

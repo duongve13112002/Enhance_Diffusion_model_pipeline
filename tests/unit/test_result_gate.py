@@ -120,7 +120,7 @@ def visual_report(
     )
     provenance = VerificationProvenance(
         independence_scope="model",
-        verifier_provider_id="qwen" if same_model else "judge",
+        verifier_provider_id="qwen" if same_model else "gemini",
         verifier_model_id="planner-model" if same_model else "judge-model",
         planner_provider_id="qwen",
         planner_model_id="planner-model",

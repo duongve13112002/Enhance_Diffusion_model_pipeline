@@ -414,12 +414,14 @@ class PipelineVisualVerifier:
         authority: RegistryResolvedReview,
         verifier: VisualVerifier,
         transport: VisualProviderTransport,
+        allow_cloud: bool = False,
     ) -> None:
         self._context = context
         self._reviewed_plan = reviewed_plan
         self._authority = authority
         self._verifier = verifier
         self._transport = transport
+        self._allow_cloud = allow_cloud is True
 
     @property
     def evidence_store(self) -> VisualEvidenceStore:
@@ -441,6 +443,7 @@ class PipelineVisualVerifier:
             reviewed_plan=self._reviewed_plan,
             authority=self._authority,
             final_candidate=final_candidate,
+            allow_cloud=self._allow_cloud,
         )
         try:
             asyncio.get_running_loop()
@@ -483,6 +486,7 @@ def build_visual_verification_request(
     reviewed_plan: ReviewedPlanReplay,
     authority: RegistryResolvedReview,
     final_candidate: ImagePayload | None = None,
+    allow_cloud: bool = False,
 ) -> VisualVerificationRequest:
     """Build exact verification inputs without adding planning or transfer permissions.
 
@@ -579,6 +583,7 @@ def build_visual_verification_request(
     return VisualVerificationRequest(
         request_id=request.request_id,
         original_prompt=context.original_prompt,
+        allow_cloud=allow_cloud,
         requirements=tuple(
             VerificationRequirementInput(
                 requirement_id=item.requirement_id,
@@ -615,10 +620,10 @@ def visual_pipeline_verifier_from_settings(
     authority: RegistryResolvedReview,
     managed_clients: ManagedQwenClientPool | None = None,
     evidence_store: VisualEvidenceStore | None = None,
+    allow_cloud: bool = False,
 ) -> PipelineVisualVerifier:
     """Compose managed or external Qwen without opening a second planning boundary."""
 
-    vision = resolved.settings.require_vision()
     claude_settings = getattr(resolved.settings, "claude", None)
     if (
         claude_settings is not None
@@ -628,8 +633,11 @@ def visual_pipeline_verifier_from_settings(
         from image_correction.claude_runtime import claude_stage_client_from_settings
         from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
 
+        if allow_cloud is not True:
+            raise ValueError("Request policy forbids cloud verification")
+        vision = resolved.settings.require_vision()
         cloud_transport = ClaudeVisualVerifierTransport(
-            claude_stage_client_from_settings(resolved), evidence_store
+            claude_stage_client_from_settings(resolved), evidence_store, allow_cloud=allow_cloud
         )
         verifier = VisualVerifier(
             resolved.project_paths.root,
@@ -654,7 +662,9 @@ def visual_pipeline_verifier_from_settings(
             authority=authority,
             verifier=verifier,
             transport=cloud_transport,
+            allow_cloud=allow_cloud,
         )
+    vision = resolved.settings.require_vision()
     owned_clients: ManagedQwenClientPool | None = None
     if vision.deployment_mode == "managed_local":
         clients = managed_clients

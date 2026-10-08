@@ -319,7 +319,7 @@ def _packet(h: _Harness, name: str, **overrides: Any) -> ReviewedForkPacketFile:
         "service_id": ROUTE,
         "capability_id": "capability-1",
         "plan_source": ReviewedPlanSource.QWEN_LIVE_PARENT,
-        "planner_provider_id": planner.qwen_provider,
+        "planner_provider_id": "qwen-requirement-planner",
         "planner_model_id": QWEN_ALIAS,
         "reviewer_id": "reviewer-1",
         "reviewed_at": datetime.now(UTC),

@@ -18,11 +18,16 @@ if TYPE_CHECKING:
 
 class ClaudeVisualVerifierTransport:
     def __init__(
-        self, client: ClaudeStageClient, evidence_store: VisualEvidenceStore | None = None
+        self,
+        client: ClaudeStageClient,
+        evidence_store: VisualEvidenceStore | None = None,
+        *,
+        allow_cloud: bool = False,
     ) -> None:
         from image_correction.visual_composition import VisualEvidenceStore
 
         self._client = client
+        self._allow_cloud = allow_cloud is True
         self._evidence = evidence_store or VisualEvidenceStore()
         self._closed = False
         self._lock = Lock()
@@ -35,6 +40,8 @@ class ClaudeVisualVerifierTransport:
     async def __call__(self, call: VisualVerifierCall) -> object:
         from image_correction.visual_composition import VisualRawEvidence
 
+        if not self._allow_cloud or call.allow_cloud is not True:
+            raise ValueError("Request policy forbids cloud verification")
         if call.evidence_source != "claude_live" or call.model_id != self._client.settings.model_id:
             raise ValueError("Claude visual call identity mismatch")
         # Automatic-reference authority requires a qualified transport handoff.
@@ -103,6 +110,8 @@ class ClaudeVisualVerifierTransport:
         owner_run_id: str,
         response_schema: Mapping[str, Any],
     ) -> tuple[str, str]:
+        if not self._allow_cloud:
+            raise ValueError("Request policy forbids cloud verification")
         # Inline identity judgments with ordinary owned bytes share verification
         # accounting. Guarded automatic-reference objects refuse on .data access.
         attachments = tuple(

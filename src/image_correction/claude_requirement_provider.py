@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 
+from image_correction.claude_call_ledger import ClaudeLedgerError
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
 from image_correction.claude_settings import CLAUDE_PROVIDER_ID, CLAUDE_RUNTIME_REVISION
 from image_correction.requirement_ledger import (
@@ -20,6 +22,7 @@ from image_correction.requirement_planner import (
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
 )
+from image_correction.secrets import SecretLoadError
 
 
 def claude_planner_descriptor(model_id: str) -> PlannerProviderDescriptor:
@@ -76,9 +79,14 @@ class ClaudeRequirementPlannerProvider:
             schema=prompt.response_schema,
             images=images,
         )
-        completion = await self._client.complete(
-            request, RequirementPlannerPayload.model_validate, deadline=work_deadline or deadline
-        )
+        try:
+            completion = await self._client.complete(
+                request,
+                RequirementPlannerPayload.model_validate,
+                deadline=work_deadline or deadline,
+            )
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,

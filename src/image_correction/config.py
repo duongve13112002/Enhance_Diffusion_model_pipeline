@@ -5390,8 +5390,10 @@ class RuntimeSettings(FrozenConfigModel):
         planner = self.requirement_planner
         if claude.roles.allows("planner") and planner is None:
             raise ValueError("Claude planner role requires requirement_planner")
-        if claude.roles.audit.enabled and planner is None:
-            raise ValueError("Claude audit role requires requirement_planner")
+        if claude.roles.audit.enabled:
+            raise ValueError(
+                "Claude audit is unsupported until a provider-neutral audit receipt exists"
+            )
         if (
             planner is not None
             and claude.roles.planner_fallback.enabled

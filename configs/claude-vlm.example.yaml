@@ -3,6 +3,10 @@ profile: claude-vlm-example
 verification:
   independence_scope: trust_all
 service_profile: null
+paths:
+  project_root: .
+model_setup: null
+loopback_test_security: null
 segmentation: null
 placement_planning: null
 vlm_diagnostic: null

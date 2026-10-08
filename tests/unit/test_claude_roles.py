@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,7 +21,12 @@ from image_correction.verification_contracts import VerificationProvenance
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierSettings
 from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
-from tests.unit.test_visual_verifier import valid_output, verification_request
+from tests.unit.test_visual_verifier import valid_output
+from tests.unit.test_visual_verifier import verification_request as _verification_request
+
+
+def verification_request():
+    return _verification_request().model_copy(update={"allow_cloud": True})
 
 
 def service(primary, fallback=None, *, fallback_enabled=False):
@@ -136,7 +140,9 @@ def test_configured_independence_table(
     )
     assert provenance.relation == relation
     assert provenance.model_dump()["relation"] == relation
-    assert provenance.is_independent_from_planner == (relation != "same_model")
+    assert provenance.is_independent_from_planner == (
+        relation != "same_model" and (scope != "provider" or relation == "different_provider")
+    )
     expected = (
         scope == "trust_all"
         or (scope == "model" and relation != "same_model")
@@ -176,7 +182,7 @@ async def test_claude_verifier_uses_existing_strict_full_payload_validator(tmp_p
     import json
 
     transport, ledger, _ = client(tmp_path, fake=FakeClient(message(json.dumps(valid_output()))))
-    cloud = ClaudeVisualVerifierTransport(transport)
+    cloud = ClaudeVisualVerifierTransport(transport, allow_cloud=True)
     verifier = VisualVerifier(
         ROOT,
         VisualVerifierSettings(
@@ -244,16 +250,11 @@ def test_claude_observation_audit_uses_real_validator_and_no_qwen_receipt(tmp_pa
     auditor = ClaudeAuditService(
         transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
     )
-    result = auditor.audit(invoked)
-    assert result.qwen_live_receipt is None and not result.repaired
-    assert result.reconciliation is not None and result.reconciliation.outcome == "no_op"
-    assert (
-        result.raw_response_artifacts[0].sha256
-        == hashlib.sha256(
-            (tmp_path / result.raw_response_artifacts[0].relative_path).read_bytes()
-        ).hexdigest()
-    )
-    assert budget.counts()["successful"] == 1
+    from image_correction.claude_audit import ClaudeAuditExecutionError
+
+    with pytest.raises(ClaudeAuditExecutionError, match="provider-neutral audit receipt"):
+        auditor.audit(invoked)
+    assert budget.counts()["consumed_or_held"] == 0
     auditor.close()
 
 
@@ -347,8 +348,9 @@ def test_public_audit_exif_acceptance_and_precise_refusal(
             assert refusal.value.code == "claude-spatial-exif-not-canonical"
             assert not factory.calls and budget.counts()["consumed_or_held"] == 0
         else:
-            assert auditor.audit(invoked).reconciliation.outcome == "no_op"
-            assert budget.counts()["successful"] == 1
+            with pytest.raises(AuditExecutionError, match="provider-neutral audit receipt"):
+                auditor.audit(invoked)
+            assert not factory.calls and budget.counts()["consumed_or_held"] == 0
     finally:
         auditor.close()
 
@@ -379,7 +381,7 @@ async def test_public_verifier_exif_acceptance_and_precise_refusal(
     transport, budget, factory = client(
         tmp_path, fake=FakeClient(message(json.dumps(valid_output())))
     )
-    cloud = ClaudeVisualVerifierTransport(transport)
+    cloud = ClaudeVisualVerifierTransport(transport, allow_cloud=True)
     verifier = VisualVerifier(
         ROOT,
         VisualVerifierSettings(
@@ -426,7 +428,7 @@ def test_inline_visual_close_cancels_owned_call_and_closes_client(tmp_path: Path
 
     fake = LabelledBlockingClient()
     transport, budget, _ = client(tmp_path, fake=fake)
-    cloud = ClaudeVisualVerifierTransport(transport)
+    cloud = ClaudeVisualVerifierTransport(transport, allow_cloud=True)
 
     def run():
         try:
@@ -483,6 +485,7 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     raw["policy"]["allow_cloud"] = True
     raw["correction"] = None
     raw["claude"] = profile()
+    raw["claude"]["roles"]["audit"]["enabled"] = False
     raw["claude"]["roles"]["planner_primary"]["enabled"] = position == "primary"
     raw["claude"]["roles"]["planner_fallback"]["enabled"] = position == "fallback"
     loader = DummySecretLoader()
@@ -496,11 +499,10 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
         secret_loader=loader,
     )
     try:
-        assert isinstance(runtime.auditor, ClaudeAuditService)
+        assert not isinstance(runtime.auditor, ClaudeAuditService)
         provider = runtime.planner._qwen if position == "primary" else runtime.planner._fallback
         assert isinstance(provider, ClaudeRequirementPlannerProvider)
         assert provider._client._ledger is runtime.claude_call_ledger
-        assert runtime.auditor._client is provider._client
         assert loader.calls == 0 and not factory.calls
         assert runtime.claude_call_ledger.counts()["consumed_or_held"] == 0
     finally:
@@ -548,8 +550,10 @@ def test_claude_full_audit_role_uses_existing_strict_audit_plan_schema(tmp_path:
         transport._paths, transport, VlmPromptRenderer(ROOT), "full_audit_plan_v06"
     )
     try:
-        result = auditor.audit(invoked)
-        assert result.plan.recommendation == "unchanged" and result.qwen_live_receipt is None
-        assert budget.counts()["successful"] == 1
+        from image_correction.claude_audit import ClaudeAuditExecutionError
+
+        with pytest.raises(ClaudeAuditExecutionError, match="provider-neutral audit receipt"):
+            auditor.audit(invoked)
+        assert budget.counts()["consumed_or_held"] == 0
     finally:
         auditor.close()

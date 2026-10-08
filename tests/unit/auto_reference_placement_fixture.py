@@ -64,7 +64,7 @@ def addition_fixture():
             "config_sha256": runtime_config_sha256(resolved),
             "service_id": "route-local",
             "capability_id": "capability-1",
-            "planner_provider_id": resolved.settings.requirement_planner.qwen_provider,
+            "planner_provider_id": "qwen-requirement-planner",
             "expected_sam_provenance": _configured_sam_provenance(resolved.settings.segmentation),
             "max_image_bytes": service.max_image_bytes,
             "max_metadata_bytes": service.max_metadata_bytes,

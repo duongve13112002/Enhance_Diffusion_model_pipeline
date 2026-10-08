@@ -141,6 +141,7 @@ class VisualVerificationRequest(VerificationModel):
     """Trusted frozen inputs for one candidate visual verification call."""
 
     request_id: RegistryId
+    allow_cloud: StrictBool = False
     original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
     requirements: Annotated[
         tuple[VerificationRequirementInput, ...], Field(min_length=1, max_length=512)
@@ -155,6 +156,14 @@ class VisualVerificationRequest(VerificationModel):
     references: Annotated[tuple[VerificationReference, ...], Field(max_length=64)] = ()
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
+
+    @field_validator("planner_provider_id")
+    @classmethod
+    def require_known_planner_provider(cls, value: str) -> str:
+        from image_correction.verification_contracts import provider_lineage_identity
+
+        provider_lineage_identity(value)
+        return value
 
     @field_validator("original_prompt")
     @classmethod
@@ -319,6 +328,7 @@ class VisualVerifierCall:
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
     prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02"] = "V06"
+    allow_cloud: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "response_schema", deep_freeze(self.response_schema))
@@ -384,6 +394,10 @@ class VisualVerifier:
         """Run one bounded configured-provider call with no automatic retry."""
 
         if self._settings.verifier_provider_id == "claude-api":
+            if request.allow_cloud is not True:
+                raise VisualVerifierError(
+                    "claude_cloud_not_allowed", "Request policy forbids cloud verification."
+                )
             # Claude must reject before the common header reader computes oriented
             # geometry; no spatial evidence is rotated or read through an A3 bypass.
             try:
@@ -526,6 +540,7 @@ class VisualVerifier:
             system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
         ).hexdigest()
         return VisualVerifierCall(
+            allow_cloud=request.allow_cloud,
             request_id=request.request_id,
             prompt_revision=OBSERVATION_VERIFY_REVISION,
             evidence_source="claude_live"
@@ -579,6 +594,7 @@ class VisualVerifier:
             system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
         ).hexdigest()
         return VisualVerifierCall(
+            allow_cloud=request.allow_cloud,
             request_id=request.request_id,
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"

@@ -38,7 +38,6 @@ from image_correction.orchestration import ArtifactKind, ArtifactRecord, Artifac
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
-from image_correction.requirement_planner import PlannerProviderError
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
@@ -75,15 +74,20 @@ class ClaudeAuditService:
         if not invocation.request.policy.allow_cloud:
             raise ClaudeAuditExecutionError("claude-cloud-not-allowed")
         try:
-            return asyncio.run(self._audit(invocation))
+            from image_correction.claude_capabilities import refuse_noncanonical_spatial_exif
+
+            for image in self._images(invocation.images):
+                refuse_noncanonical_spatial_exif(image.data)
         except ClaudeSpatialEvidenceError as error:
             raise ClaudeAuditExecutionError(
                 "claude-spatial-exif-not-canonical", str(error)
             ) from None
-        except PlannerProviderError:
-            raise ClaudeAuditExecutionError("claude-audit-provider-failed") from None
         except (ValueError, OSError):
             raise ClaudeAuditExecutionError("claude-audit-validation-failed") from None
+        raise ClaudeAuditExecutionError(
+            "claude-audit-unsupported",
+            "Claude audit is unsupported until a provider-neutral audit receipt exists.",
+        )
 
     async def _audit(self, invocation: AuditInvocation) -> AuditExecution:
         request_id = invocation.request.request_id
@@ -256,8 +260,16 @@ class ClaudeAuditService:
             directory / f"claude-audit-{stage}-{completion.sha256}.txt",
             approved_directories={"runs"},
         )
-        with target.open("xb") as stream:
-            stream.write(completion.content.encode("utf-8"))
+        content = completion.content.encode("utf-8")
+        if hashlib.sha256(content).hexdigest() != completion.sha256:
+            raise ClaudeAuditExecutionError("claude-audit-artifact-collision")
+        try:
+            with target.open("xb") as stream:
+                stream.write(content)
+        except FileExistsError:
+            with target.open("rb") as stream:
+                if stream.read(len(content) + 1) != content:
+                    raise ClaudeAuditExecutionError("claude-audit-artifact-collision") from None
         artifact_identity = hashlib.sha256(
             (invocation.request.request_id + stage).encode()
         ).hexdigest()
@@ -269,7 +281,13 @@ class ClaudeAuditService:
             relative_path=target.relative_to(self._paths.root).as_posix(),
             sha256=completion.sha256,
         )
-        self._artifacts.register(artifact)
+        with self._lock:
+            for existing in self._artifacts.for_job(invocation.request.request_id):
+                if existing.artifact_id == artifact.artifact_id:
+                    if existing != artifact:
+                        raise ClaudeAuditExecutionError("claude-audit-artifact-collision")
+                    return existing
+            self._artifacts.register(artifact)
         return artifact
 
     def cancel(self, request_id: str) -> None:
