@@ -1,0 +1,10 @@
+[mypy]
+python_version = 3.12
+strict = true
+warn_unused_configs = true
+
+[mypy-image_correction.*]
+follow_imports = skip
+
+[mypy-test_correction_gate]
+follow_imports = skip

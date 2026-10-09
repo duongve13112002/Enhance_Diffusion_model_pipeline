@@ -1,0 +1,36 @@
+from collections import Counter
+import json
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+root = Path.cwd()
+reports = root / '.tmp/r3-stage-flux-merge/reports'
+tree = ET.parse(reports / 'affected.xml')
+rows = []
+skipped = []
+for case in tree.findall('.//testcase'):
+    node = case.attrib['classname'].replace('.', '/') + '.py::' + case.attrib['name']
+    failure = case.find('failure')
+    if failure is not None:
+        message = failure.attrib.get('message', '')
+        detail = failure.text or ''
+        if 'TorchExecutionPrecision' in detail and 'valid dictionary' in detail:
+            group = 'regular FLUX inference omitted precision capture'
+        elif "no attribute 'allow_tf32'" in detail:
+            group = 'new safetensors loader fixture omits allow_tf32'
+        elif 'outside_support_mode' in detail and 'required positional argument' in detail:
+            group = 'multipass helper omits explicit technical verification mode'
+        elif 'unsupported_precision_baseline' in detail or "no attribute 'backends'" in detail:
+            group = 'new worker/loader Torch double lacks owned precision selectors'
+        else:
+            group = 'other failure requiring trace review'
+        rows.append({'node': node, 'group': group, 'message': message[:1500]})
+    skip = case.find('skipped')
+    if skip is not None:
+        skipped.append({'node': node, 'reason': skip.attrib.get('message', '')})
+assert len(rows) == 70 and len(skipped) == 28
+(reports / 'failure-summary.json').write_text(json.dumps({'groups': dict(Counter(row['group'] for row in rows)), 'failures': rows, 'skipped': skipped, 'not_run': [{'node': 'tests/unit/test_qwen21_capacity_one.py::test_cli_selects_a_capacity_one_listener_by_its_local_services_key', 'reason': 'Worktree lacks project-root .venv; user instructed not_run; no bootstrap/junction/guard bypass.'}]}, indent=2) + '\n')
+print(json.dumps(dict(Counter(row['group'] for row in rows)), indent=2))
+for row in rows:
+    if row['group'] == 'other failure requiring trace review':
+        print(json.dumps(row))

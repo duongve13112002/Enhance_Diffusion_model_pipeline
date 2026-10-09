@@ -29,8 +29,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "2a78a4351dd76d4a2c2c6c948c8bf1ace52ab1d795750f91d7aa7fdeceac8fc6",
-    "configs/linux-h200.yaml": "3355f42450706756d2a3437d03d4478935f99ec284879cd16b0efb038fec7c5f",
+    "configs/dev.yaml": "ea1f5a8139d1d08c01169c245a1676695bba807cd98277135ee907d480809060",
+    "configs/linux-h200.yaml": "5ac457cce7728fc97951fbc3bee2d4b93d2b3ec3816e8f61e5f264787f2b7005",
     "configs/services/correction.example.yaml": (
         "310f25ed63bf25df339da1bea94c85a21b61286245c02a7dc225bc263dbd5c27"
     ),
@@ -41,13 +41,13 @@ EXPECTED_PROFILE_DIGESTS = {
         "3d46a3de9d94da5f4f878bc296ae2972bfaea324098766018e8a24c5576262fe"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "6357c1ccbcf16ec936ab27e8d12a33915f4e3ea601f147f8b84341ab0d5aa6a7"
+        "9c6a956f82027c60385a0e68178f7bc65ea34a24bb8947feec9358b798a76e96"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
         "27002a0536bb22e0697b2ccafa853a4f4efd7fbff4500d8153a327729bd2a2e3"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "2749f51bb5e440b300358031fb61a458b3b714ab8238d8904174e77b64ab0943"
+        "7fb7575057b86eef99d50f4949d55f5d0108b01e3a1fe10999f22a4bcdcd74a1"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
         "c681b18d656f051a067af26ecb48fd834d5a62be48e6c1f9c93341319820ba03"

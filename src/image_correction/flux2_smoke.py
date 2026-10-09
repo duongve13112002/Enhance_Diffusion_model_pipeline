@@ -1308,6 +1308,9 @@ def _implementation_sha256() -> str:
 
 def _config_sha256(config: Flux2BackendConfig) -> str:
     payload = asdict(config)
+    # Independent operation qualifications cannot invalidate native-mask policy bytes.
+    payload.pop("generation_settings_json", None)
+    payload.pop("global_edit_settings_json", None)
     payload["project_root"] = "."
     for name in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
         payload[name] = getattr(config, name).relative_to(config.project_root).as_posix()

@@ -245,6 +245,8 @@ BASE_IMPLEMENTATION_FILES = (
     "editor_contracts.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
     "qwen21_qualification.py",
@@ -266,6 +268,8 @@ SERVICE_IMPLEMENTATION_FILES = (
     "resources.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",

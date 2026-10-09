@@ -1,0 +1,33 @@
+import ast
+from pathlib import Path
+import re
+import subprocess
+import textwrap
+
+root = Path.cwd()
+incoming = '6ea809109e44959008a08ab79fef9e694d4a1dbd'
+pattern = re.compile(r'^<<<<<<< HEAD\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]+\n', re.M | re.S)
+path = root / 'src/image_correction/flux2_editor.py'
+raw = path.read_text()
+matches = list(pattern.finditer(raw))
+assert len(matches) == 4
+first = matches[0]
+admission = first[2]
+admission = '        if type(self.allow_tf32) is not bool:\n            raise ValueError("FLUX allow_tf32 must be a strict boolean")\n        editor_compute_bytes(self.dtype)\n' + admission
+admission = admission.replace('(self.dtype != "bfloat16" and not (generation_float32 and self.dtype == "float32"))', 'self.dtype not in {"bfloat16", "float32"}').replace('(self.device == "cpu" and not generation_float32)', '(self.device == "cpu" and not (generation_float32 and self.dtype == "float32"))')
+raw = pattern.sub(lambda m: admission if m.start() == first.start() else m[1], raw)
+parent = subprocess.check_output(['git', '--no-optional-locks', 'show', f'{incoming}:src/image_correction/flux2_editor.py']).decode()
+parent_tree = ast.parse(parent)
+node = next(n for n in parent_tree.body if isinstance(n, ast.FunctionDef) and n.name == '_load_pinned_weellm_pipeline')
+parent_function = ast.get_source_segment(parent, node)
+tail = parent_function[parent_function.index('    device = f"cuda:{config.gpu_id}"'):]
+device, rest = tail.split('\n', 1)
+merged_tree = ast.parse(raw)
+node = next(n for n in merged_tree.body if isinstance(n, ast.FunctionDef) and n.name == '_load_pinned_weellm_pipeline')
+function = ast.get_source_segment(raw, node)
+prefix = function[:function.index('    device = f"cuda:{config.gpu_id}"')]
+combined = prefix + device + '\n    with torch_tf32_scope(torch, config.allow_tf32):\n' + textwrap.indent(rest, '    ')
+raw = raw.replace(function, combined)
+ast.parse(raw)
+path.write_text(raw, encoding='utf-8', newline='\n')
+print('Resolved three documents and three runtime files; AST syntax checks passed.')

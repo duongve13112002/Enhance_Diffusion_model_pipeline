@@ -605,6 +605,53 @@ editor:
     sdxl: *sdxl_editor
     flux2-klein:
       backend: flux2_klein_native_mask
+      flux_global_edit:
+        guidance_scale: 1.0
+        inference_steps: 4
+        reference_hard_limit: 0
+        reference_soft_limit: 0
+        reference_overflow_mode: strict
+        max_total_reference_pixels: 1
+        mode: disabled
+        evidence_path: null
+        evidence_sha256: null
+      images_generations:
+        mode: disabled
+        geometry_multiple: 16
+        guidance_mode: distilled
+        min_seed: 0
+        size: 1024x1024
+        num_inference_steps: 4
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 42
+        n: 1
+        output_format: png
+        precision: bfloat16
+        min_side: 64
+        max_side: 1536
+        max_pixels: 1572864
+        min_steps: 1
+        max_steps: 100
+        min_cfg: 1.0
+        max_cfg: 1.0
+        max_seed: 2147483647
+        max_n: 2
+        max_prompt_characters: 16384
+        max_prompt_tokens: 512
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
       flux_prompt_contract:
         max_tokens: 512
         repository: black-forest-labs/FLUX.2-klein-4B

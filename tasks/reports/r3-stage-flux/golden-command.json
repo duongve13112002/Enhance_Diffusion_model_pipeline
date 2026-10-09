@@ -1,0 +1,40 @@
+{
+  "argv": [
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/unit/test_auto_reference_off_golden.py",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/pytest-cache",
+    "--basetemp",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/pytest-golden",
+    "--junitxml",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/reports/golden.xml"
+  ],
+  "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/temp",
+    "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/hypothesis",
+    "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/ruff-cache",
+    "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src"
+  },
+  "child_env_adjustment": "ANTHROPIC_* removed by name only without inspecting/logging values",
+  "pid": 53956,
+  "exit_code": 0,
+  "descendants_remaining": 0,
+  "seconds": 2.95
+}

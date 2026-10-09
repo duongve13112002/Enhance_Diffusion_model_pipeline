@@ -1,0 +1,2207 @@
+diff --git a/configs/dev.yaml b/configs/dev.yaml
+index 0874d74..910d231 100644
+--- a/configs/dev.yaml
++++ b/configs/dev.yaml
+@@ -124,6 +124,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -511,6 +512,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -650,6 +654,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       source_max_side: 1536
+       source_max_pixels: 1572864
+@@ -791,6 +798,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 256
+       # R2 WP12-B2 (user decisions 28, 50 and 53): 1536x1024 is the largest size at which a
+       # two-request batch runs without memory thrash on the 8 GB profile. 2048x2048 passed
+@@ -981,6 +991,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 256
+       # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
+       # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
+@@ -1385,6 +1398,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -1532,9 +1546,11 @@ policy:
+   allow_cloud: false
+   allow_pose_change: false
+   allow_layout_change: false
+-  allow_global_edit: false
++  allow_global_edit: true
+   placement_approval: review_required
+-  preservation_mode: pixel_exact
++  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
++  # Missing structural evidence completes unverified; these invariants have no threshold.
++  preservation_mode: semantic
+   require_same_size: true
+   reference_asset_paste: false
+   generated_region_reinsert: false
+@@ -1622,6 +1638,7 @@ correction:
+     flux2-klein-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1630,6 +1647,7 @@ correction:
+     sdxl-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1638,6 +1656,7 @@ correction:
+     qwen-image-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1757,6 +1776,9 @@ claude:
+   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+   ledger:
+     path: ./runs/claude-provider/call-ledger.sqlite3
++    sqlite_driver: pysqlite3
++    sqlite_minimum_version: 3.51.3
++    sqlite_accepted_risk: null
+     busy_timeout_ms: 5000
+     max_successful_calls: 60
+     max_api_errors: 20
+diff --git a/configs/external-sglang-qwen-image-2-1.example.yaml b/configs/external-sglang-qwen-image-2-1.example.yaml
+index 3f7642c..0876406 100644
+--- a/configs/external-sglang-qwen-image-2-1.example.yaml
++++ b/configs/external-sglang-qwen-image-2-1.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -345,6 +346,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -580,6 +582,7 @@ correction:
+     sglang-qwen-image-2-1:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/external-vllm-omni-flux2-klein-9b.example.yaml b/configs/external-vllm-omni-flux2-klein-9b.example.yaml
+index cf28ab7..461ac8c 100644
+--- a/configs/external-vllm-omni-flux2-klein-9b.example.yaml
++++ b/configs/external-vllm-omni-flux2-klein-9b.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -376,6 +377,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -611,6 +613,7 @@ correction:
+     vllm-omni-flux2-klein-9b:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/external-vllm-omni-flux2-klein.example.yaml b/configs/external-vllm-omni-flux2-klein.example.yaml
+index db6d0a6..bdfed9d 100644
+--- a/configs/external-vllm-omni-flux2-klein.example.yaml
++++ b/configs/external-vllm-omni-flux2-klein.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -373,6 +374,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -608,6 +610,7 @@ correction:
+     vllm-omni-flux2-klein:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/linux-h200.yaml b/configs/linux-h200.yaml
+index 8403596..4c550bc 100644
+--- a/configs/linux-h200.yaml
++++ b/configs/linux-h200.yaml
+@@ -116,6 +116,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -270,6 +271,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: bfloat16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 2048
+     source_max_pixels: 4194304
+@@ -464,6 +468,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: bfloat16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -691,6 +696,7 @@ correction:
+     sdxl-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -748,6 +754,10 @@ vlm_diagnostic: null
+ # The 60 s call and one repair fit this profile's 600 s planning stage. These are
+ # configured limits, not measured H200 qualification or placement quality evidence.
+ policy:
++  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
++  # Missing structural evidence completes unverified; these invariants have no threshold.
++  preservation_mode: semantic
++  allow_global_edit: true
+   placement_approval: review_required
+ placement_planning:
+   enabled: true
+@@ -821,6 +831,9 @@ claude:
+   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+   ledger:
+     path: ./runs/claude-provider/call-ledger.sqlite3
++    sqlite_driver: pysqlite3
++    sqlite_minimum_version: 3.51.3
++    sqlite_accepted_risk: null
+     busy_timeout_ms: 5000
+     max_successful_calls: 60
+     max_api_errors: 20
+diff --git a/configs/r1-c06-three-route-evaluation.example.yaml b/configs/r1-c06-three-route-evaluation.example.yaml
+index e45c2c8..06c76fb 100644
+--- a/configs/r1-c06-three-route-evaluation.example.yaml
++++ b/configs/r1-c06-three-route-evaluation.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -233,6 +234,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -368,6 +372,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       source_max_side: 1536
+       source_max_pixels: 1572864
+@@ -581,6 +588,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -820,6 +828,7 @@ correction:
+     sdxl:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -828,6 +837,7 @@ correction:
+     flux2-klein:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -836,6 +846,7 @@ correction:
+     gemini-c06:
+       max_candidate_bytes: 16777216
+       max_image_pixels: 4194304
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/r1-gemini-planner-e2e.example.yaml b/configs/r1-gemini-planner-e2e.example.yaml
+index d8f2de2..7f3f412 100644
+--- a/configs/r1-gemini-planner-e2e.example.yaml
++++ b/configs/r1-gemini-planner-e2e.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -233,6 +234,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -409,6 +413,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -648,6 +653,7 @@ correction:
+     sdxl:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/r1-private-flux-evaluation.example.yaml b/configs/r1-private-flux-evaluation.example.yaml
+index 6e6d427..74ef490 100644
+--- a/configs/r1-private-flux-evaluation.example.yaml
++++ b/configs/r1-private-flux-evaluation.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -306,6 +307,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -445,6 +449,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       # R2 WP12-B2 (decision 4): three ordered references at 1536x1024.
+       source_max_side: 1536
+@@ -657,6 +664,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -897,6 +905,7 @@ correction:
+     flux2-klein-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/r1-white-mug-e2e.example.yaml b/configs/r1-white-mug-e2e.example.yaml
+index 3751eed..d15bd51 100644
+--- a/configs/r1-white-mug-e2e.example.yaml
++++ b/configs/r1-white-mug-e2e.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -233,6 +234,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -409,6 +413,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -648,6 +653,7 @@ correction:
+     sdxl:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/services/correction.example.yaml b/configs/services/correction.example.yaml
+index 39c3cb7..8680066 100644
+--- a/configs/services/correction.example.yaml
++++ b/configs/services/correction.example.yaml
+@@ -205,6 +205,7 @@ segmentation:
+   offline_only_startup: true
+   device: null
+   dtype: null
++  allow_tf32: false
+   attention_backend: null
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -322,7 +323,7 @@ policy:
+   allow_layout_change: false
+   allow_global_edit: false
+   placement_approval: review_required
+-  preservation_mode: pixel_exact
++  preservation_mode: semantic
+   require_same_size: true
+   reference_asset_paste: false
+   generated_region_reinsert: false
+@@ -421,6 +422,7 @@ correction:
+     editor-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/src/image_correction/candidate_coordinator.py b/src/image_correction/candidate_coordinator.py
+index b209be6..824fcd1 100644
+--- a/src/image_correction/candidate_coordinator.py
++++ b/src/image_correction/candidate_coordinator.py
+@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
+ from dataclasses import asdict, dataclass
+ from datetime import UTC, datetime
+ from enum import StrEnum
++from typing import Any
+ 
+ from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
+ 
+@@ -245,8 +246,11 @@ class CandidateCoordinatorSettings:
+     max_edit_rounds: int
+     gpu_ids: tuple[int, ...]
+     max_gpu_workers: int
++    allow_global_edit: bool = False
+ 
+     def __post_init__(self) -> None:
++        if type(self.allow_global_edit) is not bool:
++            raise ValueError("deployment global permission must be boolean")
+         if not isinstance(self.policy_mode, CandidatePolicyMode):
+             raise TypeError("candidate policy mode is invalid")
+         if not isinstance(self.review_mode, CandidateReviewMode):
+@@ -362,6 +366,11 @@ class CandidateCoordinator:
+         self._cancel_events: dict[str, threading.Event] = {}
+         self._active_routes: dict[str, CandidateRoute] = {}
+ 
++    @property
++    def review_mode(self) -> CandidateReviewMode:
++        """Validated configured choice to freeze into newly admitted jobs."""
++        return self._settings.review_mode
++
+     async def run_until_pause(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
+         """Run safe-to-advance routes until review, terminal state, or ambiguity."""
+ 
+@@ -403,6 +412,11 @@ class CandidateCoordinator:
+                 expected_etag=job.etag,
+                 reason_code="auto_reference_authority_revoked",
+             )
++        review_mode = (
++            CandidateReviewMode(job.candidate_review_mode)
++            if job.candidate_review_mode is not None
++            else self._settings.review_mode
++        )
+         routes = self._eligible_routes(job_id)
+         prior = self._store.candidates_for_job(job_id)
+         if any(item.ordinal >= job.candidate_index for item in prior):
+@@ -661,8 +675,16 @@ class CandidateCoordinator:
+                     expected_etag=current.etag,
+                     reason_code="candidate_job_identity_mismatch",
+                 )
++            # The durable admission choice owns result provenance, never the callback.
++            result = result.model_copy(
++                update={
++                    "effective_preservation_mode": current.effective_preservation_mode,
++                    "preservation_mode_source": current.preservation_mode_source,
++                    "candidate_review_mode": current.candidate_review_mode,
++                }
++            )
+             composite_automation = (
+-                self._settings.review_mode is CandidateReviewMode.AUTOMATIC
++                review_mode is CandidateReviewMode.AUTOMATIC
+                 and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                 and (
+                     route.preservation_strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+@@ -692,8 +714,85 @@ class CandidateCoordinator:
+             current = self._store.get_job(job_id)
+             if current is None:
+                 raise CandidateCoordinatorError("candidate job disappeared")
+-            if composite_automation and not self._has_automatic_composite_evidence(
+-                route, ordinal, result
++            # Relation and decision-148 count pauses precede every completion path,
++            # including automatic unverified completion, in both modes.
++            if _is_reviewable(result):
++                if result.relation_envelopes:
++                    return self._store.transition(
++                        job_id,
++                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
++                        expected_etag=current.etag,
++                        reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
++                    )
++                if self._requires_final_count(job_id, route.service_id):
++                    return self._store.transition(
++                        job_id,
++                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
++                        expected_etag=current.etag,
++                        reason_code=PLACEMENT_FINAL_COUNT_REQUIRED,
++                    )
++            if result.status is PipelineStatus.NEEDS_REVIEW and self._requires_global_structure(
++                job_id, route.service_id
++            ):
++                if review_mode is CandidateReviewMode.AUTOMATIC and (
++                    result.technical_report is not None
++                    and result.technical_report.outcome is TechnicalOutcome.PASSED
++                ):
++                    if (
++                        route.production_eligible
++                        and not route.evaluation_only
++                        and self._has_automatic_global_evidence(
++                            route, ordinal, result, allow_unverified=True
++                        )
++                    ):
++                        return self._store.transition(
++                            job_id,
++                            CorrectionJobState.COMPLETED_UNVERIFIED,
++                            expected_etag=current.etag,
++                            reason_code=next(
++                                (
++                                    code
++                                    for code in result.reason_codes
++                                    if code != "all_automated_checks_passed"
++                                ),
++                                result.reason_codes[0],
++                            ),
++                        )
++                    return self._store.transition(
++                        job_id,
++                        CorrectionJobState.NEEDS_REVIEW,
++                        expected_etag=current.etag,
++                        reason_code="global_structure_authorization_unbound",
++                    )
++                return self._store.transition(
++                    job_id,
++                    CorrectionJobState.NEEDS_REVIEW,
++                    expected_etag=current.etag,
++                    reason_code=next(
++                        (
++                            code
++                            for code in result.reason_codes
++                            if code != "all_automated_checks_passed"
++                        ),
++                        result.reason_codes[0],
++                    ),
++                )
++            if (
++                review_mode is CandidateReviewMode.AUTOMATIC
++                and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
++                and self._requires_global_structure(job_id, route.service_id)
++                and not self._requires_final_count(job_id, route.service_id)
++                and not self._has_automatic_global_evidence(route, ordinal, result)
++            ):
++                return self._store.transition(
++                    job_id,
++                    CorrectionJobState.NEEDS_REVIEW,
++                    expected_etag=current.etag,
++                    reason_code="global_structure_evidence_unbound",
++                )
++            if composite_automation and not (
++                self._has_automatic_composite_evidence(route, ordinal, result)
++                or self._has_automatic_global_evidence(route, ordinal, result)
+             ):
+                 records = [
+                     item
+@@ -713,27 +812,8 @@ class CandidateCoordinator:
+                     reason_code=COMPOSITE_EVIDENCE_UNBOUND,
+                 )
+             if _is_reviewable(result):
+-                if result.relation_envelopes:
+-                    # A relation candidate is never accepted automatically: its holder
+-                    # pose and object footprint need the reviewer's attestations.
+-                    return self._store.transition(
+-                        job_id,
+-                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+-                        expected_etag=current.etag,
+-                        reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
+-                    )
+-                # R3 (decision 148): an added object's count is true only after a human
+-                # counts the displayed final image, so a candidate of an ADD plan never
+-                # completes automatically, composite or not.
+-                if self._requires_final_count(job_id, route.service_id):
+-                    return self._store.transition(
+-                        job_id,
+-                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+-                        expected_etag=current.etag,
+-                        reason_code=PLACEMENT_FINAL_COUNT_REQUIRED,
+-                    )
+                 if (
+-                    self._settings.review_mode is CandidateReviewMode.AUTOMATIC
++                    review_mode is CandidateReviewMode.AUTOMATIC
+                     and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                     and route.production_eligible
+                     and not route.evaluation_only
+@@ -988,6 +1068,34 @@ class CandidateCoordinator:
+             return True
+         return authorization_requires_final_count(payload)
+ 
++    def _requires_global_structure(self, job_id: str, service_id: str) -> bool:
++        """Read the stored plan; a callback cannot suppress global obligations."""
++        from image_correction.placement_authority import payload_edit_facts
++
++        def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
++            values: dict[str, Any] = {}
++            for key, value in pairs:
++                if key in values:
++                    raise ValueError("duplicate authorization key")
++                values[key] = value
++            return values
++
++        try:
++            record = self._store.authorization_for_job_route(job_id, service_id)
++            if record is None:
++                return True
++            raw = loads_bounded(
++                self._store.read_artifact(record.payload_artifact_id),
++                object_pairs_hook=unique,
++                max_depth=MAX_STORED_JSON_DEPTH,
++            )
++            facts = payload_edit_facts(raw["support_request"]["reviewed_plan"]["plan"])
++            return not facts or any(
++                item.operation == "global" or "global" in item.region_kinds for item in facts
++            )
++        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
++            return True
++
+     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
+         if self._store.placement_for_child(job_id) is not None:
+             return self._routes[:1]
+@@ -1081,6 +1189,155 @@ class CandidateCoordinator:
+             )
+         )
+ 
++    def _has_automatic_global_evidence(
++        self,
++        route: CandidateRoute,
++        ordinal: int,
++        result: CorrectionPipelineResult,
++        *,
++        allow_unverified: bool = False,
++    ) -> bool:
++        """Allow raw semantic global output only through its durable registered plan."""
++        from image_correction.global_edits import approved_global_regions
++        from image_correction.reviewed_authorizations import (
++            ReviewedAuthorizationError,
++            ReviewedExecutionRegistry,
++        )
++
++        if (
++            self._settings.allow_global_edit is not True
++            or result.composite is not None
++            or result.relation_envelopes
++            or not _has_bound_raw_candidate(result)
++            or result.terminal_stage is not PipelineStage.RESULT_GATE
++            or result.replay_key.capability_id != route.capability_id
++            or result.technical_report is None
++            or (not allow_unverified and result.visual_report is None)
++            or result.final_decision is None
++        ):
++            return False
++        try:
++            job = self._store.get_job(result.job_id)
++            if job is None:
++                return False
++            registry = ReviewedExecutionRegistry(
++                self._store, config_sha256=result.replay_key.config_sha256
++            )
++            authorization = registry.for_job_route(result.job_id, route.service_id)
++            if authorization is None or authorization.actor_id != job.actor_id:
++                return False
++            support = authorization.support_request
++            plan = support.reviewed_plan
++            evidence = support.evidence
++            ids = approved_global_regions(
++                plan.plan,
++                request_permission=support.policy.allow_global_edit,
++                deployment_permission=self._settings.allow_global_edit,
++            )
++            if (
++                not ids
++                or any(region.kind.value != "global" for region in plan.plan.regions)
++                or support.policy.preservation_mode != "semantic"
++                or evidence is None
++                or evidence.approved_global_region_ids != ids
++                or authorization.capability_id != route.capability_id
++                or result.replay_key.plan_sha256 != plan.provenance.plan_sha256
++                or result.replay_key.source_sha256 != plan.provenance.source_sha256
++            ):
++                return False
++            technical = result.technical_report
++            visual = result.visual_report
++            decision = result.final_decision
++            assert result.editor_result is not None and result.editor_result.candidate is not None
++            candidate = result.editor_result.candidate
++            if (
++                technical.outcome is not TechnicalOutcome.PASSED
++                or technical.source_sha256 != support.reviewed_plan.provenance.source_sha256
++                or technical.candidate_sha256 != candidate.descriptor.sha256
++                or (
++                    visual is not None
++                    and (
++                        visual.provenance.source_sha256 != technical.source_sha256
++                        or visual.provenance.candidate_sha256 != technical.candidate_sha256
++                        or (not allow_unverified and not visual.provenance.is_trusted_verifier)
++                    )
++                )
++                or decision.status
++                is not (
++                    FinalResultStatus.NEEDS_REVIEW
++                    if allow_unverified
++                    else FinalResultStatus.PASSED_AUTOMATED_CHECKS
++                )
++                or (not allow_unverified and not decision.trusted_visual_evidence)
++                or decision.candidate_retained_sha256 != candidate.descriptor.sha256
++            ):
++                return False
++            # Reapply the unchanged mandatory coverage/preservation gate to the
++            # registry's frozen goals, rather than trusting a success-shaped status.
++            from image_correction.result_gate import (
++                CandidateExecutionStatus,
++                ResultGateInput,
++                apply_result_gate,
++            )
++            from image_correction.support_assembly import _preservation_bindings
++            from image_correction.verification_contracts import FrozenRequirement
++
++            _, goals, _ = _preservation_bindings(plan.plan)
++            fresh = apply_result_gate(
++                ResultGateInput(
++                    execution_status=CandidateExecutionStatus.READY,
++                    requirements=tuple(
++                        FrozenRequirement(requirement_id=item.id, mandatory=True)
++                        for item in plan.plan.requirements
++                    ),
++                    preservation_goals=goals,
++                    preservation_mode="semantic",
++                    require_global_structure=True,
++                    technical_report=technical,
++                    visual_report=visual,
++                )
++            )
++            if fresh != decision:
++                return False
++            records = [
++                item
++                for item in self._store.candidates_for_job(result.job_id)
++                if item.ordinal == ordinal
++            ]
++            if len(records) != 1:
++                return False
++            record = records[0]
++            if record.raw_candidate_artifact_id is None:
++                return False
++            raw = self._store.read_artifact(record.raw_candidate_artifact_id)
++            report = self._store.read_artifact(record.result_artifact_id)
++            expected = json.dumps(
++                _result_summary(result, composite_artifact_id=None),
++                ensure_ascii=False,
++                sort_keys=True,
++                separators=(",", ":"),
++                allow_nan=False,
++            ).encode("utf-8")
++            return (
++                raw == candidate.data
++                and report == expected
++                and hashlib.sha256(report).hexdigest() == record.result_sha256
++                and record.service_id == route.service_id
++                and record.pipeline_status == result.status.value
++                and record.reason_codes == result.reason_codes
++                and record.production_eligible == route.production_eligible
++                and record.evaluation_only == route.evaluation_only
++                and record.reviewable
++            )
++        except (
++            ReviewedAuthorizationError,
++            CorrectionJobStoreError,
++            ValueError,
++            TypeError,
++            OSError,
++        ):
++            return False
++
+     def _has_automatic_composite_evidence(
+         self, route: CandidateRoute, ordinal: int, result: CorrectionPipelineResult
+     ) -> bool:
+@@ -1327,6 +1584,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
+         max_edit_rounds=resolved.settings.execution.max_edit_rounds,
+         gpu_ids=resolved.settings.execution.gpu_ids,
+         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
++        allow_global_edit=resolved.settings.policy.allow_global_edit,
+     )
+ 
+ 
+@@ -1400,6 +1658,7 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
+         result.status
+         in {
+             PipelineStatus.PASSED_AUTOMATED_CHECKS,
++            PipelineStatus.COMPLETED_UNVERIFIED,
+             PipelineStatus.NEEDS_REVIEW,
+             PipelineStatus.NOT_COMPLETED,
+         }
+@@ -1678,6 +1937,11 @@ def _result_summary(
+         # positions the text names. SDXL_CLIP_V1 is also recorded; V06 and
+         # FLUX_CORRECTION_COMPACT_V1 keep their earlier summary shape.
+         summary["editor_prompt"] = prompt_record
++    if result.effective_preservation_mode is not None:
++        summary["effective_preservation_mode"] = result.effective_preservation_mode
++        summary["preservation_mode_source"] = result.preservation_mode_source
++    if result.candidate_review_mode is not None:
++        summary["candidate_review_mode"] = result.candidate_review_mode
+     return summary
+ 
+ 
+diff --git a/src/image_correction/config.py b/src/image_correction/config.py
+index 5eca14e..65ef543 100644
+--- a/src/image_correction/config.py
++++ b/src/image_correction/config.py
+@@ -90,6 +90,9 @@ from .vlm_runtime import (
+ )
+ 
+ MAX_CONFIG_BYTES = 262_144
++# Safety-bound: cap YAML container nesting, including paths through aliases,
++# before recursive composition/construction; JSON guards do not protect YAML.
++MAX_CONFIG_DEPTH = 64
+ # Safety-bound maximum for configured correction execution deadlines. Keep the
+ # existing profile ceiling and share it with the API; defaults remain profile-owned.
+ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
+@@ -174,7 +177,7 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
+     "./models/editors/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e"
+ )
+ SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
+-    "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
++    "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+ )
+ # Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
+ # Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
+@@ -301,6 +304,103 @@ SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
+ EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
+ 
+ 
++class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
++    """Reject duplicates before schema validation, including mappings used by aliases."""
++
++    def compose_node(self, parent: Any, index: Any) -> Any:
++        container = isinstance(self.peek_event(), (yaml.MappingStartEvent, yaml.SequenceStartEvent))
++        depth = getattr(self, "_config_depth", 0) + int(container)
++        if depth > MAX_CONFIG_DEPTH:
++            raise yaml.constructor.ConstructorError(
++                None, None, "configuration depth exceeded", None
++            )
++        self._config_depth = depth
++        try:
++            return super().compose_node(parent, index)
++        finally:
++            self._config_depth = depth - int(container)
++
++    def get_single_node(self) -> Any:
++        root = super().get_single_node()
++        if root is None:
++            return root
++        # Aliases can form a deeper graph than their physical nesting (or a cycle).
++        # Memoized postorder visits each node once, before any constructor runs.
++        depths: dict[int, int] = {}
++        active: set[int] = set()
++        stack = [(root, False)]
++        while stack:
++            node, leaving = stack.pop()
++            identity = id(node)
++            if identity in depths:
++                continue
++            children = (
++                [child for pair in node.value for child in pair]
++                if node.id == "mapping"
++                else node.value
++                if node.id == "sequence"
++                else []
++            )
++            if leaving:
++                depth = int(node.id in {"mapping", "sequence"}) + max(
++                    (depths[id(child)] for child in children), default=0
++                )
++                if depth > MAX_CONFIG_DEPTH:
++                    raise yaml.constructor.ConstructorError(
++                        None, None, "configuration depth exceeded", node.start_mark
++                    )
++                depths[identity] = depth
++                active.remove(identity)
++            else:
++                if identity in active:
++                    raise yaml.constructor.ConstructorError(
++                        None, None, "recursive configuration alias", node.start_mark
++                    )
++                active.add(identity)
++                stack.append((node, True))
++                stack.extend((child, False) for child in children)
++        return root
++
++    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
++        # Inspect physical keys before merge flattening, then inspect expanded keys too.
++        keys = [
++            self.construct_object(key, deep=deep)
++            for key, _ in node.value
++            if key.tag != "tag:yaml.org,2002:merge"
++        ]
++        try:
++            unique = set(keys)
++        except TypeError as error:
++            raise yaml.constructor.ConstructorError(
++                None, None, "unhashable configuration key", node.start_mark
++            ) from error
++        if len(keys) != len(unique):
++            raise yaml.constructor.ConstructorError(
++                None, None, "duplicate configuration key", node.start_mark
++            )
++        self.flatten_mapping(node)
++        # Preserve established YAML merge overrides for unrelated settings. Precision
++        # selections must have one source even when inherited through a merge.
++        precision_keys = {
++            "dtype",
++            "allow_tf32",
++            "weights_variant",
++            "artifact_manifest_path",
++            "artifact_manifest_sha256",
++        }
++        keys = [
++            self.construct_object(key, deep=deep)
++            for key, _ in node.value
++            if key.tag == "tag:yaml.org,2002:str" and key.value in precision_keys
++        ]
++        if len(keys) != len(set(keys)):
++            raise yaml.constructor.ConstructorError(
++                None, None, "duplicate or conflicting configuration key", node.start_mark
++            )
++        result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
++        return result
++
++
+ class ConfigurationError(ValueError):
+     """Raised when configuration cannot be loaded without changing its meaning."""
+ 
+@@ -1283,6 +1383,7 @@ class SegmentationSettings(FrozenConfigModel):
+     offline_only_startup: Literal[True] = True
+     device: Literal["cpu", "cuda"] | None = "cuda"
+     dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
++    allow_tf32: StrictBool
+     attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
+     instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
+     mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
+@@ -1495,6 +1596,8 @@ class SegmentationSettings(FrozenConfigModel):
+                 raise ValueError("external segmentation cannot claim local artifacts")
+             if any(value is not None for value in local_execution):
+                 raise ValueError("external segmentation cannot claim local execution settings")
++            if self.allow_tf32:
++                raise ValueError("external segmentation cannot select local allow_tf32")
+             if self.service is not None:
+                 raise ValueError("external segmentation cannot claim a managed service runner")
+             if self.gpu_sharing is not None:
+@@ -1841,6 +1944,9 @@ class LocalEditorSettings(FrozenConfigModel):
+     mask_white_means_edit: Literal[True] = True
+     device: Literal["cpu", "cuda"] | None = "cuda"
+     dtype: Literal["float32", "float16", "bfloat16"] | None = None
++    allow_tf32: StrictBool = False
++    weights_variant: Literal["fp16", "none"] | None = None
++    artifact_manifest_sha256: str | None = None
+     source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
+     source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=EDITOR_SOURCE_MAX_SIDE_LIMIT)
+     source_max_pixels: StrictInt | None = Field(
+@@ -2379,14 +2485,17 @@ class LocalEditorSettings(FrozenConfigModel):
+                 self.guidance_scale is None or self.strength is None
+             ):
+                 raise ValueError("managed local editor requires guidance and strength settings")
++            if self.backend != "sdxl_inpainting" and (
++                self.weights_variant is not None or self.artifact_manifest_sha256 is not None
++            ):
++                raise ValueError("SDXL variant and manifest digest belong only to SDXL")
+             if self.backend == "sdxl_inpainting":
+                 if (
+-                    local_artifacts[:3]
+-                    != (
+-                        SDXL_INPAINT_REPOSITORY,
+-                        SDXL_INPAINT_REVISION,
+-                        SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+-                    )
++                    local_artifacts[:2] != (SDXL_INPAINT_REPOSITORY, SDXL_INPAINT_REVISION)
++                    or self.artifact_manifest_path is None
++                    or self.weights_variant is None
++                    or self.artifact_manifest_sha256 is None
++                    or not re.fullmatch(r"[0-9a-f]{64}", self.artifact_manifest_sha256)
+                     or self.model_snapshot_path is None
+                     or any(value is not None for value in flux_artifacts)
+                     or any(value is not None for value in package_identity)
+@@ -2473,26 +2582,23 @@ class LocalEditorSettings(FrozenConfigModel):
+                 )
+             if self.backend == "flux2_klein_native_mask" and (
+                 self.device != "cuda"
+-                or self.dtype != "bfloat16"
++                or self.dtype not in {"bfloat16", "float32"}
+                 or self.gpu_count == 0
+                 or self.source_size_multiple != 16
+             ):
+-                raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
++                raise ValueError(
++                    "FLUX compute dtype requires CUDA and bfloat16 or float32; "
++                    "float16 is not source-qualified; geometry/offload must match its profile"
++                )
+             if self.backend == "qwen_image_2_1" and (
+                 self.device != "cuda"
+-                or (
+-                    self.dtype != "bfloat16"
+-                    and not (
+-                        self.images_generations is not None
+-                        and self.images_generations.mode != "disabled"
+-                        and self.dtype == "float32"
+-                    )
+-                )
++                or self.dtype not in {"bfloat16", "float32"}
+                 or self.gpu_count == 0
+                 or self.source_size_multiple != 32
+             ):
+                 raise ValueError(
+-                    "Qwen-Image-2.1 editor dtype, geometry, or offload policy is unsupported"
++                    "Qwen-Image-2.1 compute dtype requires CUDA and bfloat16 or float32; "
++                    "float16 is not source-qualified; geometry/offload must match its profile"
+                 )
+             if any(value is None for value in local_execution):
+                 raise ValueError("managed local editor requires local execution settings")
+@@ -2586,6 +2692,12 @@ class LocalEditorSettings(FrozenConfigModel):
+                 )
+             ):
+                 raise ValueError("external editor cannot claim local artifacts or execution")
++            if (
++                self.allow_tf32
++                or self.weights_variant is not None
++                or self.artifact_manifest_sha256 is not None
++            ):
++                raise ValueError("external editor cannot select local precision policy")
+         for revision in (
+             self.artifact_revision,
+             self.transformer_artifact_revision,
+@@ -3760,6 +3872,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+     allow_download: StrictBool | None
+     device_ids: tuple[str, ...] | None
+     dtype: Literal["float32", "float16", "bfloat16"] | None
++    allow_tf32: StrictBool = False
+     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
+     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
+     worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
+@@ -3821,6 +3934,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+ 
+     @model_validator(mode="after")
+     def validate_provider(self) -> KnowledgeEmbeddingSettings:
++        if self.provider != "managed_local" and self.allow_tf32:
++            raise ValueError("only managed embedding selects local allow_tf32")
+         managed = (
+             self.revision,
+             self.snapshot_path,
+@@ -3879,6 +3994,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+                 raise ValueError("managed embedding must be offline and unload when idle")
+             assert self.device_ids is not None
+             assert self.worker_count is not None
++            from .resources import validate_inprocess_embedding_precision
++
++            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
+             if len(self.device_ids) != len(set(self.device_ids)):
+                 raise ValueError("managed embedding device IDs must be unique")
+             if self.worker_count != len(self.device_ids):
+@@ -4060,6 +4178,100 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
+         return self
+ 
+ 
++class DinoApiSettings(FrozenConfigModel):
++    """Standalone DINO listener; shared TLS and receiver-key policy."""
++
++    bind_host: str = Field(min_length=1, max_length=253)
++    port: StrictInt = Field(ge=1, le=65_535)
++    allow_remote_bind: StrictBool
++    inbound_api_key_file: str | None
++    tls: ServiceTlsSettings
++    max_request_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
++    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
++    server_workers: Literal[1]
++    server_backlog: StrictInt = Field(ge=16, le=65_535)
++    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
++    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
++    access_log_enabled: StrictBool
++    proxy_headers_enabled: StrictBool
++    server_header_enabled: StrictBool
++
++    @field_validator("server_workers", mode="before")
++    @classmethod
++    def strict_worker_process(cls, value: object) -> object:
++        if type(value) is not int:
++            raise ValueError("DINO requires exactly one integer server process")
++        return value
++
++    @model_validator(mode="after")
++    def validate_boundary(self) -> DinoApiSettings:
++        validate_service_listener(
++            label="DINO API",
++            bind_host=self.bind_host,
++            allow_remote_bind=self.allow_remote_bind,
++            tls=self.tls,
++            inbound_api_key_file=self.inbound_api_key_file,
++            proxy_headers_enabled=self.proxy_headers_enabled,
++        )
++        if not math.isfinite(self.cleanup_timeout_seconds):
++            raise ValueError("DINO cleanup timeout must be finite")
++        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
++            raise ValueError("DINO shutdown must cover cleanup")
++        return self
++
++
++class DinoSettings(FrozenConfigModel):
++    """Structural DINO profile DTO; semantic validation belongs to its owned loader."""
++
++    family: Literal["dinov2", "dinov3"]
++    model_variant: Literal[
++        "small", "base", "large", "giant", "vits16", "vits16plus", "vitb16", "vitl16"
++    ]
++    model: str
++    revision: str
++    dimensions: StrictInt = Field(ge=1, le=1536)
++    modalities: tuple[Literal["image"], ...]
++    snapshot_path: str = Field(min_length=1, max_length=512)
++    manifest_sha256: str
++    dtype: Literal["float32", "bfloat16", "float16"]
++    fp16_proven_safe: StrictBool
++    fp16_evidence_path: str | None
++    fp16_evidence_sha256: str | None
++    allow_tf32: StrictBool
++    attention_implementation: Literal["eager", "sdpa", "flash_attention_2", "flex_attention"]
++    pooling_mode: Literal["cls", "mean"]
++    norm_epsilon: StrictFloat = Field(gt=0.0, le=0.01)
++    output_format: Literal["pooled", "patch_tokens"]
++    preprocessing_mode: Literal["processor", "native"]
++    rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
++    rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
++    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
++    worker_count: StrictInt = Field(ge=1, le=64)
++    cpu_threads: StrictInt = Field(ge=1, le=128)
++    max_batch_size: StrictInt = Field(ge=1, le=64)
++    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
++    max_queue_depth: StrictInt = Field(ge=2, le=4096)
++    max_images_per_request: StrictInt = Field(ge=1, le=64)
++    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
++    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
++    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=0.0)
++    unload_when_idle: StrictBool
++    max_ram_bytes: StrictInt = Field(ge=1)
++    max_staging_bytes_per_worker: StrictInt = Field(ge=1)
++    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
++    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
++    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
++    max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
++    max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
++    cache_path: str = Field(min_length=1, max_length=512)
++    temp_path: str = Field(min_length=1, max_length=512)
++    gpu_sharing: GpuSharingSettings | None
++    api: DinoApiSettings
++
++
+ class KnowledgeCurationLimits(FrozenConfigModel):
+     max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
+     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
+@@ -4470,11 +4682,20 @@ class PolicySettings(FrozenConfigModel):
+     allow_layout_change: StrictBool = False
+     allow_global_edit: StrictBool = False
+     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
+-    preservation_mode: Literal["pixel_exact", "semantic"] = "pixel_exact"
++    preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
+     require_same_size: StrictBool = True
+     reference_asset_paste: Literal[False] = False
+     generated_region_reinsert: Literal[False] = False
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def require_explicit_preservation_permissions(cls, value: object) -> object:
++        if isinstance(value, dict):
++            for key in ("preservation_mode", "allow_global_edit"):
++                if key not in value:
++                    raise ValueError(f"policy.{key} is required explicitly")
++        return value
++
+     @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
+     @classmethod
+     def require_exact_false(cls, value: object) -> object:
+@@ -4678,6 +4899,7 @@ MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
+ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
+     max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
++    outside_support_mode: Literal["off", "report", "gate"]
+     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
+@@ -4686,6 +4908,11 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+ 
+     @model_validator(mode="after")
+     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
++        if self.outside_support_mode == "gate":
++            raise ValueError(
++                "outside_support_mode: gate requires calibration; "
++                "no calibrated profile is available"
++            )
+         if not math.isfinite(
+             self.max_outside_support_change_ratio + self.max_protected_change_ratio
+         ):
+@@ -5093,7 +5320,9 @@ class CorrectionSettings(FrozenConfigModel):
+         return self
+ 
+ 
+-ServiceProfileKind = Literal["sam3", "editor", "vlm", "knowledge", "embedding", "correction"]
++ServiceProfileKind = Literal[
++    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
++]
+ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
+     "sam3",
+     "editor",
+@@ -5101,6 +5330,7 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
+     "knowledge",
+     "embedding",
+     "correction",
++    "dino",
+ )
+ # Top-level keys every standalone profile may declare: identity plus common paths and
+ # model-setup policy. The project has no separate logging section.
+@@ -5126,6 +5356,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
+         "vlm": frozenset({"vision"}),
+         "knowledge": frozenset({"knowledge"}),
+         "embedding": frozenset({"knowledge"}),
++        "dino": frozenset({"dino"}),
+         "correction": frozenset(
+             {
+                 "correction",
+@@ -5484,8 +5715,9 @@ class RuntimeSettings(FrozenConfigModel):
+         default=None, exclude_if=lambda value: value is None
+     )
+     knowledge: KnowledgeSettings | None = None
++    dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+     retrieval: RetrievalSettings = RetrievalSettings()
+-    policy: PolicySettings = PolicySettings()
++    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
+     execution: ExecutionSettings = ExecutionSettings()
+     correction: CorrectionSettings | None = None
+     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
+@@ -5619,6 +5851,8 @@ class RuntimeSettings(FrozenConfigModel):
+                 listeners.append(self.knowledge.embedding_service)
+         if self.correction is not None:
+             listeners.append(self.correction.service)
++        if self.dino is not None:
++            listeners.append(self.dino.api)
+         for listener in listeners:
+             if not getattr(listener, "enabled", True):
+                 continue
+@@ -5759,7 +5993,10 @@ class RuntimeSettings(FrozenConfigModel):
+     @model_validator(mode="after")
+     def validate_standalone_roles(self) -> RuntimeSettings:
+         kind = self.service_profile
+-        if kind == "sam3":
++        if kind == "dino":
++            if self.dino is None:
++                raise ValueError("DINO service requires its explicit settings")
++        elif kind == "sam3":
+             if self.require_segmentation().deployment_mode != "managed_local":
+                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
+         elif kind == "editor":
+@@ -6470,6 +6707,21 @@ def resolve_runtime_settings(
+     """Resolve every managed location against one explicit project root."""
+ 
+     project_paths = ProjectPaths(Path(project_root))
++    if settings.dino is not None:
++        # Resolve links/junctions as part of configuration loading, before any worker.
++        for name, directories in (
++            ("snapshot_path", {"models"}),
++            ("cache_path", {".cache"}),
++            ("temp_path", {".tmp"}),
++            ("fp16_evidence_path", {"runs"}),
++        ):
++            value = getattr(settings.dino, name)
++            if value is not None:
++                path = project_paths.resolve(value, approved_directories=directories)
++                if name == "snapshot_path" and not path.is_relative_to(
++                    project_paths.root / "models" / "n4"
++                ):
++                    raise ConfigurationError("DINO snapshot must resolve inside models/n4")
+     # Reparse durable field values: model_construct and model_copy(update=...) bypass
+     # Pydantic validators and cannot grant the temporary credential mode.
+     if settings.loopback_test_security is not None:
+@@ -6843,11 +7095,35 @@ def load_runtime_settings(
+             encoded = handle.read(MAX_CONFIG_BYTES + 1)
+         if len(encoded) > MAX_CONFIG_BYTES:
+             raise ConfigurationError("configuration exceeds the size limit")
+-        raw = yaml.safe_load(encoded.decode("utf-8"))
++        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
+     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
+         raise ConfigurationError("configuration could not be loaded") from error
+     if not isinstance(raw, dict):
+         raise ConfigurationError("configuration root must be a mapping")
++    # Correction permissions and preservation may never be selected by omission.
++    if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
++        policy_profile = raw.get("policy")
++        for key in ("preservation_mode", "allow_global_edit"):
++            if not isinstance(policy_profile, dict) or key not in policy_profile:
++                raise ConfigurationError(
++                    f"policy.{key} is required explicitly in every policy profile"
++                )
++    correction_profile = raw.get("correction")
++    if isinstance(correction_profile, dict):
++        technical = correction_profile.get("technical_verification")
++        if isinstance(technical, dict):
++            for route, profile in technical.items():
++                for key in ("outside_support_mode", "max_outside_support_change_ratio"):
++                    if not isinstance(profile, dict) or key not in profile:
++                        raise ConfigurationError(
++                            f"correction.technical_verification.{route}.{key} "
++                            "is required explicitly"
++                        )
++                if profile["outside_support_mode"] == "gate":
++                    raise ConfigurationError(
++                        f"correction.technical_verification.{route}.outside_support_mode: "
++                        "gate requires calibration; no calibrated profile is available"
++                    )
+     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
+     # (null) or one standalone service, and a full profile states its SAM 3 binding.
+     # Omission would otherwise silently select the full-profile composition.
+diff --git a/src/image_correction/correction_composition.py b/src/image_correction/correction_composition.py
+index 4ec1562..ff61b75 100644
+--- a/src/image_correction/correction_composition.py
++++ b/src/image_correction/correction_composition.py
+@@ -6,7 +6,7 @@ import math
+ import threading
+ from collections.abc import Callable
+ from dataclasses import dataclass
+-from typing import cast
++from typing import Literal, cast
+ 
+ from image_correction.correction_api import ReviewedCorrectionBinding
+ from image_correction.correction_jobs import CorrectionJobStore
+@@ -60,6 +60,7 @@ class TechnicalVerificationProfile:
+     max_image_pixels: int
+     # The route's explicit ``correction.preservation`` strategy; there is no default.
+     preservation: PreservationStrategy
++    outside_support_mode: Literal["off", "report", "gate"]
+     max_outside_support_change_ratio: float = 0.0
+     max_protected_change_ratio: float = 0.0
+     pixel_change_threshold: int = 0
+@@ -68,6 +69,8 @@ class TechnicalVerificationProfile:
+     protected_mask_png: bytes | None = None
+ 
+     def __post_init__(self) -> None:
++        if self.outside_support_mode not in {"off", "report", "gate"}:
++            raise ValueError("outside-support verification mode is invalid")
+         if type(self.max_candidate_bytes) is not int or not 0 < self.max_candidate_bytes <= (
+             512 * 1024 * 1024
+         ):
+@@ -176,6 +179,7 @@ class PipelineTechnicalVerifier:
+                 support_mask_png=support_mask,
+                 protected_mask_png=self._profile.protected_mask_png,
+                 global_edit=global_edit,
++                outside_support_mode=self._profile.outside_support_mode,
+                 pixel_change_threshold=self._profile.pixel_change_threshold,
+                 max_outside_support_change_ratio=(self._profile.max_outside_support_change_ratio),
+                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
+@@ -213,6 +217,7 @@ class PipelineTechnicalVerifier:
+                 support_mask_png=support_mask_png,
+                 protected_mask_png=self._profile.protected_mask_png,
+                 global_edit=False,
++                outside_support_mode="gate",
+                 pixel_change_threshold=0,
+                 max_outside_support_change_ratio=0.0,
+                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
+@@ -270,6 +275,7 @@ def technical_profiles_from_runtime(
+                 max_final_bytes=profile.max_candidate_bytes,
+                 max_image_pixels=profile.max_image_pixels,
+             ),
++            outside_support_mode=profile.outside_support_mode,
+             max_outside_support_change_ratio=(profile.max_outside_support_change_ratio),
+             max_protected_change_ratio=profile.max_protected_change_ratio,
+             pixel_change_threshold=profile.pixel_change_threshold,
+diff --git a/src/image_correction/correction_jobs.py b/src/image_correction/correction_jobs.py
+index 72d3f36..f6a92b9 100644
+--- a/src/image_correction/correction_jobs.py
++++ b/src/image_correction/correction_jobs.py
+@@ -171,6 +171,7 @@ class CorrectionJobState(StrEnum):
+     CANDIDATE_RUNNING = "candidate_running"
+     AWAITING_CANDIDATE_REVIEW = "awaiting_candidate_review"
+     COMPLETED = "completed"
++    COMPLETED_UNVERIFIED = "completed_unverified"
+     NEEDS_REVIEW = "needs_review"
+     FAILED = "failed"
+     CANCELLED = "cancelled"
+@@ -180,6 +181,7 @@ class CorrectionJobState(StrEnum):
+     def is_terminal(self) -> bool:
+         return self in {
+             CorrectionJobState.COMPLETED,
++            CorrectionJobState.COMPLETED_UNVERIFIED,
+             CorrectionJobState.NEEDS_REVIEW,
+             CorrectionJobState.FAILED,
+             CorrectionJobState.CANCELLED,
+@@ -300,6 +302,9 @@ class DurableCorrectionJob:
+     created_at: datetime
+     updated_at: datetime
+     deadline_at: datetime
++    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = None
++    preservation_mode_source: Literal["request", "deployment_default"] | None = None
++    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = None
+ 
+     @property
+     def deadline_expired(self) -> bool:
+@@ -473,6 +478,7 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] =
+         {
+             CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+             CorrectionJobState.COMPLETED,
++            CorrectionJobState.COMPLETED_UNVERIFIED,
+             CorrectionJobState.CANDIDATE_QUEUED,
+             CorrectionJobState.CANCELLED,
+             CorrectionJobState.NEEDS_REVIEW,
+@@ -496,7 +502,8 @@ class CorrectionJobStore:
+     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
+ 
+     # Protocol-bound: quiescent migration fences binaries without B-bracket handoff.
+-    _SCHEMA_VERSION = 8
++    _SCHEMA_VERSION = 9
++    _PRE_POLICY_SCHEMA_VERSION = 8
+     _PRE_HANDOFF_SCHEMA_VERSION = 7
+     _PRE_PLACEMENT_SCHEMA_VERSION = 6
+     _PRE_TOKEN_SCHEMA_VERSION = 5
+@@ -599,6 +606,9 @@ class CorrectionJobStore:
+         request_sha256: str,
+         deadline_at: datetime,
+         reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
++        effective_preservation_mode: str | None = None,
++        preservation_mode_source: str | None = None,
++        candidate_review_mode: str | None = None,
+     ) -> tuple[DurableCorrectionJob, bool]:
+         """Create a job or return the exact prior idempotent submission."""
+ 
+@@ -606,6 +616,13 @@ class CorrectionJobStore:
+         _validate_identifier(actor_id, "actor_id")
+         _validate_identifier(idempotency_key, "idempotency_key")
+         _validate_sha256(request_sha256, "request_sha256")
++        if (effective_preservation_mode, preservation_mode_source) != (None, None) and (
++            effective_preservation_mode not in ("semantic", "pixel_exact")
++            or preservation_mode_source not in ("request", "deployment_default")
++        ):
++            raise ValueError("effective preservation mode/source is invalid")
++        if candidate_review_mode not in (None, "automatic", "always_review", "policy_selectable"):
++            raise ValueError("candidate review mode is invalid")
+         deadline = _validate_time(deadline_at, "deadline_at")
+         self._require_transaction_capacity(2)
+         key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
+@@ -666,7 +683,14 @@ class CorrectionJobStore:
+                     raise CorrectionJobConflictError(
+                         "idempotency key was used for another correction request"
+                     )
+-                return self._load_job(connection, job_id), False
++                existing = self._load_job(connection, job_id)
++                if (
++                    existing.effective_preservation_mode,
++                    existing.preservation_mode_source,
++                    existing.candidate_review_mode,
++                ) != (effective_preservation_mode, preservation_mode_source, candidate_review_mode):
++                    raise CorrectionJobConflictError("idempotent preservation choice changed")
++                return existing, False
+             if connection.execute(
+                 "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
+             ).fetchone():
+@@ -676,6 +700,9 @@ class CorrectionJobStore:
+                 actor_id=actor_id,
+                 request_sha256=request_sha256,
+                 state=CorrectionJobState.SUBMITTED,
++                effective_preservation_mode=effective_preservation_mode,
++                preservation_mode_source=preservation_mode_source,
++                candidate_review_mode=candidate_review_mode,
+                 reason_code=None,
+                 candidate_index=0,
+                 cancel_requested=False,
+@@ -688,8 +715,9 @@ class CorrectionJobStore:
+                 INSERT INTO correction_jobs
+                     (job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code,
+                      candidate_index, cancel_requested, version, etag, created_at,
+-                     updated_at, deadline_at)
+-                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)
++                     updated_at, deadline_at, effective_preservation_mode,
++                     preservation_mode_source, candidate_review_mode)
++                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)
+                 """,
+                 (
+                     job_id,
+@@ -701,6 +729,9 @@ class CorrectionJobStore:
+                     now.isoformat(),
+                     now.isoformat(),
+                     deadline.isoformat(),
++                    effective_preservation_mode,
++                    preservation_mode_source,
++                    candidate_review_mode,
+                 ),
+             )
+             self._insert_event(
+@@ -912,6 +943,9 @@ class CorrectionJobStore:
+                 job_id=publication.child_job_id,
+                 actor_id=publication.parent_actor_id,
+                 request_sha256=publication.child_request_sha256,
++                effective_preservation_mode=parent.effective_preservation_mode,
++                preservation_mode_source=parent.preservation_mode_source,
++                candidate_review_mode=parent.candidate_review_mode,
+                 state=CorrectionJobState.SUBMITTED,
+                 reason_code=None,
+                 candidate_index=0,
+@@ -924,8 +958,9 @@ class CorrectionJobStore:
+                 "INSERT INTO correction_jobs "
+                 "(job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code, "
+                 "candidate_index, cancel_requested, version, etag, created_at, "
+-                "updated_at, deadline_at) "
+-                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)",
++                "updated_at, deadline_at, effective_preservation_mode, "
++                "preservation_mode_source, candidate_review_mode) "
++                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)",
+                 (
+                     publication.child_job_id,
+                     publication.parent_actor_id,
+@@ -936,6 +971,9 @@ class CorrectionJobStore:
+                     now.isoformat(),
+                     now.isoformat(),
+                     deadline.isoformat(),
++                    parent.effective_preservation_mode,
++                    parent.preservation_mode_source,
++                    parent.candidate_review_mode,
+                 ),
+             )
+             connection.execute(
+@@ -1091,7 +1129,7 @@ class CorrectionJobStore:
+         publication: PlacementPublicationRecord,
+         decision: PlacementDecisionRecord,
+     ) -> None:
+-        """R3 invariant I3: a durable COMPLETED needs the decision-bound proof.
++        """R3 invariant I3: either durable completion state needs the decision-bound proof.
+ 
+         The exact SOURCE attestation the accept decision binds and the child lineage are
+         re-resolved read-only through this transaction's own connection (no nested
+@@ -1178,7 +1216,7 @@ class CorrectionJobStore:
+             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+         }:
+             raise CorrectionJobConflictError("placement dispatch is spent; fallback is forbidden")
+-        if to_state is CorrectionJobState.COMPLETED:
++        if to_state in {CorrectionJobState.COMPLETED, CorrectionJobState.COMPLETED_UNVERIFIED}:
+             self._require_completion_proof(connection, publication, decision)
+             return
+         if to_state is not CorrectionJobState.CANDIDATE_RUNNING:
+@@ -1234,9 +1272,10 @@ class CorrectionJobStore:
+             current = self._load_job(connection, job_id)
+             if current.etag != expected_etag:
+                 raise CorrectionJobConflictError("correction job ETag is stale")
+-            if to_state is CorrectionJobState.COMPLETED and self._auto_reference_purge_marked(
+-                connection, job_id
+-            ):
++            if to_state in {
++                CorrectionJobState.COMPLETED,
++                CorrectionJobState.COMPLETED_UNVERIFIED,
++            } and self._auto_reference_purge_marked(connection, job_id):
+                 # Acceptance and revocation serialize in the same write transaction.
+                 to_state = CorrectionJobState.FAILED
+                 reason_code = "auto_reference_authority_revoked"
+@@ -1253,6 +1292,9 @@ class CorrectionJobStore:
+                 job_id=job_id,
+                 actor_id=current.actor_id,
+                 request_sha256=current.request_sha256,
++                effective_preservation_mode=current.effective_preservation_mode,
++                preservation_mode_source=current.preservation_mode_source,
++                candidate_review_mode=current.candidate_review_mode,
+                 state=to_state,
+                 reason_code=reason_code,
+                 candidate_index=next_index,
+@@ -1328,6 +1370,9 @@ class CorrectionJobStore:
+                 job_id=job_id,
+                 actor_id=current.actor_id,
+                 request_sha256=current.request_sha256,
++                effective_preservation_mode=current.effective_preservation_mode,
++                preservation_mode_source=current.preservation_mode_source,
++                candidate_review_mode=current.candidate_review_mode,
+                 state=current.state,
+                 reason_code=current.reason_code,
+                 candidate_index=current.candidate_index,
+@@ -1992,9 +2037,13 @@ class CorrectionJobStore:
+                     try:
+                         check()
+                     except AutoReferenceRevokedError as revoked:
+-                        self.record_auto_reference_revocation(
+-                            job_id if consumer_job_id is None else consumer_job_id
+-                        )
++                        # A child's own cancellation is resolved by its coordinator.
++                        # Interrupts still need durable refusal because they propagate
++                        # without reaching the coordinator's ordered outcome handling.
++                        if interrupt is not None or consumer_job_id in (None, job_id):
++                            self.record_auto_reference_revocation(
++                                job_id if consumer_job_id is None else consumer_job_id
++                            )
+                         if interrupt is not None:
+                             raise interrupt from revoked
+                         raise revoked from error
+@@ -2019,6 +2068,9 @@ class CorrectionJobStore:
+                 job_id=job_id,
+                 actor_id=current.actor_id,
+                 request_sha256=current.request_sha256,
++                effective_preservation_mode=current.effective_preservation_mode,
++                preservation_mode_source=current.preservation_mode_source,
++                candidate_review_mode=current.candidate_review_mode,
+                 state=state,
+                 reason_code=reason,
+                 candidate_index=current.candidate_index,
+@@ -3418,6 +3470,7 @@ class CorrectionJobStore:
+             self._PRE_TOKEN_SCHEMA_VERSION,
+             self._PRE_PLACEMENT_SCHEMA_VERSION,
+             self._PRE_HANDOFF_SCHEMA_VERSION,
++            self._PRE_POLICY_SCHEMA_VERSION,
+             self._SCHEMA_VERSION,
+         )
+         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
+@@ -3425,6 +3478,7 @@ class CorrectionJobStore:
+         if versions[0] in (
+             self._PRE_PLACEMENT_SCHEMA_VERSION,
+             self._PRE_HANDOFF_SCHEMA_VERSION,
++            self._PRE_POLICY_SCHEMA_VERSION,
+             self._SCHEMA_VERSION,
+         ):
+             token_table = connection.execute(
+@@ -3463,7 +3517,10 @@ class CorrectionJobStore:
+                     etag TEXT NOT NULL,
+                     created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL,
+-                    deadline_at TEXT NOT NULL
++                    deadline_at TEXT NOT NULL,
++                    effective_preservation_mode TEXT,
++                    preservation_mode_source TEXT,
++                    candidate_review_mode TEXT
+                 );
+                 CREATE TABLE IF NOT EXISTS correction_events (
+                     sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,
+@@ -3649,6 +3706,17 @@ class CorrectionJobStore:
+                     connection.execute(
+                         "ALTER TABLE correction_store_meta ADD COLUMN commit_generation INTEGER"
+                     )
++                job_columns = {
++                    str(row[1]) for row in connection.execute("PRAGMA table_info(correction_jobs)")
++                }
++                # Legacy jobs remain null; never fabricate historical policy provenance.
++                for column in (
++                    "effective_preservation_mode",
++                    "preservation_mode_source",
++                    "candidate_review_mode",
++                ):
++                    if column not in job_columns:
++                        connection.execute(f"ALTER TABLE correction_jobs ADD COLUMN {column} TEXT")
+                 rows = connection.execute(
+                     "SELECT schema_version, store_instance_id, commit_generation "
+                     "FROM correction_store_meta"
+@@ -3708,6 +3776,7 @@ class CorrectionJobStore:
+                     in (
+                         self._PRE_PLACEMENT_SCHEMA_VERSION,
+                         self._PRE_HANDOFF_SCHEMA_VERSION,
++                        self._PRE_POLICY_SCHEMA_VERSION,
+                         self._SCHEMA_VERSION,
+                     )
+                     and isinstance(rows[0][1], str)
+@@ -3725,6 +3794,7 @@ class CorrectionJobStore:
+                     if rows[0][0] in (
+                         self._PRE_PLACEMENT_SCHEMA_VERSION,
+                         self._PRE_HANDOFF_SCHEMA_VERSION,
++                        self._PRE_POLICY_SCHEMA_VERSION,
+                     ):
+                         connection.execute(
+                             "UPDATE correction_store_meta SET schema_version = ?",
+@@ -3775,7 +3845,8 @@ class CorrectionJobStore:
+         row = connection.execute(
+             """
+             SELECT job_id, actor_id, request_sha256, state, reason_code, candidate_index,
+-                   cancel_requested, version, etag, created_at, updated_at, deadline_at
++                   cancel_requested, version, etag, created_at, updated_at, deadline_at,
++                   effective_preservation_mode, preservation_mode_source, candidate_review_mode
+             FROM correction_jobs WHERE job_id = ?
+             """,
+             (job_id,),
+@@ -3934,6 +4005,15 @@ def dispatch_auto_reference_use[**P, T](
+ 
+ 
+ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
++    mode = None if row[12] is None else str(row[12])
++    source = None if row[13] is None else str(row[13])
++    review_mode = None if row[14] is None else str(row[14])
++    if review_mode not in (None, "automatic", "always_review", "policy_selectable"):
++        raise CorrectionJobIntegrityError("stored candidate review mode is invalid")
++    if (mode, source) != (None, None) and (
++        mode not in ("semantic", "pixel_exact") or source not in ("request", "deployment_default")
++    ):
++        raise CorrectionJobIntegrityError("stored preservation mode/source is invalid")
+     return DurableCorrectionJob(
+         job_id=str(row[0]),
+         actor_id=str(row[1]),
+@@ -3947,6 +4027,11 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
+         created_at=datetime.fromisoformat(str(row[9])),
+         updated_at=datetime.fromisoformat(str(row[10])),
+         deadline_at=datetime.fromisoformat(str(row[11])),
++        effective_preservation_mode=cast(Literal["semantic", "pixel_exact"] | None, mode),
++        preservation_mode_source=cast(Literal["request", "deployment_default"] | None, source),
++        candidate_review_mode=cast(
++            Literal["automatic", "always_review", "policy_selectable"] | None, review_mode
++        ),
+     )
+ 
+ 
+@@ -4117,9 +4202,25 @@ def _job_etag(
+     version: int,
+     updated_at: datetime,
+     deadline_at: datetime,
++    effective_preservation_mode: str | None = None,
++    preservation_mode_source: str | None = None,
++    candidate_review_mode: str | None = None,
+ ) -> str:
+     payload = json.dumps(
+         {
++            **(
++                {
++                    "effective_preservation_mode": effective_preservation_mode,
++                    "preservation_mode_source": preservation_mode_source,
++                }
++                if effective_preservation_mode is not None
++                else {}
++            ),
++            **(
++                {"candidate_review_mode": candidate_review_mode}
++                if candidate_review_mode is not None
++                else {}
++            ),
+             "cancel_requested": cancel_requested,
+             "candidate_index": candidate_index,
+             "deadline_at": deadline_at.isoformat(),
+diff --git a/src/image_correction/correction_pipeline.py b/src/image_correction/correction_pipeline.py
+index e07499c..e3dc7f4 100644
+--- a/src/image_correction/correction_pipeline.py
++++ b/src/image_correction/correction_pipeline.py
+@@ -132,6 +132,7 @@ class PipelineStatus(StrEnum):
+     TIMED_OUT = "timed_out"
+     NOT_COMPLETED = "not_completed"
+     PASSED_AUTOMATED_CHECKS = "passed_automated_checks"
++    COMPLETED_UNVERIFIED = "completed_unverified"
+ 
+ 
+ class PipelineStage(StrEnum):
+@@ -310,6 +311,15 @@ class CorrectionPipelineResult(PipelineModel):
+     replay_key: PipelineReplayKey
+     replay_disposition: ReplayDisposition
+     preservation_strategy: PreservationStrategyName
++    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = Field(
++        default=None, exclude_if=lambda value: value is None
++    )
++    preservation_mode_source: Literal["request", "deployment_default"] | None = Field(
++        default=None, exclude_if=lambda value: value is None
++    )
++    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = (
++        Field(default=None, exclude_if=lambda value: value is None)
++    )
+     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
+         default=(), max_length=1, exclude_if=lambda value: not value
+@@ -334,6 +344,12 @@ class CorrectionPipelineResult(PipelineModel):
+         default=None, exclude_if=lambda value: value is None
+     )
+ 
++    @model_validator(mode="after")
++    def preservation_provenance_is_paired(self) -> Self:
++        if (self.effective_preservation_mode is None) != (self.preservation_mode_source is None):
++            raise ValueError("effective preservation mode and source must be paired")
++        return self
++
+     @field_validator("reason_codes")
+     @classmethod
+     def reason_codes_are_valid(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+@@ -1198,6 +1214,7 @@ class CorrectionPipeline:
+                     preservation_goals=work.preservation_goals,
+                     preservation_mode=work.requested_preservation_mode,
+                     exact_pixel_evidence=exact_evidence,
++                    require_global_structure=_is_global_edit(request),
+                     technical_report=technical,
+                     visual_report=visual,
+                 )
+@@ -1736,6 +1753,7 @@ def _map_final_status(status: FinalResultStatus) -> PipelineStatus:
+     return {
+         FinalResultStatus.PASSED_AUTOMATED_CHECKS: PipelineStatus.PASSED_AUTOMATED_CHECKS,
+         FinalResultStatus.NEEDS_REVIEW: PipelineStatus.NEEDS_REVIEW,
++        FinalResultStatus.COMPLETED_UNVERIFIED: PipelineStatus.COMPLETED_UNVERIFIED,
+         FinalResultStatus.NOT_COMPLETED: PipelineStatus.NOT_COMPLETED,
+         FinalResultStatus.UNSUPPORTED: PipelineStatus.UNSUPPORTED,
+         FinalResultStatus.FAILED: PipelineStatus.FAILED,
+diff --git a/src/image_correction/flux2_private_http.py b/src/image_correction/flux2_private_http.py
+index f4a4f9c..19a051e 100644
+--- a/src/image_correction/flux2_private_http.py
++++ b/src/image_correction/flux2_private_http.py
+@@ -222,6 +222,7 @@ IMPLEMENTATION_FILES = (
+     # R2 P4a (D3): the package identity every managed report records.
+     "editor_package_identity.py",
+     "editor_smoke.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "images_edit_served_evidence.py",
+@@ -299,6 +300,7 @@ IMPLEMENTATION_FILES = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+diff --git a/src/image_correction/gemini_reference_smoke.py b/src/image_correction/gemini_reference_smoke.py
+index 412f1f9..b6993d2 100644
+--- a/src/image_correction/gemini_reference_smoke.py
++++ b/src/image_correction/gemini_reference_smoke.py
+@@ -255,6 +255,7 @@ IMPLEMENTATION_FILES = (
+     "gemini_reference_smoke.py",
+     "gemini_requirement_provider.py",
+     "gemini_smoke.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "image_headers.py",
+@@ -350,6 +351,7 @@ IMPLEMENTATION_FILES = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+diff --git a/src/image_correction/images_edit_served_evidence.py b/src/image_correction/images_edit_served_evidence.py
+index c64e5ea..741a7b0 100644
+--- a/src/image_correction/images_edit_served_evidence.py
++++ b/src/image_correction/images_edit_served_evidence.py
+@@ -215,6 +215,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+     "flux2_private_http.py",
+     "flux2_service_concurrency_smoke.py",
+     "flux2_smoke.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "model_artifacts.py",
+@@ -297,6 +298,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+diff --git a/src/image_correction/qwen21_qualification.py b/src/image_correction/qwen21_qualification.py
+index d972942..a056595 100644
+--- a/src/image_correction/qwen21_qualification.py
++++ b/src/image_correction/qwen21_qualification.py
+@@ -241,6 +241,8 @@ BASE_IMPLEMENTATION_FILES = (
+     "local_editor.py",
+     "runtime_pins.py",
+     "json_depth.py",
++    "resources.py",
++    "editor_contracts.py",
+ )
+ SERVICE_IMPLEMENTATION_FILES = (
+     "image_generation.py",
+@@ -261,6 +263,7 @@ SERVICE_IMPLEMENTATION_FILES = (
+     "editor_safetensors.py",
+     "editor_package_identity.py",
+     "json_depth.py",
++    "resources.py",
+ )
+ HTTP_IMPLEMENTATION_FILES = (
+     "owned_service_diagnostics.py",
+@@ -326,6 +329,7 @@ HTTP_IMPLEMENTATION_FILES = (
+     "flux2_smoke.py",
+     "flux_prompt_tokens.py",
+     "flux_reference_prompt.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "images_edit_served_evidence.py",
+@@ -405,6 +409,7 @@ HTTP_IMPLEMENTATION_FILES = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+@@ -1077,6 +1082,9 @@ def run_qwen21_live_qualification(
+ ) -> Qwen21QualificationReport:
+     """Run the base GPU qualification through the production transient-child adapter."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved):
+         return _run_live_qualification(
+             resolved,
+@@ -1101,6 +1109,9 @@ def run_qwen21_service_concurrency_qualification(
+ ) -> Qwen21ServiceReport:
+     """Exercise two overlapping same-source requests through a fresh qualification service."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved):
+         return _run_service_qualification(
+             resolved,
+@@ -1124,6 +1135,12 @@ def run_qwen21_http_qualification(
+ ) -> Qwen21HttpReport:
+     """Serve the route from an owned child and exercise it through real multipart callers."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    local = resolved.settings.editor.local_for_route(route_id)
++    if local is None:
++        raise Qwen21QualificationError("Qwen qualification route is not configured")
++    initialize_owned_torch_precision((local.allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved, route_id):
+         return _run_http_qualification(
+             resolved,
+@@ -2478,7 +2495,9 @@ def _backend_config(
+         bundle = (
+             qwen21_bundle_from_settings(paths, local)
+             if local.safetensors_package is None
+-            else preflight_safetensors_package(root, local.safetensors_package, "qwen_image_2_1")
++            else preflight_safetensors_package(
++                root, local.safetensors_package, "qwen_image_2_1", cast(str, local.dtype)
++            )
+         )
+         return qwen21_backend_config_from_settings(
+             root,
+diff --git a/src/image_correction/reviewed_authorizations.py b/src/image_correction/reviewed_authorizations.py
+index 57ebbd0..a6b8c3b 100644
+--- a/src/image_correction/reviewed_authorizations.py
++++ b/src/image_correction/reviewed_authorizations.py
+@@ -80,6 +80,7 @@ from image_correction.evaluation_replay import (
+     ReviewedPlanReplay,
+     canonical_plan_sha256,
+ )
++from image_correction.global_edits import AutomaticGlobalRegionApproval
+ from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
+ from image_correction.immutables import deep_thaw
+ from image_correction.placement_authority import (
+@@ -506,6 +507,54 @@ class ReviewedExecutionRegistry:
+             _key=_REGISTRY_RESOLUTION_KEY,
+         )
+ 
++    def automatic_global_region_approval(
++        self,
++        job_id: str,
++        *,
++        actor_id: str,
++        expected_bundle_sha256: str,
++        audit_context: AuditPlanValidationContext,
++    ) -> AutomaticGlobalRegionApproval:
++        """Resolve the exact stored plan; grant global IDs without granting plan admission.
++
++        AUTO-MODE calls after storing its review bundle and before registering route
++        authorization. The returned recipe never supplies protection/placement evidence.
++        """
++        from image_correction.global_edits import approved_global_regions
++
++        if not isinstance(self._resolved, ResolvedRuntimeSettings):
++            raise ReviewedAuthorizationError(
++                "global approval requires resolved deployment settings"
++            )
++        if self._config_sha256 != runtime_config_sha256(self._resolved):
++            raise ReviewedAuthorizationError("global approval deployment configuration changed")
++        self.resolve_review_bundle(
++            job_id,
++            actor_id=actor_id,
++            expected_bundle_sha256=expected_bundle_sha256,
++            audit_context=audit_context,
++        )
++        binding = self._stored_review_binding(job_id, audit_context)
++        if binding["sha256"] != expected_bundle_sha256:
++            raise ReviewedAuthorizationError("global approval review bundle changed")
++        request = binding["request"]
++        ids = approved_global_regions(
++            binding["audit_plan"],
++            request_permission=request.policy.allow_global_edit,
++            deployment_permission=self._resolved.settings.policy.allow_global_edit,
++        )
++        if not ids:
++            raise ReviewedAuthorizationError("global_edit_not_permitted: no global regions")
++        return AutomaticGlobalRegionApproval(
++            job_id=job_id,
++            plan_sha256=binding["audit_plan_sha256"],
++            config_sha256=self._config_sha256,
++            policy_sha256=binding["policy_sha256"],
++            source_image_id=binding["source_image_id"],
++            source_sha256=binding["source_sha256"],
++            approved_global_region_ids=ids,
++        )
++
+     def resolve_placement(
+         self, child_job_id: str, *, actor_id: str
+     ) -> RegistryResolvedPlacement | None:
+diff --git a/src/image_correction/support_assembly.py b/src/image_correction/support_assembly.py
+index 471d0d5..4ab6640 100644
+--- a/src/image_correction/support_assembly.py
++++ b/src/image_correction/support_assembly.py
+@@ -690,6 +690,17 @@ def _preflight(
+         return _SupportFailure(SupportStatus.UNSUPPORTED, "pixel_exact_unsupported")
+     if placement_ids != evidence.approved_placement_region_ids:
+         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
++    if global_ids:
++        from image_correction.global_edits import approved_global_regions
++
++        try:
++            approved_global_regions(
++                plan,
++                request_permission=request.policy.allow_global_edit,
++                deployment_permission=True,
++            )
++        except ValueError:
++            return _SupportFailure(SupportStatus.UNSUPPORTED, "global_edit_not_permitted")
+     if global_ids != evidence.approved_global_region_ids:
+         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "global_evidence_missing")
+     # R3 invariant I1 (user decision 148): an edit that introduces content (a declared ADD,
+diff --git a/src/image_correction/visual_verifier.py b/src/image_correction/visual_verifier.py
+index 1181411..f513c90 100644
+--- a/src/image_correction/visual_verifier.py
++++ b/src/image_correction/visual_verifier.py
+@@ -39,6 +39,7 @@ from image_correction.image_headers import read_encoded_image_header
+ from image_correction.immutables import deep_freeze, deep_thaw
+ from image_correction.observation_verify import (
+     OBSERVATION_VERIFY_REVISION,
++    STRUCTURAL_VERIFY_REVISION,
+     VERIFY_SYSTEM_TEXT,
+     ObservationVerifyError,
+     assemble_verification_payload,
+@@ -47,6 +48,7 @@ from image_correction.observation_verify import (
+ )
+ from image_correction.paths import resolve_project_root
+ from image_correction.qwen_client import parse_single_json_object
++from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
+ from image_correction.verification_contracts import (
+     FrozenPreservationGoal,
+     FrozenRequirement,
+@@ -202,6 +204,13 @@ class VisualVerificationRequest(VerificationModel):
+                 raise ValueError("reference names an unknown preservation goal")
+         return self
+ 
++    @property
++    def requires_global_structure(self) -> bool:
++        return any(
++            isinstance(scope, Mapping) and scope.get("support_kind") == "global"
++            for scope in self.region_scope_summary.values()
++        )
++
+     def validation_context(self) -> VerificationValidationContext:
+         """Return exact application-owned ID coverage for output validation."""
+ 
+@@ -327,7 +336,7 @@ class VisualVerifierCall:
+     image_manifest_sha256: str
+     images: tuple[VisualImageAttachment, ...]
+     response_schema: Mapping[str, JsonValue]
+-    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02"] = "V06"
++    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"] = "V06"
+     allow_cloud: bool = False
+ 
+     def __post_init__(self) -> None:
+@@ -468,9 +477,7 @@ class VisualVerifier:
+                 planner_provider_id=request.planner_provider_id,
+                 planner_model_id=request.planner_model_id,
+                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
+-                prompt_revision=(
+-                    OBSERVATION_VERIFY_REVISION if observation_first else _PROMPT_REVISION
+-                ),
++                prompt_revision=call.prompt_revision,
+                 prompt_sha256=call.prompt_sha256,
+                 source_sha256=request.source.descriptor.sha256,
+                 candidate_sha256=request.candidate.descriptor.sha256,
+@@ -515,7 +522,11 @@ class VisualVerifier:
+         )
+         preservation = tuple(item.text for item in request.preservation_goals)
+         try:
+-            response_schema = verification_schema(requirements, preservation)
++            response_schema = verification_schema(
++                requirements,
++                preservation,
++                require_global_structure=request.requires_global_structure,
++            )
+             user_text = render_verification_user_text(
+                 original_prompt=request.original_prompt,
+                 requirements=requirements,
+@@ -523,6 +534,7 @@ class VisualVerifier:
+                 change_scope=deep_thaw(request.region_scope_summary),
+                 image_manifest=manifest,
+                 schema=response_schema,
++                require_global_structure=request.requires_global_structure,
+             )
+         except (ObservationVerifyError, TypeError, ValueError) as error:
+             raise VisualVerifierError(
+@@ -530,6 +542,8 @@ class VisualVerifier:
+                 "Visual verification data is not finite canonical JSON.",
+             ) from error
+         system_text = VERIFY_SYSTEM_TEXT
++        if request.requires_global_structure:
++            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
+         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+         if prompt_bytes > self._settings.max_prompt_bytes:
+             raise VisualVerifierError(
+@@ -542,7 +556,11 @@ class VisualVerifier:
+         return VisualVerifierCall(
+             allow_cloud=request.allow_cloud,
+             request_id=request.request_id,
+-            prompt_revision=OBSERVATION_VERIFY_REVISION,
++            prompt_revision=(
++                STRUCTURAL_VERIFY_REVISION
++                if request.requires_global_structure
++                else OBSERVATION_VERIFY_REVISION
++            ),
+             evidence_source="claude_live"
+             if self._settings.verifier_provider_id == "claude-api"
+             else "qwen_live",
+@@ -571,6 +589,10 @@ class VisualVerifier:
+             [item.model_dump(mode="json") for item in request.preservation_goals]
+         )
+         response_schema = VerificationPayload.model_json_schema(mode="validation")
++        if not request.requires_global_structure:
++            response_schema["properties"].pop("structural_comparison")
++            for name in ("StructuralComparison", "StructuralObjectCount"):
++                response_schema.get("$defs", {}).pop(name, None)
+         user_text = _render(
+             self._verify_user,
+             {
+@@ -584,6 +606,8 @@ class VisualVerifier:
+             },
+         )
+         system_text = f"{self._base_text[0]}\n\n{self._verify_system}"
++        if request.requires_global_structure:
++            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
+         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+         if prompt_bytes > self._settings.max_prompt_bytes:
+             raise VisualVerifierError(
+@@ -711,6 +735,7 @@ def _validate_observation_output(
+                 (item.preservation_id, item.text, item.mandatory)
+                 for item in request.preservation_goals
+             ),
++            require_global_structure=request.requires_global_structure,
+         )
+         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
+     except Exception as error:

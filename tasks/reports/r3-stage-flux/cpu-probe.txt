@@ -1,0 +1,75 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_________ test_cpu_regular_float32_stream_uses_configured_host_budget _________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x00000269C00F8920>
+
+    def test_cpu_regular_float32_stream_uses_configured_host_budget(monkeypatch):
+        assert Path(image_correction.__file__).resolve() == (
+            Path(__file__).parent / "src/image_correction/__init__.py"
+        )
+        header = {"weight": SimpleNamespace(shape=(536_870_912,))}
+        monkeypatch.setattr(qwen21_artifacts, "read_gguf_header", lambda _: header)
+        monkeypatch.setattr(editor_safetensors, "_headers", lambda _: header)
+        config = SimpleNamespace(
+            dtype="float32",
+            device="cpu",
+            ram_budget_gb=16.0,
+            vram_budget_gb=6.0,
+            vram_reserve_gb=1.0,
+            transformer_gguf_path=Path("test-only-transformer.gguf"),
+            text_encoder_gguf_path=Path("test-only-text.gguf"),
+            component_snapshot_path=SimpleNamespace(
+                rglob=lambda _: (Path("test-only-vae.safetensors"),)
+            ),
+        )
+        # Three 2-GiB components fit the configured 16-GiB host budget. The unused
+        # CPU profile's 5-GiB accelerator working budget must not constrain host loading.
+>       editor_safetensors.admit_float32_streaming(config, "flux2_klein_native_mask")
+
+.tmp\r3-stage-flux-merge\probe\test_cpu_streaming.py:33: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+config = namespace(dtype='float32', device='cpu', ram_budget_gb=16.0, vram_budget_gb=6.0, vram_reserve_gb=1.0, transformer_gguf...(rglob=<function test_cpu_regular_float32_stream_uses_configured_host_budget.<locals>.<lambda> at 0x00000269C061EA20>))
+backend = 'flux2_klein_native_mask'
+
+    def admit_float32_streaming(config: Any, backend: str) -> None:
+        """New F32 streaming route: conservative full-materialization admission.
+    
+        No measured per-block F32 working-set proof exists. Count metadata, not disk
+        quantization bytes, and require room for every expanded component plus the
+        explicitly reserved workspace. This may refuse a stream that could fit.
+        """
+        editor_compute_bytes(config.dtype)
+        if config.dtype != "float32":
+            return
+        from .qwen21_artifacts import read_gguf_header
+    
+        ggufs: tuple[Path, ...]
+        if backend == "flux2_klein_native_mask":
+            ggufs = (config.transformer_gguf_path, config.text_encoder_gguf_path)
+            safes = tuple(config.component_snapshot_path.rglob("*.safetensors"))
+        else:
+            ggufs = (config.transformer_gguf_path,)
+            safes = (config.text_encoder_path, config.vae_path)
+        headers = [read_gguf_header(path) for path in ggufs]
+        headers.extend(_headers(path) for path in safes)
+        if not safes or any(not header for header in headers):
+            raise EditorModelPackageError(
+                "resource_budget_exceeded", "F32 component memory closure is unavailable."
+            )
+        required = sum(math.prod(item.shape) * 4 for header in headers for item in header.values())
+        available = (
+            min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb) * _BYTES_PER_GIB
+        )
+        if required > available:
+>           raise EditorModelPackageError(
+                "resource_budget_exceeded",
+                "F32 expanded streaming components exceed the configured RAM/VRAM budget.",
+            )
+E           image_correction.editor_model_packages.EditorModelPackageError: F32 expanded streaming components exceed the configured RAM/VRAM budget.
+
+.tmp\r3-stage-flux-merge\probe\src\image_correction\editor_safetensors.py:998: EditorModelPackageError
+=========================== short test summary info ===========================
+FAILED .tmp/r3-stage-flux-merge/probe/test_cpu_streaming.py::test_cpu_regular_float32_stream_uses_configured_host_budget
+1 failed in 1.94s

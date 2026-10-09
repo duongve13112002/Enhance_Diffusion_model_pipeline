@@ -1,0 +1,50 @@
+{
+  "semantic": {
+    "EXPECTED_PROFILE_DIGESTS": {
+      "configs/dev.yaml": "2a78a4351dd76d4a2c2c6c948c8bf1ace52ab1d795750f91d7aa7fdeceac8fc6",
+      "configs/linux-h200.yaml": "3355f42450706756d2a3437d03d4478935f99ec284879cd16b0efb038fec7c5f",
+      "configs/services/correction.example.yaml": "310f25ed63bf25df339da1bea94c85a21b61286245c02a7dc225bc263dbd5c27",
+      "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "25233b1d9bf4564bba4d6b621f25834c0594a181ae37a7a3ab47b7e8ae631dd3",
+      "configs/external-vllm-omni-flux2-klein.example.yaml": "3d46a3de9d94da5f4f878bc296ae2972bfaea324098766018e8a24c5576262fe",
+      "configs/r1-c06-three-route-evaluation.example.yaml": "6357c1ccbcf16ec936ab27e8d12a33915f4e3ea601f147f8b84341ab0d5aa6a7",
+      "configs/r1-gemini-planner-e2e.example.yaml": "27002a0536bb22e0697b2ccafa853a4f4efd7fbff4500d8153a327729bd2a2e3",
+      "configs/r1-private-flux-evaluation.example.yaml": "2749f51bb5e440b300358031fb61a458b3b714ab8238d8904174e77b64ab0943",
+      "configs/r1-white-mug-e2e.example.yaml": "c681b18d656f051a067af26ecb48fd834d5a62be48e6c1f9c93341319820ba03"
+    },
+    "BASE_EDIT_BUNDLE": "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820",
+    "BASE_EDIT_OUTCOME": "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812",
+    "BASE_NO_OP_OUTCOME": "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+  },
+  "multipass": {
+    "EXPECTED_PROFILE_DIGESTS": {
+      "configs/dev.yaml": "2a78a4351dd76d4a2c2c6c948c8bf1ace52ab1d795750f91d7aa7fdeceac8fc6",
+      "configs/linux-h200.yaml": "3355f42450706756d2a3437d03d4478935f99ec284879cd16b0efb038fec7c5f",
+      "configs/services/correction.example.yaml": "310f25ed63bf25df339da1bea94c85a21b61286245c02a7dc225bc263dbd5c27",
+      "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "25233b1d9bf4564bba4d6b621f25834c0594a181ae37a7a3ab47b7e8ae631dd3",
+      "configs/external-vllm-omni-flux2-klein.example.yaml": "3d46a3de9d94da5f4f878bc296ae2972bfaea324098766018e8a24c5576262fe",
+      "configs/r1-c06-three-route-evaluation.example.yaml": "6357c1ccbcf16ec936ab27e8d12a33915f4e3ea601f147f8b84341ab0d5aa6a7",
+      "configs/r1-gemini-planner-e2e.example.yaml": "27002a0536bb22e0697b2ccafa853a4f4efd7fbff4500d8153a327729bd2a2e3",
+      "configs/r1-private-flux-evaluation.example.yaml": "2749f51bb5e440b300358031fb61a458b3b714ab8238d8904174e77b64ab0943",
+      "configs/r1-white-mug-e2e.example.yaml": "c681b18d656f051a067af26ecb48fd834d5a62be48e6c1f9c93341319820ba03"
+    },
+    "BASE_EDIT_BUNDLE": "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820",
+    "BASE_EDIT_OUTCOME": "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812",
+    "BASE_NO_OP_OUTCOME": "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+  },
+  "flux": {
+    "EXPECTED_PROFILE_DIGESTS": {
+      "configs/dev.yaml": "89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489",
+      "configs/linux-h200.yaml": "f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135",
+      "configs/services/correction.example.yaml": "663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152",
+      "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54",
+      "configs/external-vllm-omni-flux2-klein.example.yaml": "6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871",
+      "configs/r1-c06-three-route-evaluation.example.yaml": "70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142",
+      "configs/r1-gemini-planner-e2e.example.yaml": "c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506",
+      "configs/r1-private-flux-evaluation.example.yaml": "3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5",
+      "configs/r1-white-mug-e2e.example.yaml": "041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3"
+    },
+    "BASE_EDIT_BUNDLE": "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820",
+    "BASE_EDIT_OUTCOME": "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812",
+    "BASE_NO_OP_OUTCOME": "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+  }
+}
