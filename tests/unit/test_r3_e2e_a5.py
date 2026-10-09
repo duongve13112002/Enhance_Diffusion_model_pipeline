@@ -5,6 +5,7 @@ licence-family token may remain. Synthetic records and labelled replay doubles o
 
 from __future__ import annotations
 
+import re
 import socket
 import string
 import unicodedata
@@ -210,6 +211,39 @@ def test_bare_by_nc_without_cc_refuses(code: str, text: str) -> None:
 # Siblings: glued element runs, symbol-made letters and cross-script lookalikes.
 CYRILLIC_ES = chr(0x0421)
 GREEK_NU = chr(0x039D)
+
+# a6 (F-A): Unicode licence and copyright symbols, pinned here independently of the runtime
+# constant so that deleting one from the runtime set fails a test. Names are UCD 15.0.0.
+LICENCE_SYMBOLS = {
+    0x2117: "SOUND RECORDING COPYRIGHT",
+    0x229C: "CIRCLED EQUALS",
+    0x24B8: "CIRCLED LATIN CAPITAL LETTER C",
+    0x24C5: "CIRCLED LATIN CAPITAL LETTER P",
+    0x24D2: "CIRCLED LATIN SMALL LETTER C",
+    0x1F10D: "CIRCLED ZERO WITH SLASH",
+    0x1F10E: "CIRCLED ANTICLOCKWISE ARROW",
+    0x1F10F: "CIRCLED DOLLAR SIGN WITH OVERLAID BACKSLASH",
+    0x1F12B: "CIRCLED ITALIC LATIN CAPITAL LETTER C",
+    0x1F12F: "COPYLEFT SYMBOL",
+    0x1F132: "SQUARED LATIN CAPITAL LETTER C",
+    0x1F152: "NEGATIVE CIRCLED LATIN CAPITAL LETTER C",
+    0x1F16D: "CIRCLED CC",
+    0x1F16E: "CIRCLED C WITH OVERLAID BACKSLASH",
+    0x1F16F: "CIRCLED HUMAN FIGURE",
+    0x1F172: "NEGATIVE SQUARED LATIN CAPITAL LETTER C",
+    0x1F1AD: "MASK WORK SYMBOL",
+}
+SYMBOL_FORMS = [chr(cp) for cp in LICENCE_SYMBOLS]
+# a6 (N-A): look-alike letters outside the Cyrillic and Greek map spelling licence codes:
+# Latin small capitals (NC), Lisu (NC), Cherokee (CC via TLI), parenthesized letters (ND).
+LOOKALIKE_FORMS = [
+    chr(0x0274) + chr(0x1D04),
+    chr(0xA4E0) + chr(0xA4DA),
+    chr(0x13DF) + chr(0x13DF),
+    chr(0x24A9) + chr(0x249F),
+    chr(0x0299) + chr(0x028F),
+    chr(0xA731) + chr(0x1D00),
+]
 SIBLING_FORMS = [
     "NCC BY 4.0",
     "CC BY-NC4.0",
@@ -241,6 +275,18 @@ SIBLING_FORMS = [
     "Basenji" + chr(0x06DD) + "NC",
     "Basenji" + chr(0x200B) + "NC",
     "Basenji" + chr(0x0301) + "NC",
+    # a6 (N-E, reviewer mutant R1): a licence code glued to the end of a word.
+    "photoCC0",
+    "photoCC",
+    # a6 (F-A): symbols alone, glued to a word, as entities and in the reviewer's compositions.
+    *SYMBOL_FORMS,
+    *("Basenji" + form for form in SYMBOL_FORMS),
+    *(f"&#x{cp:X};" for cp in LICENCE_SYMBOLS),
+    chr(0x1F16D) + chr(0x1F16F) + chr(0x1F10F),
+    chr(0x1F16D) + chr(0x1F16F) + chr(0x1F10E),
+    chr(0x1F16D) + chr(0x1F10D),
+    "<b>" + chr(0x1F10F) + "</b>",
+    *LOOKALIKE_FORMS,
 ]
 
 
@@ -364,6 +410,10 @@ FAMILY_FORMS = [
     "copyleft",
     "bync",
     "nc4",
+    # a6: licence symbols and look-alike spellings (the same families as the sibling table).
+    *SYMBOL_FORMS,
+    *LOOKALIKE_FORMS,
+    "photoCC0",
 ]
 
 
@@ -436,6 +486,16 @@ def test_openverse_generated_attribution_admitted(code: str) -> None:
         "this license, visit https://creativecommons.org/licenses/by/4.0/.",
         '"Other" by Fixture author is licensed under CC BY 4.0. To view a copy of this '
         "license, visit https://creativecommons.org/licenses/by/4.0/.",
+        # a6 (N-E, reviewer mutant R3): the exact generated sentence plus a trailing qualifier
+        # is not the generated sentence.
+        '"Basenji" by Fixture author is licensed under CC BY 4.0. To view a copy of this '
+        "license, visit https://creativecommons.org/licenses/by/4.0/. NC",
+        '"Basenji" by Fixture author is licensed under CC BY 4.0. To view a copy of this '
+        "license, visit https://creativecommons.org/licenses/by/4.0/. ND",
+        "NC " + '"Basenji" by Fixture author is licensed under CC BY 4.0. To view a copy of '
+        "this license, visit https://creativecommons.org/licenses/by/4.0/.",
+        '"Basenji" by Fixture author is licensed under CC BY 4.0. To view a copy of this '
+        "license, visit https://creativecommons.org/licenses/by/4.0/." + chr(0x1F10F),
     ],
 )
 def test_openverse_attribution_must_equal_generated_text(attribution: str) -> None:
@@ -506,6 +566,8 @@ def test_known_over_refusals(text: str) -> None:
         '<div class="description en" lang="en">A dog</div>',
         "CC BY 4.0 International",
         "Version 1.2 of the photo",
+        "Build 1.2.4.0 of the photo",  # a6: a longer dotted number is not a licence version
+        "Version 3.1 of the photo",  # a6: 3.1 is not a Creative Commons version (VERSIONS)
     ],
 )
 def test_neutral_and_own_controls_admitted(text: str) -> None:
@@ -519,3 +581,176 @@ def test_skeleton_and_symbol_isolation_are_fail_closed() -> None:
     assert c.fold("4.0" + chr(0x2103) + "nc", isolate_symbols=True).split()[-1] == "nc"
     for code_point, latin in c.CONFUSABLES.items():
         assert unicodedata.category(chr(code_point)).startswith("L") and latin.isascii()
+
+
+# a6 audit row: the identity allowlist in openverse_rights (207b: NC and ND are never admitted).
+@pytest.mark.parametrize(
+    "slug", ["by-nc", "by-nd", "by-nc-sa", "by-nc-nd", "sampling+", "nc-sampling+", "pdm", "cc0 "]
+)
+def test_openverse_slug_outside_allowlist_refuses(slug: str) -> None:
+    record = openverse_record("CC-BY-4.0")
+    record["license"] = slug
+    with pytest.raises(ToolError, match="invalid_license"):
+        c.openverse_rights(record)
+    with pytest.raises(ToolError):
+        c.openverse_candidate(record, CFG)
+
+
+@pytest.mark.parametrize("version", ["0.9", "3.1", "4.1", "5.0", "4", ""])
+def test_openverse_version_outside_list_refuses(version: str) -> None:
+    record = openverse_record("CC-BY-4.0")
+    record["license_version"] = version
+    with pytest.raises(ToolError, match="invalid_license"):
+        c.openverse_rights(record)
+
+
+def view_refused(text: str, code: str = "CC-BY-4.0") -> bool:
+    for view in c.text_views(text):
+        try:
+            c.refuse_foreign_claims(view, code)
+        except ToolError:
+            return True
+    return False
+
+
+# a6 N-C: a licence version after a period (not after a digit and a period) is a leftover
+# version. Reviewer form ".4.0:CC BY 1.0" on a CC-BY-1.0 image was admitted by a4/a5.
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        ("CC-BY-1.0", ".4.0:CC BY 1.0"),
+        ("CC-BY-1.0", "CC BY 1.0 x:.4.0"),
+        ("CC-BY-4.0", "CC BY 4.0 x.3.0"),
+        ("CC-BY-4.0", "CC BY 4.0 (.3.0"),
+        ("CC-BY-4.0", "CC BY 4.0 ...2.0"),
+        ("CC-BY-SA-4.0", "a.2.5 CC BY-SA 4.0"),
+        ("CC0-1.0", "CC0 x.4.0"),
+        ("CC0-1.0", ".3.0 CC0"),
+    ],
+)
+def test_version_after_period_refuses(code: str, text: str) -> None:
+    assert not commons_admits(code, "Basenji. " + text), text
+    assert not openverse_admits(code, "Basenji " + text), text
+
+
+@pytest.mark.parametrize("code", sorted(OWN_TEXT))
+@pytest.mark.parametrize("cp", sorted(LICENCE_SYMBOLS))
+def test_licence_symbol_refuses_next_to_own_claim(code: str, cp: int) -> None:
+    own = OWN_TEXT[code]
+    for text in (f"{own} {chr(cp)}", f"{chr(cp)} {own}", f"{own}{chr(cp)}", f"Basenji{chr(cp)}x"):
+        assert not commons_admits(code, "Basenji. " + text), (hex(cp), text)
+        assert not openverse_admits(code, "Basenji " + text), (hex(cp), text)
+
+
+@pytest.mark.parametrize("cp", sorted(LICENCE_SYMBOLS))
+def test_licence_symbol_refuses_before_fetch(tmp_path: Any, cp: int) -> None:
+    page = documented_page("CC-BY-4.0")
+    page["imageinfo"][0]["extmetadata"]["ImageDescription"] = {"value": f"CC BY 4.0 {chr(cp)}"}
+    client = ReplayClient(records=[page])
+    report = c.collect(tmp_path, CFG, prompts(), client)
+    assert report["total_images"] == 0 and client.downloads == 0
+    assert report["rejections"][0]["reason"] == "multiple_license_claims"
+
+
+@pytest.mark.parametrize(("cp", "name"), sorted(LICENCE_SYMBOLS.items()))
+def test_licence_symbol_names_are_ucd_names(cp: int, name: str) -> None:
+    assert unicodedata.name(chr(cp)) == name
+    assert chr(cp) in "".join(map(chr, c.LICENCE_SYMBOL_POINTS))
+
+
+def test_runtime_symbol_set_equals_the_pinned_set() -> None:
+    assert set(c.LICENCE_SYMBOL_POINTS) == set(LICENCE_SYMBOLS)
+
+
+# UCD sweep (class: licence and copyright symbols). Re-run on the interpreter's own Unicode
+# data, so a newer Unicode version that adds a matching code point fails here.
+SYMBOL_NAME = re.compile(
+    r"CREATIVE COMMONS|COPYLEFT|COPYRIGHT|OVERLAID BACKSLASH"
+    r"|(?:CIRCLED|SQUARED)(?: ITALIC)? LATIN (?:CAPITAL|SMALL) LETTER C$|^CIRCLED CC$"
+)
+SQUARE_CC = 0x33C4  # folds to "cc" (refused as a word) and is a spelling of CC0 itself
+
+
+def ucd_symbol_points() -> list[int]:
+    points = []
+    for cp in range(0x110000):
+        name = unicodedata.name(chr(cp), "")
+        if not name:
+            continue
+        folds_to_c = unicodedata.category(chr(cp)) == "So" and unicodedata.normalize(
+            "NFKC", chr(cp)
+        ).casefold() in {"c", "cc"}
+        if (SYMBOL_NAME.search(name) or folds_to_c) and cp != SQUARE_CC:
+            points.append(cp)
+    return points
+
+
+def test_ucd_sweep_symbols_all_refuse() -> None:
+    points = ucd_symbol_points()
+    assert {0xA9, 0x2117, 0x1F12F, 0x24B8, 0x24D2, 0x1F16D, 0x1F16E, 0x1F10F} <= set(points)
+    missing = [hex(cp) for cp in points if not view_refused(f"Basenji {chr(cp)}")]
+    assert missing == []
+
+
+def test_no_codepoint_normalises_into_a_licence_symbol() -> None:
+    symbols = {chr(cp) for cp in LICENCE_SYMBOLS}
+    leaks = [
+        hex(cp)
+        for cp in range(0x110000)
+        if chr(cp) not in symbols
+        and any(symbols & set(unicodedata.normalize(f, chr(cp))) for f in ("NFKC", "NFKD"))
+    ]
+    assert leaks == []
+
+
+def test_parenthesized_c_keeps_its_copyright_form() -> None:
+    assert c.fold(chr(0x249E)) == "(c)" and c.fold(chr(0x1F112)) == "(c)"
+    assert view_refused(chr(0x249E)) and view_refused(chr(0x1F112))
+    for base in (0x249C, 0x1F110):
+        for offset in range(26):
+            if offset != 2:
+                assert c.fold(chr(base + offset)) == chr(ord("a") + offset)
+
+
+# a6 N-A: the confusable map against the UCD names and the Unicode security data.
+def test_confusable_map_matches_ucd_names() -> None:
+    small_caps = {}
+    for cp in range(0x110000):
+        found = re.fullmatch(r"LATIN LETTER SMALL CAPITAL ([A-Z])", unicodedata.name(chr(cp), ""))
+        if found:
+            small_caps[cp] = found.group(1).lower()
+    assert len(small_caps) == 25
+    assert all(c.CONFUSABLES[cp] == letter for cp, letter in small_caps.items())
+    for cp, letter in c.CONFUSABLES.items():
+        char = chr(cp)
+        name = unicodedata.name(char)
+        if 0x13A0 <= cp <= 0x13F5:
+            assert name.startswith("CHEROKEE LETTER ")
+        elif 0xA4D0 <= cp <= 0xA4FF:
+            assert name.startswith("LISU LETTER ")
+        assert letter.isascii() and len(letter) == 1
+
+
+@pytest.mark.parametrize(
+    ("cp", "letter"),
+    [
+        (0x0274, "n"),
+        (0x1D04, "c"),
+        (0xA4E0, "n"),
+        (0xA4DA, "c"),
+        (0x13DF, "c"),
+        (0x13CF, "b"),
+        (0x13E7, "d"),
+        (0xA731, "s"),
+        (0x028F, "y"),
+    ],
+)
+def test_confusable_letters_fold_to_latin(cp: int, letter: str) -> None:
+    assert c.fold(chr(cp)) == letter
+
+
+@pytest.mark.parametrize("form", LOOKALIKE_FORMS)
+@pytest.mark.parametrize("code", ["CC-BY-4.0", "CC-BY-SA-2.5", "CC0-1.0"])
+def test_lookalike_forms_refuse(code: str, form: str) -> None:
+    assert not commons_admits(code, "Basenji. " + form), form
+    assert not openverse_admits(code, "Basenji " + form), form

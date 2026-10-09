@@ -124,12 +124,122 @@ def plain(value: Any) -> str:
 MAX_DECODE_ROUNDS = 4
 
 
-# Safety-bound skeleton: lowercase Cyrillic and Greek letters that render like the Latin
-# letters of licence names (after casefolding, so uppercase lookalikes are covered too). Where
-# one letter resembles two Latin letters, the licence-relevant one is chosen (fail closed: a
-# mapping can only create more licence matches). Not a complete confusables table.
+# Safety-bound skeleton: letters of other scripts that render like the Latin letters of licence
+# names (after casefolding, so uppercase lookalikes are covered too). Where one letter resembles
+# two Latin letters, the licence-relevant one is chosen (fail closed: a mapping can only create
+# more licence matches). Sources: Cyrillic and Greek chosen by hand; the Latin small capitals
+# are the UCD names "LATIN LETTER SMALL CAPITAL <letter>" (UCD 15.0.0 as shipped with CPython
+# 3.12.10); Cherokee, Lisu and the remaining Latin lookalikes are the Latin-letter targets of
+# Unicode security data confusables.txt, Version 18.0.0, dated 2026-08-06 (a pre-release
+# header; accessed 2026-10-09 through WebFetch, which returns summaries; every entry is
+# re-checked against its UCD name in test_confusable_map_matches_ucd_names). Cherokee keys
+# are the capital forms because casefold() maps Cherokee small letters to them. Not a complete
+# confusables table: entries whose target is not a Latin letter, digits other than U+13CE, and
+# any entry the summaries did not show are residuals (recorded in the a6 task file).
 CONFUSABLES = str.maketrans(
     {
+        # Latin small capitals (UCD names)
+        0x0262: "g",
+        0x026A: "i",
+        0x0274: "n",
+        0x0280: "r",
+        0x028F: "y",
+        0x0299: "b",
+        0x029C: "h",
+        0x029F: "l",
+        0x1D00: "a",
+        0x1D04: "c",
+        0x1D05: "d",
+        0x1D07: "e",
+        0x1D0A: "j",
+        0x1D0B: "k",
+        0x1D0D: "m",
+        0x1D0F: "o",
+        0x1D18: "p",
+        0x1D1B: "t",
+        0x1D1C: "u",
+        0x1D20: "v",
+        0x1D21: "w",
+        0x1D22: "z",
+        0xA730: "f",
+        0xA731: "s",
+        0xA7AF: "q",
+        # Other Latin lookalikes (confusables.txt)
+        0x0251: "a",
+        0x0261: "g",
+        0x0263: "y",
+        0x0269: "i",
+        0x026F: "w",
+        0x0284: "f",
+        0x028B: "u",
+        0x1D11: "o",
+        0x1D26: "r",
+        0x1D83: "g",
+        0x1D8C: "y",
+        0xA781: "l",
+        0xA799: "f",
+        0xA7AE: "l",
+        0xA7FA: "w",
+        0xA7FE: "l",
+        # Cherokee (confusables.txt; 13CE is a digit lookalike, kept because 4.0 is a version)
+        0x13A0: "d",
+        0x13A1: "r",
+        0x13A2: "t",
+        0x13A5: "i",
+        0x13A9: "y",
+        0x13AA: "a",
+        0x13AB: "j",
+        0x13AC: "e",
+        0x13B3: "w",
+        0x13B7: "m",
+        0x13BB: "h",
+        0x13BD: "y",
+        0x13BE: "o",
+        0x13C0: "g",
+        0x13C2: "h",
+        0x13C3: "z",
+        0x13CE: "4",
+        0x13CF: "b",
+        0x13D2: "r",
+        0x13D4: "w",
+        0x13D5: "s",
+        0x13D9: "v",
+        0x13DA: "s",
+        0x13DE: "l",
+        0x13DF: "c",
+        0x13E2: "p",
+        0x13E6: "k",
+        0x13E7: "d",
+        0x13EB: "o",
+        0x13F3: "g",
+        0x13F4: "b",
+        # Lisu (confusables.txt)
+        0xA4D0: "b",
+        0xA4D1: "p",
+        0xA4D2: "d",
+        0xA4D3: "d",
+        0xA4D4: "t",
+        0xA4D6: "g",
+        0xA4D7: "k",
+        0xA4D9: "j",
+        0xA4DA: "c",
+        0xA4DC: "z",
+        0xA4DD: "f",
+        0xA4DF: "m",
+        0xA4E0: "n",
+        0xA4E1: "l",
+        0xA4E2: "s",
+        0xA4E3: "r",
+        0xA4E6: "v",
+        0xA4E7: "h",
+        0xA4EA: "w",
+        0xA4EB: "x",
+        0xA4EC: "y",
+        0xA4EE: "a",
+        0xA4F0: "e",
+        0xA4F2: "l",
+        0xA4F3: "o",
+        0xA4F4: "u",
         # Cyrillic
         0x0430: "a",
         0x0432: "b",
@@ -170,9 +280,54 @@ CONFUSABLES = str.maketrans(
 )
 
 
+# Safety-bound: symbols that state or negate a copyright or licence without any letter, plus
+# letters-in-a-shape that fold() would turn into a plain "c" and so erase. Each becomes a
+# copyright sign before normalisation, and refuse_foreign_claims refuses that sign in the
+# remainder. Sweep of UCD 15.0.0 (CPython 3.12.10 unicodedata; names below) for the names
+# CREATIVE COMMONS, COPYLEFT, COPYRIGHT, CIRCLED/SQUARED LATIN LETTER C and for single code
+# points whose NFKC form is "c" or "cc" and whose category is a symbol; plus the cross
+# references under U+00A9 in NamesList 18.0.0 (U+2117, U+1F12F, U+1F1AD, U+24B8) and the
+# confusables.txt 18.0.0 lines U+24B8 -> U+00A9, U+24C5 -> U+2117. U+33C4 SQUARE CC is
+# deliberately absent: it folds to "cc", which the vocabulary already refuses, and it is a
+# legitimate spelling of CC0 itself.
+LICENCE_SYMBOL_POINTS = (
+    0x2117,  # SOUND RECORDING COPYRIGHT
+    0x229C,  # CIRCLED EQUALS (Creative Commons NoDerivatives)
+    0x24B8,  # CIRCLED LATIN CAPITAL LETTER C
+    0x24C5,  # CIRCLED LATIN CAPITAL LETTER P
+    0x24D2,  # CIRCLED LATIN SMALL LETTER C
+    0x1F10D,  # CIRCLED ZERO WITH SLASH (Creative Commons Zero)
+    0x1F10E,  # CIRCLED ANTICLOCKWISE ARROW (Creative Commons ShareAlike)
+    0x1F10F,  # CIRCLED DOLLAR SIGN WITH OVERLAID BACKSLASH (Creative Commons NonCommercial)
+    0x1F12B,  # CIRCLED ITALIC LATIN CAPITAL LETTER C
+    0x1F12F,  # COPYLEFT SYMBOL
+    0x1F132,  # SQUARED LATIN CAPITAL LETTER C
+    0x1F152,  # NEGATIVE CIRCLED LATIN CAPITAL LETTER C
+    0x1F16D,  # CIRCLED CC
+    0x1F16E,  # CIRCLED C WITH OVERLAID BACKSLASH (Creative Commons PublicDomain)
+    0x1F16F,  # CIRCLED HUMAN FIGURE (Creative Commons Attribution)
+    0x1F172,  # NEGATIVE SQUARED LATIN CAPITAL LETTER C
+    0x1F1AD,  # MASK WORK SYMBOL
+)
+SIGN_MARK = chr(0xA9)  # COPYRIGHT_SIGN matches it
+# Parenthesized letters decompose to "(x)", whose bare letter is then a one-letter word; setting
+# the letter free lets glued runs such as "(n)(d)" reach the element-run rule. U+249E and
+# U+1F112 (parenthesized c) are left alone: their decomposition "(c)" is a copyright sign.
+PRE_FOLD = str.maketrans(
+    dict.fromkeys(LICENCE_SYMBOL_POINTS, f" {SIGN_MARK} ")
+    | {
+        base + offset: chr(ord("a") + offset)
+        for base in (0x249C, 0x1F110)
+        for offset in range(26)
+        if offset != 2
+    }
+)
+
+
 def fold(text: str, *, isolate_symbols: bool = False) -> str:
     """Compatibility-folded (NFKD/NFKC), without format characters (zero-width) or combining
-    marks, casefolded, confusable-skeletonised and whitespace-collapsed.
+    marks, casefolded, confusable-skeletonised and whitespace-collapsed. Licence symbols become
+    a copyright sign first, before normalisation can turn them into a plain letter.
 
     With ``isolate_symbols``, a punctuation, symbol or separator character whose compatibility
     form contains letters or digits (U+2103 becomes a degree sign and "c") is set apart by
@@ -180,6 +335,7 @@ def fold(text: str, *, isolate_symbols: bool = False) -> str:
     combining mark becomes a space, so none of them can glue two words together. Without it,
     they are dropped, so they cannot split one word apart. Callers check both foldings.
     """
+    text = text.translate(PRE_FOLD)
     if isolate_symbols:
         text = "".join(
             " "
@@ -333,7 +489,7 @@ LICENCE_PHRASES = re.compile(
 LICENCE_WORD = re.compile(r"licen[cs]")
 # A CC licence version number left over (for example "NC 4.0" or a localised licence name).
 LICENCE_VERSION = re.compile(
-    rf"(?<![0-9.])(?:{'|'.join(map(re.escape, sorted(VERSIONS)))})(?![0-9])"
+    rf"(?<![0-9])(?<![0-9]\.)(?:{'|'.join(map(re.escape, sorted(VERSIONS)))})(?![0-9])"
 )
 COPYRIGHT_SIGN = re.compile(r"\u00a9|\(c\)")
 

@@ -984,3 +984,97 @@ Final SHA-256: `collect_references.py` dcdb46f45c3b34962fbcf1ce14035fdd2165f6c45
 - Write-tool content again turned a backslash-u escape for U+00A9 into a literal character. Prevention (a4 lesson holds): patch non-ASCII escapes with `chr(92)` and check bytes before tests.
 
 Cleanup: removed 6,962 owned scratch files, 228,358,746 bytes (copied tree, basetemps, Hypothesis, Ruff and mypy caches); no links found or traversed. Kept 53 files, about 180 KB: `.tmp/a5/reports/`, `run.py`, `mutants.py`, patch scripts and `new_grammar.txt`. Nothing left running.
+
+## a6
+
+### Task brief
+
+- **Task / role:** R3-E2E collector a6, targeted fix after the a5 reviews (Claude Sonnet 5.5, `sonnet-implementer-high`; high-risk: licence compliance). Brief `.tmp/codex-prompts/r3-e2e-collector-a6-sonnet.md`. Inputs: `tasks/R3_E2E_COLLECTOR_A5_REVIEW_CLAUDE.md` (F-A, N-A, N-C, N-E), `tasks/R3_E2E_COLLECTOR_A5_REVIEW_GEMINI.md`. Requirements R-185 (210c), 207b unchanged. Base HEAD `1aba11a`, uncommitted, no Git writes, no live API calls or downloads (WebFetch only for Unicode documents).
+- **Scope:** `scripts/r3_e2e/collect_references.py`, `tests/unit/test_r3_e2e_a5.py`, this section. Invariant unchanged from a5: after removing exactly the image's own canonical licence mentions, the remainder of every normalised text field contains no licence-family sign; anything else refuses before the binary fetch. Over-refusal is acceptable and recorded.
+
+### Research evidence
+
+| Question | Source and version (accessed 2026-10-09) | Finding | Class |
+|---|---|---|---|
+| Which code points are licence or copyright symbols (F-A sweep) | UCD names and categories from CPython 3.12.10 `unicodedata` (Unicode 15.0.0), scan of all 0x110000 code points in `.tmp/a6/sweep.py`, `sweep2.py` | Names with COPYRIGHT/COPYLEFT: U+00A9, U+2117, U+1F12F. Creative Commons symbols (names carry no "CREATIVE COMMONS"): U+1F10D, 1F10E, 1F10F, 1F16D, 1F16E, 1F16F, U+229C. Circled/squared C that NFKC-folds to `c`: U+24B8, U+24D2, U+1F12B, U+1F132 (and U+1F152, U+1F172 by name). U+1F112 and U+249E decompose to `(c)`. U+33C4 folds to `cc` | UCD data (local, version 15.0.0) |
+| Anything added after 15.0.0 | WebFetch of `www.unicode.org/versions/Unicode16.0.0/`, `Unicode17.0.0/`, `Unicode18.0.0/` (page summaries) and `Public/UCD/latest/ucd/NamesList.txt` (header NamesList-18.0.0, first 100,000 of 2,103,340 characters only) | The version pages list no individual characters, so absence of new rights symbols in 16.0-18.0 is NOT verified. NamesList 18.0.0 (read part) cross-references under U+00A9: U+2117, U+1F12F, U+1F1AD, U+24B8 | summary by the fetch tool; partial |
+| Confusable letters for N-A | WebFetch of `Public/security/latest/confusables.txt`, header `Version: 18.0.0`, `Date: 2026-08-06, 01:05:35 GMT` (a pre-release header: the 18.0.0 page says "preliminary draft"; `security/17.0.0/confusables.txt` returned HTTP 404). Chunks 0-600,000 of 687,584 characters read with filtered line listings | Latin-letter targets for Cherokee (13A0-13F4), Lisu (A4D0-A4F4), IPA/Phonetic letters (for example `1D04 ; 0063`, `028F ; 0079`, `A731 ; 0073`, `A4E0 ; 004E`, `A4DA ; 0043`, `13DF ; 0043`) were taken from the listings. The file also has `24B8 ; 00A9` and `24C5 ; 2117`, which fed the symbol set. U+0274 is not a confusables.txt line, so Latin small capitals come from UCD names `LATIN LETTER SMALL CAPITAL <X>` | summary by the fetch tool (not raw bytes); every key re-checked against UCD names in a test |
+| Reviewer reproduction | `tasks/R3_E2E_COLLECTOR_A5_REVIEW_CLAUDE.md` F-A, N-A, N-C, N-E | Reused, not refetched (decision 111) | documented (reviewer) |
+
+### Fix table and sibling sweep
+
+| Finding / class | Fix (`collect_references.py`) | Sibling sweep | Tracked tests (`test_r3_e2e_a5.py`) |
+|---|---|---|---|
+| F-A P2: non-letter licence and copyright symbols (and circled C that `fold()` turns into `c`) | `LICENCE_SYMBOL_POINTS` (17 code points) and `PRE_FOLD` table applied at the start of `fold()`, before NFKD/NFKC/casefold: each symbol becomes ` (c-sign) `, which `COPYRIGHT_SIGN` refuses in the remainder. Applies to every view of every non-rights field and the Commons title, fresh and cached. Added: U+1F10D, 1F10E, 1F10F, 1F12F, 1F16D, 1F16E, 1F16F, 229C, 24B8, 24D2 (brief) plus the sweep additions below | Sweep list with UCD 15.0.0 names: U+2117 SOUND RECORDING COPYRIGHT; U+24C5 CIRCLED LATIN CAPITAL LETTER P (confusables.txt `24C5 ; 2117`); U+1F12B CIRCLED ITALIC LATIN CAPITAL LETTER C; U+1F132 SQUARED LATIN CAPITAL LETTER C; U+1F152 NEGATIVE CIRCLED LATIN CAPITAL LETTER C; U+1F172 NEGATIVE SQUARED LATIN CAPITAL LETTER C; U+1F1AD MASK WORK SYMBOL (NamesList cross-reference under U+00A9). Already refused, kept as is: U+00A9; U+249E and U+1F112 (decompose to `(c)`, now asserted); U+33C4 SQUARE CC (folds to `cc`, also a legitimate CC0 spelling, deliberately not a symbol); letter forms that fold to `c` (fullwidth, mathematical, U+2102, U+212D, U+216D, U+217D, U+1D9C, U+A7F2) stay letters. Closure check: no code point normalises (NFC/NFD/NFKC/NFKD, casefold) into a symbol (`closure.py`, and a tracked test) | licence_symbol_refuses_next_to_own_claim (17 symbols x 3 licences x 4 positions x 2 sources); licence_symbol_refuses_before_fetch; licence_symbol_names_are_ucd_names; runtime_symbol_set_equals_the_pinned_set; ucd_sweep_symbols_all_refuse (rescans the interpreter's Unicode data); no_codepoint_normalises_into_a_licence_symbol; parenthesized_c_keeps_its_copyright_form; sibling_forms_refuse (symbols alone, glued to a word, as `&#x..;` entities, reviewer compositions, in a tag); `SYMBOL_FORMS` also in the Hypothesis family list |
+| N-C P3: version after a period (`.4.0:CC BY 1.0` on CC-BY-1.0) | `LICENCE_VERSION` lookbehind is `(?<![0-9])(?<![0-9]\.)` | `x.3.0`, `(.3.0`, `...2.0`, `a.2.5`, `.3.0 CC0` on CC BY, CC BY-SA and CC0; longer dotted number `1.2.4.0` stays admitted (control) | version_after_period_refuses (8 forms x 2 sources); neutral control "Build 1.2.4.0 of the photo" |
+| N-E gaps | `photoCC0`, `photoCC` and the symbol/look-alike forms added to `SIBLING_FORMS` and `FAMILY_FORMS`; generated Openverse attribution followed by ` NC`, ` ND`, preceded by `NC `, or followed by U+1F10F | | R1 and R3 replays killed (below) |
+| N-A residual: look-alikes outside Cyrillic/Greek | `CONFUSABLES` extended: 98 entries: 25 Latin small capitals (UCD names), 16 other Latin lookalikes, 31 Cherokee capitals, 26 Lisu (sources in the code comment); `PRE_FOLD` also maps the parenthesized letters U+249C-U+24B5 and U+1F110-U+1F129 (except `c`) to bare letters, so `(n)(d)` glues to `nd` | Cherokee keys are capitals because casefold maps small Cherokee to them; digit U+13CE (4) kept for versions | confusable_map_matches_ucd_names; confusable_letters_fold_to_latin (9 reviewer and mapping cases); lookalike_forms_refuse (5 forms x 3 licences x 2 sources); skeleton test (every key is a letter mapped to ASCII) |
+
+### Known over-refusals added by a6
+
+Any of the 17 symbols anywhere (including a lone circled P, squared C, mask work symbol and a CC badge glyph used as decoration), a licence version after a single period (`x.4.0`, `Photo.3.0`), and text made of Cherokee, Lisu or small-capital letters that spell a licence word. Realistic Commons and Openverse records carry none of these in plain descriptions; the cost is yield on rare records only.
+
+### Residuals (recorded, not changed)
+
+- N-B non-English NC/ND prose without CC code or version; N-D (other licence names, crafted own deed URL suffix, end-glued `PhotoNC`); N-F `policy_check` yield on Flickr-imported Commons files; N-G UUID over-refusal 3.6% (all out of scope, unchanged).
+- Confusable map is partial: only Latin-letter targets were taken, and the confusables.txt listing came from fetch-tool summaries of a pre-release 18.0.0 header (not raw bytes). Not mapped: non-Latin targets, digits other than U+13CE, Coptic (U+2C97 and siblings), mathematical alphanumerics outside NFKC, Canadian Syllabics lookalikes, Arabic/Hebrew/CJK confusables. Fail-open class, P3, same level as the a5 residual.
+- Symbols added to Unicode 16.0, 17.0 or 18.0 are not verified (version pages list no characters; NamesList read in part). `test_ucd_sweep_symbols_all_refuse` rescans whatever Unicode version the interpreter ships, so a newer Python fails visibly if it adds a code point matching the name patterns.
+
+### Configuration impact
+
+None for user settings: no new or changed configuration field, profile or default. The symbol set, confusable map and version grammar are safety-bound to the licence invariant and to Unicode data; versions are protocol-bound.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| `LICENCE_SYMBOL_POINTS` (17 code points), `SIGN_MARK`, `PRE_FOLD` | none | fixed table; runtime set equals the pinned test set | not a setting | licence_symbol_refuses_next_to_own_claim; runtime_symbol_set_equals_the_pinned_set; ucd_sweep_symbols_all_refuse; mutants M1, M2, M3 | safety-bound (R-185/207b: no rights sign beside the own licence; a deployment choice cannot weaken it) |
+| Parenthesized-letter range maps (U+249C, U+1F110 bases, skip `c`) | none | arithmetic over two UCD blocks, test checks every letter | not a setting | parenthesized_c_keeps_its_copyright_form; lookalike_forms_refuse; mutant M4 | safety-bound |
+| `CONFUSABLES` additions (98 entries) | none | every key a letter with a UCD name, mapped to one ASCII character | not a setting | confusable_map_matches_ucd_names; confusable_letters_fold_to_latin; lookalike_forms_refuse; mutants M7, M8, M9 | safety-bound (mapping data from UCD names and confusables.txt, residual partial) |
+| `LICENCE_VERSION` lookbehind | none | regex | not a setting | version_after_period_refuses; neutral control `1.2.4.0`; mutants M5, M6 | protocol-bound grammar of CC versions, refusal safety-bound |
+| `VERSIONS = {"1.0","2.0","2.5","3.0","4.0"}` (`collect_references.py` line 61) | none (the accepted set is `collector.accepted_licenses`, which can only narrow what this code allows) | membership test in `openverse_rights` and in the leftover-version regex | not a setting | `all_licences()` admits all 11 identities; openverse_version_outside_list_refuses; neutral control "Version 3.1 of the photo" (the leftover-version regex); mutant M11 | protocol-bound (Creative Commons licence version numbers: BY and BY-SA 1.0, 2.0, 2.5, 3.0, 4.0; CC0 1.0; no deployment choice) |
+| Identity allowlist `{"cc0", "by", "by-sa"}` in `openverse_rights` (line 837) | none (`collector.accepted_licenses` selects among the 11 admitted identities) | exact set membership before any other rights check | not a setting | openverse_slug_outside_allowlist_refuses (`by-nc`, `by-nd`, `by-nc-sa`, `by-nc-nd`, `sampling+`, `nc-sampling+`, `pdm`, `cc0 `); mutant M10 is equivalent (below) | protocol-bound (Openverse `license` slugs) and safety-bound (207b: NC and ND are never admitted) |
+| Test fixtures and attack strings | tests only | | | | test-only |
+
+Literal scan of the runtime diff (`git diff -U0 -- scripts/`) found only the rows above; the 17 code points, the Cherokee/Lisu/Latin map entries and the lookbehind are the changed literals; no hidden default, ignored field or deployment literal.
+
+### Checks and evidence
+
+`.venv` Python 3.12.10; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` and `-o pythonpath` at the tree `src`, import origin asserted by the runner (`.tmp/a6/run.py`, copy of the a5 runner) before every pytest; every pytest through `.tmp/pm-scripts/test_slot.py`, `-n 2`, `-o addopts=`, `-p no:cacheprovider`, basetemp/TEMP/TMP/Hypothesis storage under `.tmp/a6/`. No faulthandler timer. Reports in `.tmp/a6/reports/`.
+
+| Check | Result (label) |
+|---|---|
+| Affected modules (a5, a4, collector, a3, a3_followup, a2, add_review, generator), final code | **1691 passed in 27.98s** (`a5-final.txt`; unit/mock_contract; 1676 before the audit-row tests were added) |
+| a5 module alone, first run | 628 passed in 6.87s (`a5-first.txt`; now 643 tests with the audit-row cases) |
+| a5 module (copied tree) on HEAD collector source | **307 failed, 321 passed** (`tree-head-source.txt`): symbol, look-alike, version-after-period, `photoCC0`, attribution-suffix and both property tests fail on a5 code |
+| Mutants on changed lines (copied tree, focused a5 module) | **11/11 killed** (`mutants.json`): M1 drop U+1F16F (16 failed), M2 no `PRE_FOLD` translate (242), M3 sign mark replaced by `x` (235), M4 parenthesized `c` mapped (1: parenthesized_c_keeps_its_copyright_form), M5 single version lookbehind (1: the `1.2.4.0` control), M6 old version lookbehind (7), M7 drop U+0274 (9), M8 drop Lisu A4E0 (8), M9 drop Cherokee 13DF (8); replays **R1** (`GLUED_CODE` without `cc0?$`) killed (7 failed, `photoCC0`, `photoCC` and property) and **R3** (attribution `startswith`) killed (3 failed, the ` NC`/` ND`/U+1F10F suffix cases) |
+| Audit-row mutants (added after the first run; copied tree) | M11 `VERSIONS` plus `3.1`: **killed** (neutral control "Version 3.1 of the photo", 1 failed; first survived until that control was added). M10 allowlist plus `by-nc`: **survives, equivalent**: `openverse_rights` passes the slug on to `license_identity`, whose regex (`CC-(BY\|BY-SA)-<version>`) raises `invalid_license` for `CC-BY-NC-4.0` anyway, so the allowlist at line 837 is defence in depth and the outcome is pinned by openverse_slug_outside_allowlist_refuses (`mutants2.json`) |
+| Explore-profile run of the invariants (`--hypothesis-profile=explore`, `-k "invariant or unicode_separator or ucd"`) | 22 passed (`explore.txt`) |
+| Ruff check (collector, a5 test) | `All checks passed!` (after fixing C420 `dict.fromkeys`) |
+| Ruff format --check (collector, a5, a4, a3, a3_followup) | exact stdout: `5 files already formatted` |
+| flake8 (2 files) | exit 0 |
+| mypy (`.tmp/a4/test-mypy.ini`) collector and a5 test | `Success: no issues found in 2 source files` |
+| CRLF / non-ASCII bytes in changed files | none / none |
+
+Final SHA-256: `collect_references.py` 6518999a604cb41d4c021f437708c0317046df6b66387700f2e9eb7af24955bb; `test_r3_e2e_a5.py` 8b3c6126550291cd7e2a386b389c2b12f745c599f86c400e7fa82ef48371b84b (other test files unchanged since a5).
+
+### not_run
+
+- Live Commons/Openverse calls, downloads: prohibited. Full suite, CI, Linux, GPU: out of scope. Docs, notes, index, `implementation-notes.md`, lessons: deferred to acceptance (decision 113).
+- Raw confusables.txt and full UnicodeData for Unicode 16.0-18.0 (WebFetch returns summaries; see residuals). Reviewer probes from `.tmp/review-claude-a5/`: superseded by tracked tests.
+- a5 mutants M1-M10: targets unchanged except where replaced by M1-M9 above; not replayed.
+
+### Handoff
+
+- **Current status:** REVIEWING; a6 ready for a delta review (high-risk: licence compliance). No download authorization inferred.
+- **What was already done:** (a6) F-A closed as a class (17 symbols checked before `fold()` can erase them, UCD sweep re-run in a test); N-C, N-E (R1 and R3 now killed) and N-A fixed; 1691 affected tests, HEAD baseline (307 fail), 11/11 symbol/look-alike/version/replay mutants plus M11 (M10 equivalent), lint/format/flake8/mypy clean; audit rows for `VERSIONS` and the identity allowlist added.
+- **What the next agent must do:** review the a6 delta (`git diff -- scripts/r3_e2e/collect_references.py tests/unit/test_r3_e2e_a5.py`): hunt symbol and look-alike forms next to every own licence; check the confusable sources if raw bytes are available (the fetch tool only summarised). If accepted, the PM updates the acquisition note, notes index, `implementation-notes.md` and lessons, then decides on the authorized download.
+- **What must not be repeated:** adding symbols one by one from the review list (use the UCD sweep test); normalising before checking symbols (NFKC erases circled C); taking confusable data from memory.
+
+### Lessons learned (PM to append)
+
+- Symptom: the refusal vocabulary only saw alphanumeric words, so licence symbols (CC icons, circled C) escaped for two attempts. Root cause: the invariant was written over words. Prevention: for any "no licence-family sign" invariant, add a symbol class to the pre-mortem and a test that rescans the interpreter's Unicode data by character name.
+- Symptom: a symbol check placed after `fold()` could not see U+24B8 (NFKC makes it `c`). Prevention: check or substitute signs before normalisation.
+- WebFetch summaries of large data files are not raw data: list the coverage (character ranges read) and keep every derived key under a name-based test.
+
+Cleanup: removed about 5,900 owned scratch files, about 227 MB (copied tree, basetemps, Hypothesis and mypy caches); no links found or traversed. Mistake: the final sweep also deleted `.tmp/a6/reports/` (per-run outputs and `mutants.json`, `mutants2.json`); every result they held is recorded in this section, and only `reports/a5-final.txt` and `a5-final-command.json` were regenerated (rerun of the affected selection, same 1691 passed). Kept in `.tmp/a6/`: runner, mutant, sweep, closure and count scripts and the regenerated report. Nothing left running.
