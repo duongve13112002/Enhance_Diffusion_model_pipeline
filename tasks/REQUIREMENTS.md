@@ -154,7 +154,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-166 | Decision 188a parity applies to Qwen-Image-2.1 and FLUX.2 only (not SDXL or Gemini). | 202g | met (scope) | - |
 | R-167 | H200 supports FLUX.2 Klein 4B and 9B selected by configuration; a 9B download or production route still needs the 13a licence acknowledgement. | 202h | missing | R3-H200-PROFILE (G-01) |
 | R-168 | Quality protocol (186) confirmed: user-judged against Nano Banana, GPT Image, Seedream; 8 GB first, H200 separately; hash and track it before labelling. | 202i | planned | PM (G-14) |
-| R-169 | H200 VLM is Qwen3.5-27B BF16, selectable by configuration. | 202i | missing | R3-H200-PROFILE |
+| R-169 | H200 VLM is not fixed: several VLM families/models selectable by validated configuration; Qwen3.5-27B BF16 is one candidate; the committed H200 value comes from qualification evidence. | 202i, 204 | missing (candidate research N078 running) | R3-H200-PROFILE |
 | R-170 | PM pending items approved: prompt enhancement off by default, plain fallback, 512 tokens / 30 s; Claude audit role unsupported; stop after 20 API errors (Gemini, Haiku); R2 authorization re-pin; Codex test-limiter exception with PM scheduling; collector parameters. | 202j | met (decisions) | PM |
 | R-171 | Open: timing of `native_only` for Qwen/FLUX (153a/154 vs 184 calibration); user asked for an explanation first. | pending | open | PM |
 
