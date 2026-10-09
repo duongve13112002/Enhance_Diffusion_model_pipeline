@@ -330,9 +330,7 @@ def test_plan_generation_prompt_makes_one_service_call(monkeypatch: pytest.Monke
     assert provider.calls[0][1:] == (False, False)
     assert is_trusted_generation_ledger(ledger) and ledger.enhanced_prompt_id is None
     assert ledger.original_prompt_sha256 == hashlib.sha256(PROSE.encode()).hexdigest()
-    # Later stages receive this same frozen object, so reuse cannot change a requirement.
-    consumers = [ledger, ledger, ledger]
-    assert len({id(item) for item in consumers}) == 1
+    # The ledger is frozen; reuse by later stages is a GEN-PIPELINE acceptance test.
     with pytest.raises(ValidationError):
         ledger.status = LedgerStatus.NEEDS_REVIEW  # type: ignore[misc]
 

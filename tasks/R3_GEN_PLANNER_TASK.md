@@ -89,9 +89,9 @@ No new numeric, path, model, device, worker, retry, deadline or cache literal wa
 | UNI-01 NFC/NFD excerpt | accepted; exact slice completes for both | `test_exact_slice_replies_complete_for_nfc_and_nfd` |
 | UNI-02 inexact excerpt | accepted; never trusted | `test_inexact_excerpts_never_become_trusted`, 2 properties |
 | NEG-01/02 negation and count kinds | accepted | `test_text_only_ledger_keeps_negative_and_count_kinds` |
-| ID-01 one call, ledger reuse | accepted | `test_plan_generation_prompt_makes_one_service_call` (spy) |
+| ID-01 one call, ledger reuse | one call proven; reuse by later stages deferred to GEN-PIPELINE (review F2) | `test_plan_generation_prompt_makes_one_service_call` (spy) |
 | ID-02 role rules | accepted | `test_text_only_invocation_keeps_prompt_role_rules` |
-| ID-03 image presence bound in prompt hash | accepted | `test_rendered_prompt_binds_source_image_presence` |
+| ID-03 image presence bound in prompt hash | prompt half accepted; the ledger is byte-identical with and without the image, so whether a generation ledger may enter correction is deferred to GEN-PIPELINE (review F3) | `test_rendered_prompt_binds_source_image_presence` |
 | CON-01/02 slot and queue release | accepted | `test_provider_exception_releases_slot_and_queue`, `test_qwen_text_only_request_has_no_image_and_context_closes` |
 | PROT-01 providers text-only | accepted | qwen, gemini, claude and diagnostic text-only tests |
 | PROT-02 include without image | accepted (refusal) | `test_service_refuses_include_source_image_without_image` |
@@ -131,7 +131,7 @@ The optional-message tweak of `PlannerSourceImageMissingError` is covered by `te
 
 ### Evidence hash scopes changed (requalification list)
 
-Modules changed inside scopes: `requirement_planner`, `qwen_requirement_provider`, `gemini_flash_lite_planner`, `claude_requirement_provider`, `correction_gate`. `vlm_diagnostic` and the new `generation_planning` are in no scope. Scope constants whose hash changes (import closures of the entry roots; `test_evidence_hash_scopes.py` passes):
+Modules changed inside scopes: `requirement_planner`, `qwen_requirement_provider`, `gemini_flash_lite_planner`, `claude_requirement_provider`, `correction_gate`. `vlm_diagnostic` and the new `generation_planning` are in no `*IMPLEMENTATION_FILES` scope, but `reviewed_placement.placement_implementation_sha256()` hashes the whole package, and `image_generation.implementation_digest()` covers the five changed in-scope modules (review F1; both fail closed, no tracked profile sets a generation `evidence_path`). Scope constants whose hash changes (import closures of the entry roots; `test_evidence_hash_scopes.py` passes):
 
 - `images_edit_qualification.IMPLEMENTATION_FILES` and `MICRO_BATCH_IMPLEMENTATION_FILES`
 - `images_edit_served_evidence.CAPACITY_ONE_IMPLEMENTATION_FILES` and `MICRO_BATCH_IMPLEMENTATION_FILES`
