@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
@@ -17,10 +18,10 @@ from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
+from image_correction.editor_contracts import ReferenceSupport
 from image_correction.reference_multipass import (
     ReferencePassExecution,
     ReferencePassRefusalError,
-    SharedVlmCallBudget,
     objects_from_plan,
     plan_reference_passes,
 )
@@ -80,11 +81,14 @@ def run_reference_passes(
                     entry.binding.binding_strength
                 )
     all_refs = frozenset(value for values in by_edit.values() for value in values)
-    cap = min(
-        capabilities.max_reference_images,
-        support.policy.max_reference_images,
-        settings.total_reference_limit,
+    route_cap = (
+        0
+        if capabilities.reference_support is ReferenceSupport.NONE
+        else capabilities.max_reference_images
     )
+    cap = min(route_cap, support.policy.max_reference_images)
+    if settings.mode == "auto":
+        cap = min(cap, settings.total_reference_limit)
     if len(all_refs) <= cap:
         return None
 
@@ -115,19 +119,27 @@ def run_reference_passes(
         passes = plan_reference_passes(objects, reference_cap=cap, settings=settings.multipass)
     except ReferencePassRefusalError as error:
         return refusal(error.code)
-    # One monotonic pool across every execution identity call, including failed calls.
+    # Bind the job store once, preserving spent extras across candidates and processes.
     extra_budget = support.policy.max_extra_vlm_calls
-    if material is not None:
+    if settings.mode == "auto":
+        if material is None:
+            return refusal("multipass_vlm_budget_unbound")
         remaining = material.evidence.execution_extra_vlm_calls_remaining
         if remaining is None or remaining > extra_budget:
             return refusal("multipass_vlm_budget_unbound")
         extra_budget = remaining
-    identity_budget = SharedVlmCallBudget(extra_budget)
+    registry.store.bind_multipass_vlm_budget(support.job_id, extra_calls=extra_budget)
+    identity_call_id = ""
+
+    def claim_call(call_id: str) -> None:
+        if cancelled() or time.monotonic() >= active_deadline:
+            raise TimeoutError("multipass VLM deadline or cancellation")
+        registry.store.claim_multipass_vlm_call(support.job_id, call_id)
 
     def identity_judge(**kwargs: Any) -> tuple[str, str]:
         if cancelled() or time.monotonic() >= deadline_monotonic:
             raise TimeoutError("multipass shared identity budget or deadline exhausted")
-        identity_budget.spend()
+        claim_call(identity_call_id)
         return visual.complete_inline(**kwargs, deadline_monotonic=active_deadline)
 
     previous = _source_payload(support)
@@ -182,6 +194,26 @@ def run_reference_passes(
             if edit.id in later.edit_ids
             for value in edit.requirement_ids
         )
+        pending |= frozenset(
+            item.id
+            for item in plan.requirements
+            if ordinal < len(passes)
+            and item.kind
+            in {
+                RequirementKind.COUNT,
+                RequirementKind.NEGATIVE,
+                RequirementKind.RELATION,
+                RequirementKind.GLOBAL,
+                RequirementKind.EVENT,
+            }
+            and item.id
+            not in {
+                value
+                for edit in plan.edits
+                if edit.id in scope.edit_ids
+                for value in edit.requirement_ids
+            }
+        )
         # Global/dependent checks involving a later object belong to whole-request verification.
         while True:
             expanded = pending | frozenset(
@@ -207,17 +239,26 @@ def run_reference_passes(
             deadline_monotonic=deadline_monotonic,
             reference_pass=scope,
         )
+
+        def scoped_claim(category: str, object_id: str = scope.object_id) -> None:
+            claim_call(category if category == "visual-whole" else f"{category}-{object_id}")
+
         binding = composer.compose(
             authorization.authorization_id,
             scoped_support,
             external_cancel_requested=cancelled,
             placement_authority=placement_authority,
-            auto_reference_store=registry.store if prepared is not None else None,
-            reference_pass=ReferencePassExecution(scope, ordinal, previous, pending, tuple(masks)),
+            auto_reference_store=registry.store
+            if prepared is not None and prepared.use is not None
+            else None,
+            reference_pass=ReferencePassExecution(
+                scope, ordinal, previous, pending, tuple(masks), scoped_claim
+            ),
         )
         work = binding.work.model_copy(update={"deadline_monotonic": pass_deadline})
         raw_result = binding.runner(work)
         _persist_pass(registry, raw_result, ordinal)
+        identity_call_id = f"identity-pass-{scope.object_id}"
         result = finalize_auto_reference_result(
             raw_result,
             prepared,
@@ -258,18 +299,55 @@ def run_reference_passes(
     )
     terminal_prepared = prepared_sets[-1]
     if terminal_prepared is not None:
-        if terminal_prepared.use is None:
-            raise ValueError("whole verification needs current reference authority")
-        registry.bind_auto_reference_whole_verification(
-            terminal_prepared.use,
-            tuple(prepared for prepared in prepared_sets if prepared is not None),
+        expected_edits = frozenset(
+            edit_id
+            for item in terminal_prepared.evidence.keywords
+            if item.decision == "reference_edit"
+            for edit_id in item.edit_ids
         )
+        verified_edits = frozenset(
+            edit_id
+            for prepared in prepared_sets
+            if prepared is not None
+            for edit_id in (prepared.selected_edit_ids or ())
+        )
+        if not expected_edits.issubset(verified_edits):
+            return _chain(
+                final.model_copy(
+                    update={
+                        "status": PipelineStatus.NEEDS_REVIEW,
+                        "reason_codes": ("multipass_identity_scope_incomplete",),
+                    }
+                ),
+                results,
+                (),
+            )
+        if terminal_prepared.evidence.bundle_sha256 is not None:
+            if terminal_prepared.use is None:
+                raise ValueError("whole verification needs current reference authority")
+            registry.bind_auto_reference_whole_verification(
+                terminal_prepared.use,
+                tuple(prepared for prepared in prepared_sets if prepared is not None),
+            )
     whole_deadline = min(
         deadline_monotonic, time.monotonic() + settings.multipass.pass_timeout_seconds
     )
     select_transport_source(previous.data, whole_deadline)
     active_deadline = whole_deadline
     whole_work = terminal_binding.work.model_copy(update={"deadline_monotonic": whole_deadline})
+    execution = terminal_binding.work._reference_pass
+    assert execution is not None
+    whole_work._reference_pass = replace(
+        execution,
+        whole_regions=tuple(
+            {
+                region.region_id: region
+                for binding in bindings
+                if binding.work.edit_request is not None
+                for region in binding.work.edit_request.regions
+            }.values()
+        ),
+    )
     if terminal_binding.whole_verifier is None:
         raise ValueError("multipass route has no whole-request verifier")
     whole = terminal_binding.whole_verifier(whole_work, final, whole_references)
@@ -287,6 +365,7 @@ def run_reference_passes(
         )
         select_transport_source(previous.data, verify_deadline)
         active_deadline = verify_deadline
+        identity_call_id = f"identity-final-{passes[ordinal - 1].object_id}"
         checked = finalize_auto_reference_result(
             whole,
             prepared,
@@ -374,4 +453,8 @@ def _chain(
             item.status is PipelineStatus.PASSED_AUTOMATED_CHECKS for item in final_verifications
         ),
     )
+    if not fields["multipass_whole_verified"]:
+        fields["reason_codes"] = tuple(
+            dict.fromkeys((*result.reason_codes, "multipass_partial_candidate"))
+        )
     return CorrectionPipelineResult(**fields)

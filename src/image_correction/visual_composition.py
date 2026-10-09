@@ -34,6 +34,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     ImagePayload,
     ImageRole,
+    RegionBinding,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.qwen_client import (
@@ -449,6 +450,7 @@ class PipelineVisualVerifier:
         pending_requirement_ids: frozenset[str] = frozenset(),
         verification_suffix: str = "",
         verification_reference_inputs: tuple[EditorReferenceBinding, ...] | None = None,
+        verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
     ) -> VerificationReport:
         verification_request = build_visual_verification_request(
@@ -482,6 +484,16 @@ class PipelineVisualVerifier:
                 )
                 for item in verification_reference_inputs
             )
+        if verification_region_inputs is not None:
+            updates["region_scope_summary"] = {
+                region.region_id: {
+                    "support_kind": region.support_kind.value,
+                    "description": region.description,
+                    "requirement_ids": list(region.requirement_ids),
+                    "edit_ids": list(region.edit_ids),
+                }
+                for region in verification_region_inputs
+            }
         if updates:
             fields = {
                 name: getattr(verification_request, name)

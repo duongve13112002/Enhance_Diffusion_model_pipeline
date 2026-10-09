@@ -19,7 +19,6 @@ from image_correction.config import (
 from image_correction.reference_multipass import (
     ReferenceObject,
     ReferencePassRefusalError,
-    SharedVlmCallBudget,
     plan_reference_passes,
 )
 
@@ -165,6 +164,7 @@ def test_timeout_cannot_fit_candidate_is_refused() -> None:
         load_runtime_settings("configs/dev.yaml", ROOT).settings
     )
     correction: Any = profile["correction"]
+    correction["references"]["multipass"]["enabled"] = True
     correction["references"]["multipass"]["pass_timeout_seconds"] = 400.0
     with pytest.raises(ValidationError, match="cannot fit candidate deadline"):
         CorrectionSettings.model_validate(correction)
@@ -182,34 +182,6 @@ def test_explicit_enable_subset_and_timeout_overrides_are_retained() -> None:
         value.object_overflow_policy == "subset_non_mandatory"
         and value.pass_timeout_seconds == 17.0
     )
-
-
-def test_one_shared_extra_call_budget_spans_passes_failures_and_final_checks() -> None:
-    budget = SharedVlmCallBudget(2)
-    for _stage in ("pass-1", "failed-call", "pass-2"):
-        budget.spend()
-    assert budget.remaining_calls == 0
-    with pytest.raises(TimeoutError, match="shared VLM budget exhausted"):
-        budget.spend()
-
-
-def test_budget_is_created_once_outside_the_pass_loop() -> None:
-    import ast
-
-    from image_correction import reference_pass_execution
-
-    tree = ast.parse(Path(reference_pass_execution.__file__).read_text())
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "SharedVlmCallBudget"
-    ]
-    assert len(calls) == 1
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.For, ast.While)):
-            assert calls[0] not in list(ast.walk(node))
 
 
 def test_multipass_block_itself_is_required() -> None:

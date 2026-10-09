@@ -181,6 +181,7 @@ class EditorDouble:
 class VisualDouble:
     def __init__(self, *, unknown: Any = False, fail_whole: Any = False) -> None:
         self.calls: list[Any] = []
+        self.requests: list[Any] = []
         self.errors: list[Any] = []
         self.whole_reference_ids: tuple[str, ...] = ()
         self.unknown, self.fail_whole = unknown, fail_whole
@@ -195,9 +196,14 @@ class VisualDouble:
         pending_requirement_ids: Any = frozenset(),
         verification_suffix: Any = "",
         verification_reference_inputs: Any = None,
+        verification_region_inputs: Any = None,
         deadline_monotonic: Any = None,
     ) -> Any:
         self.calls.append((request.source.descriptor.sha256, verification_suffix))
+        assert request.request_id == result.request_id
+        self.requests.append(request)
+        if verification_region_inputs is not None:
+            self.whole_regions = verification_region_inputs
         if verification_suffix.startswith("whole"):
             self.whole_reference_ids = tuple(
                 item.reference_id for item in verification_reference_inputs
@@ -295,12 +301,19 @@ def execute(
     refuse_admission: Any = False,
     cancel_at_second: bool = False,
     support_override: Any = None,
+    references_override: Any = None,
+    registry_override: Any = None,
+    deadline_seconds: float = 30.0,
+    allow_single: bool = False,
 ) -> Any:
     support = support_override or support_request()
     admissions: list[Any] = []
+    real_preflight = assembly._preflight
 
     def admission(request: Any, strategy: Any, *, placement_authority: Any = None) -> Any:
         admissions.append(request.reviewed_plan.plan)
+        if request.capabilities is None:
+            return real_preflight(request, strategy, placement_authority=placement_authority)
         if refuse_admission:
             return assembly._SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
         return None
@@ -334,7 +347,7 @@ def execute(
         verify_with_diagnostic_support=True,
     )
     composer = ReviewedCorrectionComposer(route_resolver=lambda _: route)
-    references = _references(
+    references = references_override or _references(
         mode="off",
         knowledge=None,
         multipass={
@@ -359,12 +372,26 @@ def execute(
 
         def __init__(self) -> None:
             self.records: list[Any] = []
+            self.remaining: int | None = None
+            self.claims: set[str] = set()
+
+        def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int) -> None:
+            if self.remaining is None:
+                self.remaining = extra_calls
+
+        def claim_multipass_vlm_call(self, job_id: str, call_id: str) -> None:
+            assert self.remaining is not None
+            if call_id in self.claims:
+                if self.remaining == 0:
+                    raise TimeoutError("multipass shared VLM budget exhausted")
+                self.remaining -= 1
+            self.claims.add(call_id)
 
         def add_artifact(self, job_id: Any, kind: Any, media_type: Any, data: Any) -> Any:
             self.records.append((job_id, kind, media_type, data))
             return SimpleNamespace(artifact_id=hashlib.sha256(data).hexdigest()), True
 
-    registry: Any = SimpleNamespace(
+    registry: Any = registry_override or SimpleNamespace(
         resolve_placement=lambda *args, **kwargs: None, store=ArtifactStoreDouble()
     )
     editor.artifact_store = registry.store
@@ -384,11 +411,11 @@ def execute(
         support=support,
         service_id="route",
         visual=visual,
-        deadline_monotonic=time.monotonic() + 30.0,
+        deadline_monotonic=time.monotonic() + deadline_seconds,
         cancelled=lambda: cancellation[0],
         select_transport_source=select_source,
     )
-    assert result is not None
+    assert result is not None or allow_single
     return result, editor, visual, admissions, sources
 
 
@@ -454,12 +481,20 @@ def test_original_preservation_detects_or_reconstitutes_raw_background_drift(
     else:
         assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
         assert len(editor.requests) == 1
+        assert "technical_candidate_rejected" in result.reason_codes
+        assert any(
+            check.check_id.value == "outside_support_changes" and check.status.value == "failed"
+            for check in result.technical_report.checks
+        )
+        assert "technical_verifier_failed" not in result.reason_codes
 
 
 def test_unverifiable_intermediate_halts_chain(monkeypatch: Any) -> None:
     result, editor, _, _, _ = execute(monkeypatch, visual=VisualDouble(unknown=True))
     assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS and len(editor.requests) == 1
     assert not result.multipass_whole_verified
+    assert result.final_candidate is not None
+    assert "multipass_partial_candidate" in result.reason_codes
 
 
 def test_middle_timeout_never_returns_completed_partial_edit(monkeypatch: Any) -> None:
@@ -530,6 +565,7 @@ def test_whole_request_rechecks_quantity_and_negation(
                 and kwargs.get("verification_suffix", "").startswith("whole")
                 else check.model_copy(update={"status": check.status.__class__("satisfied")})
                 if check.requirement_id == "q-global"
+                and check.requirement_id not in kwargs.get("pending_requirement_ids", ())
                 else check
                 for check in result.payload.checks
             )

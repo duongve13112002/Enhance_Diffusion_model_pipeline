@@ -178,7 +178,12 @@ class AutoReferenceStage:
         settings = self._settings
         if explicit_references:
             return AutoReferenceStageResult(
-                evidence=_evidence(settings, ledger, failure=EXPLICIT_REFERENCES_PRESENT),
+                evidence=_evidence(
+                    settings,
+                    ledger,
+                    failure=EXPLICIT_REFERENCES_PRESENT,
+                    execution_extra_calls=request.policy.max_extra_vlm_calls,
+                ),
                 plan=plan,
             )
         extraction = extract_reference_keywords(
@@ -190,7 +195,12 @@ class AutoReferenceStage:
         )
         if extraction.failure is not None:
             return AutoReferenceStageResult(
-                evidence=_evidence(settings, ledger, failure=NEGATION_SCOPE_UNPROVEN),
+                evidence=_evidence(
+                    settings,
+                    ledger,
+                    failure=NEGATION_SCOPE_UNPROVEN,
+                    execution_extra_calls=request.policy.max_extra_vlm_calls,
+                ),
                 plan=plan,
             )
         requested = extraction.requested
@@ -454,6 +464,7 @@ def _evidence(
     ledger: RequirementLedger,
     *,
     failure: str,
+    execution_extra_calls: int,
 ) -> AutoReferenceEvidence:
     return AutoReferenceEvidence(
         schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
@@ -464,6 +475,9 @@ def _evidence(
         excluded=(),
         retrieval_failure=failure,
         audit_calls=0,
+        execution_extra_vlm_calls_remaining=execution_extra_calls
+        if settings.multipass.enabled
+        else None,
         cap_reasons=cap_reasons_for((), retrieval_failure=failure),
     )
 

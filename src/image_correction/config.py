@@ -5055,7 +5055,7 @@ class CorrectionSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_multipass_deadlines(self) -> CorrectionSettings:
-        if self.references is not None:
+        if self.references is not None and self.references.multipass.enabled:
             multipass = self.references.multipass
             # Reserve one pass-sized final verification window and owned cleanup.
             required = (

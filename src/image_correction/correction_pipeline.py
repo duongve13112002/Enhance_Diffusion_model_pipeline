@@ -68,6 +68,7 @@ from image_correction.editor_contracts import (
     NativeMaskBinding,
     PreservationMode,
     ReferenceInputProvenance,
+    RegionBinding,
     RegionGuideBinding,
     RegionSupportKind,
     editor_support_issues,
@@ -541,7 +542,17 @@ class CorrectionPipelineResult(PipelineModel):
     def final_candidate(self) -> ImagePayload | None:
         if self.composite is not None:
             return self.composite.final
-        return None if self.editor_result is None else self.editor_result.candidate
+        candidate = None if self.editor_result is None else self.editor_result.candidate
+        if candidate is None and self.multipass:
+            return next(
+                (
+                    item.final_candidate
+                    for item in reversed(self.multipass)
+                    if item.final_candidate is not None
+                ),
+                None,
+            )
+        return candidate
 
 
 def _with_sent_references(
@@ -671,11 +682,13 @@ def route_capability_preflight(bounds: SourceGeometryBounds | None) -> Capabilit
 class TechnicalVerifier(Protocol):
     """Verify the raw candidate, or with ``final_candidate`` a composite final.
 
-    The pipeline passes the keywords only under ``deterministic_composite``; the final
+    Composite-final keywords apply only under ``deterministic_composite``; the final
     is then checked against ``composite_support_mask_png`` with zero outside tolerance.
     ``raw_support_mask_png`` is passed only when the route dilated the mask or
     downscaled the canvas (decisions 30 and 35): the raw candidate is then checked
     against that sent-canvas mask instead of the reviewed one.
+    Native multi-pass routes receive ``diagnostic_support_mask_png`` for the cumulative
+    edit footprint; it does not assert composite preservation.
     """
 
     def __call__(
@@ -686,6 +699,7 @@ class TechnicalVerifier(Protocol):
         final_candidate: ImagePayload | None = None,
         composite_support_mask_png: bytes | None = None,
         raw_support_mask_png: bytes | None = None,
+        diagnostic_support_mask_png: bytes | None = None,
     ) -> TechnicalVerificationReport: ...
 
 
@@ -702,6 +716,7 @@ class VisualVerifier(Protocol):
         pending_requirement_ids: frozenset[str] = frozenset(),
         verification_suffix: str = "",
         verification_reference_inputs: tuple[EditorReferenceBinding, ...] | None = None,
+        verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
     ) -> VerificationReport | None: ...
 
@@ -960,7 +975,7 @@ class CorrectionPipeline:
                     base_key,
                     disposition,
                 )
-            actual_request = retarget_pass_source(request, execution.previous_source)
+            actual_request = retarget_pass_source(request, execution.previous_source, execution)
             capped = self._cap_references(work, actual_request, base_key, disposition)
             masks = (
                 *execution.prior_support_masks,
@@ -1056,6 +1071,12 @@ class CorrectionPipeline:
         result binding use it; verification uses ``request``, whose source is the same.
         """
 
+        if work._reference_pass is not None:
+            # Verification keeps the original source/full obligations and this call's identity.
+            request = request.model_copy(update={"request_id": edit_request.request_id})
+            reviewed_request = reviewed_request.model_copy(
+                update={"request_id": edit_request.request_id}
+            )
         try:
             compiled = self._use(work, self._compiler, edit_request)
         except AutoReferenceRevokedError as error:
@@ -1177,7 +1198,12 @@ class CorrectionPipeline:
                     self._technical_verifier,
                     request,
                     editor_result,
-                    raw_support_mask_png=composite_mask,
+                    raw_support_mask_png=composite_mask
+                    if self._preservation.is_composite
+                    else None,
+                    diagnostic_support_mask_png=None
+                    if self._preservation.is_composite
+                    else composite_mask,
                 )
             else:
                 technical = self._use(work, self._technical_verifier, request, editor_result)
@@ -1298,6 +1324,8 @@ class CorrectionPipeline:
                 return stop
             try:
                 if work._reference_pass is not None:
+                    if work._reference_pass.claim_vlm_call is not None:
+                        work._reference_pass.claim_vlm_call("visual-pass")
                     visual = self._use(
                         work,
                         self._visual_verifier,
@@ -1475,6 +1503,8 @@ class CorrectionPipeline:
         if stop is not None:
             return stop
         try:
+            if work._reference_pass is not None and work._reference_pass.claim_vlm_call is not None:
+                work._reference_pass.claim_vlm_call("visual-whole")
             visual = self._use(
                 work,
                 self._visual_verifier,
@@ -1486,6 +1516,9 @@ class CorrectionPipeline:
                     f"whole-{work._reference_pass.ordinal if work._reference_pass else 0}"
                 ),
                 verification_reference_inputs=references,
+                verification_region_inputs=work._reference_pass.whole_regions
+                if work._reference_pass
+                else None,
                 deadline_monotonic=work.deadline_monotonic,
             )
             stop = self._stop_result(

@@ -28,7 +28,7 @@ Required `CorrectionReferenceMultipassSettings` under `correction.references.mul
 
 Plan from exact reviewed ADD/entity/reference bindings. Keep full-plan placement/support admission before deriving per-object requests. Every pass edits the previous verified output, verifies preservation against the original image, and stops on any non-passed intermediate. Revalidate authority at each dispatch. Retain each raw candidate and hash-bind ordered sources, outputs and reference manifests. Final verification covers the complete original request. Disabled mode follows the existing path and excludes inert settings from identity.
 
-PM decisions pending user review (brief-supplied): halt on unverified intermediate; deterministic composite uses original outside cumulative approved mask union with zero mismatch; one job-level extra-VLM budget shared by all passes.
+Decision 201 confirms the choices that the a1 brief labelled pending: halt on unverified intermediate; default semantic preservation, with original outside cumulative-mask zero mismatch only for selected deterministic_composite; one job-level extra-VLM budget shared by all passes.
 
 ## Completion report
 
@@ -158,3 +158,126 @@ Lessons for PM acceptance: (1) positive pytest faulthandler timeout armed a nati
 - **What must not be repeated:** faulthandler watchdog timers; source edits while hash-bound tests run; in-place mutants; full suite; old qualification as current evidence; fixture repinning to hide inherited identity mismatch; already passing unchanged checks without a new target.
 
 Cleanup: [cleanup.json](../.tmp/multipass/reports/cleanup.json) records **841,294,505 bytes reclaimed**, **46,550 bytes of reports retained** before the cleanup report itself, zero owned Python processes remaining and zero links/junctions followed. Only `.tmp/multipass/reports` remains; copied sources, basetemps, caches and helper scripts were removed. No server/GPU/provider/background worker remains. [commands.json](../.tmp/multipass/reports/commands.json) preserves static argv/inventory. Final scoped `git diff --check` passed. Git status contains only the listed runtime/config/test changes and this handoff; nothing staged/committed/pushed by this agent.
+
+## Attempt 2
+
+### Task brief (AGENT_TASK_TEMPLATE)
+
+- **Task name / role:** R3-A3-MULTIPASS a2; delegated implementation agent.
+- **Difficulty / model / effort:** high-risk; fresh Sol/high requested by brief; session identity not independently probed.
+- **Preloaded skills:** project task-template and audit rules; no external skill needed.
+- **Objective / scope:** fix PM-triaged B1-B7 and named non-blocking gaps in runtime paths and directly affected CPU tests; docs only here.
+- **Current status:** REVIEWING; author CPU/source checks complete, fresh PM review pending.
+- **What was already done:** read original brief, a1 handoff, both reviews, requirements R-031..R-035/R-054/R-058, entry docs, template, lessons digest and parent rules; confirmed HEAD 2b1ed1c and clean starting status.
+- **Expected output / acceptance:** complete class fixes, sibling regression tests, 5-10 copied-tree mutants, scoped Ruff/mypy and tests, audit and handoff.
+- **Constraints / security:** no Git writes, PM-owned file edits, installs, network/providers/models/GPU, full suite, credential inspection, or forbidden faulthandler timers.
+- **What must not be repeated:** a1 native false-positive drift assertion, per-candidate budget ownership, unscoped automatic finalization, full suite or historical evidence repinning.
+
+### Research required before code / evidence
+
+All changed APIs are project-owned at HEAD 2b1ed1c; no new external API. Installed Python/SQLite usage follows the existing store transaction adapter.
+
+| Question / root cause | Source at 2b1ed1c | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| B1 native preservation | correction_pipeline.py:963-982,1174-1181; correction_composition.py:149-165 | raw | Composite argument is unconditional in pass mode; native requires diagnostic mask instead. | source-verified |
+| B2 pending obligations and final regions | support_assembly.py:1592-1632; reference_pass_execution.py:174-190,252-278; visual_composition.py:619-627 | raw | Full requirements enter scoped editor prompts; whole verifier retains terminal regions only. | source-verified |
+| B3 dormant cap | reference_pass_execution.py:83-89; auto_references.py:399-404 | raw | Automatic total limit pollutes off-mode route/policy capacity. | source-verified |
+| B4 finalization scope | auto_references.py:329-339,405-409,648-662; reviewed_authorizations.py:940-971 | raw | Allocator scopes edits but finalizer reads immutable whole evidence; carry a separate explicit scope and prove union. | source-verified |
+| B5 Gemini ledger identity | gemini_editor.py:389-400; gemini_call_ledger.py:724-849; support_assembly.py:1712 | raw | Ledger reserves by role+hashed logical ID; settled same-ID transport is refused. Derive ID from reviewed ID, ordinal/scope and predecessor hash, identically at exact-placement gate. | source-verified |
+| B6 legitimate early exits | auto_reference_stage.py:193-209,318-326,452-471 | raw | Explicit-reference and negation early exits omit the planning remainder. Bind at creation only when enabled; legacy missing counters still refuse. | source-verified |
+| B7 ownership / dispatch | reference_pass_execution.py:118-131; auto_reference_audit.py:340-368; correction_jobs.py:3395-3403 | raw | Pool is recreated per candidate; identity groups debit before judge. Job-store atomic accounting can survive route continuation and failed/cancelled dispatches. | source-verified |
+| Disabled validation | config.py:5056-5069 | raw | Envelope-fit check runs even disabled; type/range remains in the unconditional schema. | source-verified |
+
+### Configuration impact
+
+No new keys or profile changes. Existing `correction.references.multipass` remains explicit and disabled in every committed profile. Change enabled-only deadline-fit validation, off-mode cap interpretation, and job ownership of `policy.max_extra_vlm_calls`; add override/refusal tests. No model/provider/device/storage directory/worker/inference/lifecycle choice changes. The existing job SQLite store owns durable execution budget counters, with atomic debit before transport and no refundable failed/cancelled attempts.
+
+Decision 201(i-iii) is confirmed: halt unverified intermediates; semantic preservation by default, zero outside-mask mismatch only for selected deterministic_composite; one job-level extra pool. PM accounting interpretation **pending user review**: required visual and own-object identity confirmation per pass plus final verification are normal calls bounded by max_passes; repairs, re-evaluations and retries beyond required calls consume shared extras. Repeated normal-call identities across route attempts consume extras; failed attempts are spent before dispatch.
+
+Plan: separate native/composite verifier arguments; remove pending obligations only from transmitted editor requests while retaining verification obligations; union whole region descriptions; carry scoped identity metadata with immutable evidence; derive stable pass IDs; bind every enabled planning exit; implement atomic job-owned normal/extra accounting; add focused class/sibling tests and copied-tree mutants. Timeout residual: an enabling profile sizes pass/candidate/job windows from measured route times; rejected F4 minimum-route-time validation and separate final-window key are not implemented.
+
+### Completion report / finding-by-finding sweep
+
+**Author result: CPU/source PASS; READY for fresh PM delta review, not release qualification.** Sources below are under `src/image_correction/`. Test aliases: **A2** = `tests/unit/test_reference_multipass_a2.py`; **E** = `tests/unit/test_reference_pass_execution.py`; **P** = `tests/unit/test_reference_multipass.py`.
+
+| Finding / class | Fix and source | Sibling sweep / tracked evidence |
+|---|---|---|
+| B1 composite-only argument leakage | `correction_pipeline.py:1196-1208`, `correction_composition.py:137-164`: cumulative diagnostic mask on native routes; composite support argument only when selected; original source retained. | A2 native semantic happy chain; E drift now asserts `technical_candidate_rejected` and failed `outside_support_changes`, rather than a verifier crash; composite restore/zero-mismatch, both passes and final original-source checks. |
+| B2 pending content / terminal-only region metadata | `reference_multipass.py:64-123`: remove pending requirements and identical preservation obligations only from the transmitted request; retain prior ADD protection. `reference_pass_execution.py:189-222,339-353`: defer global/dependent obligations while future objects remain, restore them for the last pass, union whole regions. `visual_composition.py:487-496`: diagnostic region union without expanding the editor allocation. | A2 asserts first/second transmitted prompts for future/prior ADDs, relation/count/negation; E whole quantity/negation checks; A2 real visual-adapter region-union capture. Full reviewed obligations remain in verification. |
+| B3 dormant automatic cap | `reference_pass_execution.py:83-91`: route/policy cap in off mode; auto total cap only in auto; ReferenceSupport.NONE has zero capacity. | A2 route cap 2 with dormant limits 0 and 1 returns the single-pass seam with no pass dispatch; both-mode allocation/closure tests in unchanged A3 suite. |
+| B4 immutable evidence / explicit pass identity scope | `auto_references.py:340,625,650-656`: carry selected edit IDs independently from full evidence. `reference_pass_execution.py:300-335`: require union coverage before whole identity verification; existing current-authority whole-carrier binding remains. | A2 real scoped allocation/finalization, both object orders; enabled two-object execution with real allocator/finalizer, four identity calls and immutable evidence. Admission/lease seams in that chain are labelled doubles; unchanged A3 real-registry horizon, allocation, carrier/editor-scope tests pass. |
+| B5 logical-call aliasing | `reference_multipass.py:84-95`: SHA256 of original reviewed request ID, ordinal, object/edit/reference scope and predecessor hash; `correction_composition.py:495` uses the same derivation at exact-placement gate. `correction_pipeline.py:1075-1082` keeps original verification source and the current call ID, including composite verification. | A2 stable/distinct IDs, real GeminiCallLedger permits both passes and refuses settled same-pass replay (no credentials/SDK needed by the ledger); Hypothesis binding property checks stable retry IDs and distinct predecessor/ordinal IDs. |
+| B6 planning-exit budget holes / legacy fallback | `auto_reference_stage.py:178-209,462-482`: enabled explicit/negation exits bind untouched remainder; normal exit retains failed audit/placement debits. `reference_pass_execution.py:123-130`: refuse missing material or counter, or counter above policy. No blanket fallback. | A2 real explicit planning exit through allocation/finalization; missing-counter and missing-material refusals before editor; E regular planning success/failed-call debit variants. Disabled evidence bytes unchanged. |
+| B7 per-candidate pool / charge-after-dispatch | `correction_jobs.py:725-778,3523-3532`: additive job-owned SQLite budget and normal-call markers; atomic pre-dispatch claim, monotonic extras, unchanged seed on reopening; no refund after failure/cancellation. `reference_pass_execution.py:131-142,244-247,261,368`; pipeline visual calls claim before invocation. | A2 zero-extra automatic happy chain (required normal categories); policy extra overrides 0/2 across candidate continuation; real store reopen, failed/cancelled attempts, two-worker contention (one of four retries admitted for one remaining extra), changed-seed refusal and separate-job isolation. One-record transaction override succeeds; each claim writes at most one row. Old local-counter/AST tests replaced by execution/ownership tests. |
+| F5 / S-N1 / N2 / N3 | Tracked original-source tamper, unknown-strength mandatory, execution subset/pass/deadline/budget refusals; enabled-only deadline fit with unconditional schema bounds; decision 201 confirmed; halted result adds `multipass_partial_candidate` and retains latest available candidate. | A2 named regression tests; E unknown/timeout/cancellation retention; P missing/invalid keys, explicit disabled profiles and planner closure property. All three surviving Claude mutant classes killed. |
+
+### Research evidence supplement
+
+The pre-code root-cause table above is authoritative (base 2b1ed1c). Gemini claim predicate permits only `reserved`/`retryable` with attempts below the configured cap (`gemini_call_ledger.py:786-812`); `completed` same-ID reservation cannot dispatch. Existing store `_write_transaction` uses BEGIN IMMEDIATE/commit/rollback (`correction_jobs.py:3449-3457`), and the real-store concurrency probe exercises its debit contract. Installed metadata: Python 3.12.10, stdlib SQLite 3.49.1, Pydantic 2.13.5, Pillow 12.3.0; no production driver/SDK/GPU compatibility claim. Evidence class: source-verified plus CPU experiment; no new external API was introduced.
+
+### Configuration audit delta (row by row)
+
+No new keys; every committed multipass profile remains explicitly disabled. Model family/variant/task/format, provider/endpoints/artifact paths, device/dtype/RAM/VRAM, workers/batches/concurrency, generation geometry/steps/guidance/strength/seed and cache/output/lifecycle settings are unchanged: this task changes orchestration and accounting, not a backend inventory.
+
+| Operational value / behavior | Configuration / validation | Existing example/profile | Override / refusal test | Literal class |
+|---|---|---|---|---|
+| Enabled | `correction.references.multipass.enabled`, required strict bool; only enabled envelopes fit deadlines | ten profiles, false (P profile inventory) | A2 enabled chain and disabled 400-second timeout; P missing/invalid keys | configurable |
+| Pass limit | `...max_passes`, required strict 1..64; planner revalidates | ten profiles, 2 | P override 4/closure property; A2 execution limit 1 refuses two objects | configurable |
+| Object overflow | `...object_overflow_policy`, required enum; only known non-mandatory references may be omitted | ten profiles, refuse | A2 actual subset dispatch/omission, default refusal, unknown-strength mandatory overflow; P invalid enum/mandatory closure | configurable |
+| Pass deadline | `...pass_timeout_seconds`, finite >0 <=7200; enabled fit reserves execution plus final windows inside candidate/job deadline; range checks unconditional | ten profiles, 60.0, disabled | P override 17/enabled cannot-fit; A2 disabled 400 accepted/negative refused; execution 3-second horizon refuses final-window deficit; E middle timeout | configurable |
+| Extra-call allowance | `policy.max_extra_vlm_calls`, strict 0..100; enabled planning remainder required; exact seed binding; normal markers once per job category/scope; extras atomically debited before dispatch | existing request policy, no profile change | A2 policy 0/2 continuation, store 3/reopen/contention/failure/cancellation, zero-extra normal identities, changed seed refusal and legacy absence refusals | configurable |
+| Identity grouping | `correction.references.max_identity_reference_images` and existing per-keyword bound; first own-scope identity call normal, additional groups/retries extra | existing auto profiles | A2 enabled auto chain uses group bound 1 and four normal identity calls; unchanged A3 split/unconfirmed tests | configurable |
+| Effective reference capacity | route `max_reference_images` / `reference_support`, policy cap, auto-only total limit; mandatory strengths and exact bindings unchanged | existing routes/references profiles | A2 off route cap 2 and auto limits 0/1; real scoped auto allocation both orders; E rights horizon/carrier tests | configurable |
+| Preservation strategy / mode | existing route strategy and request `policy.preservation_mode`; semantic route diagnostic mask vs selected composite zero-mismatch contract; original-source binding | existing profiles (unchanged) | A2 semantic override happy chain; E selected composite/native drift; A2 whole-source tamper; original tests retain selected pixel-exact behavior | configurable |
+| Store path / transaction capacity | `correction.store` paths/driver/busy bounds unchanged; `max_transaction_records` strict positive; each claim needs one written record | correction.example store block | A2 max_transaction_records=1 override and exhausted-call refusal; unchanged store limits/recovery tests | configurable |
+
+Retained literal inventory: configured caps/timeouts/budgets/modes are **configurable**; enum/phase/reason/call-ID prefixes, schema/table/column names, JSON separators and SHA256 identity vocabulary plus existing 64/7200 parser bounds are **protocol-bound**; zero/one comparisons, decrement one, once-only normal marker, scope union, source/hash/geometry equality, mandatory closure, pass halt and final-window reservation are **safety-bound** (bounded execution/verification accounting, not selected deployment durations); unchanged approved model/artifact pins are **artifact-bound**; fixture colors, IDs, time windows, enum test cases, two contention workers/four attempts and Hypothesis ranges are **test-only**. No newly retained **defect** literal. Global R-058 default migration is inherited and separate (`contracts.py:83` still defaults pixel_exact); a2 honors explicit modes and does not change disabled bytes or claim that migration complete.
+
+### Checks / exact command families
+
+`PY=D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; `WT=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-a3-multipass`; `SRC=WT/src`; `SCRATCH=WT/.tmp/multipass-a2`. Interpreter/pip and worktree/copy origins asserted. Environment: PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, PYTHONPATH=SRC, TEMP=TMP=SCRATCH, HYPOTHESIS_STORAGE_DIRECTORY=SCRATCH/hypothesis (copy uses hypothesis-mut). Serial tests use the Codex shared-slot sandbox exception; no xdist or timers. Common actual command: `PY -B -X faulthandler -m pytest -o pythonpath=SRC -o cache_dir=.tmp/multipass-a2/cache --basetemp=SCRATCH/pytest-RUN SELECTION -q --tb=short`. Exact copied argv, replacements and assertion traces: [mutants.json](../.tmp/multipass-a2/reports/mutants.json); [byte-preserving harness](../.tmp/multipass-a2/reports/mutation_harness.py). Static command: `PY -B -m ruff check FILES`, `ruff format --check FILES`; `PY -B -m mypy --follow-imports=silent --cache-dir SCRATCH/mypy FILES`, MYPYPATH=SRC.
+
+| Selection / check | Result | Report under SCRATCH/reports |
+|---|---|---|
+| A2 + E + P | 74 passed in 52.50s | new-final.log |
+| Directly affected ten modules listed below, existing A3 tests unmodified | 374 passed, 1 skipped in 209.33s | affected.log; directory links unavailable on host |
+| Budget/continuation/auto-chain delta | 6 passed, 20 deselected | budget-delta.log |
+| A2 plus E whole quantity/negation after pending-phase correction | 28 passed | scope-final.log |
+| Explicit-auto legacy/missing-material and both-order auto chain delta | 5 passed, 22 deselected | legacy-final.log |
+| A2 binding property, `--hypothesis-profile=explore` | 1 passed in 5.94s | property.log |
+| Byte-preserving copied baseline, focused mutation selections plus continuation/capacity | 17 passed | mutant-baseline.log; origin and 210 exact restored source hashes in mutant-origin.log/final-mutant-source-binding.json |
+| Ten unique mutation classes (each only its focused tests) | 10/10 killed by intended assertions; M8/M9/M10 are Claude survivor classes | mutants.json and M1..M10 logs; no import/crash counted as kill |
+| Ruff check/format, twelve Python files then only changed deltas | PASS; exact format outputs: `12 files already formatted`, `2 files already formatted`, `3 files already formatted`, `1 file already formatted` | ruff-check.log / ruff-format.log and delta/scope/legacy/property/doc logs |
+| mypy, twelve Python files then only changed deltas | Success: no issues found in 12 source files; later 2, 3, 2, 1 source files | mypy-second.log / mypy-delta.log / mypy-scope-final.log / mypy-legacy-final.log / mypy-property.log |
+| Read-only diff / Git state | branch r3-a3-multipass-20261009, HEAD 2b1ed1c; 9 runtime modules, 3 test files (one new), task file; no staged changes or Git writes | git diff --check passes |
+
+Affected selection, all `tests/unit/`: test_auto_reference_off_golden.py, test_auto_reference_config.py, test_auto_reference_stage.py, test_auto_reference_execution.py, test_auto_references.py, test_correction_jobs.py, test_visual_composition.py, test_correction_pipeline.py, test_composite_pipeline.py, test_evidence_hash_scopes.py. Twelve checked Python files: the nine runtime modules in Git status plus E/P/A2. Static/test repeats followed source/test corrections only. Later missing-material guard and property addition do not alter any mutated target; [delta binding](../.tmp/multipass-a2/reports/mutant-final-delta.json) records this, so unchanged targets were not replayed.
+
+Initial diagnostics are retained, not counted as acceptance: collection stale SharedVlmCallBudget import; drift-reason/negation applicability fixture corrections; missing blob attribute/overlay in the automatic-chain fixture; initial SQLite handle WinError 32 teardown; initial mypy typing failures. The first mutation harness also changed six files' line endings during restore and missed plain `E assert` spelling. Its initial-mutants.json is diagnostic only; the accepted rerun preserves bytes and all 210 restored files match. Prevention: close sqlite connections explicitly, keep authority seams labelled, assert exact mutation byte replacement/restoration, inspect every assertion trace. This task-file record obeys the docs-only brief; PM may reconcile the recurring harness lesson at acceptance.
+
+### Self-review and not_run
+
+| Dimension | Author check |
+|---|---|
+| Correctness / inputs / API | All B1-B7 classes and the listed non-blocking gaps mapped above; stable ledger identity and original-source verification bindings inspected. |
+| Edge / failure / deadlines | Unknown intermediate halt, middle timeout/cancellation, explicit partial retention, missing counters/material, cap/overflow/pass/final-window refusals exercised. |
+| Authority / security / secrets | Full-plan admission stays before derivation; exact-placement derivation matches editor request; original evidence remains immutable; existing real-registry lease/carrier tests pass. No credential inspection, installs or calls. |
+| Configuration / literals | Every operational row audited; no new settings/profiles/defaults; one-record capacity respected; R-058 migration not misreported. |
+| Concurrency / lifecycle | Real SQLite atomic contention/reopen and irreversible failed/cancelled claim tests; no runtime servers/SDKs/workers started; all command/subprocess sessions finished. |
+| Evidence / quality | CPU tiny-image/editor/VLM doubles and real SQLite/ledger contracts only; hash-chain/whole original source/manifest tests pass. No quality or performance acceptance inferred. |
+| Tests / docs / scope | Tracked regressions/properties and ten mutants; public docs/PM-owned files untouched; a2 task handoff only; no authorization-pin repin. |
+
+**not_run:** full suite/all unnamed modules (forbidden); GPU/model/provider/network/production SDK or endpoint qualification, visual quality/performance (unauthorized); Linux runtime and CI (unavailable/no push); inherited v2 authorization pin reproduction (unchanged, already evidenced by both reviews); old a1/reviewer mutants outside these ten targets (unchanged targets/no redundant replay); forbidden native watchdog reproduction. F4's minimum-route-time validation and separate final-window setting remain rejected: enabling profiles must size measured route/candidate/job windows. PM accounting interpretation remains pending user review as stated in Configuration impact; decision 201 itself is confirmed.
+
+### Handoff
+
+- **Current status:** REVIEWING; author CPU/source PASS / READY for two fresh PM delta reviewers. No release/GPU/provider claim.
+- **What was already done:** B1-B7 class fixes, named non-blocking gaps, configuration audit, tracked tests/properties, byte-preserving ten-mutant pass and static checks; no Git writes.
+- **What the next agent must do:** review this delta against 2b1ed1c, reconcile accounting interpretation/profile timing and the separate R-058 default task; PM owns staging/commit/integration/public docs and shared scratch removal.
+- **What must not be repeated:** full suite, unchanged targets/probes, a1 pin reproduction, in-place mutants, forbidden timers, live models/providers/GPU, reviewer scratch deletion or PM-owned file edits. Review only necessary delta checks.
+
+### Cleanup
+
+[cleanup.json](../.tmp/multipass-a2/reports/cleanup.json): removed **227,624,413 file bytes (217.1 MiB)** from owned copied-source, mutant/baseline temp, pytest/Hypothesis/mypy/Ruff caches and helper scripts; followed zero links. Only approximately 246 KB of cited reports and archived harness source remain under `.tmp/multipass-a2/reports`. All started sessions and synchronous subprocesses completed.
+
+PM cleanup residuals: the initial failed SQLite teardown left `.tmp/tests/e7e240899fed-34a40d4e` ([ownership note](../.tmp/multipass-a2/reports/shared-fixture-residual.json)); connection handling is fixed and all subsequent teardown checks passed. The pre-existing root `.ruff_cache` (created 2026-10-08 23:34:45 UTC) was reused by initial Ruff commands and retained rather than deleting a shared cache; final Ruff used owned cache. Reviewers' `.tmp/sol-multipass-review`, `.tmp/hypothesis` and shared `.tmp/tests` were not deleted, per the brief. No approval rejection occurred, no processes were detached, and no Git writes/commit/push were performed.

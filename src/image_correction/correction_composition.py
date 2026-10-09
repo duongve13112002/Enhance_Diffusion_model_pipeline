@@ -134,6 +134,7 @@ class PipelineTechnicalVerifier:
         final_candidate: ImagePayload | None = None,
         composite_support_mask_png: bytes | None = None,
         raw_support_mask_png: bytes | None = None,
+        diagnostic_support_mask_png: bytes | None = None,
     ) -> TechnicalVerificationReport:
         raw = result.candidate
         if result.status is not EditorResultStatus.COMPLETED or raw is None:
@@ -156,6 +157,8 @@ class PipelineTechnicalVerifier:
         support_mask = (
             raw_support_mask_png
             if raw_support_mask_png is not None
+            else diagnostic_support_mask_png
+            if diagnostic_support_mask_png is not None
             else native_mask.image.data
             if native_mask is not None
             else self._diagnostic_support_mask_png
@@ -489,7 +492,9 @@ class ReviewedCorrectionComposer:
             expected_request = (
                 edit_request
                 if reference_pass is None
-                else retarget_pass_source(edit_request, reference_pass.previous_source)
+                else retarget_pass_source(
+                    edit_request, reference_pass.previous_source, reference_pass
+                )
             )
             if placement_authority is not None and request != expected_request:
                 return EditorResult(

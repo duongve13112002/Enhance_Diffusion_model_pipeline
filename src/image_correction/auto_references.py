@@ -336,6 +336,8 @@ class PreparedAutoReferences:
     identity_items: tuple[DeferredIdentityItem, ...]
     # Registry-minted dispatch authority for these bytes; None only without a bundle.
     use: AutoReferenceUse | None = None
+    # Separate from immutable planning evidence; None preserves the single-route contract.
+    selected_edit_ids: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,6 +622,7 @@ def allocate_references(
         bindings=bindings,
         images=images,
         identity_items=tuple(identity_items),
+        selected_edit_ids=selected_edit_ids,
     )
 
 
@@ -645,7 +648,12 @@ def finalize_result(
     template: str | None = None
     digests: tuple[str, ...] = ()
     caps = set(prepared.evidence.cap_reasons)
-    edited = [item for item in prepared.evidence.keywords if item.decision == "reference_edit"]
+    edited = [
+        item
+        for item in prepared.evidence.keywords
+        if item.decision == "reference_edit"
+        and (prepared.selected_edit_ids is None or set(item.edit_ids) & prepared.selected_edit_ids)
+    ]
     if result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS and edited:
         delivered = _delivered_attachment(result)
         targets = {item.keyword_id: item for item in prepared.overlay.identity_targets}

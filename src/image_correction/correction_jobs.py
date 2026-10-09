@@ -722,6 +722,60 @@ class CorrectionJobStore:
             ).fetchone()
             return None if row is None else self._load_job(connection, job_id)
 
+    def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int) -> None:
+        """Bind once to the planning remainder; never replenish on route continuation."""
+        _validate_identifier(job_id, "job_id")
+        if type(extra_calls) is not int or extra_calls < 0:
+            raise ValueError("multipass extra-call allowance must be non-negative")
+        self._require_transaction_capacity(1)
+        with self._write_transaction() as connection:
+            self._load_job(connection, job_id)
+            row = connection.execute(
+                "SELECT initial_calls FROM correction_multipass_vlm_budgets WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is not None and row[0] != extra_calls:
+                raise CorrectionJobConflictError("multipass planning budget binding differs")
+            connection.execute(
+                "INSERT OR IGNORE INTO correction_multipass_vlm_budgets VALUES (?, ?, ?)",
+                (job_id, extra_calls, extra_calls),
+            )
+
+    def claim_multipass_vlm_call(self, job_id: str, normal_call_id: str) -> None:
+        """Atomically spend before dispatch; repeated/extra calls and failures stay spent."""
+        _validate_identifier(job_id, "job_id")
+        _validate_identifier(normal_call_id, "normal_call_id")
+        # A call either inserts its normal marker or debits the counter, never both.
+        self._require_transaction_capacity(1)
+        exhausted = False
+        with self._write_transaction() as connection:
+            self._load_job(connection, job_id)
+            row = connection.execute(
+                "SELECT remaining_calls FROM correction_multipass_vlm_budgets WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                raise CorrectionJobConflictError("multipass execution budget is unbound")
+            claimed = connection.execute(
+                "SELECT 1 FROM correction_multipass_vlm_calls WHERE job_id = ? AND call_id = ?",
+                (job_id, normal_call_id),
+            ).fetchone()
+            if claimed is None:
+                connection.execute(
+                    "INSERT INTO correction_multipass_vlm_calls VALUES (?, ?)",
+                    (job_id, normal_call_id),
+                )
+            elif row[0] <= 0:
+                exhausted = True
+            else:
+                connection.execute(
+                    "UPDATE correction_multipass_vlm_budgets "
+                    "SET remaining_calls = remaining_calls - 1 WHERE job_id = ?",
+                    (job_id,),
+                )
+        if exhausted:
+            raise TimeoutError("multipass shared VLM budget exhausted")
+
     def publish_placement_proposal(self, record: PlacementPublicationRecord) -> None:
         """Publish once per stopped parent, independently of proposal names/nonces."""
 
@@ -3464,6 +3518,16 @@ class CorrectionJobStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     deadline_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS correction_multipass_vlm_budgets (
+                    job_id TEXT PRIMARY KEY REFERENCES correction_jobs(job_id),
+                    initial_calls INTEGER NOT NULL CHECK(initial_calls >= 0),
+                    remaining_calls INTEGER NOT NULL CHECK(remaining_calls >= 0)
+                );
+                CREATE TABLE IF NOT EXISTS correction_multipass_vlm_calls (
+                    job_id TEXT NOT NULL REFERENCES correction_jobs(job_id),
+                    call_id TEXT NOT NULL,
+                    PRIMARY KEY(job_id, call_id)
                 );
                 CREATE TABLE IF NOT EXISTS correction_events (
                     sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,

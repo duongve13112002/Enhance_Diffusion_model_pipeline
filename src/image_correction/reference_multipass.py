@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import hashlib
+import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.config import CorrectionReferenceMultipassSettings
-from image_correction.editor_contracts import EditRequest, ImagePayload, ImageRole
+from image_correction.editor_contracts import EditRequest, ImagePayload, ImageRole, RegionBinding
 
 
 class ReferencePassRefusalError(ValueError):
@@ -55,25 +57,14 @@ class ReferencePassExecution:
     previous_source: ImagePayload
     pending_requirement_ids: frozenset[str]
     prior_support_masks: tuple[bytes, ...]
+    claim_vlm_call: Callable[[str], None] | None = None
+    whole_regions: tuple[RegionBinding, ...] = ()
 
 
-class SharedVlmCallBudget:
-    """One normal identity call plus the job's remaining extra-call allowance."""
-
-    def __init__(self, extra_calls: int) -> None:
-        if type(extra_calls) is not int or extra_calls < 0:
-            raise ValueError("shared extra-call allowance must be a non-negative integer")
-        self.remaining_calls = extra_calls + 1
-
-    def spend(self) -> None:
-        if self.remaining_calls <= 0:
-            raise TimeoutError("multipass shared VLM budget exhausted")
-        # Debit before transport; a failed call does not restore this allowance.
-        self.remaining_calls -= 1
-
-
-def retarget_pass_source(request: EditRequest, source: ImagePayload) -> EditRequest:
-    """Rebind only the source identity; geometry and reviewed support stay fixed."""
+def retarget_pass_source(
+    request: EditRequest, source: ImagePayload, execution: ReferencePassExecution | None = None
+) -> EditRequest:
+    """Derive the pass source, scoped prompt and stable call identity from reviewed input."""
 
     if source.descriptor.size != request.source.descriptor.size:
         raise ReferencePassRefusalError("multipass_source_geometry_changed")
@@ -89,6 +80,44 @@ def retarget_pass_source(request: EditRequest, source: ImagePayload) -> EditRequ
             for region in request.regions
         ),
     )
+    if execution is not None:
+        identity = json.dumps(
+            [
+                request.request_id,
+                execution.ordinal,
+                execution.scope.object_id,
+                execution.scope.edit_ids,
+                execution.scope.reference_ids,
+                source.descriptor.sha256,
+            ],
+            separators=(",", ":"),
+        )
+        fields["request_id"] = "edit-pass-" + hashlib.sha256(identity.encode()).hexdigest()
+        # Pending content is an obligation for verification, never present content to protect.
+        fields["requirements"] = tuple(
+            item
+            for item in request.requirements
+            if item.requirement_id not in execution.pending_requirement_ids
+        )
+        pending_texts = {
+            item.text
+            for item in request.requirements
+            if item.requirement_id in execution.pending_requirement_ids
+        }
+        fields["preservation"] = tuple(
+            item for item in request.preservation if item.text not in pending_texts
+        )
+        kept_preservation = {item.preservation_id for item in fields["preservation"]}
+        fields["edits"] = tuple(
+            item.model_copy(
+                update={
+                    "preservation_ids": tuple(
+                        value for value in item.preservation_ids if value in kept_preservation
+                    )
+                }
+            )
+            for item in request.edits
+        )
     return EditRequest(**fields)
 
 
