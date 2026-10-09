@@ -655,3 +655,125 @@ when tightening public projections. PM owns the lessons file, so it was not edit
 Cleanup receipt: `.tmp/r3-e2e-a3/reports/cleanup.json`; only task-owned scratch is removed,
 small cited reports retained. All launched test/static/mutant commands completed; no
 server, worker or detached process started. Removed 34,583 owned files and 7,305 directories, reclaiming 265,290,832 bytes (253.00 MiB); zero links traversed. Only the cited reports directory remains.
+
+
+## a3 follow-up
+
+This section supersedes a3's unconditional acquisition refusal and evidence blocker. Earlier a3 results remain historical; this follow-up changes no download authorization.
+
+> [!IMPORTANT]
+> Runtime work cannot start until `Configuration impact` is complete and cannot be accepted until every changed operational value has a tested row in `Configuration audit`. Missing or ignored configuration is a failed task.
+
+Use this compact template for every delegated task. Remove irrelevant rows only when the `Configuration impact` section explains why they are not applicable.
+
+### Task brief
+
+- **Task name:** PM readiness conditions, 2026-10-09; base cd781de.
+- **Responsible role:** delegated implementer; PM owns independent acceptance and Git.
+- **Task difficulty and assigned model:** a3 Astra/high assignment, Codex; high-risk follow-up; no subagents.
+- **Reasoning effort and reason:** Astra/high assigned in the active a3 brief; network/rights integrity.
+- **Preloaded skills:** repository config-audit and handoff-report, reused from a3.
+- **Objective:** Replace unconditional refusal with strict rights reconciliation and bounded source throttling.
+- **Current status:** REVIEWING; offline fix ready for independent review; PM decision pending user review.
+- **What was already done:** a3 code/review/properties/mutants and primary documentation reused; current HEAD and clean scoped status verified.
+- **Scope and affected files:** collector, tool_config, example profile, affected collector tests, task and acquisition note.
+- **Expected output:** uncommitted fix, focused offline tests, targeted mutants, static checks and configuration audit.
+- **Acceptance criteria:** every PM condition and sibling form tested; existing applicable a3 refusals retained; no live transport.
+- **Constraints and security cautions:** No downloads/image API/provider/GPU calls, installs, Git writes or PM-owned edits; direct sequential sandbox pytest, no full suite.
+- **What must not be repeated:** No invented upstream guarantee or anonymous numeric allowance; no loss of raw rights; no silent throttled-source drop.
+
+### Research required before code
+
+Reuse the primary Commons/Openverse pages; verify Retry-After numeric/HTTP-date semantics and installed parsing before code. Evidence below. The PM substitutes consistency checks for the unavailable stronger contract; that is a PM decision, not an upstream guarantee.
+
+### Configuration impact
+
+CollectorConfig.requests_per_second retains explicit profile 1.0 and gains a safety ceiling of 1.0 (slower overrides allowed). New required CollectorConfig.max_consecutive_throttles is a positive strict integer, example 3, per source across retries/requests. Existing retries/backoff/max_backoff_seconds govern finite retries and Retry-After wait/refusal. Required Commons Restrictions, singular rights and raw evidence are protocol/safety invariants, not deployment options. Optional Openverse deed derives a deterministic canonical attribution link from the explicit machine identity; all supplied raw fields retained. No model/device/geometry/batch/storage/sample/ledger caps or paths change. All settings are in configs/evaluation/r3-e2e-collector.example.yaml and get override/missing/refusal tests. Serial transport and per-source stop/report lifecycle are tested.
+
+### Completion report
+
+- **Work completed:** Removed the blanket refusal; Commons admits only singular machine/short/deed/terms/flags agreement with explicitly empty Restrictions. Full raw extmetadata/categories persist. Ambiguous supplementary licence prose, multiple licence claims and conflicting category/URL identities refuse before fetch. Openverse requires explicit machine/version, reconciles optional deeds, retains the full raw record and exact source filter.
+- **Result and evidence:** Final rights delta 395 passed; affected a2 delta 47 passed; ADD's 29 passed in the earlier 466-test selection. Copied final follow-up baseline 91 passed; nine intended mutant kills. Ruff and both mypy selections pass. CPU synthetic evidence only.
+- **Important changes and reasons:** Serial requests share pacing, bounded Retry-After and source throttle counts. Shared binary origins cannot bypass advice/stop through the other API. Source stops persist for the client/run and remain incomplete-concept evidence even if secondary results meet quota. Transport errors do not impersonate HTTP 503. Caps, quarantine, bindings and verdict semantics are unchanged.
+- **Problems, risks and remaining work:** Upstream metadata remains fallible; PM chose consistency checks, not a stronger upstream guarantee. Unsupported/over-budget Retry-After and ambiguous supplementary rights conservatively stop/refuse. Old partial raw-evidence manifests fail closed; no migration or replacement approvals. Independent acceptance and user review of the PM decision remain pending.
+
+### Research evidence
+
+| Question | Source (URL or file plus version, commit or tag) | Read raw or summary | Finding | Class: documented / source-verified / experiment / assumption |
+|---|---|---|---|---|
+| Commons metadata limitations | https://www.mediawiki.org/wiki/Extension:CommonsMetadata#Returned_data, oldid 8636328; PM and agent retrieval 2026-10-09 | Rendered primary text | Exact excerpts: License is "a best guess at the license of the image"; "LicenseShortName is probably more reliable"; multi-licensed metadata: "these values are currently unreliable". No stronger guarantee asserted. | documented; PM consistency decision pending user review |
+| Openverse limits | https://docs.openverse.org/api/reference/authentication_and_throttling.html ; retrieved 2026-10-09 | Complete primary article body | Exact excerpt: “The ‘scope’ defines the rate.” Observation: this page publishes no anonymous numeric limits. PM's 1 request/sec ceiling is local policy, not a claimed upstream allowance. | documented statement and observed absence |
+| Retry-After | https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after ; retrieved 2026-10-09 | Primary RFC | Delay is an HTTP-date or nonnegative decimal seconds; applies to 503. Use existing bounded wait budget, refuse malformed/over-budget advice and stop the source rather than retry early. | documented and local safety policy |
+| Prior external/source evidence | a3 research table and tests, CPython 3.12.10, Pillow 12.3.0, Pydantic 2.13.5 | Reused | Strict JSON/rights fields, storage, raw hashes and quarantine unchanged. | source-verified and CPU synthetic |
+| Date parsing | Installed CPython 3.12.10 Lib/email/utils.py:313, inspected before runtime edits | Source: parsedate_to_datetime and format_datetime | Invalid parse raises ValueError; unknown zone can return naive datetime. Reject naive dates and require canonical format round-trip. Only IMF-fixdate admitted; other forms stop conservatively. | source-verified; synthetic date/refusal tests |
+
+Every external function, class, algorithm, formula, model convention or protocol the change relies on has a row. Re-use an existing note by citing it rather than re-researching. Reviewers check this table first; an unbacked external claim is a finding.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Pacing | collector.requests_per_second | Required strict float, >0 and <=1 | 1.0 | test_source_threshold_across_calls_and_isolation uses 0.5 and observes 2s; test_pacing_ceiling_refusals; test_required_transport_configuration | configurable; ceiling 1 safety-bound local PM policy |
+| Throttle threshold | collector.max_consecutive_throttles | Required strict integer >=1, counts across calls/retries, separate sources | 3 | test_source_threshold_across_calls_and_isolation uses 2; test_throttle_threshold_refusals; test_required_transport_configuration; existing config override uses 4 | configurable; requiredness safety-bound |
+| Retries/wait budgets | collector.retries, backoff_seconds, max_backoff_seconds | Existing validation retained; advice never truncated to budget | Existing explicit fields | test_retry_after_and_exponential_pacing overrides backoff 2; test_retry_advice_survives_exhausted_call overrides retries 0; test_unsafe_retry_after_stops_source; existing config overrides/refusals | configurable; HTTP status and Retry-After syntax protocol-bound |
+| Serial admission/lifecycle | collector.request_timeout; source order/endpoints | Lock admission bounded by timeout; single exchange; stopped source/shared host cannot resume in this run | Existing timeout and Wikimedia-primary order | test_serial_requests_and_pacing_under_concurrent_callers; test_shared_binary_origin_cannot_bypass_stop_or_advice; test_stopped_source_incomplete_and_secondary_continues | configurable timeout; serial ownership and incomplete reporting safety-bound |
+| Rights/raw evidence | collector.accepted_licenses, Candidate/manifest | Exact allowlisted identity; independent fields agree; Restrictions required empty; supplied optional deed agrees; full raw evidence | Existing accepted list; no mapping setting added | test_all_single_rights_identities; test_rights_reconciliation_property; restrictions/multilicensing/supplementary/Openverse refusals; test_raw_rights_and_attribution_persist_verbatim | identifier/version/deed grammar and field names protocol-bound; agreement/refusal safety-bound |
+| Parser/lifecycle literals | No setting | Retry-After 128-character bound; zero elapsed wait/local transport-error sentinel; initial counts/times; exponential factor 2; fixed reasons/source keys | Not deployment choices | unsafe/date/exponential, non-throttle reset, exhausted-call and filled-quota tests | parser bound/sentinel safety-bound; exponential factor/schema/source keys protocol-bound |
+| Models/devices/dtype/geometry/workers/batch, paths/storage/sample/ledger caps | Existing profile | Unchanged; no new hidden deployment choice | Existing values unchanged | Collector/a2/a3/ADD affected checks; no live inference claim | retained settings configurable; 300/600MB and 60/20 caps safety-bound |
+| Fixtures | Tests only | Synthetic pixels, identities, clocks, HTTP and bounded thread barriers | Not runtime | New module autouse fixture forbids DNS/socket/real exchange | test-only; no artifact-bound value or known defect literal introduced |
+
+An unclassified runtime literal, ignored configured field, hidden material default or missing override/failure test is a release blocker.
+
+### Checks and retained evidence
+
+Reports: `.tmp/r3-e2e-a3-followup/reports/`. Exact test commands are in
+`*-command.json`; retained run.py/check.py/mutants.py reproduce scoped checks from
+the worktree root with the canonical interpreter. Tests ran directly, sequentially,
+-n 0 under the sandbox slot-limiter exception; import origin asserted for worktree
+and copy. No faulthandler timers. Versions unchanged from a3.
+
+| Check | Actual result and report |
+|---|---|
+| New regressions on copied cd781de | 15 failed, 9 passed in 2.12s; before-fix.txt; expected missing Restrictions, optional deed, ceiling and blanket-refusal failures |
+| Five-module selection | 466 passed in 24.30s; final-affected.txt, before last supplementary-prose cases |
+| Final rights delta | 395 passed in 15.79s; rights-delta.txt, collector/a3/follow-up, including five supplementary-prose cases and Hypothesis |
+| Final affected a2 callers | 47 passed in 4.35s; a2-final-delta.txt; ADD's 29 passed in earlier selection, unaffected by final rights-only extension |
+| Copied final baseline | 91 passed in 2.70s; copy-baseline.txt |
+| Targeted mutants | 9/9 killed; mutants.json and F1-F9 logs; intended assertions inspected. F1 missing restrictions admitted; F2 wrong deed accepted; F3 multiple licence accepted; F4 missing stop; F5 early retry; F6 shared-origin early retry; F7 incorrect complete; F8 raw rights lost; F9 rate ceiling bypass. Copied source only, restored between cases. |
+| Ruff check | All checks passed!; ruff-check.txt |
+| Ruff format --check | Exact stdout: `6 files already formatted`; format-check.txt |
+| Mypy runtime/tests | Success: no issues found in 2 source files / Success: no issues found in 4 source files; mypy-runtime.txt / mypy-tests.txt. One assignment ignore is limited to the test's instrumented lock double. |
+| Example dry-run / freeze / cleanup | dry-run.txt, final-check-commands.json, final-source-hashes.json, cleanup.json |
+
+Executed wrappers (retained under reports after cleanup), from the worktree root:
+
+```powershell
+$python = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+& $python -B .tmp/r3-e2e-a3-followup/run.py tests final-affected
+& $python -B .tmp/r3-e2e-a3-followup/run.py tests rights-delta tests/unit/test_r3_e2e_collector.py tests/unit/test_r3_e2e_a3.py tests/unit/test_r3_e2e_a3_followup.py
+& $python -B .tmp/r3-e2e-a3-followup/run.py tests a2-final-delta tests/unit/test_r3_e2e_a2.py
+& $python -B .tmp/r3-e2e-a3-followup/mutants.py
+& $python -B .tmp/r3-e2e-a3-followup/check.py static
+```
+
+Self-review: missing/conflicting/multiple/alias rights; exact raw evidence; serial
+ownership and cleanup; search/binary throttle paths, repeated calls, separate
+sources/shared hosts; incomplete reporting; configuration missing/override/refusal;
+unchanged bindings/caps/statistics; document consistency. Initial Ruff naming and
+Unicode-fixture findings corrected before final checks. No crash/hang, failed worker
+or retry-away. All launched commands completed.
+
+### not_run and handoff
+
+- Image APIs, downloads, provider/Claude, GPU/model loading: **not_run**, prohibited.
+- Full suite, CI, Linux/H200, browser visual QA, quality/performance: **not_run**, outside this offline delta.
+- Prior a3/reviewer three mutants: **not_run** in this follow-up because targets are unchanged; their earlier results remain above. No redundant replay of historical probes now tracked.
+- Independent acceptance, integration, commit/push: **not_run**, PM-owned. Branch r3-e2e-collector-20261009, base cd781de; follow-up changes uncommitted. No Git write.
+- Ignored local profiles need required max_consecutive_throttles and requests_per_second <=1. Partial raw evidence or stale authority is refused, never automatically rewritten. Existing a3 binding-directory setup still applies.
+- **Current status:** REVIEWING; offline fix READY for independent review. PM readiness decision pending user review; no download authorization inferred.
+- **What was already done:** Consistency gates, raw evidence, bounded serial pacing/throttling and incomplete status implemented; applicable a3 refusals retained; affected tests, properties, nine mutants and static checks pass.
+- **What the next agent must do:** Review follow-up delta/evidence; PM obtains independent acceptance and resolves pending user review before acquisition. Update ignored local profiles explicitly.
+- **What must not be repeated:** No invented upstream guarantee/anonymous numeric allowance, live calls, full-suite replay, discarded raw rights, fabricated approvals or silent source drops.
+
+Cleanup is limited to owned follow-up scratch, retaining cited small reports;
+prior a3/reviewer evidence untouched. Receipt records exact reclaimed bytes.

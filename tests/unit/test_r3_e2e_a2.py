@@ -129,7 +129,7 @@ def test_normalized_bytes_not_download_bytes(tmp_path: Path) -> None:
     assert len(normalized) > cfg.max_total_bytes
 
     class JpegReplay(ReplayClient):
-        def get(self, url, *, image=False):
+        def get(self, url, *, image=False, source=None):
             return {"content-type": "image/jpeg"}, data
 
     report = c.collect(tmp_path, cfg, prompts(), JpegReplay())
@@ -173,7 +173,7 @@ def test_openverse_client_side_source_filter_and_unverified_query(monkeypatch):
     seen = []
     client = c.OfficialClient(config().collector)
 
-    def get(url):
+    def get(url, *, source=None):
         seen.append(url)
         return {}, b'{"results": []}'
 

@@ -1,10 +1,10 @@
 # R3-E2E acquisition and generation boundaries
 
 Purpose: constrain `scripts/r3_e2e/` acquisition, quarantine and evaluation.
-Current verification: a3, 2026-10-09; primary documentation read over the web,
+Current verification: a3 follow-up, 2026-10-09; primary documentation read over the web,
 synthetic CPU tests only. No image-service API, binary download, provider or GPU call.
 Research evidence, configuration audit and commands are owned by
-[the a3 task record](../../tasks/R3_E2E_COLLECTOR_TASK.md#a3).
+[the follow-up task record](../../tasks/R3_E2E_COLLECTOR_TASK.md#a3-follow-up).
 
 ## Documentation findings and acquisition gate
 
@@ -14,16 +14,19 @@ Research evidence, configuration audit and commands are owned by
   the guaranteed canonical machine-identity contract required by this task.
   [Machine-readable data](https://commons.wikimedia.org/wiki/Commons:Machine-readable_data)
   explains template short/long names, attribution and restrictions.
-  Display text therefore never grants licence authority.
+  The PM's replacement readiness policy requires independently agreeing claims;
+  display text alone never grants licence authority.
 - [Choosing a licence](https://commons.wikimedia.org/wiki/Commons:Choosing_a_license/en)
   documents CC0 1.0 and BY/BY-SA versions 1.0, 2.0, 2.5, 3.0 and 4.0.
   Exact `extmetadata.License` mappings across those versions remain unverified.
   The local parser requires one machine identity, deed, short name, terms,
   copyright and attribution flags to agree. Missing, excluded, conflicting,
-  ported, multi-licence and unknown forms refuse; extra restrictions refuse.
+  ported, multi-licence and unknown forms refuse. `Restrictions` must explicitly
+  contain an empty string or list. Supplementary licence prose and ambiguous
+  rights-bearing categories refuse; a singular machine field cannot override them.
   Synthetic fixtures exercise `cc0` and `cc-by[-sa]-<version>` without certifying
   an upstream guarantee. Raw rights evidence is retained and revalidated in
-  manifests; old manifests without it refuse.
+  manifests (full extmetadata and categories); old partial-evidence manifests refuse.
 - [Imageinfo](https://www.mediawiki.org/wiki/API:Imageinfo),
   [Search](https://www.mediawiki.org/wiki/API:Search),
   [Query](https://www.mediawiki.org/wiki/API:Query),
@@ -38,20 +41,37 @@ Research evidence, configuration audit and commands are owned by
   local policy, not a certified Wikimedia rate allowance.
 - Openverse's [media-property documentation](https://docs.openverse.org/meta/media_properties/api.html)
   identifies `license`, `license_version`, `creator`, `creator_url`,
-  `foreign_landing_url`, and distinct source/provider fields. Nested
-  `meta_data.license_url` is reconciled when supplied. The public API reference
-  could not be retrieved; numeric anonymous limits and server source-filter
-  spelling remain unverified. [Throttling documentation](https://docs.openverse.org/api/reference/authentication_and_throttling.html)
-  explains implementation tiers without confirming those numeric limits.
-  No source query is guessed; the exact client-side Wikimedia filter remains.
+  `foreign_landing_url`, and distinct source/provider fields. Required `license`
+  and `license_version` decide identity; optional top-level or nested
+  `meta_data.license_url` must agree when present. The canonical attribution link
+  is derived from that identity, while the full raw record preserves absent fields.
+  [Throttling documentation](https://docs.openverse.org/api/reference/authentication_and_throttling.html)
+  was read on 2026-10-09: it publishes no anonymous numeric limits. This is an
+  observed absence, not a quoted numeric allowance. Server source-filter spelling
+  remains unverified; the exact client-side Wikimedia filter remains.
 
-**Acquisition is BLOCKED:** real `OfficialClient.get` refuses with
-`acquisition_contract_unverified` before transport, even with network enabled.
-Only explicitly injected offline transports exercise the local contract. This is
-the user's required fail-closed response to unverified facts, not download readiness.
-PM must resolve primary contract evidence and obtain independent acceptance of a
-follow-up before enabling acquisition. Passing CPU tests is not authority to remove
-the gate. No provider rate, licence validity or content safety is inferred.
+**PM decision pending user review:** the unconditional
+`acquisition_contract_unverified` refusal is replaced by the reconciliation above.
+Network opt-in and descriptive User-Agent/contact remain required. The example
+paces serial requests at 1 request/second; validated slower overrides are allowed,
+with a local ceiling of 1. Required `max_consecutive_throttles` is 3 in the example.
+HTTP 429/503 count across calls and retries for each source; a non-throttle HTTP
+response resets that source's count. A reached limit stops the source for this run.
+The report names stopped sources and marks affected concepts incomplete even when
+the secondary source fills the quota. Shared binary-host delays/stops also bind
+requests reached through the other API.
+
+[Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after) decimal
+seconds and canonical IMF-fixdate dates are honored within configured
+`max_backoff_seconds`; absent advice uses bounded exponential backoff. Malformed,
+unsupported date forms (including obsolete HTTP dates), or over-budget advice stop
+the source instead of shortening its wait. Exhausting one call's retries does not
+erase the next permitted request time. Serial-lock admission uses request_timeout.
+
+This is a conservative local readiness policy, not a guarantee of upstream licence
+accuracy or rate entitlement. Independent review remains required before downloads;
+this attempt made no live calls. All acquired images still require the unchanged
+hash-bound review while quarantined. CPU tests do not prove content safety.
 
 ## Authority and evaluation
 

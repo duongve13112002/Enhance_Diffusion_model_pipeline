@@ -71,6 +71,7 @@ def commons(
                     "License": {"value": "cc-by-4.0"},
                     "Copyrighted": {"value": "True"},
                     "AttributionRequired": {"value": "true"},
+                    "Restrictions": {"value": ""},
                     "LicenseShortName": {"value": "CC BY 4.0"},
                     "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"},
                     "Artist": {"value": "<a>Fixture author</a>"},
@@ -134,7 +135,9 @@ class ReplayClient:
             result["continue"] = {"continue": "-||", "gsroffset": 1}
         return result
 
-    def get(self, url: str, *, image: bool = False) -> tuple[dict[str, str], bytes]:
+    def get(
+        self, url: str, *, image: bool = False, source: str | None = None
+    ) -> tuple[dict[str, str], bytes]:
         assert image
         self.downloads += 1
         return {"content-type": "image/png"}, self.data
@@ -349,14 +352,15 @@ def test_handle_rate_limiting_and_user_agent() -> None:
             "retries": 2,
             "backoff_seconds": 2.0,
             "max_backoff_seconds": 3.0,
-            "requests_per_second": 2.0,
+            "requests_per_second": 1.0,
+            "max_consecutive_throttles": 5,
         }
     )
     with pytest.raises(ToolError, match="retries_exhausted"):
         c.OfficialClient(cfg, exchange=exchange, sleep=waits.append, clock=lambda: 0.0).get(
             "https://commons.wikimedia.org/w/api.php"
         )
-    assert len(calls) == 3 and waits == [2.0, 0.5, 3.0, 0.5]
+    assert len(calls) == 3 and waits == [1.0, 1.0]
     assert calls[0]["User-Agent"] == cfg.user_agent
     assert calls[0]["Accept-Encoding"] == "identity"
 
@@ -494,6 +498,7 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "backoff_seconds": 2.0,
         "max_backoff_seconds": 15.0,
         "requests_per_second": 0.5,
+        "max_consecutive_throttles": 4,
         "output_directory": "data/private/r3-e2e/references/other",
         "network_enabled": True,
     },
@@ -618,7 +623,7 @@ def reviewed_assets(
     ]
 
     class ColoredReplay(ReplayClient):
-        def get(self, url: str, *, image: bool = False):
+        def get(self, url: str, *, image: bool = False, source: str | None = None):
             return {"content-type": "image/png"}, png("red" if "/0.png" in url else "blue")
 
     collector = cfg.collector.model_copy(update={"per_concept_limit": count})

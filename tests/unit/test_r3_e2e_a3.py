@@ -280,7 +280,7 @@ def test_cc0_and_attribution_override():
         ext[key] = {"value": value}
     candidate = c.commons_candidate(page, config().collector)
     assert candidate.license == "CC0-1.0" and candidate.author_or_attribution == "Custom credit"
-    assert candidate.license_evidence["License"]["value"] == "cc0"
+    assert candidate.license_evidence["extmetadata"]["License"]["value"] == "cc0"
 
 
 @pytest.mark.parametrize(
@@ -477,16 +477,16 @@ def test_binding_configuration_missing_override_and_overlap(tmp_path):
         EvaluationConfig.model_validate(raw).validate_paths(tmp_path)
 
 
-def test_live_acquisition_refuses_unverified_contract(monkeypatch):
+def test_ready_client_reaches_labelled_transport_double(monkeypatch):
     from scripts.r3_e2e.tool_config import CollectorConfig
 
     raw = config().collector.model_dump()
     raw["user_agent"] = "ReviewTool/1.0 (https://contact.invalid/operator)"
-    monkeypatch.setattr(c.OfficialClient, "_exchange", lambda *args: pytest.fail("live transport"))
-    with pytest.raises(ValueError, match="acquisition_contract_unverified"):
-        c.OfficialClient(CollectorConfig.model_validate(raw)).get(
-            "https://commons.wikimedia.org/w/api.php"
-        )
+    # PM readiness decision supersedes the old blanket refusal; no real exchange.
+    monkeypatch.setattr(c.OfficialClient, "_exchange", lambda *args: (200, {}, b"fixture"))
+    assert c.OfficialClient(CollectorConfig.model_validate(raw)).get(
+        "https://commons.wikimedia.org/w/api.php"
+    ) == ({}, b"fixture")
 
 
 def integrated_page(root, manifest):

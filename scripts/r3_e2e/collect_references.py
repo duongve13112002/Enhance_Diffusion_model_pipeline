@@ -17,8 +17,10 @@ import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
@@ -154,7 +156,7 @@ class Candidate(StrictModel):
         if license_identity(self.license, self.license_url) != self.license:
             raise ToolError("invalid_license_identity")
         identity = (
-            commons_rights(self.license_evidence)
+            commons_evidence_rights(self.license_evidence)
             if self.api == "wikimedia"
             else openverse_rights(self.license_evidence)
         )
@@ -208,7 +210,8 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
         raise ToolError("missing_categories")
     info = page["imageinfo"][0]
     ext = info["extmetadata"]
-    license_code, deed = commons_rights(ext)
+    evidence = {"extmetadata": ext, "categories": page["categories"]}
+    license_code, deed = commons_evidence_rights(evidence)
     # Rights flags are reconciled separately; their key names are not image content.
     policy_check(
         {
@@ -230,7 +233,7 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
         download_url=info["url"],
         license=license_code,
         license_url=deed,
-        license_evidence={k: v for k, v in ext.items() if k in RIGHTS_FIELDS},
+        license_evidence=evidence,
         author_or_attribution=plain(ext["Attribution"]["value"])
         if "Attribution" in ext
         else "; ".join(filter(None, (author, credit))),
@@ -258,11 +261,9 @@ RIGHTS_FIELDS = frozenset(
 
 
 def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
-    """Machine identity is necessary; human labels can only veto it.
-
-    This strict local grammar is not a claim of a stable upstream canonical contract.
-    Live acquisition is separately refused until that documentation gate is resolved.
-    """
+    """PM readiness policy: independently reconcile the singular rights claims."""
+    if not isinstance(ext, dict):
+        raise ToolError("missing_rights_metadata")
 
     def value(key: str) -> str:
         raw = ext.get(key)
@@ -280,7 +281,7 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
     deed = value("LicenseUrl")
     license_identity(code, deed)
     short = value("LicenseShortName")
-    if license_identity(short, deed) != code:
+    if license_identity("CC0-1.0" if short == "CC0" else short, deed) != code:
         raise ToolError("license_metadata_mismatch")
     family = code.rsplit("-", 1)[0]
     long_name = {
@@ -301,7 +302,10 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
             raise ToolError("rights_flag_mismatch")
     if "NonFree" in ext and value("NonFree").lower() != "false":
         raise ToolError("nonfree_rights")
-    for key in ("Permission", "Restrictions", "DeletionReason"):
+    restrictions = ext.get("Restrictions")
+    if not isinstance(restrictions, dict) or restrictions.get("value") not in ("", []):
+        raise ToolError("missing_or_nonempty_restrictions")
+    for key in ("Permission", "DeletionReason"):
         if key in ext and value(key) != "":
             raise ToolError("unverified_rights_restriction")
     for key in ext:
@@ -313,18 +317,77 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
     return code, deed
 
 
+def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
+    """Retain raw extmetadata and category claims, including unknown evidence fields."""
+    if set(evidence) != {"extmetadata", "categories"}:
+        raise ToolError("missing_raw_rights_evidence")
+    ext = evidence["extmetadata"]
+    identity = commons_rights(ext)
+    categories = evidence["categories"]
+    if not isinstance(categories, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("title"), str) for row in categories
+    ):
+        raise ToolError("invalid_categories")
+    names = [row["title"].removeprefix("Category:") for row in categories]
+    if "Categories" in ext:
+        raw = ext["Categories"]
+        if not isinstance(raw, dict) or not isinstance(raw.get("value"), str):
+            raise ToolError("invalid_categories")
+        names.extend(raw["value"].split("|"))
+    # Unstructured supplementary terms cannot supply a canonical identity.
+    # Refuse licence prose rather than guessing which unfamiliar licences it names.
+    for key, raw in ext.items():
+        if (key not in RIGHTS_FIELDS and key != "Categories") or key == "Attribution":
+            supplementary = unicodedata.normalize(
+                "NFKC", plain(json.dumps(raw, ensure_ascii=False))
+            )
+            if re.search(r"\blicen[cs](?:e|ed|es|ing)\b", supplementary, re.I):
+                raise ToolError("ambiguous_supplementary_rights")
+    # Explicit multi/dual-licensing signals cannot be overridden by a singular field.
+    text = unicodedata.normalize("NFKC", json.dumps(evidence, ensure_ascii=False))
+    if re.search(r"(?:multi|dual|multiple)[\s_-]*licen[cs]|licen[cs][\w\s-]*migration", text, re.I):
+        raise ToolError("multiple_license_claims")
+    if re.search(r"\b(?:GFDL|FAL|LGPL|GPL|PDM)\b|public[ _-]domain[ _-]mark", text, re.I):
+        raise ToolError("multiple_license_claims")
+    for claim in re.findall(r"\bCC[ -]BY(?:[ -](?:SA|NC|ND))*[ -][0-9]+\.[0-9]+\b", text, re.I):
+        if license_identity(claim, identity[1]) != identity[0]:
+            raise ToolError("multiple_license_claims")
+    for claim in re.findall(r"https?://creativecommons\.org/[^\s\"'<>\\]+", text):
+        if license_identity(identity[0], claim) != identity[0]:
+            raise ToolError("multiple_license_claims")
+    for name in names:
+        normalized = name.strip().upper().replace(" ", "-")
+        if re.search(r"\bLICEN[CS](?:E|ED|ES|ING)\b", normalized):
+            raise ToolError("ambiguous_supplementary_rights")
+        if re.search(r"\b(?:CC|CC0|GFDL|FAL|GPL|LGPL|PD|PDM|PUBLIC-DOMAIN)(?:-|\b)", normalized):
+            # Rights-bearing categories must identify exactly the same licence/version.
+            category = "CC0-1.0" if normalized in {"CC0", "CC-ZERO"} else normalized
+            if license_identity(category, identity[1]) != identity[0]:
+                raise ToolError("multiple_license_claims")
+    return identity
+
+
 def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
     code = record["license"]
     if code not in {"cc0", "by", "by-sa"} or record["license_version"] not in VERSIONS:
         raise ToolError("invalid_license")
     prefix = code.upper() if code in {"cc0"} else "CC-" + code.upper()
     tag = f"{prefix}-{record['license_version']}"
-    license_code = license_identity(tag, record["license_url"])
+    # Optional deed does not erase the explicit machine identity; construct its
+    # canonical attribution link, retaining supplied URLs verbatim in raw evidence.
+    deed = (
+        "https://creativecommons.org/publicdomain/zero/1.0/"
+        if code == "cc0"
+        else f"https://creativecommons.org/licenses/{code}/{record['license_version']}/"
+    )
+    license_code = license_identity(tag, deed)
+    if "license_url" in record and license_identity(tag, record["license_url"]) != license_code:
+        raise ToolError("license_url_mismatch")
     if "meta_data" in record:
         meta = record["meta_data"]
         if not isinstance(meta, dict):
             raise ToolError("invalid_rights_metadata")
-        if "license_url" in meta and meta["license_url"] != record["license_url"]:
+        if "license_url" in meta and license_identity(tag, meta["license_url"]) != license_code:
             raise ToolError("license_url_mismatch")
         if any(
             re.search(r"licen[cs]e|rights|copyright|permission|restriction", key, re.I)
@@ -337,14 +400,14 @@ def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
             r"licen[cs]e|rights|copyright|permission|restriction", key, re.I
         ) and key not in {"license", "license_version", "license_url"}:
             raise ToolError("unknown_rights_field")
-    return license_code, str(record["license_url"])
+    return license_code, deed
 
 
 def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Candidate:
     policy_check(record)
     if record.get("mature") is not False or record.get("source") != "wikimedia":
         raise ToolError("unverified_source_or_maturity")
-    license_code, _ = openverse_rights(record)
+    license_code, deed = openverse_rights(record)
     if license_code not in config.accepted_licenses:
         raise ToolError("license_not_configured")
     return Candidate(
@@ -352,16 +415,20 @@ def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Cand
         source_url=record["foreign_landing_url"],
         download_url=record["url"],
         license=license_code,
-        license_url=record["license_url"],
-        license_evidence={
-            k: v
-            for k, v in record.items()
-            if k in {"license", "license_version", "license_url", "meta_data"}
-        },
+        license_url=deed,
+        license_evidence=record,
         author_or_attribution=plain(record["creator"]),
         title=plain(record["title"]),
         remote_sha1=None,
     )
+
+
+class SourceStoppedError(ToolError):
+    """A source cannot be retried safely during this client/collection run."""
+
+    def __init__(self, source: str, reason: str) -> None:
+        super().__init__(reason)
+        self.source = source
 
 
 class OfficialClient:
@@ -374,11 +441,19 @@ class OfficialClient:
         exchange: Callable[..., tuple[int, dict[str, str], bytes]] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.config, self.exchange = config, exchange or self._exchange
-        self.live_transport = exchange is None
         self.sleep, self.clock = sleep, clock
+        self.wall_clock = wall_clock
         self.last_start: float | None = None
+        self.consecutive_throttles = {"wikimedia": 0, "openverse": 0}
+        self.stopped_sources: dict[str, str] = {}
+        self.not_before = {"wikimedia": 0.0, "openverse": 0.0}
+        # APIs can name the same binary host: changing API cannot bypass its advice.
+        self.origin_not_before: dict[str, float] = {}
+        self.stopped_origins: dict[str, str] = {}
+        self._request_lock = Lock()
 
     def _exchange(
         self, url: str, maximum: int, headers: dict[str, str]
@@ -434,7 +509,20 @@ class OfficialClient:
         finally:
             connection.close()
 
-    def get(self, url: str, *, image: bool = False) -> tuple[dict[str, str], bytes]:
+    def get(
+        self, url: str, *, image: bool = False, source: str | None = None
+    ) -> tuple[dict[str, str], bytes]:
+        # Even independent callers share one serial request/pacing owner.
+        if not self._request_lock.acquire(timeout=self.config.request_timeout):
+            raise ToolError("request_queue_timeout")
+        try:
+            return self._get_serial(url, image=image, source=source)
+        finally:
+            self._request_lock.release()
+
+    def _get_serial(
+        self, url: str, *, image: bool, source: str | None
+    ) -> tuple[dict[str, str], bytes]:
         if not self.config.network_enabled:
             raise ToolError("network_disabled")
         if (
@@ -443,16 +531,27 @@ class OfficialClient:
         ):
             raise ToolError("contact_placeholder")
         public_url(url, DOWNLOAD_HOSTS if image else API_HOSTS)
-        # Safety-bound readiness gate: primary docs do not establish a stable Commons
-        # machine-licence contract or numeric anonymous Openverse limits. No live
-        # requests until that evidence is reviewed; injected transports are CPU tests.
-        if self.live_transport:
-            raise ToolError("acquisition_contract_unverified")
+        hostname = str(urlsplit(url).hostname)
+        host_source = "openverse" if hostname == "api.openverse.org" else "wikimedia"
+        source = host_source if source is None else source
+        if source not in self.consecutive_throttles or (not image and source != host_source):
+            raise ToolError("invalid_acquisition_source")
+        if source in self.stopped_sources:
+            raise SourceStoppedError(source, self.stopped_sources[source])
+        if hostname in self.stopped_origins:
+            self.stopped_sources[source] = self.stopped_origins[hostname]
+            raise SourceStoppedError(source, self.stopped_sources[source])
         for attempt in range(self.config.retries + 1):
-            if self.last_start is not None:
-                self.sleep(
-                    max(0.0, 1 / self.config.requests_per_second - (self.clock() - self.last_start))
-                )
+            earliest = max(
+                self.not_before[source],
+                self.origin_not_before.get(hostname, 0.0),
+                self.last_start + 1 / self.config.requests_per_second
+                if self.last_start is not None
+                else 0.0,
+            )
+            delay = max(0.0, earliest - self.clock())
+            if delay:
+                self.sleep(delay)
             self.last_start = self.clock()
             try:
                 status, headers, data = self.exchange(
@@ -461,27 +560,39 @@ class OfficialClient:
                     {"User-Agent": self.config.user_agent, "Accept-Encoding": "identity"},
                 )
             except (OSError, http.client.HTTPException):
-                status, headers, data = 503, {}, b""
+                # A transport error is not an HTTP throttle response.
+                status, headers, data = 0, {}, b""
+            if status in {429, 503}:
+                self.consecutive_throttles[source] += 1
+                if self.consecutive_throttles[source] >= self.config.max_consecutive_throttles:
+                    self.stopped_sources[source] = "consecutive_throttle_limit"
+                    self.stopped_origins[hostname] = self.stopped_sources[source]
+                    raise SourceStoppedError(source, self.stopped_sources[source])
+            elif status:
+                self.consecutive_throttles[source] = 0
             if status == 200:
                 if len(data) > (self.config.max_bytes if image else self.config.max_api_bytes):
                     raise ToolError("payload_too_large")
                 return headers, data
-            if status != 429 and not 500 <= status <= 599:
+            if status not in {0, 429} and not 500 <= status <= 599:
                 raise ToolError(
                     "redirect_refused" if 300 <= status < 400 else "permanent_http_error"
                 )
+            delay = min(self.config.max_backoff_seconds, self.config.backoff_seconds * 2**attempt)
+            if "retry-after" in headers:
+                try:
+                    delay = retry_after_delay(
+                        headers["retry-after"], self.wall_clock(), self.config.max_backoff_seconds
+                    )
+                except ToolError as error:
+                    self.stopped_sources[source] = str(error)
+                    self.stopped_origins[hostname] = str(error)
+                    raise SourceStoppedError(source, str(error)) from error
+            # Retain advice even when this call's retry budget is exhausted.
+            self.not_before[source] = self.clock() + delay
+            self.origin_not_before[hostname] = self.not_before[source]
             if attempt == self.config.retries:
                 raise ToolError("retries_exhausted")
-            delay = min(self.config.max_backoff_seconds, self.config.backoff_seconds * 2**attempt)
-            retry_after = headers.get("retry-after", "")
-            if retry_after.isdecimal():
-                if int(retry_after) > self.config.max_backoff_seconds:
-                    raise ToolError("retry_after_exceeds_budget")
-                delay = max(delay, float(retry_after))
-            elif retry_after:
-                # Refuse an unparsed HTTP-date rather than retrying earlier than instructed.
-                raise ToolError("unsupported_retry_after")
-            self.sleep(delay)
         raise AssertionError("unreachable retry loop")
 
     def search(self, api: str, query: str, page: int, cursor: dict[str, Any]) -> dict[str, Any]:
@@ -507,11 +618,30 @@ class OfficialClient:
                 "mature": "false",
             }
             endpoint = self.config.openverse_endpoint
-        _, data = self.get(endpoint + "?" + urlencode(params))
+        _, data = self.get(endpoint + "?" + urlencode(params), source=api)
         result = strict_json(data)
         if not isinstance(result, dict):
             raise ToolError("invalid_api_response")
         return result
+
+
+def retry_after_delay(value: str, now: float, maximum: float) -> float:
+    """RFC 9110 delta-seconds or IMF-fixdate, bounded without shortening advice."""
+    if not isinstance(value, str) or not value or len(value) > 128:
+        raise ToolError("unsupported_retry_after")
+    if value.isascii() and value.isdecimal():
+        delay = float(int(value))
+    else:
+        try:
+            parsed = parsedate_to_datetime(value)
+            if parsed.tzinfo is None or format_datetime(parsed, usegmt=True) != value:
+                raise ValueError("noncanonical_http_date")
+            delay = max(0.0, parsed.timestamp() - now)
+        except (ValueError, TypeError, OverflowError) as error:
+            raise ToolError("unsupported_retry_after") from error
+    if delay > maximum:
+        raise ToolError("retry_after_exceeds_budget")
+    return delay
 
 
 def clean_image(data: bytes, mime: str, config: CollectorConfig) -> tuple[bytes, int, int]:
@@ -682,6 +812,7 @@ def collect(
         "evidence_class": "unqualified_collection",
         "concepts": [],
         "rejections": [],
+        "source_stops": {},
     }
     with output_lock(root, output):
         assets = cached_assets(root, output, config)
@@ -742,7 +873,12 @@ def collect(
             report["concepts"].append(concept)
             try:
                 for api in ("wikimedia", "openverse"):
+                    if api in report["source_stops"]:
+                        concept.setdefault("source_stops", {})[api] = report["source_stops"][api]
+                        continue
                     for query in row["reference_queries"]:
+                        if api in report["source_stops"]:
+                            break
                         cursor: dict[str, Any] = {}
                         for page in range(1, config.max_pages_per_query + 1):
                             if (
@@ -751,7 +887,12 @@ def collect(
                                 >= config.total_limit
                             ):
                                 break
-                            payload = client.search(api, query, page, cursor)
+                            try:
+                                payload = client.search(api, query, page, cursor)
+                            except SourceStoppedError as error:
+                                report["source_stops"][api] = str(error)
+                                concept.setdefault("source_stops", {})[api] = str(error)
+                                break
                             if api == "wikimedia":
                                 records = list(payload.get("query", {}).get("pages", {}).values())
                             else:
@@ -791,7 +932,7 @@ def collect(
                                         manifest = existing
                                     else:
                                         headers, data = client.get(
-                                            candidate.download_url, image=True
+                                            candidate.download_url, image=True, source=api
                                         )
                                         verify_remote_sha1(data, candidate.remote_sha1)
                                         clean, width, height = clean_image(
@@ -882,6 +1023,10 @@ def collect(
                                         assets[manifest.sha256] = updated
                                     counted.add(manifest.sha256)
                                     count = len(counted)
+                                except SourceStoppedError as error:
+                                    report["source_stops"][api] = str(error)
+                                    concept.setdefault("source_stops", {})[api] = str(error)
+                                    break
                                 except (
                                     KeyError,
                                     IndexError,
@@ -897,6 +1042,8 @@ def collect(
                                     report["rejections"].append(
                                         {"prompt_id": prompt_id, "api": api, "reason": reason}
                                     )
+                            if api in report["source_stops"]:
+                                break
                             if api == "wikimedia":
                                 continuation = payload.get("continue", {})
                                 if "clcontinue" in continuation:
@@ -915,7 +1062,9 @@ def collect(
                                 break
                 concept.update(
                     count=count,
-                    status="complete" if count >= config.per_concept_limit else "incomplete",
+                    status="complete"
+                    if count >= config.per_concept_limit and not concept.get("source_stops")
+                    else "incomplete",
                 )
             except (ToolError, KeyError, IndexError, TypeError, ValueError, OSError):
                 concept.update(count=count, status="failed")

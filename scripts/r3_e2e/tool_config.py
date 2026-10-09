@@ -115,7 +115,8 @@ class CollectorConfig(StrictModel):
     retries: StrictInt = Field(ge=0, le=10)
     backoff_seconds: StrictFloat = Field(gt=0)
     max_backoff_seconds: StrictFloat = Field(gt=0)
-    requests_per_second: StrictFloat = Field(gt=0)
+    requests_per_second: StrictFloat = Field(gt=0, le=1.0)  # PM conservative client ceiling.
+    max_consecutive_throttles: StrictInt = Field(ge=1)
     output_directory: StrictStr
     network_enabled: StrictBool = False  # Safety-bound opt-in, also explicit in example.
 
