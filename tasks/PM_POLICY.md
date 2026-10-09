@@ -23,7 +23,15 @@ Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section
 - **Effort and skills:** the lowest effort that can credibly meet the gate, raised when evidence shows the need. On Claude Code each delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes an exact `model` ID, the `effort` and the `skills`; add a new definition rather than reuse one with a different effort. Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task, review skills for QA.
 - Attempts already spent count toward the matching tier. Historical records keep the model names that actually ran (for example GPT-6 Sol, `gpt-6-sol`); earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled. Model or effort preference never replaces economical delegation, decomposition, verification or review.
 
-## Claude-minimal mode (decision 172, 2026-10-08; the default)
+## Claude+Gemini mode (decision 209, 2026-10-09; the default once the running Codex jobs finish)
+
+The user's Codex subscription ends after the jobs running on 2026-10-09; no new Codex task starts. Supersedes Claude-minimal mode as the default.
+- **Slots:** at most 2 Claude agents and 1 Gemini job at a time (test slots unchanged).
+- **Implementation:** tier 2 is Sonnet 5.5 (`sonnet-implementer-*`, at most 3 attempts); tier 3 Opus 5.5 (`opus-implementer-high`/`-xhigh`, at most 4); tier 4 Fable 5.1 (at most 2). Gemini implements only easy or medium work that is not high-risk. Attempts already spent by Sol or Astra count toward tier 2.
+- **Reviews:** high-risk work gets a fresh Opus 5.5 (`opus-qa-high`) plus Gemini (cross-family) in its first round and on P0-P2 fixes; delta-only on re-review. Ordinary work gets one fresh reviewer, never weaker than the implementer (Gemini for Sonnet work that is not high-risk, else `sonnet-qa-high`). Gemini keeps pre-mortems. Opus 5.5 reviews the R3 batch merge candidate once.
+- **Advisory consultation:** Fable 5.1 (`fable-advisor-high`) replaces Astra.
+
+## Claude-minimal mode (decision 172, 2026-10-08; superseded as the default by decision 209)
 
 Codex carries most implementation and review, Gemini is always busy, Claude is used only when truly needed. **Why:** the user wants to save Claude quota; Codex has an extra reset available, so its weekly usage is not a constraint. Where this section differs from the ladder or from Claude-light mode, it wins.
 - **Tier 1:** Luna and Gemini alternate; Haiku 5.5 only when the task needs Claude Code tools.
