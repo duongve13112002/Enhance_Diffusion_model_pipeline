@@ -253,3 +253,11 @@ ot_run there. | 217 | open | R3-VAST-READY |
 | R-204 | The collector licence rule may accept a candidate whose rights fields name the same single allowlisted licence and version after normalisation (different spellings of one licence); genuinely different licences, restrictions or unverifiable rights stay refused; an independent review passes before any download. | 219 | open | R3-COLLECTOR-YIELD |
 | R-205 | Automatic mode at the job deadline: a hard refusal ends `FAILED`; a deliverable candidate ends `completed_unverified` (never passed), not `TIMED_OUT`. | 219 | done (AUTO-MODE a2) | R3-AUTO-MODE |
 | R-206 | The original prompt's requirement ledger is produced once per request by the requirement planner (shared with verification) and is not charged to the R-187 enhancement call budget. | 219 | open | R3-ENHANCE-WIRING |
+
+## Decision 220 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-207 | A Commons file dual-licensed GFDL plus an allowlisted CC licence is accepted under the CC branch only when the CC licence is explicitly offered as an alternative; both licences are recorded in the manifest. | 220 | open | R3-COLLECTOR-YIELD |
+| R-208 | Jurisdiction ports of an allowlisted CC licence and version (for example CC BY-SA 3.0 DE) are accepted for internal evaluation; the port is recorded in the manifest. | 220 | open | R3-COLLECTOR-YIELD |
+| R-209 | A `Permission` field holding only standard boilerplate pointing to the licence section ("See below", "see license section") or a Wikimedia VRT ticket confirmation is accepted when every licence field still names one allowlisted licence; any other `Permission` text and any `DeletionReason` stay refused. | 220 | open | R3-COLLECTOR-YIELD |
