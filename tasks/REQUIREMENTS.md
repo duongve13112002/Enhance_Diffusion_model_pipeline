@@ -157,3 +157,12 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-169 | H200 VLM is Qwen3.5-27B BF16, selectable by configuration. | 202i | missing | R3-H200-PROFILE |
 | R-170 | PM pending items approved: prompt enhancement off by default, plain fallback, 512 tokens / 30 s; Claude audit role unsupported; stop after 20 API errors (Gemini, Haiku); R2 authorization re-pin; Codex test-limiter exception with PM scheduling; collector parameters. | 202j | met (decisions) | PM |
 | R-171 | Open: timing of `native_only` for Qwen/FLUX (153a/154 vs 184 calibration); user asked for an explanation first. | pending | open | PM |
+
+## Decision 203 (2026-10-09)
+
+| Id | Requirement | Decision | Status | Owner |
+|---|---|---|---|---|
+| R-172 | Qwen-Image-2.1 and FLUX.2 Klein routes use `native_only` now; outside-support drift is measured and recorded in report mode until 184 calibration; composite stays selectable; SDXL keeps composite; mixed route strategies allowed (156). | 203a (resolves R-024, R-171) | planned | R3-NATIVE-ONLY |
+| R-173 | CI-triggering pushes and workflow dispatch only while the user is present; docs-only pushes allowed. | 203b | met (policy) | PM |
+| R-174 | E2E reference download while away: after independent review, at most 300 open-licence images, 600 MB, official APIs, quarantined, Haiku batch review within budget, flagged images to the user. | 203c | planned | R3-E2E collector |
+| R-175 | 8 GB GPU qualification of FLUX.2 while away after review: small batches, one model, cool-down, stop on error/OOM, test slots 2. | 203d | planned | R3-FLUX2-GEN |
